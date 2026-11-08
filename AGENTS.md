@@ -12,6 +12,12 @@ This repo is private now and will become public. Never put any of the following 
 
 Use roles (owner, household member, child) and generic examples (`example.com`, `192.0.2.0/24`, `198.51.100.0/24`, made-up device names). Cite earlier private work as "an earlier private project".
 
+## Branches
+
+- `development` is the working branch and the default branch. Work is merged into it directly, without pull requests.
+- `main` receives nothing until a first stable version, which is merged into it by pull request. The policy after that is still open.
+- Research findings go on throwaway `research/<slug>` branches cut from `development` and are never merged.
+
 ## Agent skills
 
 ### Issue tracker
