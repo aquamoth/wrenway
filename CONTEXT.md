@@ -5,16 +5,20 @@ A management system for a home router appliance, built for households with one t
 ## People
 
 **Owner**:
-The person who sets up and runs the appliance for a household. Technical enough to drive an AI coding agent, not necessarily a network engineer.
-_Avoid_: admin (as a person), IT person, power user
+The person who sets up and runs the appliance for a household, and the role that may reconfigure everything: create access groups and schedules, and place devices in the black hole. Technical enough to drive an AI coding agent, not necessarily a network engineer. The root account is the first owner; there can be more.
+_Avoid_: admin, superadmin, IT person, power user
 
 **Household member**:
-A person who uses the appliance's daily features from a phone without configuring the network.
+A person who uses the appliance's daily features from a phone without configuring the network. Typically holds the manager role.
 _Avoid_: end user, parent, family member (as a role)
 
 **Root account**:
 The first account, created at first boot, with every right. The owner holds it.
 _Avoid_: admin account, superuser
+
+**Manager**:
+The role that runs what an owner has set up, on every access group: pauses groups, uses overrides, deactivates and activates schedules, promotes devices out of Untrusted and moves devices between existing access groups. It cannot create access groups or schedules, or place devices in the black hole.
+_Avoid_: admin, parent
 
 ## Devices and groups
 
@@ -30,6 +34,10 @@ _Avoid_: guest, quarantine, blocked
 The access group for guests' devices: good speed, isolated from each other and from home devices apart from explicit exceptions such as casting to a TV. A deliberate placement, not a trusted device.
 _Avoid_: guest (ambiguous with Untrusted)
 
+**Black hole**:
+The access group for devices that must stay off the network for good, such as a visitor who should not come back. A device there seems to be online, but all of its traffic is logged and silently discarded, with no feedback of any kind.
+_Avoid_: blacklist, ban, blocked
+
 **Promotion**:
 Moving a device from Untrusted into another access group, done by a person from a phone.
 _Avoid_: validation, approval
@@ -37,22 +45,23 @@ _Avoid_: validation, approval
 ## Rules over time
 
 **Schedule**:
-A time-based rule on an access group that limits its internet access, completely or for some categories or named services.
+Recurring blocks of time on one or more access groups, during which their internet access is limited, completely or for some categories or named services. A schedule can be deactivated, and then it stays off until someone activates it again.
+_Avoid_: rule, timer
+
+**Pause**:
+Stopping all internet access for one access group, whatever its schedules say, until someone resumes it.
+_Avoid_: block, override
 
 **Override**:
-A temporary change to one schedule's effect that ends by itself and leaves the schedule untouched: pause now, extra time, or skip one scheduled pause.
+A temporary change to one schedule's effect that ends by itself and leaves the schedule untouched: skip its next block, delay a block by 30 minutes, or end the running block. It applies to every access group the schedule covers.
 _Avoid_: rule change, editing the schedule
-
-**Override rights**:
-Which access groups' schedules a person may override.
-_Avoid_: manager, parent
 
 **Time online**:
 How long an access group's devices had internet activity above a threshold, per day, week and month. Shown, never enforced.
 _Avoid_: screen time, usage
 
 **Family view**:
-The page where a person sees the schedules of access groups, uses overrides and sees time online. Every access group with schedules appears the same way; nothing is tied to particular people.
+The page where a person sees access groups and their schedules, pauses groups, uses overrides and sees time online. Every access group with schedules appears the same way; nothing is tied to particular people.
 _Avoid_: parent page, kids' page
 
 ## System
