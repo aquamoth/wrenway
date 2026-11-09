@@ -5,7 +5,7 @@ A management system for a home router appliance, built for households with one t
 ## People
 
 **Owner**:
-The person who sets up and runs the appliance for a household, and the role that may reconfigure everything: create access groups and schedules, and place devices in the black hole. Technical enough to drive an AI coding agent, not necessarily a network engineer. The root account is the first owner; there can be more.
+The person who sets up and runs the appliance for a household, and the role that may reconfigure everything: create and delete access groups, and set up the network itself. Technical enough to drive an AI coding agent, not necessarily a network engineer. The root account is the first owner; there can be more.
 _Avoid_: admin, superadmin, IT person, power user
 
 **Household member**:
@@ -17,7 +17,7 @@ The first account, created at first boot, with every right. The owner holds it.
 _Avoid_: admin account, superuser
 
 **Manager**:
-The role that runs what an owner has set up, on every access group: pauses groups and devices, uses overrides, creates, edits and deletes schedules, deactivates and activates them, promotes devices out of Untrusted, moves devices between existing access groups, and renames devices and access groups. It cannot create or delete access groups, or place devices in the black hole.
+The role that runs what an owner has set up, on every access group: pauses groups and devices, uses overrides, creates, edits and deletes schedules, deactivates and activates them, promotes devices out of Untrusted, moves devices between existing access groups (the black hole included), and renames devices and access groups. It cannot create or delete access groups, or change how the network is set up.
 _Avoid_: admin, parent
 
 ## Devices and groups
