@@ -2,7 +2,7 @@
 // Bottom tab bar on a phone, a left rail at desktop width.
 import { useState } from 'react'
 import { useStore } from '../store'
-import { WIFI, fmtDays } from '../mock'
+import { WIFI, fmtDays, linkVerdict } from '../mock'
 import {
   Card, Dot, Icon, DevicesPanel, NetworkPanel, PauseButton, Section, SheetHost, aps, activeDevices, cx, devicesIn, familyGroups,
   problems, scheduleLine, stateText, totalRate, useSheet, groupById,
@@ -51,26 +51,28 @@ export default function VariantA() {
 
 function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useSheet>['open'] }) {
   const { s, d } = useStore()
-  const a = aps(s)
-  const up = a.filter((n) => n.online).length
-  const probs = problems(s)
+  const infra = s.nodes.filter((n) => n.kind !== 'internet')
+  const count = (k: string) => infra.filter((n) => n.kind === k).length
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : w.endsWith('ch') ? 'es' : 's'}`
+  const kindName = { router: 'router', switch: 'switch', ap: 'access point' } as Record<string, string>
+  // Problems on a fixed second line: offline boxes per kind, then slow links.
+  const offline = Object.keys(kindName).map((k) => [k, infra.filter((n) => n.kind === k && !n.online).length] as const).filter(([, n]) => n > 0)
+  const slow = s.links.filter((l) => linkVerdict(l, s.nodes) === 'slow').length
+  const issues = [...offline.map(([k, n]) => `${plural(n, kindName[k])} offline`), ...(slow ? [plural(slow, 'slow link')] : [])]
+  const tone = offline.length ? 'red' : slow ? 'amber' : 'green'
   const fresh = devicesIn(s, 'untrusted')
   return (
     <div>
       <div className="flex justify-end pt-3"><button onClick={() => open({ k: 'me' })} className="size-10 rounded-full bg-white text-lg shadow-sm">👤</button></div>
-      <div className="text-center">
-        <div className="text-sm text-slate-500">Your network</div>
-        <h1 className="text-3xl font-bold">{WIFI.ssid}</h1>
-        <div className="mt-1 flex items-center justify-center gap-2 text-sm"><Dot tone={probs.length ? 'amber' : 'green'} />{probs.length ? `${probs.length} things need a look` : 'Everything looks good'}</div>
-      </div>
+      <h1 className="text-center text-3xl font-bold">{WIFI.ssid}</h1>
       <Card className="mt-6" onClick={() => go('network')}>
         <div className="flex items-center gap-4">
           <div className="text-4xl">📡</div>
           <div className="flex-1">
-            <div className="font-semibold">{up === a.length ? 'All access points online' : `${up} of ${a.length} access points online`}</div>
-            <div className="text-sm text-slate-500">Router online · {s.nodes.filter((n) => n.kind === 'switch').length} switches</div>
+            <div className="font-semibold">{[count('router') > 1 ? plural(count('router'), 'router') : 'Router', count('switch') && plural(count('switch'), 'switch'), count('ap') && plural(count('ap'), 'access point')].filter(Boolean).join(' · ')}</div>
+            <div className={cx('text-sm', tone === 'red' ? 'text-red-700' : tone === 'amber' ? 'text-amber-800' : 'text-slate-500')}>{issues.length ? issues.join(' · ') : 'All online'}</div>
           </div>
-          <Dot tone={up === a.length ? 'green' : 'red'} />
+          <Dot tone={tone} />
         </div>
       </Card>
       <Card className="mt-3" onClick={() => go('devices')}>
