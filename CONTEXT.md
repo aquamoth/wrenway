@@ -45,7 +45,7 @@ _Avoid_: validation, approval
 ## Rules over time
 
 **Schedule**:
-Recurring blocks of time on one or more access groups, during which their internet access is limited, completely or for some categories or named services. A schedule can be deactivated, and then it stays off until someone activates it again.
+Recurring blocks of time on one or more access groups, during which their internet access is off. A schedule can be deactivated, and then it stays off until someone activates it again.
 _Avoid_: rule, timer
 
 **Pause**:
