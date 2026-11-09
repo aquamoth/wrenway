@@ -52,14 +52,11 @@ export default function VariantA() {
 function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useSheet>['open'] }) {
   const { s, d } = useStore()
   const infra = s.nodes.filter((n) => n.kind !== 'internet')
-  const count = (k: string) => infra.filter((n) => n.kind === k).length
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : w.endsWith('ch') ? 'es' : 's'}`
-  const kindName = { router: 'router', switch: 'switch', ap: 'access point' } as Record<string, string>
-  // Problems on a fixed second line: offline boxes per kind, then slow links.
-  const offline = Object.keys(kindName).map((k) => [k, infra.filter((n) => n.kind === k && !n.online).length] as const).filter(([, n]) => n > 0)
+  // Terse on purpose: one problem is named, several are counted. "Unit", not "device", which means the household's devices.
+  const down = infra.filter((n) => !n.online).length
   const slow = s.links.filter((l) => linkVerdict(l, s.nodes) === 'slow').length
-  const issues = [...offline.map(([k, n]) => `${plural(n, kindName[k])} offline`), ...(slow ? [plural(slow, 'slow link')] : [])]
-  const tone = offline.length ? 'red' : slow ? 'amber' : 'green'
+  const status = down + slow === 0 ? 'All online' : down + slow > 1 ? `${down + slow} problems` : down ? '1 unit offline' : '1 slow link'
+  const tone = down ? 'text-red-700' : slow ? 'text-amber-800' : 'text-slate-500'
   const fresh = devicesIn(s, 'untrusted')
   return (
     <div>
@@ -69,10 +66,10 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
         <div className="flex items-center gap-4">
           <div className="text-4xl">📡</div>
           <div className="flex-1">
-            <div className="font-semibold">{[count('router') > 1 ? plural(count('router'), 'router') : 'Router', count('switch') && plural(count('switch'), 'switch'), count('ap') && plural(count('ap'), 'access point')].filter(Boolean).join(' · ')}</div>
-            <div className={cx('text-sm', tone === 'red' ? 'text-red-700' : tone === 'amber' ? 'text-amber-800' : 'text-slate-500')}>{issues.length ? issues.join(' · ') : 'All online'}</div>
+            <div className="font-semibold">{infra.length} network units</div>
+            <div className={cx('text-sm', tone)}>{status}</div>
           </div>
-          <Dot tone={tone} />
+          <span className="text-slate-400">›</span>
         </div>
       </Card>
       <Card className="mt-3" onClick={() => go('devices')}>
