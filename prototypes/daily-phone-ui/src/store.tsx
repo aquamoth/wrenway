@@ -6,11 +6,9 @@ import {
 } from './mock'
 
 export type Role = 'owner' | 'manager'
-export type HeadVariant = 1 | 2 | 3
 export interface State {
   now: number
   role: Role
-  headVariant: HeadVariant // how name, icon and group are edited (prototype switch)
   groups: Group[]
   devices: Device[]
   schedules: Schedule[]
@@ -25,7 +23,8 @@ export interface State {
 type Action =
   | { t: 'tick'; ms: number }
   | { t: 'role'; role: Role }
-  | { t: 'headVariant'; v: HeadVariant }
+  | { t: 'pauseDevice'; deviceId: string }
+  | { t: 'resumeDevice'; deviceId: string }
   | { t: 'reset' }
   | { t: 'pause'; groupId: string }
   | { t: 'resume'; groupId: string }
@@ -48,7 +47,7 @@ type Action =
 
 function fresh(): State {
   const now = initialNow()
-  return { now, role: 'manager', headVariant: 1, overrides: [], testing: [], ...initialState(now) }
+  return { now, role: 'manager', overrides: [], testing: [], ...initialState(now) }
 }
 
 const nameOf = (s: State, id: string) => s.groups.find((g) => g.id === id)?.name ?? id
@@ -61,10 +60,16 @@ function reduce(s: State, a: Action): State {
       return { ...s, now: s.now + a.ms, overrides: s.overrides }
     case 'role':
       return { ...s, role: a.role, toast: toast(`Viewing as ${a.role}`) }
-    case 'headVariant':
-      return { ...s, headVariant: a.v }
+    case 'pauseDevice': {
+      const dv = s.devices.find((x) => x.id === a.deviceId)!
+      return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, paused: true, pausedRate: x.rate, rate: 0 } : x)), toast: toast(`${dv.name} paused`) }
+    }
+    case 'resumeDevice': {
+      const dv = s.devices.find((x) => x.id === a.deviceId)!
+      return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, paused: false, rate: x.pausedRate ?? 0 } : x)), toast: toast(`${dv.name} resumed`) }
+    }
     case 'reset':
-      return { ...fresh(), role: s.role, headVariant: s.headVariant, toast: toast('Reset to 20:50 with fresh mock data') }
+      return { ...fresh(), role: s.role, toast: toast('Reset to 20:50 with fresh mock data') }
     case 'pause':
       return { ...s, groups: s.groups.map((g) => (g.id === a.groupId ? { ...g, paused: true, pausedAt: s.now } : g)), toast: toast(`${nameOf(s, a.groupId)} paused`) }
     case 'resume':

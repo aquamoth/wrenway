@@ -196,7 +196,7 @@ export function DeviceRow({ d, onClick, showGroup }: { d: Device; onClick: () =>
           {showGroup && `${groupById(s, d.groupId).name} · `}{d.band === 'Wired' ? 'Wired' : `${d.band} · ${d.signal}`}
         </span>
       </span>
-      <span className="text-right text-sm tabular-nums text-slate-600">{d.rate ? `${d.rate} Mbps` : '—'}</span>
+      <span className={cx('text-right text-sm tabular-nums', d.paused ? 'font-semibold text-red-700' : 'text-slate-600')}>{d.paused ? 'Paused' : d.rate ? `${d.rate} Mbps` : '—'}</span>
     </button>
   )
 }
@@ -256,7 +256,7 @@ function DeviceFacts({ d }: { d: Device }) {
         ['Connected to', d.port ? `${node.name}, port ${d.port}` : node.name],
         ['Band', d.band],
         ['Link quality', d.signal],
-        ['Right now', d.rate ? `${d.rate} Mbps` : 'Idle'],
+        ['Right now', d.paused ? 'Paused' : d.rate ? `${d.rate} Mbps` : 'Idle'],
         ['MAC', d.mac],
       ].map(([k, v]) => (
         <div key={k} className="flex justify-between py-2"><span className="text-slate-500">{k}</span><span className="font-medium">{v}</span></div>
@@ -302,14 +302,18 @@ function DeviceDetail({ id }: { id: string }) {
 // ---------- groups and schedules ----------
 // The button names its action and stays neutral; the status dot and text next to it show the state.
 // Red is kept for destructive actions, and pausing is easy to undo (see the ticket for sources).
-export function PauseButton({ g, wide }: { g: Group; wide?: boolean }) {
-  const { d } = useStore()
+export function PauseToggle({ paused, toggle, wide }: { paused: boolean; toggle: () => void; wide?: boolean }) {
   return (
-    <button onClick={(e) => { e.stopPropagation(); d({ t: g.paused ? 'resume' : 'pause', groupId: g.id }) }}
+    <button onClick={(e) => { e.stopPropagation(); toggle() }}
       className={cx('shrink-0 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 active:bg-slate-100', wide ? 'min-h-11 w-full rounded-xl' : 'min-h-10 w-28 rounded-full')}>
-      {g.paused ? '▶ Resume' : '⏸ Pause'}
+      {paused ? '▶ Resume' : '⏸ Pause'}
     </button>
   )
+}
+
+export function PauseButton({ g, wide }: { g: Group; wide?: boolean }) {
+  const { d } = useStore()
+  return <PauseToggle wide={wide} paused={g.paused} toggle={() => d({ t: g.paused ? 'resume' : 'pause', groupId: g.id })} />
 }
 
 export function ScheduleActions({ sc, compact }: { sc: Schedule; compact?: boolean }) {

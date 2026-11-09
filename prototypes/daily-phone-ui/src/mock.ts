@@ -27,6 +27,8 @@ export interface Device {
   usage: number[] // GB per day, last 7 days
   port?: number // switch port, for wired devices
   icon?: string // owner- or manager-chosen icon, overrides the type's icon
+  paused?: boolean // this one device's internet is off until someone resumes it
+  pausedRate?: number // the rate to restore on resume (mock only)
   thisDevice?: boolean
   firstSeen?: number
   lookups?: string[]

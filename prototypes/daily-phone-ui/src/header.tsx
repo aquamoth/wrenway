@@ -1,9 +1,9 @@
-// PROTOTYPE — round 8: three ways to edit a device's or group's name, icon and group with big touch targets.
-// Switch with ✎1 ✎2 ✎3 in the prototype bar. All three open the same two full-screen pickers.
+// PROTOTYPE — device and group headers. Round 8 tried three ways to edit name, icon and group; round 9 keeps
+// variant 1 (display-only header, then Pause and Edit as two equal buttons) for both pages. The others are in history.
 import { useEffect, useState, type ReactNode } from 'react'
 import { useStore } from './store'
 import { ICON_CHOICES, type Device, type Group } from './mock'
-import { Btn, Icon, PauseButton, cx, devicesIn, groupById, iconOf } from './ui'
+import { Btn, Icon, PauseButton, PauseToggle, cx, devicesIn, groupById, iconOf } from './ui'
 import { fmtIn } from './mock'
 
 /** A full-height layer over the sheet, for one focused edit. */
@@ -89,44 +89,30 @@ function GroupPicker({ d, onClose }: { d: Device; onClose: () => void }) {
       <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200">
         {groups.map((g) => row(g, g.kind === 'untrusted' ? 'Slow internet, cut off at home' : g.kind === 'visitors' ? 'Good internet, cut off at home' : undefined))}
       </div>
-      {s.role === 'owner' && (
-        <div className="mt-5 overflow-hidden rounded-2xl border border-slate-300">{row(hole, 'Seems online, but every packet is dropped. Owner only.')}</div>
-      )}
+      <div className="mt-5 overflow-hidden rounded-2xl border border-slate-300">
+        {s.role === 'owner' ? row(hole, 'Seems online, but every packet is dropped.') : (
+          <div className="flex min-h-16 w-full items-center gap-3 px-3 opacity-50">
+            <Icon value={hole.icon} className="text-3xl" size="size-10" />
+            <span className="min-w-0 flex-1"><span className="block font-semibold">{hole.name}</span><span className="block text-xs text-slate-500">Only an owner can send a device here.</span></span>
+            <span className="text-lg">🔒</span>
+          </div>
+        )}
+      </div>
     </Overlay>
   )
 }
 
 const BuiltIn = () => <span className="ml-1 rounded bg-slate-200 px-1.5 align-middle text-[11px] font-semibold text-slate-600">built-in</span>
 
-/** The layout all three variants share: icon, name, a line below, and a slot on the right. */
-function Head({ icon, name, tag, sub, right, onTap }: { icon: string; name: string; tag?: ReactNode; sub?: ReactNode; right?: ReactNode; onTap?: () => void }) {
-  const body = (
-    <>
+/** Display only: icon, name and a line below. Changes go through the Edit button under it. */
+function Head({ icon, name, tag, sub }: { icon: string; name: string; tag?: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 pr-11">
       <Icon value={icon} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xl font-semibold">{name}{tag}</span>
         {sub}
       </span>
-    </>
-  )
-  return (
-    <div className="flex items-center gap-3 pr-11">
-      {onTap ? <button onClick={onTap} className="-m-2 flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-2 text-left active:bg-slate-100">{body}<span className="text-2xl text-slate-300">›</span></button> : <div className="flex min-w-0 flex-1 items-center gap-3">{body}</div>}
-      {right}
-    </div>
-  )
-}
-
-function Rows({ rows }: { rows: { label: string; value: ReactNode; on: () => void }[] }) {
-  return (
-    <div className="mt-4 divide-y divide-slate-100 overflow-hidden rounded-2xl bg-white shadow-sm">
-      {rows.map((r) => (
-        <button key={r.label} onClick={r.on} className="flex min-h-14 w-full items-center gap-3 px-4 text-left active:bg-slate-50">
-          <span className="text-slate-500">{r.label}</span>
-          <span className="flex min-w-0 flex-1 items-center justify-end gap-2 truncate font-medium">{r.value}</span>
-          <span className="text-xl text-slate-300">›</span>
-        </button>
-      ))}
     </div>
   )
 }
@@ -135,44 +121,29 @@ export function DeviceHeader({ d }: { d: Device }) {
   const { s, d: dispatch } = useStore()
   const g = groupById(s, d.groupId)
   const [layer, setLayer] = useState<null | 'identity' | 'group'>(null)
-  const v = s.headVariant
   const groupLine = <span className="flex items-center gap-1.5"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}</span>
-  const notes = <>
-    {d.thisDevice && <span className="block text-xs font-semibold text-blue-700">This is the phone you're holding</span>}
-    {d.firstSeen && <span className="block text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</span>}
-  </>
   return (
     <div>
-      {v === 1 && <>
-        <Head icon={iconOf(d)} name={d.name} sub={<span className="block text-sm text-slate-600">{groupLine}{notes}</span>} />
-        <Btn className="mt-4 w-full" onClick={() => setLayer('identity')}>✎ Edit name, icon or group</Btn>
-      </>}
-      {v === 2 && <>
-        <Head icon={iconOf(d)} name={d.name} sub={notes} />
-        <Rows rows={[
-          { label: 'Group', value: groupLine, on: () => setLayer('group') },
-          { label: 'Name and icon', value: d.name, on: () => setLayer('identity') },
-        ]} />
-      </>}
-      {v === 3 && <>
-        <Head icon={iconOf(d)} name={d.name} sub={notes} onTap={() => setLayer('identity')} />
-        <button onClick={() => setLayer('group')} className="mt-4 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50">
-          <Icon value={g.icon} className="text-2xl" size="size-8" /><span className="flex-1 font-semibold">{g.name}</span><span className="text-sm font-semibold text-blue-600">Change</span>
-        </button>
-      </>}
-      {g.kind === 'untrusted' && <Btn tone="primary" className="mt-3 w-full" onClick={() => setLayer('group')}>Promote to a group…</Btn>}
-      {(layer === 'identity' || (v === 1 && layer === 'group')) && (
-        <EditIdentity title={v === 1 ? 'Edit device' : 'Name and icon'} icon={iconOf(d)} name={d.name} canRename onClose={() => setLayer(null)}
+      <Head icon={iconOf(d)} name={d.name} sub={<span className="block text-sm text-slate-600">
+        {groupLine}
+        {d.paused && <span className="mt-0.5 flex items-center gap-1.5 text-xs font-semibold text-red-700"><span className="size-2 rounded-full bg-red-500" />Paused, until someone resumes</span>}
+        {d.thisDevice && <span className="block text-xs font-semibold text-blue-700">This is the phone you're holding</span>}
+        {d.firstSeen && <span className="block text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</span>}
+      </span>} />
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <PauseToggle wide paused={!!d.paused} toggle={() => dispatch({ t: d.paused ? 'resumeDevice' : 'pauseDevice', deviceId: d.id })} />
+        <Btn onClick={() => setLayer('identity')}>✎ Edit</Btn>
+      </div>
+      {g.kind === 'untrusted' && <Btn tone="primary" className="mt-2 w-full" onClick={() => setLayer('group')}>Promote to a group…</Btn>}
+      {(layer === 'identity' || (layer === 'group' && g.kind !== 'untrusted')) && (
+        <EditIdentity title="Edit device" icon={iconOf(d)} name={d.name} canRename onClose={() => setLayer(null)}
           setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}>
-          {/* Variant 1 edits everything in one place, the group included. */}
-          {v === 1 && (
-            <button onClick={() => setLayer('group')} className="mt-4 flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-300 px-3 text-left active:bg-slate-50">
-              <span className="text-sm font-medium text-slate-500">Group</span><span className="flex flex-1 justify-end">{groupLine}</span><span className="text-xl text-slate-300">›</span>
-            </button>
-          )}
+          <button onClick={() => setLayer('group')} className="mt-4 flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-300 px-3 text-left active:bg-slate-50">
+            <span className="text-sm font-medium text-slate-500">Group</span><span className="flex flex-1 justify-end">{groupLine}</span><span className="text-xl text-slate-300">›</span>
+          </button>
         </EditIdentity>
       )}
-      {layer === 'group' && <GroupPicker d={d} onClose={() => setLayer(v === 1 && g.kind !== 'untrusted' ? 'identity' : null)} />}
+      {layer === 'group' && <GroupPicker d={d} onClose={() => setLayer(g.kind === 'untrusted' ? null : 'identity')} />}
     </div>
   )
 }
@@ -182,21 +153,12 @@ export function GroupHeader({ g }: { g: Group }) {
   const [editing, setEditing] = useState(false)
   const builtIn = g.kind === 'untrusted' || g.kind === 'visitors'
   const n = devicesIn(s, g.id).length
-  const v = s.headVariant
-  const sub = <span className="block text-sm text-slate-600">{n} device{n === 1 ? '' : 's'}</span>
   return (
     <div>
-      {v === 1 && <>
-        <Head icon={g.icon} name={g.name} tag={builtIn && <BuiltIn />} sub={sub} />
-        <div className="mt-4 grid grid-cols-2 gap-2"><PauseButton g={g} wide /><Btn onClick={() => setEditing(true)}>✎ Edit</Btn></div>
-      </>}
-      {v === 2 && <>
-        <Head icon={g.icon} name={g.name} tag={builtIn && <BuiltIn />} sub={sub} right={<PauseButton g={g} />} />
-        <Rows rows={[{ label: 'Name and icon', value: g.name, on: () => setEditing(true) }]} />
-      </>}
-      {v === 3 && <Head icon={g.icon} name={g.name} tag={builtIn && <BuiltIn />} sub={sub} right={<PauseButton g={g} />} onTap={() => setEditing(true)} />}
+      <Head icon={g.icon} name={g.name} tag={builtIn && <BuiltIn />} sub={<span className="block text-sm text-slate-600">{n} device{n === 1 ? '' : 's'}</span>} />
+      <div className="mt-4 grid grid-cols-2 gap-2"><PauseButton g={g} wide /><Btn onClick={() => setEditing(true)}>✎ Edit</Btn></div>
       {editing && (
-        <EditIdentity title={v === 1 ? 'Edit group' : 'Name and icon'} icon={g.icon} name={g.name} canRename={!builtIn} onClose={() => setEditing(false)}
+        <EditIdentity title="Edit group" icon={g.icon} name={g.name} canRename={!builtIn} onClose={() => setEditing(false)}
           setIcon={(icon) => d({ t: 'setGroupIcon', groupId: g.id, icon })} setName={(name) => d({ t: 'rename', groupId: g.id, name })} />
       )}
     </div>
