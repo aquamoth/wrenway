@@ -68,6 +68,28 @@ _Avoid_: screen time, usage
 The page where a person sees access groups and their schedules, pauses groups, uses overrides and sees time online. Every access group with schedules appears the same way; nothing is tied to particular people.
 _Avoid_: parent page, kids' page
 
+## Network
+
+**Infrastructure**:
+The appliance and the household's switches and access points, which devices connect through.
+_Avoid_: network gear, equipment
+
+**Adopted**:
+A switch or access point whose model is on the supported list, so the appliance configures it and keeps it configured; the owner only connects it. A plugin extends the list.
+_Avoid_: managed (a managed switch is one that can do VLANs), taken over
+
+**Reported**:
+A switch or access point the appliance doesn't configure. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand.
+_Avoid_: unmanaged, unsupported
+
+**Attachment point**:
+Where a device joins the network: a port on the appliance or on a switch, or an access point's Wi-Fi. A device that moves keeps its access group; only its attachment point changes.
+_Avoid_: level, port (too narrow), location
+
+**Separation**:
+How strongly an attachment point keeps an access group's devices apart from other groups' devices. It is strong when traffic between groups has to pass the appliance, and weak when devices can reach each other directly on the same wire or Wi-Fi. A device has the separation of the attachment point it is on now.
+_Avoid_: level, security level, isolation level
+
 ## System
 
 **Platform**:
