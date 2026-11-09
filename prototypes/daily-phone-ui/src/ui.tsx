@@ -17,10 +17,8 @@ export const aps = (s: State) => s.nodes.filter((n) => n.kind === 'ap')
 export const devicesIn = (s: State, gid: string) => s.devices.filter((d) => d.groupId === gid)
 export const groupById = (s: State, id: string) => s.groups.find((g) => g.id === id)!
 export const userGroups = (s: State) => s.groups.filter((g) => g.kind !== 'blackhole' && g.kind !== 'untrusted')
-// Untrusted and Visitors are fixed, built-in groups: listed, visitable and pausable like the rest, but never renamed or deleted.
-// Untrusted also takes no schedules.
+// Untrusted and Visitors are fixed, built-in groups: listed, visitable, pausable and schedulable like the rest, but never renamed or deleted.
 export const familyGroups = (s: State) => s.groups.filter((g) => g.kind !== 'blackhole')
-export const schedulableGroups = (s: State) => s.groups.filter((g) => g.kind === 'normal' || g.kind === 'visitors')
 export const linkFor = (s: State, nodeId: string) => s.links.find((l) => l.to === nodeId)
 export const iconOf = (d: Device) => d.icon ?? ICON[d.type]
 /** Everything hanging below a node: its child nodes, recursively. */
@@ -476,7 +474,7 @@ function ScheduleForm({ id, groupId, done }: { id?: string; groupId?: string; do
       <div>
         <div className="text-sm text-slate-500">Groups</div>
         <div className="mt-1 flex flex-wrap gap-2">
-          {schedulableGroups(s).map((g) => (
+          {familyGroups(s).map((g) => (
             <button key={g.id} onClick={() => set({ groupIds: toggle(f.groupIds, g.id) })}
               className={cx('flex min-h-10 items-center gap-2 rounded-full px-3 text-sm font-medium', f.groupIds.includes(g.id) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm')}>
               <Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}
@@ -534,7 +532,7 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
         <Card className="mt-4 border border-pink-200 bg-pink-50 text-sm">For guests' devices: good internet, cut off from everything at home. Its rules are fixed.</Card>
       )}
       {g.kind === 'untrusted' && (
-        <Card className="mt-4 border border-amber-200 bg-amber-50 text-sm">Where unknown devices land. Slow internet, can't reach anything at home, lookups logged. Its rules are fixed, and it takes no schedules.</Card>
+        <Card className="mt-4 border border-amber-200 bg-amber-50 text-sm">Where unknown devices land. Slow internet, can't reach anything at home, lookups logged. Its rules are fixed.</Card>
       )}
       {scheds.length > 0 && (
         <Section title="Schedules">
