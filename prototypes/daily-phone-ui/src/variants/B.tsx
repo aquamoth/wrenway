@@ -136,10 +136,8 @@ export default function VariantB() {
           <div className="mt-6 grid grid-cols-3 gap-2">
             {[
               { icon: '🔑', label: 'Share Wi-Fi', k: 'share' as const },
-              { icon: '🧳', label: 'Visitors', k: 'visitors' as const },
               { icon: '📱', label: 'Devices', k: 'devices' as const },
               { icon: '⚡', label: 'Speed test', k: 'network' as const },
-              { icon: '📈', label: 'Monitoring', k: 'monitor' as const },
               { icon: '❔', label: 'New devices', k: 'untrusted' as const },
             ].map((t) => (
               <button key={t.label} onClick={() => open({ k: t.k })} className="flex flex-col items-center gap-1 rounded-2xl bg-white py-4 shadow-sm active:bg-slate-50">

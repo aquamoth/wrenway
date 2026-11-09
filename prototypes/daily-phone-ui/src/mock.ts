@@ -24,6 +24,8 @@ export interface Device {
   signal: 'Great' | 'Good' | 'Weak' | 'Wired'
   mac: string
   usage: number[] // GB per day, last 7 days
+  port?: number // switch port, for wired devices
+  icon?: string // owner- or manager-chosen icon, overrides the type's icon
   thisDevice?: boolean
   firstSeen?: number
   lookups?: string[]
@@ -54,6 +56,9 @@ export interface NetNode {
   online: boolean
   location: string
   offlineSince?: number
+  port?: number // port on the parent switch or router
+  ports?: number // how many ports it has (switches and router)
+  speed?: string // negotiated link speed to the parent
 }
 
 export interface LinkTest {
@@ -220,13 +225,13 @@ export function initialState(now: number) {
     { id: 'd4', name: 'Kids\' watch', type: 'watch', groupId: 'kids', rate: 0, nodeId: 'ap1', band: '2.4 GHz', signal: 'Great', mac: mac(0x14), usage: u(0.02, 0.02, 0.03, 0.02, 0.02, 0.01, 0.01) },
     { id: 'd5', name: 'Phone T1', type: 'phone', groupId: 'teens', rate: 4.2, nodeId: 'ap2', band: '5 GHz', signal: 'Good', mac: mac(0x21), usage: u(2.2, 1.9, 3.1, 2.6, 3.0, 4.4, 1.8) },
     { id: 'd6', name: 'Phone T2', type: 'phone', groupId: 'teens', rate: 1.1, nodeId: 'ap2', band: '5 GHz', signal: 'Weak', mac: mac(0x22), usage: u(1.4, 1.6, 2.0, 1.2, 2.5, 3.3, 1.1) },
-    { id: 'd7', name: 'Gaming PC', type: 'desktop', groupId: 'teens', rate: 18.5, nodeId: 'sw2', band: 'Wired', signal: 'Wired', mac: mac(0x23), usage: u(6.3, 4.1, 9.8, 5.2, 12.4, 15.0, 7.7) },
+    { id: 'd7', name: 'Gaming PC', type: 'desktop', groupId: 'teens', rate: 18.5, nodeId: 'sw2', band: 'Wired', signal: 'Wired', port: 4, mac: mac(0x23), usage: u(6.3, 4.1, 9.8, 5.2, 12.4, 15.0, 7.7) },
     { id: 'd8', name: 'Laptop T', type: 'laptop', groupId: 'teens', rate: 0.3, nodeId: 'ap2', band: '5 GHz', signal: 'Good', mac: mac(0x24), usage: u(0.9, 1.3, 0.7, 1.0, 0.6, 0.4, 0.5) },
     { id: 'd9', name: 'Phone A', type: 'phone', groupId: 'grownups', rate: 0.8, nodeId: 'ap1', band: '5 GHz', signal: 'Great', mac: mac(0x31), usage: u(1.0, 1.2, 0.9, 1.4, 1.1, 1.6, 0.8), thisDevice: true },
     { id: 'd10', name: 'Phone B', type: 'phone', groupId: 'grownups', rate: 0.2, nodeId: 'ap1', band: '5 GHz', signal: 'Good', mac: mac(0x32), usage: u(0.7, 0.8, 1.0, 0.6, 0.9, 1.3, 0.4) },
-    { id: 'd11', name: 'Work laptop', type: 'laptop', groupId: 'grownups', rate: 2.4, nodeId: 'sw1', band: 'Wired', signal: 'Wired', mac: mac(0x33), usage: u(3.2, 4.0, 3.8, 3.5, 2.9, 0.2, 0.1) },
+    { id: 'd11', name: 'Work laptop', type: 'laptop', groupId: 'grownups', rate: 2.4, nodeId: 'sw1', band: 'Wired', signal: 'Wired', port: 5, mac: mac(0x33), usage: u(3.2, 4.0, 3.8, 3.5, 2.9, 0.2, 0.1) },
     { id: 'd12', name: 'Laptop B', type: 'laptop', groupId: 'grownups', rate: 0, nodeId: 'ap1', band: '5 GHz', signal: 'Good', mac: mac(0x34), usage: u(0.5, 0.2, 0.4, 0.8, 0.3, 1.1, 0.6) },
-    { id: 'd13', name: 'Living room TV', type: 'tv', groupId: 'home', rate: 14.6, nodeId: 'sw2', band: 'Wired', signal: 'Wired', mac: mac(0x41), usage: u(8.1, 6.2, 7.5, 9.0, 11.2, 14.8, 5.3) },
+    { id: 'd13', name: 'Living room TV', type: 'tv', groupId: 'home', rate: 14.6, nodeId: 'sw2', band: 'Wired', signal: 'Wired', port: 3, mac: mac(0x41), usage: u(8.1, 6.2, 7.5, 9.0, 11.2, 14.8, 5.3) },
     { id: 'd14', name: 'Kitchen speaker', type: 'speaker', groupId: 'home', rate: 0.3, nodeId: 'ap1', band: '2.4 GHz', signal: 'Good', mac: mac(0x42), usage: u(0.3, 0.3, 0.4, 0.3, 0.2, 0.5, 0.2) },
     { id: 'd15', name: 'Thermostat', type: 'iot', groupId: 'home', rate: 0, nodeId: 'ap1', band: '2.4 GHz', signal: 'Good', mac: mac(0x43), usage: u(0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01) },
     { id: 'd16', name: 'Printer', type: 'printer', groupId: 'home', rate: 0, nodeId: 'ap2', band: '2.4 GHz', signal: 'Weak', mac: mac(0x44), usage: u(0, 0.01, 0, 0, 0.02, 0, 0) },
@@ -248,12 +253,12 @@ export function initialState(now: number) {
 
   const nodes: NetNode[] = [
     { id: 'internet', name: 'Internet', kind: 'internet', online: true, location: 'Your provider' },
-    { id: 'router', name: 'Router', kind: 'router', parent: 'internet', online: true, location: 'Hall closet' },
-    { id: 'sw1', name: 'Office switch', kind: 'switch', parent: 'router', online: true, location: 'Office' },
-    { id: 'sw2', name: 'Living room switch', kind: 'switch', parent: 'sw1', online: true, location: 'Living room' },
-    { id: 'ap1', name: 'Hallway AP', kind: 'ap', parent: 'sw1', online: true, location: 'Hallway ceiling' },
-    { id: 'ap2', name: 'Upstairs AP', kind: 'ap', parent: 'sw1', online: true, location: 'Upstairs landing' },
-    { id: 'ap3', name: 'Garden AP', kind: 'ap', parent: 'sw2', online: false, location: 'Garden shed', offlineSince: now - 6 * HOUR - 48 * MIN },
+    { id: 'router', name: 'Router', kind: 'router', parent: 'internet', online: true, location: 'Hall closet', port: 1, ports: 2, speed: '1 Gbps' },
+    { id: 'sw1', name: 'Office switch', kind: 'switch', parent: 'router', online: true, location: 'Office', port: 2, ports: 8, speed: '1 Gbps' },
+    { id: 'sw2', name: 'Living room switch', kind: 'switch', parent: 'sw1', online: true, location: 'Living room', port: 2, ports: 5, speed: '1 Gbps' },
+    { id: 'ap1', name: 'Hallway AP', kind: 'ap', parent: 'sw1', online: true, location: 'Hallway ceiling', port: 3, speed: '1 Gbps' },
+    { id: 'ap2', name: 'Upstairs AP', kind: 'ap', parent: 'sw1', online: true, location: 'Upstairs landing', port: 4, speed: '100 Mbps' },
+    { id: 'ap3', name: 'Garden AP', kind: 'ap', parent: 'sw2', online: false, location: 'Garden shed', offlineSince: now - 6 * HOUR - 48 * MIN, port: 2, speed: '1 Gbps' },
   ]
 
   const links: Link[] = [
@@ -276,7 +281,6 @@ export function initialState(now: number) {
 }
 
 export const WIFI = { ssid: 'Example-Home', pass: 'maple-river-copper-42' }
-export const VISITOR_WIFI = { ssid: 'Example-Visitors' }
 
 export function linkVerdict(l: Link, nodes: NetNode[]): 'ok' | 'slow' | 'down' | 'untested' {
   const to = nodes.find((n) => n.id === l.to)
@@ -284,6 +288,9 @@ export function linkVerdict(l: Link, nodes: NetNode[]): 'ok' | 'slow' | 'down' |
   if (!l.last) return 'untested'
   return l.last.down < l.expectedDown * 0.5 ? 'slow' : 'ok'
 }
+
+/** Icons a person can pick for a device. */
+export const ICON_CHOICES = ['📱', '📲', '💻', '🖥️', '📺', '🎮', '🔊', '🔌', '🖨️', '⌚', '📷', '💡', '🚪', '🧹', '🌡️', '🎧', '📚', '🚗', '🐶', '❔']
 
 export const ICON: Record<DeviceType | NodeKind, string> = {
   phone: '📱', tablet: '📲', laptop: '💻', desktop: '🖥️', tv: '📺', console: '🎮', speaker: '🔊', iot: '🔌', printer: '🖨️', watch: '⌚', unknown: '❔',

@@ -56,7 +56,10 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
   const fresh = devicesIn(s, 'untrusted')
   return (
     <div>
-      <div className="mt-6 text-center">
+      {s.role === 'owner' && (
+        <div className="flex justify-end pt-3"><button onClick={() => d({ t: 'toast', msg: 'Setup (owner only) is still fog, not prototyped' })} className="size-10 rounded-full bg-white text-lg shadow-sm">⚙️</button></div>
+      )}
+      <div className={cx('text-center', s.role === 'owner' ? 'mt-0' : 'mt-6')}>
         <div className="text-sm text-slate-500">Your network</div>
         <h1 className="text-3xl font-bold">{WIFI.ssid}</h1>
         <div className="mt-1 flex items-center justify-center gap-2 text-sm"><Dot tone={probs.length ? 'amber' : 'green'} />{probs.length ? `${probs.length} things need a look` : 'Everything looks good'}</div>
@@ -84,19 +87,16 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
           <div className="text-sm text-slate-600">{fresh.map((x) => x.name).join(', ')}</div>
         </Card>
       )}
-      <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="mt-6 grid grid-cols-2 gap-3">
         {[
           { icon: '🔑', label: 'Share Wi-Fi', on: () => open({ k: 'share' }) },
           { icon: '👪', label: 'Family Wi-Fi', on: () => go('family') },
-          { icon: '⚡', label: 'Test network', on: () => { d({ t: 'test', linkIds: s.links.map((l) => l.id) }); go('network') } },
-          { icon: '🧳', label: 'Visitors', on: () => open({ k: 'visitors' }) },
         ].map((t) => (
           <button key={t.label} onClick={t.on} className="flex aspect-[4/3] flex-col items-center justify-center gap-1 rounded-2xl bg-white shadow-sm active:bg-slate-50">
             <span className="text-3xl">{t.icon}</span><span className="text-sm font-semibold">{t.label}</span>
           </button>
         ))}
       </div>
-      <button onClick={() => open({ k: 'monitor' })} className="mt-4 w-full text-center text-sm font-semibold text-blue-600">Time online and speeds over time ›</button>
     </div>
   )
 }
@@ -106,7 +106,7 @@ function Family({ open }: { open: ReturnType<typeof useSheet>['open'] }) {
   return (
     <div>
       <h1 className="mt-6 text-2xl font-bold">Family Wi-Fi</h1>
-      <Section title="Groups">
+      <Section title="Groups" action={s.role === 'owner' && <button className="text-sm font-semibold text-blue-600" onClick={() => open({ k: 'newGroup' })}>+ New group</button>}>
         <div className="grid gap-3 md:grid-cols-2">
           {familyGroups(s).map((g) => {
             const st = stateText(s, g)
@@ -126,7 +126,7 @@ function Family({ open }: { open: ReturnType<typeof useSheet>['open'] }) {
           })}
         </div>
       </Section>
-      <Section title="Schedules">
+      <Section title="Schedules" action={<button className="text-sm font-semibold text-blue-600" onClick={() => open({ k: 'scheduleEdit' })}>+ New schedule</button>}>
         <Card className="divide-y divide-slate-100 py-1">
           {s.schedules.map((sc) => (
             <button key={sc.id} onClick={() => open({ k: 'schedule', id: sc.id })} className={cx('flex w-full items-center gap-3 py-3 text-left', !sc.active && 'opacity-40')}>

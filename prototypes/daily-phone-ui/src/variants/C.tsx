@@ -22,7 +22,7 @@ export default function VariantC() {
           <button onClick={() => setMenu(!menu)} className="size-10 rounded-full bg-white shadow-sm">☰</button>
           {menu && (
             <div className="absolute right-0 z-30 mt-2 w-48 overflow-hidden rounded-2xl bg-white shadow-lg" onClick={() => setMenu(false)}>
-              {([['📱 Devices', { k: 'devices' }], ['🧳 Visitors', { k: 'visitors' }], ['📈 Monitoring', { k: 'monitor' }], ['📶 Network list', { k: 'network' }]] as [string, SheetRef][]).map(([l, r]) => (
+              {([['📱 Devices', { k: 'devices' }], ['📶 Network list', { k: 'network' }]] as [string, SheetRef][]).map(([l, r]) => (
                 <button key={l} onClick={() => open(r)} className="block w-full px-4 py-3 text-left text-sm active:bg-slate-100">{l}</button>
               ))}
             </div>

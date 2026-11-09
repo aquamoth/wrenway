@@ -6,9 +6,11 @@ import {
 } from './mock'
 
 export type Role = 'owner' | 'manager'
+export type DeviceVariant = 1 | 2 | 3
 export interface State {
   now: number
   role: Role
+  deviceVariant: DeviceVariant // which device-page layout to show (prototype switch)
   groups: Group[]
   devices: Device[]
   schedules: Schedule[]
@@ -33,13 +35,19 @@ type Action =
   | { t: 'clearOverrides'; scheduleId: string }
   | { t: 'move'; deviceId: string; groupId: string }
   | { t: 'rename'; groupId: string; name: string }
+  | { t: 'renameDevice'; deviceId: string; name: string }
+  | { t: 'setIcon'; deviceId: string; icon: string }
+  | { t: 'saveSchedule'; schedule: Schedule }
+  | { t: 'deleteSchedule'; scheduleId: string }
+  | { t: 'addGroup'; name: string }
+  | { t: 'deviceVariant'; v: DeviceVariant }
   | { t: 'test'; linkIds: string[] }
   | { t: 'testDone'; linkId: string }
   | { t: 'toast'; msg: string }
 
 function fresh(): State {
   const now = initialNow()
-  return { now, role: 'manager', overrides: [], testing: [], ...initialState(now) }
+  return { now, role: 'manager', deviceVariant: 1, overrides: [], testing: [], ...initialState(now) }
 }
 
 const nameOf = (s: State, id: string) => s.groups.find((g) => g.id === id)?.name ?? id
@@ -53,7 +61,7 @@ function reduce(s: State, a: Action): State {
     case 'role':
       return { ...s, role: a.role, toast: toast(`Viewing as ${a.role}`) }
     case 'reset':
-      return { ...fresh(), role: s.role, toast: toast('Reset to 20:50 with fresh mock data') }
+      return { ...fresh(), role: s.role, deviceVariant: s.deviceVariant, toast: toast('Reset to 20:50 with fresh mock data') }
     case 'pause':
       return { ...s, groups: s.groups.map((g) => (g.id === a.groupId ? { ...g, paused: true, pausedAt: s.now } : g)), toast: toast(`${nameOf(s, a.groupId)} paused`) }
     case 'resume':
@@ -88,6 +96,27 @@ function reduce(s: State, a: Action): State {
     }
     case 'rename':
       return { ...s, groups: s.groups.map((g) => (g.id === a.groupId ? { ...g, name: a.name } : g)) }
+    case 'renameDevice':
+      return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, name: a.name } : x)) }
+    case 'setIcon':
+      return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, icon: a.icon } : x)), toast: toast('Icon changed') }
+    case 'saveSchedule': {
+      const exists = s.schedules.some((x) => x.id === a.schedule.id)
+      const schedules = exists ? s.schedules.map((x) => (x.id === a.schedule.id ? a.schedule : x)) : [...s.schedules, a.schedule]
+      // Editing a schedule drops its pending overrides: the blocks they pointed at may be gone.
+      const overrides = exists ? s.overrides.filter((o) => o.scheduleId !== a.schedule.id) : s.overrides
+      return { ...s, schedules, overrides, toast: toast(`${a.schedule.name} ${exists ? 'saved' : 'created'}`) }
+    }
+    case 'deleteSchedule':
+      return { ...s, schedules: s.schedules.filter((x) => x.id !== a.scheduleId), overrides: s.overrides.filter((o) => o.scheduleId !== a.scheduleId), toast: toast(`${sched(s, a.scheduleId).name} deleted`) }
+    case 'addGroup': {
+      const colors = ['bg-orange-400', 'bg-teal-500', 'bg-lime-500', 'bg-rose-400', 'bg-indigo-400']
+      const g = { id: `g${Date.now()}`, name: a.name, kind: 'normal' as const, paused: false, filtering: 'Off', color: colors[s.groups.length % colors.length], timeOnline: [0, 0, 0, 0, 0, 0, 0] }
+      const i = s.groups.findIndex((x) => x.kind === 'visitors')
+      return { ...s, groups: [...s.groups.slice(0, i), g, ...s.groups.slice(i)], toast: toast(`Group ${a.name} created`) }
+    }
+    case 'deviceVariant':
+      return { ...s, deviceVariant: a.v }
     case 'test': {
       const q = [...s.testing, ...a.linkIds.filter((id) => !s.testing.includes(id))]
       return { ...s, testing: q }
