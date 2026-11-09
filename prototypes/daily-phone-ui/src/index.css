@@ -8,3 +8,4 @@ html { -webkit-tap-highlight-color: transparent; }
   .print-area, .print-area * { visibility: visible; }
   .print-area { position: absolute; inset: 0; }
 }
+html, body, #root { height: 100%; }

@@ -22,8 +22,8 @@ export default function VariantA() {
   const [tab, setTab] = useState<Tab>('home')
   const { sheet, open, close } = useSheet()
   return (
-    <div className="min-h-dvh md:flex">
-      <nav className="hidden w-56 shrink-0 border-r border-slate-200 bg-white p-4 md:block">
+    <div className="min-h-full @3xl:flex">
+      <nav className="hidden w-56 shrink-0 border-r border-slate-200 bg-white p-4 @3xl:block">
         <div className="mb-6 text-lg font-bold">{WIFI.ssid}</div>
         {TABS.map((t) => (
           <button key={t.id} onClick={() => setTab(t.id)} className={cx('mb-1 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left font-medium', tab === t.id ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-50')}>
@@ -31,13 +31,13 @@ export default function VariantA() {
           </button>
         ))}
       </nav>
-      <main className="pt-safe mx-auto w-full max-w-3xl px-4 pb-40 md:pb-16">
+      <main className="pt-safe mx-auto w-full max-w-3xl px-4 pb-40 @3xl:pb-16">
         {tab === 'home' && <Home go={setTab} open={open} />}
         {tab === 'family' && <Family open={open} />}
         {tab === 'network' && <><h1 className="mt-6 mb-4 text-2xl font-bold">Network</h1><NetworkPanel open={open} /></>}
         {tab === 'devices' && <><h1 className="mt-6 mb-2 text-2xl font-bold">Devices</h1><DevicesPanel open={open} /></>}
       </main>
-      <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden">
+      <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur @3xl:hidden">
         {TABS.map((t) => (
           <button key={t.id} onClick={() => setTab(t.id)} className={cx('flex flex-col items-center py-2 text-[11px] font-medium', tab === t.id ? 'text-blue-600' : 'text-slate-500')}>
             <span className="text-xl">{t.icon}</span>{t.label}
@@ -55,8 +55,9 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
   // Terse on purpose: one problem is named, several are counted. "Unit", not "device", which means the household's devices.
   const down = infra.filter((n) => !n.online).length
   const slow = s.links.filter((l) => linkVerdict(l, s.nodes) === 'slow').length
-  const status = down + slow === 0 ? 'All online' : down + slow > 1 ? `${down + slow} problems` : down ? '1 unit offline' : '1 slow link'
-  const tone = down ? 'text-red-700' : slow ? 'text-amber-800' : 'text-slate-500'
+  const wanDown = s.nodes.some((n) => n.kind === 'internet' && !n.online)
+  const status = wanDown ? 'No internet' : down + slow === 0 ? 'All online' : down + slow > 1 ? `${down + slow} problems` : down ? '1 unit offline' : '1 slow link'
+  const tone = down || wanDown ? 'text-red-700' : slow ? 'text-amber-800' : 'text-slate-500'
   const fresh = devicesIn(s, 'untrusted')
   return (
     <div>
@@ -66,7 +67,7 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
         <div className="flex items-center gap-4">
           <div className="text-4xl">📡</div>
           <div className="flex-1">
-            <div className="font-semibold">{infra.length} network units</div>
+            <div className="font-semibold">{infra.length} network unit{infra.length === 1 ? '' : 's'}</div>
             <div className={cx('text-sm', tone)}>{status}</div>
           </div>
           <span className="text-slate-400">›</span>
@@ -75,7 +76,7 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
       <Card className="mt-3" onClick={() => go('devices')}>
         <div className="flex items-center gap-4">
           <div className="text-4xl">📱</div>
-          <div className="flex-1"><div className="font-semibold">{activeDevices(s).length} devices</div><div className="text-sm text-slate-500">{totalRate(s)} Mbps down right now</div></div>
+          <div className="flex-1"><div className="font-semibold">{activeDevices(s).length} device{activeDevices(s).length === 1 ? '' : 's'}</div><div className="text-sm text-slate-500">{totalRate(s)} Mbps down right now</div></div>
           <span className="text-slate-400">›</span>
         </div>
       </Card>
@@ -108,7 +109,7 @@ function Family({ open }: { open: ReturnType<typeof useSheet>['open'] }) {
     <div>
       <h1 className="mt-6 text-2xl font-bold">Family Wi-Fi</h1>
       <Section title="Groups" action={s.role === 'owner' && <button className="text-sm font-semibold text-blue-600" onClick={() => open({ k: 'newGroup' })}>+ New group</button>}>
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-3 @3xl:grid-cols-2">
           {familyGroups(s).map((g) => {
             const st = stateText(s, g)
             return (

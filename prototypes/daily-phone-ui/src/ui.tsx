@@ -143,8 +143,8 @@ export function Sheet({ title, onClose, children }: { title?: ReactNode; onClose
     return () => { window.removeEventListener('keydown', h); document.body.style.overflow = '' }
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 md:items-center" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="pb-safe relative flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-slate-50 md:max-w-lg md:rounded-3xl">
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 @3xl:items-center" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} className="pb-safe relative flex max-h-[92%] w-full flex-col rounded-t-3xl bg-slate-50 @3xl:max-w-lg @3xl:rounded-3xl">
         {title ? (
           <div className="flex items-center justify-between px-5 pt-4 pb-2">
             <h2 className="min-w-0 flex-1 text-lg font-bold">{title}</h2>

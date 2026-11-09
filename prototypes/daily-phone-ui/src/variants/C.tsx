@@ -13,7 +13,7 @@ export default function VariantC() {
   const [menu, setMenu] = useState(false)
   const fresh = devicesIn(s, 'untrusted')
   return (
-    <div className="mx-auto min-h-dvh max-w-6xl pb-36">
+    <div className="mx-auto min-h-full max-w-6xl pb-36">
       <header className="pt-safe flex items-center gap-2 px-4 pt-4">
         <h1 className="flex-1 text-xl font-bold">{WIFI.ssid}</h1>
         {fresh.length > 0 && <button onClick={() => open({ k: 'untrusted' })} className="min-h-10 rounded-full bg-amber-100 px-3 text-sm font-semibold text-amber-800">❔ {fresh.length} new</button>}
@@ -30,7 +30,7 @@ export default function VariantC() {
         </div>
       </header>
 
-      <div className="md:grid md:grid-cols-2 md:gap-6 md:px-4">
+      <div className="@3xl:grid @3xl:grid-cols-2 @3xl:gap-6 @3xl:px-4">
         <section className="mx-3 mt-4 rounded-3xl bg-white p-3 shadow-sm">
           <div className="mb-1 flex items-center justify-between px-1">
             <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Network</span>

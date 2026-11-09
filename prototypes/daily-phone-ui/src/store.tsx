@@ -44,6 +44,7 @@ type Action =
   | { t: 'test'; linkIds: string[] }
   | { t: 'testDone'; linkId: string }
   | { t: 'toast'; msg: string }
+  | { t: 'load'; state: State }
 
 function fresh(): State {
   const now = initialNow()
@@ -142,13 +143,15 @@ function reduce(s: State, a: Action): State {
     }
     case 'toast':
       return { ...s, toast: toast(a.msg) }
+    case 'load':
+      return a.state
   }
 }
 
 const Ctx = createContext<{ s: State; d: (a: Action) => void } | null>(null)
 
-export function StoreProvider({ children }: { children: ReactNode }) {
-  const [s, d] = useReducer(reduce, undefined, fresh)
+export function StoreProvider({ children, init }: { children: ReactNode; init?: () => State }) {
+  const [s, d] = useReducer(reduce, undefined, init ?? fresh)
 
   // Real-time clock from the simulated start
   useEffect(() => {

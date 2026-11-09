@@ -9,6 +9,7 @@ import { cx } from './ui'
 import VariantA, { name as nameA } from './variants/A'
 import VariantB, { name as nameB } from './variants/B'
 import VariantC, { name as nameC } from './variants/C'
+import FirstBoot from './firstboot/FirstBoot'
 
 const VARIANTS = [
   { key: 'A', name: nameA, C: VariantA },
@@ -35,6 +36,8 @@ function useVariant() {
 }
 
 export default function App() {
+  // First boot is the default; ?flow=daily opens the daily UI prototype as it was.
+  if (new URLSearchParams(location.search).get('flow') !== 'daily') return <FirstBoot />
   return (
     <StoreProvider>
       <Shell />

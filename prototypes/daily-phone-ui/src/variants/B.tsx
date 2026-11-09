@@ -31,7 +31,7 @@ export default function VariantB() {
   coming.sort((x, y) => x.start - y.start)
 
   return (
-    <div className="mx-auto min-h-dvh max-w-5xl pb-36">
+    <div className="mx-auto min-h-full max-w-5xl pb-36">
       <button onClick={() => open({ k: 'network' })} className="pt-safe sticky top-0 z-20 flex w-full items-center gap-3 border-b border-slate-200 bg-white/95 px-4 py-3 text-left text-sm backdrop-blur">
         <Dot tone={probs.length ? 'amber' : 'green'} />
         <span className="font-semibold">Internet OK</span>
@@ -39,7 +39,7 @@ export default function VariantB() {
         <span className="ml-auto text-slate-400">›</span>
       </button>
 
-      <div className="px-4 md:grid md:grid-cols-[1fr_20rem] md:gap-8">
+      <div className="px-4 @3xl:grid @3xl:grid-cols-[1fr_20rem] @3xl:gap-8">
         <div>
           {(fresh.length > 0 || probs.length > 0) && (
             <Section title="Needs you">
