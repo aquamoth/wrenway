@@ -299,16 +299,22 @@ function EntityHeader({ icon, setIcon, name, setName, canRename = true, tag, sub
   )
 }
 
+// The group under the name is where you change it, with the same pen as the name and icon.
+// A device nobody has sorted yet opens with the picker already showing.
 function DeviceHeader({ d }: { d: Device }) {
   const { s, d: dispatch } = useStore()
   const g = groupById(s, d.groupId)
+  const [moving, setMoving] = useState(g.kind === 'untrusted')
   return (
-    <EntityHeader icon={iconOf(d)} setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} name={d.name} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}
-      sub={<>
-        <div className="flex items-center gap-2 text-sm text-slate-600"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}</div>
-        {d.thisDevice && <div className="text-xs font-semibold text-blue-700">This is the phone you're holding</div>}
-        {d.firstSeen && <div className="text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</div>}
-      </>} />
+    <>
+      <EntityHeader icon={iconOf(d)} setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} name={d.name} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}
+        sub={<>
+          <button onClick={() => setMoving(!moving)} className="flex items-center gap-2 text-sm text-slate-600"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name} <span className="text-blue-600">✎</span></button>
+          {d.thisDevice && <div className="text-xs font-semibold text-blue-700">This is the phone you're holding</div>}
+          {d.firstSeen && <div className="text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</div>}
+        </>} />
+      {moving && <Card className="mt-3"><div className="mb-2 text-xs font-semibold text-slate-500">{g.kind === 'untrusted' ? 'Promote to' : 'Move to'}</div><MoveTo d={d} /></Card>}
+    </>
   )
 }
 
@@ -330,8 +336,6 @@ function DeviceNotice({ d }: { d: Device }) {
   if (g.kind === 'untrusted') return (
     <Card className="mt-4 border border-amber-200 bg-amber-50">
       <div className="text-sm">The appliance doesn't recognise this device. It has slow internet and can't reach anything at home while you decide.</div>
-      <div className="mt-3 text-xs font-semibold text-slate-500">Promote to</div>
-      <div className="mt-1"><MoveTo d={d} /></div>
     </Card>
   )
   if (g.kind === 'blackhole') return <Card className="mt-4 bg-slate-900 text-white"><div className="text-sm">Looks online to itself. Every packet is logged and dropped.</div></Card>
@@ -362,23 +366,6 @@ function Lookups({ d }: { d: Device }) {
   return <Section title="Recent lookups"><Card className="space-y-1 font-mono text-xs">{d.lookups.map((l) => <div key={l}>{l}</div>)}</Card></Section>
 }
 
-/** Moving a device is rare, so it sits behind a row instead of a row of buttons. */
-function GroupRow({ d }: { d: Device }) {
-  const { s } = useStore()
-  const g = groupById(s, d.groupId)
-  const [open, setOpen] = useState(false)
-  if (g.kind === 'untrusted') return null
-  return (
-    <Card className="py-2">
-      <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between py-1 text-sm">
-        <span className="text-slate-500">Group</span>
-        <span className="flex items-center gap-2 font-medium"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}<span className="text-blue-600">{open ? 'Cancel' : 'Change'}</span></span>
-      </button>
-      {open && <div className="mt-2 border-t border-slate-100 pt-3"><MoveTo d={d} /></div>}
-    </Card>
-  )
-}
-
 function UsageGraphs({ d }: { d: Device }) {
   const { s } = useStore()
   return (
@@ -398,7 +385,6 @@ function DeviceSummary({ d }: { d: Device }) {
       <UsageGraphs d={d} />
       <Lookups d={d} />
       <Section title="Details"><DeviceFacts d={d} /></Section>
-      <div className="mt-6"><GroupRow d={d} /></div>
     </div>
   )
 }
