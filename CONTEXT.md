@@ -45,11 +45,11 @@ _Avoid_: validation, approval
 ## Rules over time
 
 **Schedule**:
-Recurring blocks of time on one or more access groups, during which their internet access is off. A schedule can be deactivated, and then it stays off until someone activates it again.
+Recurring blocks of time on one or more access groups, during which their internet access is off. The appliance's own management stays reachable, so a schedule never locks anyone out. A schedule can be deactivated, and then it stays off until someone activates it again.
 _Avoid_: rule, timer
 
 **Pause**:
-Stopping all internet access for one access group or one device, whatever its schedules say, until someone resumes it. The device stays in its access group; a pause is not the black hole.
+Stopping all network access for one access group or one device, the appliance's management included, whatever its schedules say, until someone resumes it. The device stays in its access group; a pause is not the black hole. Nobody can pause, or move to another group, the device they are using.
 _Avoid_: block, override
 
 **Override**:
