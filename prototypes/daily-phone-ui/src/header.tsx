@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useStore } from './store'
 import { ICON_CHOICES, type Device, type Group } from './mock'
-import { Btn, Icon, PauseButton, PauseToggle, cx, devicesIn, groupById, iconOf } from './ui'
+import { Btn, Dot, Icon, PauseButton, PauseToggle, cx, devicesIn, groupById, iconOf, stateText } from './ui'
 import { fmtIn } from './mock'
 
 /** A full-height layer over the sheet, for one focused edit. */
@@ -114,10 +114,12 @@ export function DeviceHeader({ d }: { d: Device }) {
   const g = groupById(s, d.groupId)
   const [layer, setLayer] = useState<null | 'identity' | 'group'>(null)
   const groupLine = <span className="flex items-center gap-1.5"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}</span>
+  // The group's state as a dot after its name: green online, amber in a schedule block, red paused.
+  const groupState = <span className="flex items-center gap-1.5">{groupLine}<Dot tone={stateText(s, g).tone} /></span>
   return (
     <div>
       <Head icon={iconOf(d)} name={d.name} sub={<span className="block text-sm text-slate-600">
-        {groupLine}
+        {groupState}
         {d.thisDevice && <span className="block text-xs font-semibold text-blue-700">This is the phone you're holding</span>}
         {d.firstSeen && <span className="block text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</span>}
       </span>} />

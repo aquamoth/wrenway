@@ -321,14 +321,13 @@ export function ScheduleActions({ sc, compact }: { sc: Schedule; compact?: boole
   const run = running(sc, s.overrides, s.now)
   const next = upcoming(sc, s.overrides, s.now)
   const has = s.overrides.some((o) => o.scheduleId === sc.id)
-  if (!sc.active) return <Btn onClick={() => d({ t: 'setActive', scheduleId: sc.id, active: true })}>Activate</Btn>
+  if (!sc.active) return null
   return (
     <div className="flex flex-wrap gap-2">
       {run && <Btn tone="primary" onClick={() => d({ t: 'end', scheduleId: sc.id })}>End now</Btn>}
       {(run || next) && <Btn onClick={() => d({ t: 'delay', scheduleId: sc.id })}>{run ? '+30 min online' : 'Delay 30 min'}</Btn>}
       {next && !run && <Btn onClick={() => d({ t: 'skip', scheduleId: sc.id })}>Skip {fmtWhen(next.start, s.now)}</Btn>}
       {!compact && has && <Btn tone="ghost" onClick={() => d({ t: 'clearOverrides', scheduleId: sc.id })}>Undo changes</Btn>}
-      {!compact && <Btn tone="ghost" onClick={() => d({ t: 'setActive', scheduleId: sc.id, active: false })}>Deactivate</Btn>}
     </div>
   )
 }
@@ -347,21 +346,21 @@ function ScheduleDetail({ id, open }: { id: string; open: (r: SheetRef) => void 
   const sc = s.schedules.find((x) => x.id === id)!
   const ov = s.overrides.filter((o) => o.scheduleId === id)
   return (
-    <div className={cx(!sc.active && 'opacity-80')}>
+    <div>
       <div className="text-3xl font-bold tabular-nums">{sc.start}–{sc.end}</div>
       <div className="text-sm text-slate-600">{fmtDays(sc.days)} · internet off</div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {sc.groupIds.map((gid) => { const g = groupById(s, gid); return <span key={gid} className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs shadow-sm"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}</span> })}
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <Btn onClick={() => d({ t: 'setActive', scheduleId: id, active: !sc.active })}>{sc.active ? 'Deactivate' : 'Activate'}</Btn>
+        <Btn onClick={() => open({ k: 'scheduleEdit', id })}>✎ Edit</Btn>
       </div>
       <Card className="mt-4"><div className="font-medium">{scheduleLine(s, sc)}</div>
         {ov.length > 0 && <ul className="mt-1 list-disc pl-5 text-sm text-slate-600">{ov.map((o, i) => <li key={i}>{o.kind === 'skip' ? 'Next block skipped' : o.kind === 'end' ? `Ended early at ${fmtTime(o.at)}` : `Starts at ${fmtTime(o.newStart)} instead`}</li>)}</ul>}
       </Card>
       <div className="mt-4"><ScheduleActions sc={sc} /></div>
       <p className="mt-4 text-xs text-slate-500">Skip, delay and end undo themselves and never edit the schedule. They affect every group the schedule covers.</p>
-      <div className="mt-6 grid grid-cols-2 gap-2">
-        <Btn onClick={() => open({ k: 'scheduleEdit', id })}>✎ Edit schedule</Btn>
-        <Btn tone="ghost" className="text-red-600" onClick={() => d({ t: 'deleteSchedule', scheduleId: id })}>Delete</Btn>
-      </div>
     </div>
   )
 }
@@ -376,6 +375,7 @@ function ScheduleForm({ id, groupId, done }: { id?: string; groupId?: string; do
   const set = (p: Partial<Schedule>) => setF({ ...f, ...p })
   const toggle = <T,>(xs: T[], x: T) => (xs.includes(x) ? xs.filter((y) => y !== x) : [...xs, x])
   const ok = f.name.trim() && f.groupIds.length && f.days.length
+  const [asking, setAsking] = useState(false)
   const input = 'mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900'
   return (
     <div className="space-y-4">
@@ -407,6 +407,22 @@ function ScheduleForm({ id, groupId, done }: { id?: string; groupId?: string; do
         <Btn onClick={() => done(id)}>Cancel</Btn>
         <Btn tone="primary" disabled={!ok} onClick={() => { d({ t: 'saveSchedule', schedule: { ...f, name: f.name.trim() } }); done(f.id) }}>{cur ? 'Save' : 'Create'}</Btn>
       </div>
+      {cur && (
+        <div className="border-t border-slate-200 pt-4">
+          {asking ? (
+            <Card className="border border-red-200">
+              <div className="font-semibold">Delete {cur.name}?</div>
+              <div className="mt-1 text-sm text-slate-600">It stops for every group it covers. This can't be undone.</div>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <Btn onClick={() => setAsking(false)}>Keep it</Btn>
+                <Btn tone="danger" onClick={() => { d({ t: 'deleteSchedule', scheduleId: cur.id }); done() }}>Delete</Btn>
+              </div>
+            </Card>
+          ) : (
+            <Btn tone="ghost" className="w-full text-red-600" onClick={() => setAsking(true)}>Delete</Btn>
+          )}
+        </div>
+      )}
     </div>
   )
 }
