@@ -305,7 +305,7 @@ function DeviceHeader({ d }: { d: Device }) {
   return (
     <EntityHeader icon={iconOf(d)} setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} name={d.name} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}
       sub={<>
-        <div className="flex items-center gap-2 text-sm text-slate-600"><span className={cx('size-3 rounded-full', g.color)} />{g.name}{d.rate ? ` · ${d.rate} Mbps now` : ' · idle'}</div>
+        <div className="flex items-center gap-2 text-sm text-slate-600"><span className={cx('size-3 rounded-full', g.color)} />{g.name}</div>
         {d.thisDevice && <div className="text-xs font-semibold text-blue-700">This is the phone you're holding</div>}
         {d.firstSeen && <div className="text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</div>}
       </>} />
