@@ -17,7 +17,7 @@ The first account, created at first boot, with every right. The owner holds it.
 _Avoid_: admin account, superuser
 
 **Manager**:
-The role that runs what an owner has set up, on every access group: pauses groups, uses overrides, creates, edits and deletes schedules, deactivates and activates them, promotes devices out of Untrusted, moves devices between existing access groups, and renames devices and access groups. It cannot create or delete access groups, or place devices in the black hole.
+The role that runs what an owner has set up, on every access group: pauses groups and devices, uses overrides, creates, edits and deletes schedules, deactivates and activates them, promotes devices out of Untrusted, moves devices between existing access groups, and renames devices and access groups. It cannot create or delete access groups, or place devices in the black hole.
 _Avoid_: admin, parent
 
 ## Devices and groups
@@ -49,7 +49,7 @@ Recurring blocks of time on one or more access groups, during which their intern
 _Avoid_: rule, timer
 
 **Pause**:
-Stopping all internet access for one access group, whatever its schedules say, until someone resumes it.
+Stopping all internet access for one access group or one device, whatever its schedules say, until someone resumes it. The device stays in its access group; a pause is not the black hole.
 _Avoid_: block, override
 
 **Override**:
