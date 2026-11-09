@@ -56,10 +56,8 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
   const fresh = devicesIn(s, 'untrusted')
   return (
     <div>
-      {s.role === 'owner' && (
-        <div className="flex justify-end pt-3"><button onClick={() => d({ t: 'toast', msg: 'Setup (owner only) is still fog, not prototyped' })} className="size-10 rounded-full bg-white text-lg shadow-sm">⚙️</button></div>
-      )}
-      <div className={cx('text-center', s.role === 'owner' ? 'mt-0' : 'mt-6')}>
+      <div className="flex justify-end pt-3"><button onClick={() => open({ k: 'me' })} className="size-10 rounded-full bg-white text-lg shadow-sm">👤</button></div>
+      <div className="text-center">
         <div className="text-sm text-slate-500">Your network</div>
         <h1 className="text-3xl font-bold">{WIFI.ssid}</h1>
         <div className="mt-1 flex items-center justify-center gap-2 text-sm"><Dot tone={probs.length ? 'amber' : 'green'} />{probs.length ? `${probs.length} things need a look` : 'Everything looks good'}</div>

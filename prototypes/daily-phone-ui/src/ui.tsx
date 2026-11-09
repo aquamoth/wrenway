@@ -39,8 +39,8 @@ export const problems = (s: State) => {
 
 export function stateText(s: State, g: Group) {
   const st = groupState(g, s.schedules, s.overrides, s.now)
-  if (st.kind === 'paused') return { tone: 'red' as const, short: 'Paused', long: `Paused ${fmtIn(st.since, s.now).replace(' ago', '')} ago, until someone resumes` }
-  if (st.kind === 'limited') return { tone: 'amber' as const, short: st.schedule.name, long: `${st.schedule.name}: ${st.schedule.limit.toLowerCase()} off until ${fmtWhen(st.block.end, s.now)}` }
+  if (st.kind === 'paused') return { tone: 'red' as const, short: `Paused since ${fmtTime(st.since)}`, long: `Paused since ${fmtTime(st.since)}, until someone resumes` }
+  if (st.kind === 'limited') return { tone: 'amber' as const, short: `${st.schedule.name} until ${fmtWhen(st.block.end, s.now)}`, long: `${st.schedule.name}: ${st.schedule.limit.toLowerCase()} off until ${fmtWhen(st.block.end, s.now)}` }
   if (st.next) return { tone: 'green' as const, short: 'Online', long: `Online · ${st.next.schedule.name} ${fmtIn(st.next.block.start, s.now)}` }
   return { tone: 'green' as const, short: 'Online', long: 'Online · no schedule' }
 }
@@ -109,7 +109,7 @@ export const dayLabels = (now: number) => Array.from({ length: 7 }, (_, i) => (i
 export function Section({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={cx('mt-6', className)}>
-      <div className="mb-2 flex items-center justify-between px-1">
+      <div className="mb-2 flex h-7 items-center justify-between px-1">
         <h2 className="text-xs font-bold uppercase tracking-wide text-slate-500">{title}</h2>
         {action}
       </div>
@@ -130,6 +130,7 @@ export type SheetRef =
   | { k: 'node'; id: string }
   | { k: 'scheduleEdit'; id?: string; groupId?: string }
   | { k: 'newGroup' }
+  | { k: 'me' }
   | { k: 'share' } | { k: 'network' } | { k: 'devices'; groupId?: string } | { k: 'untrusted' }
 
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -160,6 +161,7 @@ export function SheetHost({ sheet, open, close }: { sheet: SheetRef | null; open
     case 'group': return <Sheet title={groupById(s, sheet.id).name} onClose={close}><GroupDetail id={sheet.id} open={open} /></Sheet>
     case 'schedule': return s.schedules.some((x) => x.id === sheet.id) ? <Sheet title={s.schedules.find((x) => x.id === sheet.id)!.name} onClose={close}><ScheduleDetail id={sheet.id} open={open} /></Sheet> : null
     case 'scheduleEdit': return <Sheet title={sheet.id ? 'Edit schedule' : 'New schedule'} onClose={close}><ScheduleForm id={sheet.id} groupId={sheet.groupId} done={(id) => (id ? open({ k: 'schedule', id }) : close())} /></Sheet>
+    case 'me': return <Sheet title="You" onClose={close}><MePanel /></Sheet>
     case 'newGroup': return <Sheet title="New group" onClose={close}><NewGroupForm done={close} /></Sheet>
     case 'node': return <Sheet title={s.nodes.find((n) => n.id === sheet.id)!.name} onClose={close}><NodeDetail id={sheet.id} open={open} /></Sheet>
     case 'share': return <Sheet title="Share Wi-Fi" onClose={close}><ShareWifi /></Sheet>
@@ -417,17 +419,14 @@ function DeviceDetail({ id }: { id: string }) {
 }
 
 // ---------- groups and schedules ----------
-export function PauseButton({ g, big }: { g: Group; big?: boolean }) {
+// The button names its action and stays neutral; the status dot and text next to it show the state.
+// Red is kept for destructive actions, and pausing is easy to undo (see the ticket for sources).
+export function PauseButton({ g }: { g: Group }) {
   const { d } = useStore()
-  return g.paused ? (
-    <button onClick={(e) => { e.stopPropagation(); d({ t: 'resume', groupId: g.id }) }}
-      className={cx('rounded-full bg-red-600 font-semibold text-white active:bg-red-700', big ? 'min-h-14 w-full text-base' : 'min-h-10 px-4 text-sm')}>
-      ▶ Resume
-    </button>
-  ) : (
-    <button onClick={(e) => { e.stopPropagation(); d({ t: 'pause', groupId: g.id }) }}
-      className={cx('rounded-full bg-slate-900 font-semibold text-white active:bg-slate-700', big ? 'min-h-14 w-full text-base' : 'min-h-10 px-4 text-sm')}>
-      ⏸ Pause
+  return (
+    <button onClick={(e) => { e.stopPropagation(); d({ t: g.paused ? 'resume' : 'pause', groupId: g.id }) }}
+      className="min-h-10 w-28 shrink-0 rounded-full border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 active:bg-slate-100">
+      {g.paused ? '▶ Resume' : '⏸ Pause'}
     </button>
   )
 }
@@ -552,25 +551,11 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
   const [editing, setEditing] = useState(false)
   return (
     <div>
-      <div className="flex items-center gap-2"><Dot tone={st.tone} /><span className="text-sm">{st.long}</span></div>
-      <div className="mt-4"><PauseButton g={g} big /></div>
-      {(
-        <Section title="Schedules" action={<button className="text-sm font-semibold text-blue-600" onClick={() => open({ k: 'scheduleEdit', groupId: id })}>+ New</button>}>
-          {scheds.length === 0 && <Card className="text-sm text-slate-500">No schedules yet.</Card>}
-          <div className="space-y-2">
-            {scheds.map((sc) => (
-              <Card key={sc.id} className={cx(!sc.active && 'opacity-50')}>
-                <button className="w-full text-left" onClick={() => open({ k: 'schedule', id: sc.id })}>
-                  <div className="flex justify-between"><span className="font-semibold">{sc.name}</span><span className="tabular-nums text-sm text-slate-600">{sc.start}–{sc.end}</span></div>
-                  <div className="text-xs text-slate-500">{fmtDays(sc.days)} · {sc.limit} · {scheduleLine(s, sc)}</div>
-                </button>
-                <div className="mt-3"><ScheduleActions sc={sc} compact /></div>
-              </Card>
-            ))}
-          </div>
-        </Section>
-      )}
-      <Section title={`Devices (${devicesIn(s, id).length})`} action={<button className="text-sm font-semibold text-blue-600" onClick={() => setEditing(!editing)}>{editing ? 'Done' : s.role === 'owner' ? 'Edit group' : 'Add devices'}</button>}>
+      <div className="flex items-center gap-3">
+        <Dot tone={st.tone} /><span className="flex-1 text-sm font-medium">{st.short}</span>
+        <PauseButton g={g} />
+      </div>
+      <Section title={`Devices (${devicesIn(s, id).length})`} action={<button className="text-sm font-semibold text-blue-600" onClick={() => setEditing(!editing)}>{editing ? 'Done' : 'Edit'}</button>}>
         {editing && (
           <Card className="mb-2 space-y-3">
             {s.role === 'owner' && <label className="block text-sm">Name <span className="text-xs text-fuchsia-700">(owner only)</span>
@@ -586,6 +571,25 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
         )}
         <Card className="divide-y divide-slate-100 py-1">{devicesIn(s, id).map((x) => <DeviceRow key={x.id} d={x} onClick={() => open({ k: 'device', id: x.id })} />)}</Card>
       </Section>
+      {scheds.length > 0 && (
+        <Section title="Schedules">
+          {/* Read-only here: a schedule can cover several groups, so it is changed from its own page. */}
+          <Card className="divide-y divide-slate-100 py-0.5">
+            {scheds.map((sc) => {
+              const run = sc.active && running(sc, s.overrides, s.now)
+              return (
+                <button key={sc.id} onClick={() => open({ k: 'schedule', id: sc.id })} className={cx('flex w-full items-center gap-2 py-2 text-left text-sm', !sc.active && 'opacity-50')}>
+                  <Dot tone={!sc.active ? 'grey' : run ? 'amber' : 'green'} />
+                  <span className="min-w-0 flex-1 truncate font-medium">{sc.name}</span>
+                  <span className="text-xs tabular-nums text-slate-500">{sc.start}–{sc.end}</span>
+                  <span className="w-28 truncate text-right text-xs text-slate-600">{scheduleLine(s, sc)}</span>
+                  <span className="text-slate-300">›</span>
+                </button>
+              )
+            })}
+          </Card>
+        </Section>
+      )}
       <Section title="Time online"><Card><Bars values={g.timeOnline} labels={dayLabels(s.now)} unit="h" color={g.color} max={24} /></Card></Section>
       <p className="mt-4 text-xs text-slate-500">Filtering: {g.filtering}</p>
     </div>
@@ -842,3 +846,19 @@ export function ShareWifi() {
   )
 }
 
+
+// ---------- you ----------
+// Same entry point for every role; only what's inside differs.
+export function MePanel() {
+  const { s } = useStore()
+  return (
+    <div className="space-y-3">
+      <Card><div className="text-sm text-slate-500">Signed in as</div><div className="font-semibold capitalize">{s.role}</div></Card>
+      <Card className="divide-y divide-slate-100 py-1 text-sm">
+        <div className="py-2.5">Your passkeys and phones <span className="text-xs text-slate-400">(not prototyped)</span></div>
+        {s.role === 'owner' && <div className="py-2.5">⚙️ Setup: interfaces, groups' rules, people <span className="text-xs text-slate-400">(fog)</span></div>}
+        <div className="py-2.5 text-red-600">Sign out</div>
+      </Card>
+    </div>
+  )
+}
