@@ -210,7 +210,7 @@ export function MoveTo({ d }: { d: Device }) {
       {targets.map((g) => (
         <button key={g.id} onClick={() => dispatch({ t: 'move', deviceId: d.id, groupId: g.id })}
           className={cx('flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium', g.kind === 'blackhole' ? 'bg-slate-900 text-white' : 'bg-white shadow-sm active:bg-slate-100')}>
-          <span className={cx('size-3 rounded-full', g.color)} />{g.name}
+          <Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}
         </button>
       ))}
     </div>
@@ -305,7 +305,7 @@ function DeviceHeader({ d }: { d: Device }) {
   return (
     <EntityHeader icon={iconOf(d)} setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} name={d.name} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}
       sub={<>
-        <div className="flex items-center gap-2 text-sm text-slate-600"><span className={cx('size-3 rounded-full', g.color)} />{g.name}</div>
+        <div className="flex items-center gap-2 text-sm text-slate-600"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}</div>
         {d.thisDevice && <div className="text-xs font-semibold text-blue-700">This is the phone you're holding</div>}
         {d.firstSeen && <div className="text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</div>}
       </>} />
@@ -372,7 +372,7 @@ function GroupRow({ d }: { d: Device }) {
     <Card className="py-2">
       <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between py-1 text-sm">
         <span className="text-slate-500">Group</span>
-        <span className="flex items-center gap-2 font-medium"><span className={cx('size-3 rounded-full', g.color)} />{g.name}<span className="text-blue-600">{open ? 'Cancel' : 'Change'}</span></span>
+        <span className="flex items-center gap-2 font-medium"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}<span className="text-blue-600">{open ? 'Cancel' : 'Change'}</span></span>
       </button>
       {open && <div className="mt-2 border-t border-slate-100 pt-3"><MoveTo d={d} /></div>}
     </Card>
@@ -457,7 +457,7 @@ function ScheduleDetail({ id, open }: { id: string; open: (r: SheetRef) => void 
       <div className="text-3xl font-bold tabular-nums">{sc.start}–{sc.end}</div>
       <div className="text-sm text-slate-600">{fmtDays(sc.days)} · {sc.limit} off</div>
       <div className="mt-2 flex flex-wrap gap-1.5">
-        {sc.groupIds.map((gid) => { const g = groupById(s, gid); return <span key={gid} className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs shadow-sm"><span className={cx('size-2.5 rounded-full', g.color)} />{g.name}</span> })}
+        {sc.groupIds.map((gid) => { const g = groupById(s, gid); return <span key={gid} className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs shadow-sm"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}</span> })}
       </div>
       <Card className="mt-4"><div className="font-medium">{scheduleLine(s, sc)}</div>
         {ov.length > 0 && <ul className="mt-1 list-disc pl-5 text-sm text-slate-600">{ov.map((o, i) => <li key={i}>{o.kind === 'skip' ? 'Next block skipped' : o.kind === 'end' ? `Ended early at ${fmtTime(o.at)}` : `Starts at ${fmtTime(o.newStart)} instead`}</li>)}</ul>}
@@ -493,7 +493,7 @@ function ScheduleForm({ id, groupId, done }: { id?: string; groupId?: string; do
           {schedulableGroups(s).map((g) => (
             <button key={g.id} onClick={() => set({ groupIds: toggle(f.groupIds, g.id) })}
               className={cx('flex min-h-10 items-center gap-2 rounded-full px-3 text-sm font-medium', f.groupIds.includes(g.id) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm')}>
-              <span className={cx('size-3 rounded-full', g.color)} />{g.name}
+              <Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}
             </button>
           ))}
         </div>
