@@ -41,7 +41,6 @@ export interface Schedule {
   days: number[] // 0 = Sunday
   start: string // HH:MM
   end: string
-  limit: string // what is limited during a block
   active: boolean
 }
 
@@ -247,11 +246,11 @@ export function initialState(now: number) {
   ]
 
   const schedules: Schedule[] = [
-    { id: 's1', name: 'Bedtime (kids)', groupIds: ['kids'], days: [0, 1, 2, 3, 4, 5, 6], start: '20:00', end: '07:00', limit: 'All internet', active: true },
-    { id: 's2', name: 'School nights', groupIds: ['teens'], days: [0, 1, 2, 3, 4], start: '22:30', end: '06:30', limit: 'All internet', active: true },
-    { id: 's3', name: 'Homework', groupIds: ['kids', 'teens'], days: [1, 2, 3, 4, 5], start: '16:00', end: '18:00', limit: 'Social media and games', active: true },
-    { id: 's4', name: 'Dinner', groupIds: ['kids', 'teens'], days: [0, 1, 2, 3, 4, 5, 6], start: '18:00', end: '18:45', limit: 'All internet', active: true },
-    { id: 's5', name: 'Summer mornings', groupIds: ['teens'], days: [1, 2, 3, 4, 5], start: '08:00', end: '10:00', limit: 'Games', active: false },
+    { id: 's1', name: 'Bedtime (kids)', groupIds: ['kids'], days: [0, 1, 2, 3, 4, 5, 6], start: '20:00', end: '07:00', active: true },
+    { id: 's2', name: 'School nights', groupIds: ['teens'], days: [0, 1, 2, 3, 4], start: '22:30', end: '06:30', active: true },
+    { id: 's3', name: 'Homework', groupIds: ['kids', 'teens'], days: [1, 2, 3, 4, 5], start: '16:00', end: '18:00', active: true },
+    { id: 's4', name: 'Dinner', groupIds: ['kids', 'teens'], days: [0, 1, 2, 3, 4, 5, 6], start: '18:00', end: '18:45', active: true },
+    { id: 's5', name: 'Summer mornings', groupIds: ['teens'], days: [1, 2, 3, 4, 5], start: '08:00', end: '10:00', active: false },
   ]
 
   const nodes: NetNode[] = [

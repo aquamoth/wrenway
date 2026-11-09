@@ -101,7 +101,7 @@ export default function VariantB() {
                   ) : (
                     <>
                       <div className="font-semibold">{c.sc.name}{c.delayed && <span className="ml-1 text-xs font-normal text-amber-700">delayed</span>}</div>
-                      <div className="text-sm text-slate-600">{c.sc.groupIds.map((gid) => groupById(s, gid).name).join(' & ')} · {c.sc.limit.toLowerCase()} off until {fmtWhen(c.end, s.now)}</div>
+                      <div className="text-sm text-slate-600">{c.sc.groupIds.map((gid) => groupById(s, gid).name).join(' & ')} · internet off until {fmtWhen(c.end, s.now)}</div>
                       <div className="mt-2 flex gap-2">
                         <button onClick={() => d({ t: 'delay', scheduleId: c.sc.id })} className="min-h-10 rounded-full bg-white px-4 text-sm font-semibold shadow-sm active:bg-slate-100">+30</button>
                         <button onClick={() => d({ t: 'skip', scheduleId: c.sc.id })} className="min-h-10 rounded-full bg-white px-4 text-sm font-semibold shadow-sm active:bg-slate-100">Skip</button>

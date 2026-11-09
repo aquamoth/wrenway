@@ -42,7 +42,7 @@ export const problems = (s: State) => {
 export function stateText(s: State, g: Group) {
   const st = groupState(g, s.schedules, s.overrides, s.now)
   if (st.kind === 'paused') return { tone: 'red' as const, short: `Paused since ${fmtTime(st.since)}`, long: `Paused since ${fmtTime(st.since)}, until someone resumes` }
-  if (st.kind === 'limited') return { tone: 'amber' as const, short: `${st.schedule.name} until ${fmtWhen(st.block.end, s.now)}`, long: `${st.schedule.name}: ${st.schedule.limit.toLowerCase()} off until ${fmtWhen(st.block.end, s.now)}` }
+  if (st.kind === 'limited') return { tone: 'amber' as const, short: `${st.schedule.name} until ${fmtWhen(st.block.end, s.now)}`, long: `${st.schedule.name}: internet off until ${fmtWhen(st.block.end, s.now)}` }
   if (st.next) return { tone: 'green' as const, short: 'Online', long: `Online · ${st.next.schedule.name} ${fmtIn(st.next.block.start, s.now)}` }
   return { tone: 'green' as const, short: 'Online', long: 'Online · no schedule' }
 }
@@ -349,7 +349,7 @@ function ScheduleDetail({ id, open }: { id: string; open: (r: SheetRef) => void 
   return (
     <div className={cx(!sc.active && 'opacity-80')}>
       <div className="text-3xl font-bold tabular-nums">{sc.start}–{sc.end}</div>
-      <div className="text-sm text-slate-600">{fmtDays(sc.days)} · {sc.limit} off</div>
+      <div className="text-sm text-slate-600">{fmtDays(sc.days)} · internet off</div>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {sc.groupIds.map((gid) => { const g = groupById(s, gid); return <span key={gid} className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs shadow-sm"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}</span> })}
       </div>
@@ -366,14 +366,13 @@ function ScheduleDetail({ id, open }: { id: string; open: (r: SheetRef) => void 
   )
 }
 
-const LIMITS = ['All internet', 'Social media and games', 'Games', 'Social media', 'Video streaming']
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
 
 /** Create or edit a schedule. Owners and managers both get this. */
 function ScheduleForm({ id, groupId, done }: { id?: string; groupId?: string; done: (id?: string) => void }) {
   const { s, d } = useStore()
   const cur = id ? s.schedules.find((x) => x.id === id)! : undefined
-  const [f, setF] = useState<Schedule>(cur ?? { id: `s${Date.now()}`, name: '', groupIds: groupId ? [groupId] : [], days: [0, 1, 2, 3, 4], start: '21:00', end: '07:00', limit: 'All internet', active: true })
+  const [f, setF] = useState<Schedule>(cur ?? { id: `s${Date.now()}`, name: '', groupIds: groupId ? [groupId] : [], days: [0, 1, 2, 3, 4], start: '21:00', end: '07:00', active: true })
   const set = (p: Partial<Schedule>) => setF({ ...f, ...p })
   const toggle = <T,>(xs: T[], x: T) => (xs.includes(x) ? xs.filter((y) => y !== x) : [...xs, x])
   const ok = f.name.trim() && f.groupIds.length && f.days.length
@@ -404,9 +403,6 @@ function ScheduleForm({ id, groupId, done }: { id?: string; groupId?: string; do
         <label className="block text-sm text-slate-500">Off from<input type="time" value={f.start} onChange={(e) => set({ start: e.target.value })} className={input} /></label>
         <label className="block text-sm text-slate-500">Back on<input type="time" value={f.end} onChange={(e) => set({ end: e.target.value })} className={input} /></label>
       </div>
-      <label className="block text-sm text-slate-500">What goes off
-        <select value={f.limit} onChange={(e) => set({ limit: e.target.value })} className={input}>{LIMITS.map((l) => <option key={l}>{l}</option>)}</select>
-      </label>
       <div className="grid grid-cols-2 gap-2 pt-2">
         <Btn onClick={() => done(id)}>Cancel</Btn>
         <Btn tone="primary" disabled={!ok} onClick={() => { d({ t: 'saveSchedule', schedule: { ...f, name: f.name.trim() } }); done(f.id) }}>{cur ? 'Save' : 'Create'}</Btn>
