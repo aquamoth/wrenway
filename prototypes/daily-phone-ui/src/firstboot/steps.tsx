@@ -84,7 +84,7 @@ export function Ports({ ctx }: { ctx: Ctx }) {
             <div className={cx('flex h-10 w-12 items-end justify-center rounded-md border-2 pb-1', wan ? 'border-emerald-500 bg-emerald-50' : taken ? 'border-slate-400 bg-slate-100' : 'animate-pulse border-blue-500 border-dashed bg-blue-50')}>
               <div className="h-3 w-6 rounded-sm bg-slate-700" />
             </div>
-            <span className="text-[11px] text-slate-500">{wan ? 'Internet' : taken ? (ctx.via === 'cable' && !ctx.sc.found.length ? 'This laptop' : 'Home') : 'Modem here'}</span>
+            <span className="text-[11px] text-slate-500">{wan ? 'Internet' : taken ? (ctx.via === 'cable' && !ctx.sc.found.length ? 'This laptop' : 'Home') : 'WAN cable'}</span>
           </div>
         )
       })}
