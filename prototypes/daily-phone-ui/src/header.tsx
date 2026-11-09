@@ -89,15 +89,7 @@ function GroupPicker({ d, onClose }: { d: Device; onClose: () => void }) {
       <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200">
         {groups.map((g) => row(g, g.kind === 'untrusted' ? 'Slow internet, cut off at home' : g.kind === 'visitors' ? 'Good internet, cut off at home' : undefined))}
       </div>
-      <div className="mt-5 overflow-hidden rounded-2xl border border-slate-300">
-        {s.role === 'owner' ? row(hole, 'Seems online, but every packet is dropped.') : (
-          <div className="flex min-h-16 w-full items-center gap-3 px-3 opacity-50">
-            <Icon value={hole.icon} className="text-3xl" size="size-10" />
-            <span className="min-w-0 flex-1"><span className="block font-semibold">{hole.name}</span><span className="block text-xs text-slate-500">Only an owner can send a device here.</span></span>
-            <span className="text-lg">🔒</span>
-          </div>
-        )}
-      </div>
+      <div className="mt-5 overflow-hidden rounded-2xl border border-slate-300">{row(hole, 'Seems online, but every packet is dropped.')}</div>
     </Overlay>
   )
 }

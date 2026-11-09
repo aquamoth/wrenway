@@ -203,7 +203,7 @@ export function DeviceRow({ d, onClick, showGroup }: { d: Device; onClick: () =>
 
 export function MoveTo({ d }: { d: Device }) {
   const { s, d: dispatch } = useStore()
-  const targets = s.groups.filter((g) => g.id !== d.groupId && (g.kind !== 'blackhole' || s.role === 'owner'))
+  const targets = s.groups.filter((g) => g.id !== d.groupId)
   return (
     <div className="flex flex-wrap gap-2">
       {targets.map((g) => (
