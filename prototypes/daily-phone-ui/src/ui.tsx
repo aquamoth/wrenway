@@ -300,12 +300,12 @@ function DeviceDetail({ id }: { id: string }) {
 }
 
 // ---------- groups and schedules ----------
-// The button names its action and stays neutral; the status dot and text next to it show the state.
-// Red is kept for destructive actions, and pausing is easy to undo (see the ticket for sources).
+// The button's colour shows the state (green online, red paused) and its label names the action, so colour never
+// carries the meaning alone. No status text beside it: nothing moves when the state changes (owner, round 9).
 export function PauseToggle({ paused, toggle, wide }: { paused: boolean; toggle: () => void; wide?: boolean }) {
   return (
     <button onClick={(e) => { e.stopPropagation(); toggle() }}
-      className={cx('shrink-0 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 active:bg-slate-100', wide ? 'min-h-11 w-full rounded-xl' : 'min-h-10 w-28 rounded-full')}>
+      className={cx('shrink-0 px-3 text-sm font-semibold text-white', paused ? 'bg-red-600 active:bg-red-700' : 'bg-emerald-600 active:bg-emerald-700', wide ? 'min-h-11 w-full rounded-xl' : 'min-h-10 w-28 rounded-full')}>
       {paused ? '▶ Resume' : '⏸ Pause'}
     </button>
   )

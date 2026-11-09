@@ -118,7 +118,6 @@ export function DeviceHeader({ d }: { d: Device }) {
     <div>
       <Head icon={iconOf(d)} name={d.name} sub={<span className="block text-sm text-slate-600">
         {groupLine}
-        {d.paused && <span className="mt-0.5 flex items-center gap-1.5 text-xs font-semibold text-red-700"><span className="size-2 rounded-full bg-red-500" />Paused, until someone resumes</span>}
         {d.thisDevice && <span className="block text-xs font-semibold text-blue-700">This is the phone you're holding</span>}
         {d.firstSeen && <span className="block text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</span>}
       </span>} />
