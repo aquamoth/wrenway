@@ -35,6 +35,7 @@ type Action =
   | { t: 'rename'; groupId: string; name: string }
   | { t: 'renameDevice'; deviceId: string; name: string }
   | { t: 'setIcon'; deviceId: string; icon: string }
+  | { t: 'setGroupIcon'; groupId: string; icon: string }
   | { t: 'saveSchedule'; schedule: Schedule }
   | { t: 'deleteSchedule'; scheduleId: string }
   | { t: 'addGroup'; name: string }
@@ -97,6 +98,8 @@ function reduce(s: State, a: Action): State {
       return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, name: a.name } : x)) }
     case 'setIcon':
       return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, icon: a.icon } : x)), toast: toast('Icon changed') }
+    case 'setGroupIcon':
+      return { ...s, groups: s.groups.map((g) => (g.id === a.groupId ? { ...g, icon: a.icon } : g)), toast: toast('Icon changed') }
     case 'saveSchedule': {
       const exists = s.schedules.some((x) => x.id === a.schedule.id)
       const schedules = exists ? s.schedules.map((x) => (x.id === a.schedule.id ? a.schedule : x)) : [...s.schedules, a.schedule]
@@ -108,7 +111,7 @@ function reduce(s: State, a: Action): State {
       return { ...s, schedules: s.schedules.filter((x) => x.id !== a.scheduleId), overrides: s.overrides.filter((o) => o.scheduleId !== a.scheduleId), toast: toast(`${sched(s, a.scheduleId).name} deleted`) }
     case 'addGroup': {
       const colors = ['bg-orange-400', 'bg-teal-500', 'bg-lime-500', 'bg-rose-400', 'bg-indigo-400']
-      const g = { id: `g${Date.now()}`, name: a.name, kind: 'normal' as const, paused: false, filtering: 'Off', color: colors[s.groups.length % colors.length], timeOnline: [0, 0, 0, 0, 0, 0, 0] }
+      const g = { id: `g${Date.now()}`, name: a.name, icon: '👪', kind: 'normal' as const, paused: false, filtering: 'Off', color: colors[s.groups.length % colors.length], timeOnline: [0, 0, 0, 0, 0, 0, 0] }
       const i = s.groups.findIndex((x) => x.kind === 'visitors')
       return { ...s, groups: [...s.groups.slice(0, i), g, ...s.groups.slice(i)], toast: toast(`Group ${a.name} created`) }
     }

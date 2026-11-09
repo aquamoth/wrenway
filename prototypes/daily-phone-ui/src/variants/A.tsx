@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useStore } from '../store'
 import { WIFI, fmtDays } from '../mock'
 import {
-  Card, Dot, DevicesPanel, NetworkPanel, PauseButton, Section, SheetHost, aps, activeDevices, cx, devicesIn, familyGroups,
+  Card, Dot, Icon, DevicesPanel, NetworkPanel, PauseButton, Section, SheetHost, aps, activeDevices, cx, devicesIn, familyGroups,
   problems, scheduleLine, stateText, totalRate, useSheet, groupById,
 } from '../ui'
 
@@ -111,7 +111,7 @@ function Family({ open }: { open: ReturnType<typeof useSheet>['open'] }) {
             return (
               <Card key={g.id} onClick={() => open({ k: 'group', id: g.id })}>
                 <div className="flex items-center gap-3">
-                  <span className={cx('size-10 rounded-full', g.color)} />
+                  <Icon value={g.icon} className="text-4xl" size="size-10" />
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold">{g.name}</div>
                     <div className="text-xs text-slate-500">{devicesIn(s, g.id).length} device{devicesIn(s, g.id).length === 1 ? '' : 's'} · Filtering: {g.filtering}</div>

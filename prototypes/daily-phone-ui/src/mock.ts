@@ -9,6 +9,7 @@ export interface Group {
   pausedAt?: number
   filtering: string
   color: string // tailwind bg class
+  icon: string // emoji, or a photo as a data URL
   timeOnline: number[] // hours per day, last 7 days, today last
 }
 
@@ -209,13 +210,13 @@ export function initialNow() {
 
 export function initialState(now: number) {
   const groups: Group[] = [
-    { id: 'kids', name: 'Kids', kind: 'normal', paused: false, filtering: 'Kid-safe', color: 'bg-amber-400', timeOnline: u(3.1, 2.4, 2.9, 3.5, 4.2, 5.0, 2.2) },
-    { id: 'teens', name: 'Teens', kind: 'normal', paused: false, filtering: 'Adult content off', color: 'bg-violet-500', timeOnline: u(5.2, 4.8, 6.1, 5.5, 7.4, 8.2, 4.9) },
-    { id: 'grownups', name: 'Grown-ups', kind: 'normal', paused: false, filtering: 'Off', color: 'bg-sky-500', timeOnline: u(9.8, 10.2, 9.1, 11.0, 8.7, 6.4, 7.9) },
-    { id: 'home', name: 'Home devices', kind: 'normal', paused: false, filtering: 'Off', color: 'bg-emerald-500', timeOnline: u(24, 24, 24, 24, 24, 24, 20.8) },
-    { id: 'visitors', name: 'Visitors', kind: 'visitors', paused: false, filtering: 'Adult content off', color: 'bg-pink-400', timeOnline: u(0, 0, 2.5, 0, 0, 6.0, 1.2) },
-    { id: 'untrusted', name: 'Untrusted', kind: 'untrusted', paused: false, filtering: 'Throttled, isolated, lookups logged', color: 'bg-slate-400', timeOnline: u(0, 0.3, 0, 0, 1.1, 0, 0.4) },
-    { id: 'blackhole', name: 'Black hole', kind: 'blackhole', paused: false, filtering: 'All traffic dropped silently', color: 'bg-slate-900', timeOnline: u(0, 0, 0, 0, 0, 0, 0) },
+    { id: 'kids', name: 'Kids', kind: 'normal', paused: false, filtering: 'Kid-safe', icon: '🧒', color: 'bg-amber-400', timeOnline: u(3.1, 2.4, 2.9, 3.5, 4.2, 5.0, 2.2) },
+    { id: 'teens', name: 'Teens', kind: 'normal', paused: false, filtering: 'Adult content off', icon: '🧑', color: 'bg-violet-500', timeOnline: u(5.2, 4.8, 6.1, 5.5, 7.4, 8.2, 4.9) },
+    { id: 'grownups', name: 'Grown-ups', kind: 'normal', paused: false, filtering: 'Off', icon: '☕', color: 'bg-sky-500', timeOnline: u(9.8, 10.2, 9.1, 11.0, 8.7, 6.4, 7.9) },
+    { id: 'home', name: 'Home devices', kind: 'normal', paused: false, filtering: 'Off', icon: '🏠', color: 'bg-emerald-500', timeOnline: u(24, 24, 24, 24, 24, 24, 20.8) },
+    { id: 'visitors', name: 'Visitors', kind: 'visitors', paused: false, filtering: 'Adult content off', icon: '🧳', color: 'bg-pink-400', timeOnline: u(0, 0, 2.5, 0, 0, 6.0, 1.2) },
+    { id: 'untrusted', name: 'Untrusted', kind: 'untrusted', paused: false, filtering: 'Throttled, isolated, lookups logged', icon: '❔', color: 'bg-slate-400', timeOnline: u(0, 0.3, 0, 0, 1.1, 0, 0.4) },
+    { id: 'blackhole', name: 'Black hole', kind: 'blackhole', paused: false, filtering: 'All traffic dropped silently', icon: '🕳️', color: 'bg-slate-900', timeOnline: u(0, 0, 0, 0, 0, 0, 0) },
   ]
 
   const devices: Device[] = [
@@ -290,7 +291,7 @@ export function linkVerdict(l: Link, nodes: NetNode[]): 'ok' | 'slow' | 'down' |
 }
 
 /** Icons a person can pick for a device. */
-export const ICON_CHOICES = ['📱', '📲', '💻', '🖥️', '📺', '🎮', '🔊', '🔌', '🖨️', '⌚', '📷', '💡', '🚪', '🧹', '🌡️', '🎧', '📚', '🚗', '🐶', '❔']
+export const ICON_CHOICES = ['🧒', '🧑', '☕', '🏠', '🧳', '👪', '👵', '🎓', '📱', '📲', '💻', '🖥️', '📺', '🎮', '🔊', '🔌', '🖨️', '⌚', '📷', '💡', '🚪', '🧹', '🌡️', '🎧', '📚', '🚗', '🐶', '❔']
 
 export const ICON: Record<DeviceType | NodeKind, string> = {
   phone: '📱', tablet: '📲', laptop: '💻', desktop: '🖥️', tv: '📺', console: '🎮', speaker: '🔊', iot: '🔌', printer: '🖨️', watch: '⌚', unknown: '❔',

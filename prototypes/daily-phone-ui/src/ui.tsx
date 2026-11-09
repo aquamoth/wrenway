@@ -136,7 +136,7 @@ export type SheetRef =
   | { k: 'me' }
   | { k: 'share' } | { k: 'network' } | { k: 'devices'; groupId?: string } | { k: 'untrusted' }
 
-export function Sheet({ title, onClose, children, actions }: { title: ReactNode; onClose: () => void; children: ReactNode; actions?: ReactNode }) {
+export function Sheet({ title, onClose, children }: { title?: ReactNode; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', h)
@@ -145,12 +145,16 @@ export function Sheet({ title, onClose, children, actions }: { title: ReactNode;
   }, [onClose])
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 md:items-center" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="pb-safe flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-slate-50 md:max-w-lg md:rounded-3xl">
-        <div className="flex items-center justify-between px-5 pt-4 pb-2">
-          <h2 className="min-w-0 flex-1 text-lg font-bold">{title}</h2>
-          <div className="flex shrink-0 items-center gap-2">{actions}<button onClick={onClose} className="size-9 rounded-full bg-slate-200 text-slate-600">✕</button></div>
-        </div>
-        <div className="overflow-y-auto px-5 pb-8">{children}</div>
+      <div onClick={(e) => e.stopPropagation()} className="pb-safe relative flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-slate-50 md:max-w-lg md:rounded-3xl">
+        {title ? (
+          <div className="flex items-center justify-between px-5 pt-4 pb-2">
+            <h2 className="min-w-0 flex-1 text-lg font-bold">{title}</h2>
+            <button onClick={onClose} className="size-9 shrink-0 rounded-full bg-slate-200 text-slate-600">✕</button>
+          </div>
+        ) : (
+          <button onClick={onClose} className="absolute top-4 right-5 z-10 size-9 rounded-full bg-slate-200 text-slate-600">✕</button>
+        )}
+        <div className={cx('overflow-y-auto px-5 pb-8', !title && 'pt-5')}>{children}</div>
       </div>
     </div>
   )
@@ -160,8 +164,8 @@ export function SheetHost({ sheet, open, close }: { sheet: SheetRef | null; open
   const { s } = useStore()
   if (!sheet) return null
   switch (sheet.k) {
-    case 'device': return <Sheet title={s.devices.find((d) => d.id === sheet.id)!.name} onClose={close}><DeviceDetail id={sheet.id} /></Sheet>
-    case 'group': return <Sheet title={<GroupName id={sheet.id} />} actions={<PauseButton g={groupById(s, sheet.id)} />} onClose={close}><GroupDetail id={sheet.id} open={open} /></Sheet>
+    case 'device': return <Sheet onClose={close}><DeviceDetail id={sheet.id} /></Sheet>
+    case 'group': return <Sheet onClose={close}><GroupDetail id={sheet.id} open={open} /></Sheet>
     case 'schedule': return s.schedules.some((x) => x.id === sheet.id) ? <Sheet title={s.schedules.find((x) => x.id === sheet.id)!.name} onClose={close}><ScheduleDetail id={sheet.id} open={open} /></Sheet> : null
     case 'scheduleEdit': return <Sheet title={sheet.id ? 'Edit schedule' : 'New schedule'} onClose={close}><ScheduleForm id={sheet.id} groupId={sheet.groupId} done={(id) => (id ? open({ k: 'schedule', id }) : close())} /></Sheet>
     case 'me': return <Sheet title="You" onClose={close}><MePanel /></Sheet>
@@ -184,7 +188,7 @@ export function DeviceRow({ d, onClick, showGroup }: { d: Device; onClick: () =>
   const { s } = useStore()
   return (
     <button onClick={onClick} className="flex w-full items-center gap-3 px-1 py-2.5 text-left active:bg-slate-100">
-      <span className="text-2xl">{iconOf(d)}</span>
+      <Icon value={iconOf(d)} className="text-2xl" size="size-8" />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">
           {d.name} {d.thisDevice && <span className="ml-1 rounded bg-blue-100 px-1.5 text-[11px] font-semibold text-blue-700">this device</span>}
@@ -225,35 +229,98 @@ export function deviceSeries(s: State, d: Device, range: 'live' | '24h' | '7d' |
   return Array.from({ length: 30 }, (_, i) => Math.round(d.usage[i % 7] * (0.7 + 0.6 * Math.abs(Math.sin(i + k))) * 100) / 100)
 }
 
-function DeviceHeader({ d, editable }: { d: Device; editable: boolean }) {
-  const { s, d: dispatch } = useStore()
-  const g = groupById(s, d.groupId)
+/** An icon: an emoji, or a photo the person took (stored as a small data URL). */
+export function Icon({ value, className = 'text-5xl', size = 'size-14' }: { value: string; className?: string; size?: string }) {
+  if (value.startsWith('data:')) return <img src={value} alt="" className={cx(size, 'rounded-2xl object-cover')} />
+  return <span className={className}>{value}</span>
+}
+
+/** Shrink a camera photo to a square thumbnail so it fits in memory and in a backup. */
+function toThumb(file: File): Promise<string> {
+  return new Promise((ok, fail) => {
+    const img = new Image()
+    img.onload = () => {
+      const n = 160
+      const c = document.createElement('canvas')
+      c.width = c.height = n
+      const side = Math.min(img.width, img.height)
+      c.getContext('2d')!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, n, n)
+      URL.revokeObjectURL(img.src)
+      ok(c.toDataURL('image/jpeg', 0.8))
+    }
+    img.onerror = fail
+    img.src = URL.createObjectURL(file)
+  })
+}
+
+function IconPicker({ current, pick }: { current: string; pick: (icon: string) => void }) {
+  const photo = async (e: React.ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; if (f) pick(await toThumb(f)) }
+  const btn = 'flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-slate-100 text-sm font-semibold active:bg-slate-200'
+  return (
+    <Card className="mt-3">
+      <div className="grid grid-cols-2 gap-2">
+        <label className={btn}>📷 Take photo<input type="file" accept="image/*" capture="environment" className="hidden" onChange={photo} /></label>
+        <label className={btn}>🖼 Choose photo<input type="file" accept="image/*" className="hidden" onChange={photo} /></label>
+      </div>
+      <div className="mt-3 grid grid-cols-6 gap-1">
+        {ICON_CHOICES.map((i) => <button key={i} onClick={() => pick(i)} className={cx('rounded-xl py-1.5 text-3xl', current === i && 'bg-blue-100')}>{i}</button>)}
+      </div>
+    </Card>
+  )
+}
+
+/** The one header devices and groups share: icon and name in the same places, a pen on each, room for an action. */
+function EntityHeader({ icon, setIcon, name, setName, canRename = true, tag, sub, action }: {
+  icon: string; setIcon: (i: string) => void; name: string; setName: (n: string) => void; canRename?: boolean; tag?: ReactNode; sub?: ReactNode; action?: ReactNode
+}) {
   const [picking, setPicking] = useState(false)
   const [naming, setNaming] = useState(false)
   return (
-    <div>
+    <div className="pr-11">
       <div className="flex items-center gap-3">
-        <button disabled={!editable} onClick={() => setPicking(!picking)} className="relative text-5xl">
-          {iconOf(d)}{editable && <span className="absolute -right-1 -bottom-1 rounded-full bg-white px-1 text-xs shadow">✎</span>}
+        <button onClick={() => setPicking(!picking)} className="relative shrink-0">
+          <Icon value={icon} /><span className="absolute -right-1 -bottom-1 rounded-full bg-white px-1 text-xs text-blue-600 shadow">✎</span>
         </button>
         <div className="min-w-0 flex-1">
           {naming ? (
-            <input autoFocus value={d.name} onChange={(e) => dispatch({ t: 'renameDevice', deviceId: d.id, name: e.target.value })} onBlur={() => setNaming(false)} onKeyDown={(e) => e.key === 'Enter' && setNaming(false)}
-              className="w-full rounded-lg border border-slate-300 px-2 py-1 text-lg font-semibold" />
+            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onBlur={() => setNaming(false)} onKeyDown={(e) => e.key === 'Enter' && setNaming(false)}
+              className="w-full rounded-lg border border-slate-300 px-2 py-0.5 text-lg font-semibold" />
+          ) : canRename ? (
+            <button onClick={() => setNaming(true)} className="max-w-full truncate text-left text-lg font-semibold">{name} <span className="text-sm text-blue-600">✎</span></button>
           ) : (
-            <button disabled={!editable} onClick={() => setNaming(true)} className="text-left text-lg font-semibold">{d.name} {editable && <span className="text-sm text-blue-600">✎</span>}</button>
+            <div className="truncate text-lg font-semibold">{name} {tag}</div>
           )}
-          <div className="flex items-center gap-2 text-sm text-slate-600"><span className={cx('size-3 rounded-full', g.color)} />{g.name}{d.rate ? ` · ${d.rate} Mbps now` : ' · idle'}</div>
-          {d.thisDevice && <div className="text-xs font-semibold text-blue-700">This is the phone you're holding</div>}
-          {d.firstSeen && <div className="text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</div>}
+          {sub}
         </div>
+        {action}
       </div>
-      {picking && (
-        <Card className="mt-3 grid grid-cols-5 gap-2">
-          {ICON_CHOICES.map((i) => <button key={i} onClick={() => { dispatch({ t: 'setIcon', deviceId: d.id, icon: i }); setPicking(false) }} className={cx('rounded-xl py-2 text-3xl', iconOf(d) === i && 'bg-blue-100')}>{i}</button>)}
-        </Card>
-      )}
+      {picking && <IconPicker current={icon} pick={(i) => { setIcon(i); setPicking(false) }} />}
     </div>
+  )
+}
+
+function DeviceHeader({ d }: { d: Device }) {
+  const { s, d: dispatch } = useStore()
+  const g = groupById(s, d.groupId)
+  return (
+    <EntityHeader icon={iconOf(d)} setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} name={d.name} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}
+      sub={<>
+        <div className="flex items-center gap-2 text-sm text-slate-600"><span className={cx('size-3 rounded-full', g.color)} />{g.name}{d.rate ? ` · ${d.rate} Mbps now` : ' · idle'}</div>
+        {d.thisDevice && <div className="text-xs font-semibold text-blue-700">This is the phone you're holding</div>}
+        {d.firstSeen && <div className="text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</div>}
+      </>} />
+  )
+}
+
+function GroupHeader({ g }: { g: Group }) {
+  const { s, d } = useStore()
+  const builtIn = g.kind === 'untrusted' || g.kind === 'visitors'
+  const n = devicesIn(s, g.id).length
+  return (
+    <EntityHeader icon={g.icon} setIcon={(icon) => d({ t: 'setGroupIcon', groupId: g.id, icon })} name={g.name} setName={(name) => d({ t: 'rename', groupId: g.id, name })}
+      canRename={!builtIn} tag={<span className="rounded bg-slate-200 px-1.5 align-middle text-[11px] font-semibold text-slate-600">built-in</span>}
+      sub={<div className="text-sm text-slate-600">{n} device{n === 1 ? '' : 's'}</div>}
+      action={<PauseButton g={g} />} />
   )
 }
 
@@ -326,7 +393,7 @@ function UsageGraphs({ d }: { d: Device }) {
 function DeviceSummary({ d }: { d: Device }) {
   return (
     <div>
-      <DeviceHeader d={d} editable />
+      <DeviceHeader d={d} />
       <DeviceNotice d={d} />
       <UsageGraphs d={d} />
       <Lookups d={d} />
@@ -467,20 +534,6 @@ function NewGroupForm({ done }: { done: () => void }) {
   )
 }
 
-/** Group name with the same small pen as a device name. */
-function GroupName({ id }: { id: string }) {
-  const { s, d } = useStore()
-  const g = groupById(s, id)
-  const [naming, setNaming] = useState(false)
-  if (g.kind === 'untrusted' || g.kind === 'visitors') return <span className="flex items-center gap-2"><span className={cx('size-3 shrink-0 rounded-full', g.color)} />{g.name}<span className="rounded bg-slate-200 px-1.5 text-[11px] font-semibold text-slate-600">built-in</span></span>
-  return naming ? (
-    <input autoFocus value={g.name} onChange={(e) => d({ t: 'rename', groupId: id, name: e.target.value })} onBlur={() => setNaming(false)} onKeyDown={(e) => e.key === 'Enter' && setNaming(false)}
-      className="w-full rounded-lg border border-slate-300 px-2 py-0.5 text-lg font-bold" />
-  ) : (
-    <button onClick={() => setNaming(true)} className="flex max-w-full items-center gap-2 truncate text-left"><span className={cx('size-3 shrink-0 rounded-full', g.color)} /><span className="truncate">{g.name}</span><span className="text-sm text-blue-600">✎</span></button>
-  )
-}
-
 function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) {
   const { s, d } = useStore()
   const g = groupById(s, id)
@@ -490,11 +543,12 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
   const addable = s.devices.filter((x) => x.groupId !== id && (groupById(s, x.groupId).kind === 'untrusted' || groupById(s, x.groupId).kind === 'visitors'))
   return (
     <div>
+      <GroupHeader g={g} />
       {g.kind === 'visitors' && (
-        <Card className="mt-2 border border-pink-200 bg-pink-50 text-sm">For guests' devices: good internet, cut off from everything at home. Its rules are fixed.</Card>
+        <Card className="mt-4 border border-pink-200 bg-pink-50 text-sm">For guests' devices: good internet, cut off from everything at home. Its rules are fixed.</Card>
       )}
       {g.kind === 'untrusted' && (
-        <Card className="mt-2 border border-amber-200 bg-amber-50 text-sm">Where unknown devices land. Slow internet, can't reach anything at home, lookups logged. Its rules are fixed, and it takes no schedules.</Card>
+        <Card className="mt-4 border border-amber-200 bg-amber-50 text-sm">Where unknown devices land. Slow internet, can't reach anything at home, lookups logged. Its rules are fixed, and it takes no schedules.</Card>
       )}
       {scheds.length > 0 && (
         <Section title="Schedules">
@@ -521,7 +575,7 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
             {addable.length === 0 && <div className="text-sm text-slate-400">Nothing waiting.</div>}
             {addable.map((x) => (
               <button key={x.id} onClick={() => d({ t: 'move', deviceId: x.id, groupId: id })} className="flex w-full items-center gap-2 text-left text-sm">
-                <span className="size-5 rounded border border-slate-300" />{iconOf(x)} {x.name}<span className="text-slate-400">· {groupById(s, x.groupId).name}</span>
+                <span className="size-5 rounded border border-slate-300" /><Icon value={iconOf(x)} className="text-base" size="size-5" /> {x.name}<span className="text-slate-400">· {groupById(s, x.groupId).name}</span>
               </button>
             ))}
           </Card>
@@ -704,7 +758,7 @@ function NodeDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) {
             {ports.map((p) => (
               <button key={p.port} disabled={!p.open} onClick={() => p.open && open(p.open)} className={cx('flex w-full items-center gap-3 py-2 text-left', !p.open && 'opacity-60')}>
                 <span className="w-6 text-center text-xs font-bold text-slate-400">{p.port}</span>
-                <span className="text-lg">{p.icon}</span>
+                <Icon value={p.icon} className="text-lg" size="size-6" />
                 <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{p.label}</span>{p.speed && <span className={cx('block text-xs', p.speed === '100 Mbps' ? 'font-semibold text-amber-700' : 'text-slate-500')}>{p.speed}{p.speed === '100 Mbps' && ' · slower than expected'}</span>}</span>
                 <span className="text-right text-xs tabular-nums text-slate-600">{p.rate === null ? '' : `${p.rate} Mbps`}</span>
               </button>
@@ -748,7 +802,7 @@ export function UntrustedPanel({ open }: { open: (r: SheetRef) => void }) {
       {list.map((d) => (
         <Card key={d.id}>
           <button onClick={() => open({ k: 'device', id: d.id })} className="flex w-full items-center gap-3 text-left">
-            <span className="text-3xl">{iconOf(d)}</span>
+            <Icon value={iconOf(d)} className="text-3xl" size="size-10" />
             <span className="flex-1"><span className="block font-semibold">{d.name}</span><span className="block text-xs text-slate-500">Joined {fmtIn(d.firstSeen!, s.now)} · {s.nodes.find((n) => n.id === d.nodeId)!.name}</span></span>
             <span className="text-slate-400">›</span>
           </button>
