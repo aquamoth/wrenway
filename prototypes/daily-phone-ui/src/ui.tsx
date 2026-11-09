@@ -17,7 +17,8 @@ export const aps = (s: State) => s.nodes.filter((n) => n.kind === 'ap')
 export const devicesIn = (s: State, gid: string) => s.devices.filter((d) => d.groupId === gid)
 export const groupById = (s: State, id: string) => s.groups.find((g) => g.id === id)!
 export const userGroups = (s: State) => s.groups.filter((g) => g.kind !== 'blackhole' && g.kind !== 'untrusted')
-// Untrusted is a fixed, built-in group: listed, visitable and pausable like the rest, but never renamed, deleted or scheduled.
+// Untrusted and Visitors are fixed, built-in groups: listed, visitable and pausable like the rest, but never renamed or deleted.
+// Untrusted also takes no schedules.
 export const familyGroups = (s: State) => s.groups.filter((g) => g.kind !== 'blackhole')
 export const schedulableGroups = (s: State) => s.groups.filter((g) => g.kind === 'normal' || g.kind === 'visitors')
 export const linkFor = (s: State, nodeId: string) => s.links.find((l) => l.to === nodeId)
@@ -212,7 +213,7 @@ export function MoveTo({ d }: { d: Device }) {
   )
 }
 
-// Device page: three layouts, switched from the prototype bar. All share the same pieces.
+// Device page: layout 1 of three was chosen (round 5); the other two are in the branch history.
 function seed(id: string) { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h }
 /** Mock series for one device, shaped like the household's traffic and scaled to the device. */
 export function deviceSeries(s: State, d: Device, range: 'live' | '24h' | '7d' | '30d') {
@@ -321,7 +322,7 @@ function UsageGraphs({ d }: { d: Device }) {
   )
 }
 
-// 1: everything on one scrolling page, moving tucked in at the bottom
+// Everything on one scrolling page, moving tucked in at the bottom
 function DeviceSummary({ d }: { d: Device }) {
   return (
     <div>
@@ -335,88 +336,9 @@ function DeviceSummary({ d }: { d: Device }) {
   )
 }
 
-// 2: tabs — use, details, settings
-function DeviceTabs({ d }: { d: Device }) {
-  const [tab, setTab] = useState<'use' | 'details' | 'settings'>('use')
-  return (
-    <div>
-      <DeviceHeader d={d} editable={false} />
-      <DeviceNotice d={d} />
-      <div className="mt-4 grid grid-cols-3 rounded-xl bg-slate-200 p-1 text-sm font-semibold">
-        {(['use', 'details', 'settings'] as const).map((t) => <button key={t} onClick={() => setTab(t)} className={cx('rounded-lg py-2 capitalize', tab === t && 'bg-white shadow-sm')}>{t === 'use' ? 'Usage' : t}</button>)}
-      </div>
-      {tab === 'use' && <UsageGraphs d={d} />}
-      {tab === 'details' && <><Section title="Details"><DeviceFacts d={d} /></Section><Lookups d={d} /></>}
-      {tab === 'settings' && <DeviceSettings d={d} />}
-    </div>
-  )
-}
-
-function DeviceSettings({ d }: { d: Device }) {
-  const { d: dispatch } = useStore()
-  return (
-    <div className="mt-4 space-y-3">
-      <Card>
-        <label className="block text-sm text-slate-500">Name
-          <input value={d.name} onChange={(e) => dispatch({ t: 'renameDevice', deviceId: d.id, name: e.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-base text-slate-900" />
-        </label>
-        <div className="mt-3 text-sm text-slate-500">Icon</div>
-        <div className="mt-1 grid grid-cols-5 gap-2">
-          {ICON_CHOICES.map((i) => <button key={i} onClick={() => dispatch({ t: 'setIcon', deviceId: d.id, icon: i })} className={cx('rounded-xl py-2 text-3xl', iconOf(d) === i && 'bg-blue-100')}>{i}</button>)}
-        </div>
-      </Card>
-      <GroupRow d={d} />
-    </div>
-  )
-}
-
-// 3: the graph is the page; details fold away, changes live in a ⋯ menu
-function DeviceGraphFirst({ d }: { d: Device }) {
-  const { s } = useStore()
-  const [range, setRange] = useState<'live' | '24h' | '7d' | '30d'>('24h')
-  const [more, setMore] = useState(false)
-  const [menu, setMenu] = useState<null | 'menu' | 'settings' | 'move'>(null)
-  const v = deviceSeries(s, d, range)
-  const total7 = Math.round(d.usage.reduce((a, b) => a + b, 0) * 10) / 10
-  return (
-    <div>
-      <div className="flex items-start gap-2">
-        <div className="flex-1"><DeviceHeader d={d} editable={false} /></div>
-        <div className="relative">
-          <button onClick={() => setMenu(menu ? null : 'menu')} className="size-10 rounded-full bg-white text-xl shadow-sm">⋯</button>
-          {menu === 'menu' && (
-            <div className="absolute right-0 z-10 mt-2 w-48 overflow-hidden rounded-2xl bg-white shadow-lg">
-              <button onClick={() => setMenu('settings')} className="block w-full px-4 py-3 text-left text-sm active:bg-slate-100">Rename or change icon</button>
-              {groupById(s, d.groupId).kind !== 'untrusted' && <button onClick={() => setMenu('move')} className="block w-full px-4 py-3 text-left text-sm active:bg-slate-100">Move to another group</button>}
-            </div>
-          )}
-        </div>
-      </div>
-      {menu === 'settings' && <DeviceSettings d={d} />}
-      {menu === 'move' && <Card className="mt-3"><MoveTo d={d} /></Card>}
-      <DeviceNotice d={d} />
-      <Card className="mt-4">
-        <div className="mb-2 flex gap-1">
-          {(['live', '24h', '7d', '30d'] as const).map((r) => <button key={r} onClick={() => setRange(r)} className={cx('min-h-9 flex-1 rounded-lg text-xs font-semibold', range === r ? 'bg-blue-600 text-white' : 'bg-slate-100')}>{{ live: 'Live', '24h': '24 h', '7d': '7 days', '30d': '30 days' }[r]}</button>)}
-        </div>
-        {range === '7d' || range === '30d' ? <Bars values={v} /> : <Spark values={v} className="h-32" />}
-        <div className="mt-1 text-right text-[10px] text-slate-400">{range === 'live' ? 'Mbps, last 5 minutes' : range === '24h' ? 'Mbps' : 'GB per day'}</div>
-      </Card>
-      <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-        {[[d.rate ? `${d.rate}` : '0', 'Mbps now'], [`${d.usage[6]}`, 'GB today'], [`${total7}`, 'GB this week']].map(([a, b]) => <Card key={b} className="p-3"><div className="text-xl font-bold tabular-nums">{a}</div><div className="text-[11px] text-slate-500">{b}</div></Card>)}
-      </div>
-      <Lookups d={d} />
-      <button onClick={() => setMore(!more)} className="mt-6 w-full text-center text-sm font-semibold text-blue-600">{more ? 'Hide details' : 'More details'}</button>
-      {more && <div className="mt-2"><DeviceFacts d={d} /></div>}
-    </div>
-  )
-}
-
 function DeviceDetail({ id }: { id: string }) {
   const { s } = useStore()
   const d = s.devices.find((x) => x.id === id)!
-  if (s.deviceVariant === 2) return <DeviceTabs d={d} />
-  if (s.deviceVariant === 3) return <DeviceGraphFirst d={d} />
   return <DeviceSummary d={d} />
 }
 
@@ -550,7 +472,7 @@ function GroupName({ id }: { id: string }) {
   const { s, d } = useStore()
   const g = groupById(s, id)
   const [naming, setNaming] = useState(false)
-  if (g.kind === 'untrusted') return <span className="flex items-center gap-2"><span className={cx('size-3 shrink-0 rounded-full', g.color)} />{g.name}<span className="rounded bg-slate-200 px-1.5 text-[11px] font-semibold text-slate-600">built-in</span></span>
+  if (g.kind === 'untrusted' || g.kind === 'visitors') return <span className="flex items-center gap-2"><span className={cx('size-3 shrink-0 rounded-full', g.color)} />{g.name}<span className="rounded bg-slate-200 px-1.5 text-[11px] font-semibold text-slate-600">built-in</span></span>
   return naming ? (
     <input autoFocus value={g.name} onChange={(e) => d({ t: 'rename', groupId: id, name: e.target.value })} onBlur={() => setNaming(false)} onKeyDown={(e) => e.key === 'Enter' && setNaming(false)}
       className="w-full rounded-lg border border-slate-300 px-2 py-0.5 text-lg font-bold" />
@@ -568,6 +490,9 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
   const addable = s.devices.filter((x) => x.groupId !== id && (groupById(s, x.groupId).kind === 'untrusted' || groupById(s, x.groupId).kind === 'visitors'))
   return (
     <div>
+      {g.kind === 'visitors' && (
+        <Card className="mt-2 border border-pink-200 bg-pink-50 text-sm">For guests' devices: good internet, cut off from everything at home. Its rules are fixed.</Card>
+      )}
       {g.kind === 'untrusted' && (
         <Card className="mt-2 border border-amber-200 bg-amber-50 text-sm">Where unknown devices land. Slow internet, can't reach anything at home, lookups logged. Its rules are fixed, and it takes no schedules.</Card>
       )}
@@ -604,7 +529,7 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
         <Card className="divide-y divide-slate-100 py-1">{devicesIn(s, id).map((x) => <DeviceRow key={x.id} d={x} onClick={() => open({ k: 'device', id: x.id })} />)}</Card>
       </Section>
       <Section title="Time online"><Card><Bars values={g.timeOnline} labels={dayLabels(s.now)} unit="h" color={g.color} max={24} /></Card></Section>
-      <p className="mt-4 text-xs text-slate-500">Filtering: {g.filtering}</p>
+      <p className="mt-4 text-xs text-slate-400">Filtering: {g.filtering} <span className="rounded bg-fuchsia-100 px-1 font-semibold text-fuchsia-700">mock-up only, not decided</span></p>
     </div>
   )
 }

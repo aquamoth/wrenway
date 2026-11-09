@@ -6,11 +6,9 @@ import {
 } from './mock'
 
 export type Role = 'owner' | 'manager'
-export type DeviceVariant = 1 | 2 | 3
 export interface State {
   now: number
   role: Role
-  deviceVariant: DeviceVariant // which device-page layout to show (prototype switch)
   groups: Group[]
   devices: Device[]
   schedules: Schedule[]
@@ -40,14 +38,13 @@ type Action =
   | { t: 'saveSchedule'; schedule: Schedule }
   | { t: 'deleteSchedule'; scheduleId: string }
   | { t: 'addGroup'; name: string }
-  | { t: 'deviceVariant'; v: DeviceVariant }
   | { t: 'test'; linkIds: string[] }
   | { t: 'testDone'; linkId: string }
   | { t: 'toast'; msg: string }
 
 function fresh(): State {
   const now = initialNow()
-  return { now, role: 'manager', deviceVariant: 1, overrides: [], testing: [], ...initialState(now) }
+  return { now, role: 'manager', overrides: [], testing: [], ...initialState(now) }
 }
 
 const nameOf = (s: State, id: string) => s.groups.find((g) => g.id === id)?.name ?? id
@@ -61,7 +58,7 @@ function reduce(s: State, a: Action): State {
     case 'role':
       return { ...s, role: a.role, toast: toast(`Viewing as ${a.role}`) }
     case 'reset':
-      return { ...fresh(), role: s.role, deviceVariant: s.deviceVariant, toast: toast('Reset to 20:50 with fresh mock data') }
+      return { ...fresh(), role: s.role, toast: toast('Reset to 20:50 with fresh mock data') }
     case 'pause':
       return { ...s, groups: s.groups.map((g) => (g.id === a.groupId ? { ...g, paused: true, pausedAt: s.now } : g)), toast: toast(`${nameOf(s, a.groupId)} paused`) }
     case 'resume':
@@ -115,8 +112,6 @@ function reduce(s: State, a: Action): State {
       const i = s.groups.findIndex((x) => x.kind === 'visitors')
       return { ...s, groups: [...s.groups.slice(0, i), g, ...s.groups.slice(i)], toast: toast(`Group ${a.name} created`) }
     }
-    case 'deviceVariant':
-      return { ...s, deviceVariant: a.v }
     case 'test': {
       const q = [...s.testing, ...a.linkIds.filter((id) => !s.testing.includes(id))]
       return { ...s, testing: q }
