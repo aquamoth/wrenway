@@ -71,7 +71,7 @@ function EditIdentity({ title, icon, setIcon, name, setName, canRename, onClose,
 }
 
 /** One big row per group. Picking a row moves the device and closes. */
-function GroupPicker({ d, onClose }: { d: Device; onClose: () => void }) {
+export function GroupPicker({ d, onClose }: { d: Device; onClose: () => void }) {
   const { s, d: dispatch } = useStore()
   const cur = groupById(s, d.groupId)
   const groups = s.groups.filter((g) => g.kind !== 'blackhole')
@@ -121,7 +121,6 @@ export function DeviceHeader({ d }: { d: Device }) {
       <Head icon={iconOf(d)} name={d.name} sub={<span className="block text-sm text-slate-600">
         {groupState}
         {d.thisDevice && <span className="block text-xs font-semibold text-blue-700">This is the phone you're holding</span>}
-        {d.firstSeen && <span className="block text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</span>}
       </span>} />
       <div className="mt-4 grid grid-cols-2 gap-2">
         <PauseToggle wide paused={!!d.paused} toggle={() => dispatch({ t: d.paused ? 'resumeDevice' : 'pauseDevice', deviceId: d.id })} />

@@ -100,7 +100,8 @@ function reduce(s: State, a: Action): State {
     case 'move': {
       const d = s.devices.find((x) => x.id === a.deviceId)!
       const verb = d.groupId === 'untrusted' ? 'Promoted' : 'Moved'
-      return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, groupId: a.groupId } : x)), toast: toast(`${verb} ${d.name} to ${nameOf(s, a.groupId)}`) }
+      const since = a.groupId === 'untrusted' ? s.now : undefined
+      return { ...s, devices: s.devices.map((x) => (x.id === a.deviceId ? { ...x, groupId: a.groupId, untrustedSince: since } : x)), toast: toast(`${verb} ${d.name} to ${nameOf(s, a.groupId)}`) }
     }
     case 'rename':
       return { ...s, groups: s.groups.map((g) => (g.id === a.groupId ? { ...g, name: a.name } : g)) }

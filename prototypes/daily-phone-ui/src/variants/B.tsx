@@ -47,7 +47,7 @@ export default function VariantB() {
                 {fresh.map((x) => (
                   <Card key={x.id} className="border-l-4 border-amber-400">
                     <div className="font-semibold">New device: {x.name}</div>
-                    <div className="text-sm text-slate-500">Joined {fmtIn(x.firstSeen!, s.now)} · on slow, isolated internet until someone decides</div>
+                    <div className="text-sm text-slate-500">Joined {fmtIn(x.untrustedSince ?? s.now, s.now)} · on slow, isolated internet until someone decides</div>
                     <div className="mt-3 flex gap-2"><Btn tone="primary" onClick={() => open({ k: 'device', id: x.id })}>Promote…</Btn><Btn onClick={() => open({ k: 'device', id: x.id })}>Look closer</Btn></div>
                   </Card>
                 ))}
@@ -139,7 +139,7 @@ export default function VariantB() {
               { icon: <QrGlyph />, label: 'Share Wi-Fi', k: 'share' as const },
               { icon: '📱', label: 'Devices', k: 'devices' as const },
               { icon: '⚡', label: 'Speed test', k: 'network' as const },
-              { icon: '❔', label: 'New devices', k: 'untrusted' as const },
+              { icon: '❔', label: 'Untrusted', k: 'untrusted' as const },
             ].map((t) => (
               <button key={t.label} onClick={() => open({ k: t.k })} className="flex flex-col items-center gap-1 rounded-2xl bg-white py-4 shadow-sm active:bg-slate-50">
                 <span className="text-2xl">{t.icon}</span><span className="text-xs font-semibold">{t.label}</span>

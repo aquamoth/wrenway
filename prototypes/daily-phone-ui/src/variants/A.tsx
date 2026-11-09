@@ -82,7 +82,7 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
       </Card>
       {fresh.length > 0 && (
         <Card className="mt-3 border border-amber-200 bg-amber-50" onClick={() => open({ k: 'untrusted' })}>
-          <div className="font-semibold">{fresh.length} new devices to look at</div>
+          <div className="font-semibold">❔ {fresh.length} untrusted device{fresh.length === 1 ? '' : 's'}</div>
           <div className="text-sm text-slate-600">{fresh.map((x) => x.name).join(', ')}</div>
         </Card>
       )}

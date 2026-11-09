@@ -30,7 +30,7 @@ export interface Device {
   paused?: boolean // this one device's internet is off until someone resumes it
   pausedRate?: number // the rate to restore on resume (mock only)
   thisDevice?: boolean
-  firstSeen?: number
+  untrustedSince?: number // when it landed in Untrusted: first seen, or moved back
   lookups?: string[]
 }
 
@@ -240,8 +240,8 @@ export function initialState(now: number) {
     { id: 'd17', name: 'Robot vacuum', type: 'iot', groupId: 'home', rate: 0, nodeId: 'ap1', band: '2.4 GHz', signal: 'Good', mac: mac(0x45), usage: u(0.05, 0.04, 0.05, 0.05, 0.04, 0.06, 0.03) },
     { id: 'd18', name: 'Doorbell camera', type: 'iot', groupId: 'home', rate: 1.2, nodeId: 'ap3', band: '2.4 GHz', signal: 'Weak', mac: mac(0x46), usage: u(1.8, 1.7, 1.9, 1.8, 1.8, 2.0, 1.1) },
     { id: 'd19', name: 'Guest phone', type: 'phone', groupId: 'visitors', rate: 0.6, nodeId: 'ap1', band: '5 GHz', signal: 'Good', mac: mac(0x51), usage: u(0, 0, 0.4, 0, 0, 1.2, 0.3) },
-    { id: 'd20', name: 'android-7f3a', type: 'unknown', groupId: 'untrusted', rate: 0.1, nodeId: 'ap2', band: '5 GHz', signal: 'Good', mac: mac(0x61), usage: u(0, 0, 0, 0, 0, 0, 0.05), firstSeen: now - 12 * MIN, lookups: ['connectivity-check.example.net', 'time.example.org', 'push.example.com', 'video-cdn.example.net'] },
-    { id: 'd21', name: 'ESP_3C2A11', type: 'unknown', groupId: 'untrusted', rate: 0, nodeId: 'ap1', band: '2.4 GHz', signal: 'Good', mac: mac(0x62), usage: u(0, 0, 0, 0, 0.01, 0.01, 0.01), firstSeen: now - 3 * DAY, lookups: ['pool.ntp.example.org', 'api.smartplug.example.com'] },
+    { id: 'd20', name: 'android-7f3a', type: 'unknown', groupId: 'untrusted', rate: 0.1, nodeId: 'ap2', band: '5 GHz', signal: 'Good', mac: mac(0x61), usage: u(0, 0, 0, 0, 0, 0, 0.05), untrustedSince: now - 12 * MIN, lookups: ['connectivity-check.example.net', 'time.example.org', 'push.example.com', 'video-cdn.example.net'] },
+    { id: 'd21', name: 'ESP_3C2A11', type: 'unknown', groupId: 'untrusted', rate: 0, nodeId: 'ap1', band: '2.4 GHz', signal: 'Good', mac: mac(0x62), usage: u(0, 0, 0, 0, 0.01, 0.01, 0.01), untrustedSince: now - 3 * DAY, lookups: ['pool.ntp.example.org', 'api.smartplug.example.com'] },
     { id: 'd22', name: 'Old tablet', type: 'tablet', groupId: 'blackhole', rate: 0, nodeId: 'ap1', band: '5 GHz', signal: 'Good', mac: mac(0x71), usage: u(0, 0, 0, 0, 0, 0, 0) },
   ]
 

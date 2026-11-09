@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
 import { useStore, type State } from './store'
-import { DeviceHeader, GroupHeader } from './header'
+import { DeviceHeader, GroupHeader, GroupPicker } from './header'
 import {
   ICON, ICON_CHOICES, WIFI, DAY, fmtDays, fmtIn, fmtTime, fmtWhen, groupState, linkVerdict, running, upcoming,
   type Device, type Group, type Link, type NetNode, type Schedule,
@@ -173,7 +173,7 @@ export function SheetHost({ sheet, open, close }: { sheet: SheetRef | null; open
     case 'share': return <Sheet title="Share Wi-Fi" onClose={close}><ShareWifi /></Sheet>
     case 'network': return <Sheet title="Network" onClose={close}><NetworkPanel open={open} /></Sheet>
     case 'devices': return <Sheet title="Devices" onClose={close}><DevicesPanel open={open} groupId={sheet.groupId} /></Sheet>
-    case 'untrusted': return <Sheet title="New devices" onClose={close}><UntrustedPanel open={open} /></Sheet>
+    case 'untrusted': return <Sheet title="Untrusted devices" onClose={close}><UntrustedPanel open={open} /></Sheet>
   }
 }
 
@@ -201,20 +201,6 @@ export function DeviceRow({ d, onClick, showGroup }: { d: Device; onClick: () =>
   )
 }
 
-export function MoveTo({ d }: { d: Device }) {
-  const { s, d: dispatch } = useStore()
-  const targets = s.groups.filter((g) => g.id !== d.groupId)
-  return (
-    <div className="flex flex-wrap gap-2">
-      {targets.map((g) => (
-        <button key={g.id} onClick={() => dispatch({ t: 'move', deviceId: d.id, groupId: g.id })}
-          className={cx('flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium', g.kind === 'blackhole' ? 'bg-slate-900 text-white' : 'bg-white shadow-sm active:bg-slate-100')}>
-          <Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name}
-        </button>
-      ))}
-    </div>
-  )
-}
 
 // Device page: layout 1 of three was chosen (round 5); the other two are in the branch history.
 function seed(id: string) { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h }
@@ -708,23 +694,26 @@ export function DevicesPanel({ open, groupId }: { open: (r: SheetRef) => void; g
   )
 }
 
+// Every device in Untrusted, whether the appliance never saw it before or someone moved it back.
 export function UntrustedPanel({ open }: { open: (r: SheetRef) => void }) {
   const { s } = useStore()
+  const [picking, setPicking] = useState<Device | null>(null)
   const list = devicesIn(s, 'untrusted')
-  if (!list.length) return <p className="text-slate-500">No unknown devices right now.</p>
+  if (!list.length) return <p className="text-slate-500">No untrusted devices right now.</p>
   return (
-    <div className="space-y-3">
-      {list.map((d) => (
-        <Card key={d.id}>
-          <button onClick={() => open({ k: 'device', id: d.id })} className="flex w-full items-center gap-3 text-left">
-            <Icon value={iconOf(d)} className="text-3xl" size="size-10" />
-            <span className="flex-1"><span className="block font-semibold">{d.name}</span><span className="block text-xs text-slate-500">Joined {fmtIn(d.firstSeen!, s.now)} · {s.nodes.find((n) => n.id === d.nodeId)!.name}</span></span>
-            <span className="text-slate-400">›</span>
-          </button>
-          <div className="mt-3 text-xs font-semibold text-slate-500">Promote to</div>
-          <div className="mt-1"><MoveTo d={d} /></div>
-        </Card>
-      ))}
+    <div>
+      <Card className="divide-y divide-slate-100 py-1">
+        {list.map((d) => (
+          <div key={d.id} className="flex items-center gap-3 py-2">
+            <button onClick={() => open({ k: 'device', id: d.id })} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+              <Icon value={iconOf(d)} className="text-3xl" size="size-10" />
+              <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{d.name}</span><span className="block truncate text-xs text-slate-500">{d.untrustedSince ? `${fmtIn(d.untrustedSince, s.now)} · ` : ''}{s.nodes.find((n) => n.id === d.nodeId)!.name}</span></span>
+            </button>
+            <Btn tone="primary" onClick={() => setPicking(d)}>Promote…</Btn>
+          </div>
+        ))}
+      </Card>
+      {picking && <GroupPicker d={picking} onClose={() => setPicking(null)} />}
     </div>
   )
 }
@@ -748,7 +737,7 @@ export function ShareWifi() {
       </div>
       <button onClick={() => setShow(!show)} className="mt-4 font-mono text-lg">{show ? WIFI.pass : '••••••••••••'} <span className="text-sm text-blue-600">{show ? 'hide' : 'show'}</span></button>
       <div className="mt-4 grid grid-cols-2 gap-2"><Btn onClick={copy}>Copy password</Btn><Btn onClick={() => window.print()}>🖨 Print card</Btn></div>
-      <p className="mt-3 text-xs text-slate-500">Print it for the fridge. Family and visitors use the same code; new devices show up under "New devices to look at" until someone puts them in a group.</p>
+      <p className="mt-3 text-xs text-slate-500">Print it for the fridge. Family and visitors use the same code; new devices wait in Untrusted until someone puts them in a group.</p>
     </div>
   )
 }
