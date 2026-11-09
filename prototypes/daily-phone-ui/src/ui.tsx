@@ -297,18 +297,20 @@ function DeviceDetail({ id }: { id: string }) {
 // ---------- groups and schedules ----------
 // The button's colour shows the state (green online, red paused) and its label names the action, so colour never
 // carries the meaning alone. No status text beside it: nothing moves when the state changes (owner, round 9).
-export function PauseToggle({ paused, toggle, wide }: { paused: boolean; toggle: () => void; wide?: boolean }) {
+// Disabled (grey) when pausing would cut off the phone in your hand: a pause also blocks the management UI.
+export function PauseToggle({ paused, toggle, wide, disabled }: { paused: boolean; toggle: () => void; wide?: boolean; disabled?: boolean }) {
   return (
-    <button onClick={(e) => { e.stopPropagation(); toggle() }}
-      className={cx('shrink-0 px-3 text-sm font-semibold text-white', paused ? 'bg-red-600 active:bg-red-700' : 'bg-emerald-600 active:bg-emerald-700', wide ? 'min-h-11 w-full rounded-xl' : 'min-h-10 w-28 rounded-full')}>
+    <button disabled={disabled} onClick={(e) => { e.stopPropagation(); toggle() }}
+      className={cx('shrink-0 px-3 text-sm font-semibold', disabled ? 'bg-slate-200 text-slate-400' : paused ? 'bg-red-600 text-white active:bg-red-700' : 'bg-emerald-600 text-white active:bg-emerald-700', wide ? 'min-h-11 w-full rounded-xl' : 'min-h-10 w-28 rounded-full')}>
       {paused ? '▶ Resume' : '⏸ Pause'}
     </button>
   )
 }
 
 export function PauseButton({ g, wide }: { g: Group; wide?: boolean }) {
-  const { d } = useStore()
-  return <PauseToggle wide={wide} paused={g.paused} toggle={() => d({ t: g.paused ? 'resume' : 'pause', groupId: g.id })} />
+  const { s, d } = useStore()
+  const mine = s.devices.some((x) => x.thisDevice && x.groupId === g.id)
+  return <PauseToggle wide={wide} paused={g.paused} disabled={mine && !g.paused} toggle={() => d({ t: g.paused ? 'resume' : 'pause', groupId: g.id })} />
 }
 
 export function ScheduleActions({ sc, compact }: { sc: Schedule; compact?: boolean }) {
@@ -441,7 +443,7 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
   const scheds = s.schedules.filter((x) => x.groupIds.includes(id))
   const [adding, setAdding] = useState(false)
   // Only devices nobody has sorted yet; a device in another custom group is moved from its own page.
-  const addable = s.devices.filter((x) => x.groupId !== id && (groupById(s, x.groupId).kind === 'untrusted' || groupById(s, x.groupId).kind === 'visitors'))
+  const addable = s.devices.filter((x) => !x.thisDevice && x.groupId !== id && (groupById(s, x.groupId).kind === 'untrusted' || groupById(s, x.groupId).kind === 'visitors'))
   return (
     <div>
       <GroupHeader g={g} />
@@ -709,7 +711,7 @@ export function UntrustedPanel({ open }: { open: (r: SheetRef) => void }) {
               <Icon value={iconOf(d)} className="text-3xl" size="size-10" />
               <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{d.name}</span><span className="block truncate text-xs text-slate-500">{d.untrustedSince ? `${fmtIn(d.untrustedSince, s.now)} · ` : ''}{s.nodes.find((n) => n.id === d.nodeId)!.name}</span></span>
             </button>
-            <Btn tone="primary" onClick={() => setPicking(d)}>Promote…</Btn>
+            <Btn tone="primary" disabled={d.thisDevice} onClick={() => setPicking(d)}>Promote…</Btn>
           </div>
         ))}
       </Card>

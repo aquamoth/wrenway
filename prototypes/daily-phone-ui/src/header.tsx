@@ -123,15 +123,16 @@ export function DeviceHeader({ d }: { d: Device }) {
         {d.thisDevice && <span className="block text-xs font-semibold text-blue-700">This is the phone you're holding</span>}
       </span>} />
       <div className="mt-4 grid grid-cols-2 gap-2">
-        <PauseToggle wide paused={!!d.paused} toggle={() => dispatch({ t: d.paused ? 'resumeDevice' : 'pauseDevice', deviceId: d.id })} />
+        <PauseToggle wide paused={!!d.paused} disabled={d.thisDevice && !d.paused} toggle={() => dispatch({ t: d.paused ? 'resumeDevice' : 'pauseDevice', deviceId: d.id })} />
         <Btn onClick={() => setLayer('identity')}>✎ Edit</Btn>
       </div>
-      {g.kind === 'untrusted' && <Btn tone="primary" className="mt-2 w-full" onClick={() => setLayer('group')}>Promote to a group…</Btn>}
+      {g.kind === 'untrusted' && <Btn tone="primary" disabled={d.thisDevice} className="mt-2 w-full" onClick={() => setLayer('group')}>Promote to a group…</Btn>}
       {(layer === 'identity' || (layer === 'group' && g.kind !== 'untrusted')) && (
         <EditIdentity title="Edit device" icon={iconOf(d)} name={d.name} canRename onClose={() => setLayer(null)}
           setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}>
-          <button onClick={() => setLayer('group')} className="mt-4 flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-300 px-3 text-left active:bg-slate-50">
-            <span className="text-sm font-medium text-slate-500">Group</span><span className="flex flex-1 justify-end">{groupLine}</span><span className="text-xl text-slate-300">›</span>
+          {/* The phone in your hand can't be moved: it could lose the management UI on the way. */}
+          <button disabled={d.thisDevice} onClick={() => setLayer('group')} className="mt-4 flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-300 px-3 text-left active:bg-slate-50 disabled:opacity-50">
+            <span className="text-sm font-medium text-slate-500">Group</span><span className="flex flex-1 justify-end">{groupLine}</span><span className="text-xl text-slate-300">{d.thisDevice ? '🔒' : '›'}</span>
           </button>
         </EditIdentity>
       )}
