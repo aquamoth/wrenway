@@ -17,7 +17,9 @@ export const aps = (s: State) => s.nodes.filter((n) => n.kind === 'ap')
 export const devicesIn = (s: State, gid: string) => s.devices.filter((d) => d.groupId === gid)
 export const groupById = (s: State, id: string) => s.groups.find((g) => g.id === id)!
 export const userGroups = (s: State) => s.groups.filter((g) => g.kind !== 'blackhole' && g.kind !== 'untrusted')
-export const familyGroups = (s: State) => s.groups.filter((g) => g.kind === 'normal' || g.kind === 'visitors')
+// Untrusted is a fixed, built-in group: listed, visitable and pausable like the rest, but never renamed, deleted or scheduled.
+export const familyGroups = (s: State) => s.groups.filter((g) => g.kind !== 'blackhole')
+export const schedulableGroups = (s: State) => s.groups.filter((g) => g.kind === 'normal' || g.kind === 'visitors')
 export const linkFor = (s: State, nodeId: string) => s.links.find((l) => l.to === nodeId)
 export const iconOf = (d: Device) => d.icon ?? ICON[d.type]
 /** Everything hanging below a node: its child nodes, recursively. */
@@ -197,7 +199,7 @@ export function DeviceRow({ d, onClick, showGroup }: { d: Device; onClick: () =>
 
 export function MoveTo({ d }: { d: Device }) {
   const { s, d: dispatch } = useStore()
-  const targets = s.groups.filter((g) => g.id !== d.groupId && g.kind !== 'untrusted' && (g.kind !== 'blackhole' || s.role === 'owner'))
+  const targets = s.groups.filter((g) => g.id !== d.groupId && (g.kind !== 'blackhole' || s.role === 'owner'))
   return (
     <div className="flex flex-wrap gap-2">
       {targets.map((g) => (
@@ -499,7 +501,7 @@ function ScheduleForm({ id, groupId, done }: { id?: string; groupId?: string; do
       <div>
         <div className="text-sm text-slate-500">Groups</div>
         <div className="mt-1 flex flex-wrap gap-2">
-          {familyGroups(s).map((g) => (
+          {schedulableGroups(s).map((g) => (
             <button key={g.id} onClick={() => set({ groupIds: toggle(f.groupIds, g.id) })}
               className={cx('flex min-h-10 items-center gap-2 rounded-full px-3 text-sm font-medium', f.groupIds.includes(g.id) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm')}>
               <span className={cx('size-3 rounded-full', g.color)} />{g.name}
@@ -548,6 +550,7 @@ function GroupName({ id }: { id: string }) {
   const { s, d } = useStore()
   const g = groupById(s, id)
   const [naming, setNaming] = useState(false)
+  if (g.kind === 'untrusted') return <span className="flex items-center gap-2"><span className={cx('size-3 shrink-0 rounded-full', g.color)} />{g.name}<span className="rounded bg-slate-200 px-1.5 text-[11px] font-semibold text-slate-600">built-in</span></span>
   return naming ? (
     <input autoFocus value={g.name} onChange={(e) => d({ t: 'rename', groupId: id, name: e.target.value })} onBlur={() => setNaming(false)} onKeyDown={(e) => e.key === 'Enter' && setNaming(false)}
       className="w-full rounded-lg border border-slate-300 px-2 py-0.5 text-lg font-bold" />
@@ -565,6 +568,9 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
   const addable = s.devices.filter((x) => x.groupId !== id && (groupById(s, x.groupId).kind === 'untrusted' || groupById(s, x.groupId).kind === 'visitors'))
   return (
     <div>
+      {g.kind === 'untrusted' && (
+        <Card className="mt-2 border border-amber-200 bg-amber-50 text-sm">Where unknown devices land. Slow internet, can't reach anything at home, lookups logged. Its rules are fixed, and it takes no schedules.</Card>
+      )}
       {scheds.length > 0 && (
         <Section title="Schedules">
           {/* Read-only here: a schedule can cover several groups, so it is changed from its own page. */}
