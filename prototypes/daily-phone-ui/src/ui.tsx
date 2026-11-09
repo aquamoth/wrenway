@@ -133,7 +133,7 @@ export type SheetRef =
   | { k: 'me' }
   | { k: 'share' } | { k: 'network' } | { k: 'devices'; groupId?: string } | { k: 'untrusted' }
 
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Sheet({ title, onClose, children, actions }: { title: ReactNode; onClose: () => void; children: ReactNode; actions?: ReactNode }) {
   useEffect(() => {
     const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', h)
@@ -144,8 +144,8 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 md:items-center" onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} className="pb-safe flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-slate-50 md:max-w-lg md:rounded-3xl">
         <div className="flex items-center justify-between px-5 pt-4 pb-2">
-          <h2 className="text-lg font-bold">{title}</h2>
-          <button onClick={onClose} className="size-9 rounded-full bg-slate-200 text-slate-600">✕</button>
+          <h2 className="min-w-0 flex-1 text-lg font-bold">{title}</h2>
+          <div className="flex shrink-0 items-center gap-2">{actions}<button onClick={onClose} className="size-9 rounded-full bg-slate-200 text-slate-600">✕</button></div>
         </div>
         <div className="overflow-y-auto px-5 pb-8">{children}</div>
       </div>
@@ -158,7 +158,7 @@ export function SheetHost({ sheet, open, close }: { sheet: SheetRef | null; open
   if (!sheet) return null
   switch (sheet.k) {
     case 'device': return <Sheet title={s.devices.find((d) => d.id === sheet.id)!.name} onClose={close}><DeviceDetail id={sheet.id} /></Sheet>
-    case 'group': return <Sheet title={groupById(s, sheet.id).name} onClose={close}><GroupDetail id={sheet.id} open={open} /></Sheet>
+    case 'group': return <Sheet title={<GroupName id={sheet.id} />} actions={<PauseButton g={groupById(s, sheet.id)} />} onClose={close}><GroupDetail id={sheet.id} open={open} /></Sheet>
     case 'schedule': return s.schedules.some((x) => x.id === sheet.id) ? <Sheet title={s.schedules.find((x) => x.id === sheet.id)!.name} onClose={close}><ScheduleDetail id={sheet.id} open={open} /></Sheet> : null
     case 'scheduleEdit': return <Sheet title={sheet.id ? 'Edit schedule' : 'New schedule'} onClose={close}><ScheduleForm id={sheet.id} groupId={sheet.groupId} done={(id) => (id ? open({ k: 'schedule', id }) : close())} /></Sheet>
     case 'me': return <Sheet title="You" onClose={close}><MePanel /></Sheet>
@@ -543,34 +543,28 @@ function NewGroupForm({ done }: { done: () => void }) {
   )
 }
 
+/** Group name with the same small pen as a device name. */
+function GroupName({ id }: { id: string }) {
+  const { s, d } = useStore()
+  const g = groupById(s, id)
+  const [naming, setNaming] = useState(false)
+  return naming ? (
+    <input autoFocus value={g.name} onChange={(e) => d({ t: 'rename', groupId: id, name: e.target.value })} onBlur={() => setNaming(false)} onKeyDown={(e) => e.key === 'Enter' && setNaming(false)}
+      className="w-full rounded-lg border border-slate-300 px-2 py-0.5 text-lg font-bold" />
+  ) : (
+    <button onClick={() => setNaming(true)} className="flex max-w-full items-center gap-2 truncate text-left"><span className={cx('size-3 shrink-0 rounded-full', g.color)} /><span className="truncate">{g.name}</span><span className="text-sm text-blue-600">✎</span></button>
+  )
+}
+
 function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) {
   const { s, d } = useStore()
   const g = groupById(s, id)
-  const st = stateText(s, g)
   const scheds = s.schedules.filter((x) => x.groupIds.includes(id))
-  const [editing, setEditing] = useState(false)
+  const [adding, setAdding] = useState(false)
+  // Only devices nobody has sorted yet; a device in another custom group is moved from its own page.
+  const addable = s.devices.filter((x) => x.groupId !== id && (groupById(s, x.groupId).kind === 'untrusted' || groupById(s, x.groupId).kind === 'visitors'))
   return (
     <div>
-      <div className="flex items-center gap-3">
-        <Dot tone={st.tone} /><span className="flex-1 text-sm font-medium">{st.short}</span>
-        <PauseButton g={g} />
-      </div>
-      <Section title={`Devices (${devicesIn(s, id).length})`} action={<button className="text-sm font-semibold text-blue-600" onClick={() => setEditing(!editing)}>{editing ? 'Done' : 'Edit'}</button>}>
-        {editing && (
-          <Card className="mb-2 space-y-3">
-            {s.role === 'owner' && <label className="block text-sm">Name <span className="text-xs text-fuchsia-700">(owner only)</span>
-              <input value={g.name} onChange={(e) => d({ t: 'rename', groupId: id, name: e.target.value })} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
-            </label>}
-            <div className="text-sm text-slate-500">Tap a device to move it into {g.name}:</div>
-            {s.devices.filter((x) => x.groupId !== id && x.groupId !== 'blackhole').map((x) => (
-              <button key={x.id} onClick={() => d({ t: 'move', deviceId: x.id, groupId: id })} className="flex w-full items-center gap-2 text-left text-sm">
-                <span className="size-5 rounded border border-slate-300" />{iconOf(x)} {x.name}<span className="text-slate-400">· {groupById(s, x.groupId).name}</span>
-              </button>
-            ))}
-          </Card>
-        )}
-        <Card className="divide-y divide-slate-100 py-1">{devicesIn(s, id).map((x) => <DeviceRow key={x.id} d={x} onClick={() => open({ k: 'device', id: x.id })} />)}</Card>
-      </Section>
       {scheds.length > 0 && (
         <Section title="Schedules">
           {/* Read-only here: a schedule can cover several groups, so it is changed from its own page. */}
@@ -582,7 +576,6 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
                   <Dot tone={!sc.active ? 'grey' : run ? 'amber' : 'green'} />
                   <span className="min-w-0 flex-1 truncate font-medium">{sc.name}</span>
                   <span className="text-xs tabular-nums text-slate-500">{sc.start}–{sc.end}</span>
-                  <span className="w-28 truncate text-right text-xs text-slate-600">{scheduleLine(s, sc)}</span>
                   <span className="text-slate-300">›</span>
                 </button>
               )
@@ -590,6 +583,20 @@ function GroupDetail({ id, open }: { id: string; open: (r: SheetRef) => void }) 
           </Card>
         </Section>
       )}
+      <Section title={`Devices (${devicesIn(s, id).length})`} action={<button className="text-sm font-semibold text-blue-600" onClick={() => setAdding(!adding)}>{adding ? 'Done' : '+ Add'}</button>}>
+        {adding && (
+          <Card className="mb-2 space-y-3">
+            <div className="text-sm text-slate-500">New and visitor devices. Devices in other groups are moved from their own page.</div>
+            {addable.length === 0 && <div className="text-sm text-slate-400">Nothing waiting.</div>}
+            {addable.map((x) => (
+              <button key={x.id} onClick={() => d({ t: 'move', deviceId: x.id, groupId: id })} className="flex w-full items-center gap-2 text-left text-sm">
+                <span className="size-5 rounded border border-slate-300" />{iconOf(x)} {x.name}<span className="text-slate-400">· {groupById(s, x.groupId).name}</span>
+              </button>
+            ))}
+          </Card>
+        )}
+        <Card className="divide-y divide-slate-100 py-1">{devicesIn(s, id).map((x) => <DeviceRow key={x.id} d={x} onClick={() => open({ k: 'device', id: x.id })} />)}</Card>
+      </Section>
       <Section title="Time online"><Card><Bars values={g.timeOnline} labels={dayLabels(s.now)} unit="h" color={g.color} max={24} /></Card></Section>
       <p className="mt-4 text-xs text-slate-500">Filtering: {g.filtering}</p>
     </div>
