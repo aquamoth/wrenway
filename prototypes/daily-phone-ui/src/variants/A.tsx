@@ -82,8 +82,11 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
       </Card>
       {fresh.length > 0 && (
         <Card className="mt-3 border border-amber-200 bg-amber-50" onClick={() => open({ k: 'untrusted' })}>
-          <div className="font-semibold">❔ {fresh.length} untrusted device{fresh.length === 1 ? '' : 's'}</div>
-          <div className="text-sm text-slate-600">{fresh.map((x) => x.name).join(', ')}</div>
+          <div className="flex items-center gap-4">
+            <Icon value={groupById(s, 'untrusted').icon} className="text-4xl" size="size-10" />
+            <div className="min-w-0 flex-1"><div className="font-semibold">{fresh.length} untrusted device{fresh.length === 1 ? '' : 's'}</div><div className="truncate text-sm text-slate-600">{fresh.map((x) => x.name).join(', ')}</div></div>
+            <span className="text-slate-400">›</span>
+          </div>
         </Card>
       )}
       <div className="mt-6 grid grid-cols-2 gap-3">
