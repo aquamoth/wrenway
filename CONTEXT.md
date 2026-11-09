@@ -23,12 +23,16 @@ _Avoid_: admin, parent
 ## Devices and groups
 
 **Access group**:
-A named set of devices that share the same network rules: which other groups they may reach, internet schedules, filtering and speed. Every known device belongs to exactly one access group.
+A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group.
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
-The access group a device lands in when the appliance doesn't recognise it. A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it.
+The access group a device lands in when the appliance doesn't recognise it. A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it.
 _Avoid_: guest, quarantine, blocked
+
+**Management access**:
+The access-group rule that lets a group's devices reach the appliance's management (the web UI, the API, the MCP server). The first device attached at install lands in a group that has it; Untrusted never has it.
+_Avoid_: admin network, role (a role belongs to a person)
 
 **Visitors**:
 The access group for guests' devices: good internet speed, isolated from each other and from the home's own networks. A deliberate placement, not a trusted device. It is built in, like Untrusted: it can't be deleted, renamed or given other rules.
