@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
 import { useStore, type State } from './store'
+import { DeviceHeader, GroupHeader } from './header'
 import {
   ICON, ICON_CHOICES, WIFI, DAY, fmtDays, fmtIn, fmtTime, fmtWhen, groupState, linkVerdict, running, upcoming,
   type Device, type Group, type Link, type NetNode, type Schedule,
@@ -233,101 +234,6 @@ export function Icon({ value, className = 'text-5xl', size = 'size-14' }: { valu
   return <span className={className}>{value}</span>
 }
 
-/** Shrink a camera photo to a square thumbnail so it fits in memory and in a backup. */
-function toThumb(file: File): Promise<string> {
-  return new Promise((ok, fail) => {
-    const img = new Image()
-    img.onload = () => {
-      const n = 160
-      const c = document.createElement('canvas')
-      c.width = c.height = n
-      const side = Math.min(img.width, img.height)
-      c.getContext('2d')!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, n, n)
-      URL.revokeObjectURL(img.src)
-      ok(c.toDataURL('image/jpeg', 0.8))
-    }
-    img.onerror = fail
-    img.src = URL.createObjectURL(file)
-  })
-}
-
-function IconPicker({ current, pick }: { current: string; pick: (icon: string) => void }) {
-  const photo = async (e: React.ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; if (f) pick(await toThumb(f)) }
-  const btn = 'flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-slate-100 text-sm font-semibold active:bg-slate-200'
-  return (
-    <Card className="mt-3">
-      <div className="grid grid-cols-2 gap-2">
-        <label className={btn}>📷 Take photo<input type="file" accept="image/*" capture="environment" className="hidden" onChange={photo} /></label>
-        <label className={btn}>🖼 Choose photo<input type="file" accept="image/*" className="hidden" onChange={photo} /></label>
-      </div>
-      <div className="mt-3 grid grid-cols-6 gap-1">
-        {ICON_CHOICES.map((i) => <button key={i} onClick={() => pick(i)} className={cx('rounded-xl py-1.5 text-3xl', current === i && 'bg-blue-100')}>{i}</button>)}
-      </div>
-    </Card>
-  )
-}
-
-/** The one header devices and groups share: icon and name in the same places, a pen on each, room for an action. */
-function EntityHeader({ icon, setIcon, name, setName, canRename = true, tag, sub, action }: {
-  icon: string; setIcon: (i: string) => void; name: string; setName: (n: string) => void; canRename?: boolean; tag?: ReactNode; sub?: ReactNode; action?: ReactNode
-}) {
-  const [picking, setPicking] = useState(false)
-  const [naming, setNaming] = useState(false)
-  return (
-    <div className="pr-11">
-      <div className="flex items-center gap-3">
-        <button onClick={() => setPicking(!picking)} className="relative shrink-0">
-          <Icon value={icon} /><span className="absolute -right-1 -bottom-1 rounded-full bg-white px-1 text-xs text-blue-600 shadow">✎</span>
-        </button>
-        <div className="min-w-0 flex-1">
-          {naming ? (
-            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onBlur={() => setNaming(false)} onKeyDown={(e) => e.key === 'Enter' && setNaming(false)}
-              className="w-full rounded-lg border border-slate-300 px-2 py-0.5 text-lg font-semibold" />
-          ) : canRename ? (
-            <button onClick={() => setNaming(true)} className="max-w-full truncate text-left text-lg font-semibold">{name} <span className="text-sm text-blue-600">✎</span></button>
-          ) : (
-            <div className="truncate text-lg font-semibold">{name} {tag}</div>
-          )}
-          {sub}
-        </div>
-        {action}
-      </div>
-      {picking && <IconPicker current={icon} pick={(i) => { setIcon(i); setPicking(false) }} />}
-    </div>
-  )
-}
-
-// The group under the name is where you change it, with the same pen as the name and icon.
-// A device nobody has sorted yet opens with the picker already showing.
-function DeviceHeader({ d }: { d: Device }) {
-  const { s, d: dispatch } = useStore()
-  const g = groupById(s, d.groupId)
-  const [moving, setMoving] = useState(g.kind === 'untrusted')
-  return (
-    <>
-      <EntityHeader icon={iconOf(d)} setIcon={(icon) => dispatch({ t: 'setIcon', deviceId: d.id, icon })} name={d.name} setName={(name) => dispatch({ t: 'renameDevice', deviceId: d.id, name })}
-        sub={<>
-          <button onClick={() => setMoving(!moving)} className="flex items-center gap-2 text-sm text-slate-600"><Icon value={g.icon} className="text-base leading-none" size="size-5" />{g.name} <span className="text-blue-600">✎</span></button>
-          {d.thisDevice && <div className="text-xs font-semibold text-blue-700">This is the phone you're holding</div>}
-          {d.firstSeen && <div className="text-xs text-slate-500">First seen {fmtIn(d.firstSeen, s.now)}</div>}
-        </>} />
-      {moving && <Card className="mt-3"><div className="mb-2 text-xs font-semibold text-slate-500">{g.kind === 'untrusted' ? 'Promote to' : 'Move to'}</div><MoveTo d={d} /></Card>}
-    </>
-  )
-}
-
-function GroupHeader({ g }: { g: Group }) {
-  const { s, d } = useStore()
-  const builtIn = g.kind === 'untrusted' || g.kind === 'visitors'
-  const n = devicesIn(s, g.id).length
-  return (
-    <EntityHeader icon={g.icon} setIcon={(icon) => d({ t: 'setGroupIcon', groupId: g.id, icon })} name={g.name} setName={(name) => d({ t: 'rename', groupId: g.id, name })}
-      canRename={!builtIn} tag={<span className="rounded bg-slate-200 px-1.5 align-middle text-[11px] font-semibold text-slate-600">built-in</span>}
-      sub={<div className="text-sm text-slate-600">{n} device{n === 1 ? '' : 's'}</div>}
-      action={<PauseButton g={g} />} />
-  )
-}
-
 function DeviceNotice({ d }: { d: Device }) {
   const { s } = useStore()
   const g = groupById(s, d.groupId)
@@ -396,11 +302,11 @@ function DeviceDetail({ id }: { id: string }) {
 // ---------- groups and schedules ----------
 // The button names its action and stays neutral; the status dot and text next to it show the state.
 // Red is kept for destructive actions, and pausing is easy to undo (see the ticket for sources).
-export function PauseButton({ g }: { g: Group }) {
+export function PauseButton({ g, wide }: { g: Group; wide?: boolean }) {
   const { d } = useStore()
   return (
     <button onClick={(e) => { e.stopPropagation(); d({ t: g.paused ? 'resume' : 'pause', groupId: g.id }) }}
-      className="min-h-10 w-28 shrink-0 rounded-full border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 active:bg-slate-100">
+      className={cx('shrink-0 border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 active:bg-slate-100', wide ? 'min-h-11 w-full rounded-xl' : 'min-h-10 w-28 rounded-full')}>
       {g.paused ? '▶ Resume' : '⏸ Pause'}
     </button>
   )

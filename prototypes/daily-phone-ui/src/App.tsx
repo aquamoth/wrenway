@@ -1,6 +1,6 @@
 // PROTOTYPE — throwaway. Question: how should the household's daily jobs look and behave on a phone?
 // Plan: three structurally different variants of the whole daily UI on one page, switchable via ?variant=A|B|C.
-// Mock data only, no backend. The prototype bar also switches role (manager/owner) and moves the clock.
+// Mock data only, no backend. The prototype bar also switches role (manager/owner), how name, icon and group are edited (✎1–3), and moves the clock.
 // Round 2 (after the first reaction): variant A is the base; B and C are kept only for comparison.
 import { useEffect, useState } from 'react'
 import { StoreProvider, useStore } from './store'
@@ -116,6 +116,11 @@ function PrototypeBar({ current, set }: { current: string; set: (k: string) => v
           <div className="flex overflow-hidden rounded-lg bg-white/15">
             {(['manager', 'owner'] as const).map((r) => (
               <button key={r} onClick={() => d({ t: 'role', role: r })} className={cx('px-2 py-1.5 font-semibold capitalize', s.role === r && 'bg-white text-fuchsia-700')}>{r}</button>
+            ))}
+          </div>
+          <div className="flex overflow-hidden rounded-lg bg-white/15" title="How name, icon and group are edited">
+            {([1, 2, 3] as const).map((n) => (
+              <button key={n} onClick={() => d({ t: 'headVariant', v: n })} className={cx('px-2 py-1.5 font-semibold', s.headVariant === n && 'bg-white text-fuchsia-700')}>✎{n}</button>
             ))}
           </div>
           <span className="ml-auto font-mono tabular-nums">{fmtTime(s.now)}</span>
