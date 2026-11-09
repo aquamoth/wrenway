@@ -92,6 +92,10 @@ _Avoid_: level, security level, isolation level
 
 ## System
 
+**Captive portal**:
+How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is never a login gate for internet access.
+_Avoid_: splash page, login page, hotspot portal
+
 **Platform**:
 A combination of hardware and operating system the appliance runs on, such as a two-port x86 box with a given Linux base.
 _Avoid_: target, device (ambiguous with a household's devices)
