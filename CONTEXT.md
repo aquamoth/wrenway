@@ -111,3 +111,7 @@ _Avoid_: driver, mapping layer, port
 **Plugin**:
 An add-on that brings functionality beyond the core, such as a VPN. An **official plugin** is one maintained in this project.
 _Avoid_: extension, add-on, app
+
+**Fallback**:
+Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
+_Avoid_: rollback (kept for returning to an earlier configuration), revert, downgrade
