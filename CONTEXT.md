@@ -17,7 +17,7 @@ The first account, created at first boot, with every right. The owner holds it.
 _Avoid_: admin account, superuser
 
 **Manager**:
-The role that runs what an owner has set up, on every access group: pauses groups, uses overrides, creates, edits and deletes schedules, deactivates and activates them, promotes devices out of Untrusted, moves devices between existing access groups, and renames devices. It cannot create or rename access groups, or place devices in the black hole.
+The role that runs what an owner has set up, on every access group: pauses groups, uses overrides, creates, edits and deletes schedules, deactivates and activates them, promotes devices out of Untrusted, moves devices between existing access groups, and renames devices and access groups. It cannot create or delete access groups, or place devices in the black hole.
 _Avoid_: admin, parent
 
 ## Devices and groups
@@ -31,7 +31,7 @@ The access group a device lands in when the appliance doesn't recognise it. A st
 _Avoid_: guest, quarantine, blocked
 
 **Visitors**:
-The access group for guests' devices: good speed, isolated from each other and from home devices apart from explicit exceptions such as casting to a TV. A deliberate placement, not a trusted device.
+The access group for guests' devices: good internet speed, isolated from each other and from the home's own networks. A deliberate placement, not a trusted device. It is built in, like Untrusted: it can't be deleted, renamed or given other rules.
 _Avoid_: guest (ambiguous with Untrusted)
 
 **Black hole**:
