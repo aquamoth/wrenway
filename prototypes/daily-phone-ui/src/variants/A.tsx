@@ -6,6 +6,7 @@ import { WIFI, fmtDays } from '../mock'
 import {
   Card, Dot, Icon, DevicesPanel, NetworkPanel, PauseButton, Section, SheetHost, aps, activeDevices, cx, devicesIn, familyGroups,
   problems, scheduleLine, stateText, totalRate, useSheet, groupById,
+  QrGlyph,
 } from '../ui'
 
 export const name = 'Tabs like the reference app'
@@ -87,7 +88,7 @@ function Home({ go, open }: { go: (t: Tab) => void; open: ReturnType<typeof useS
       )}
       <div className="mt-6 grid grid-cols-2 gap-3">
         {[
-          { icon: '🔑', label: 'Share Wi-Fi', on: () => open({ k: 'share' }) },
+          { icon: <QrGlyph />, label: 'Share Wi-Fi', on: () => open({ k: 'share' }) },
           { icon: '👪', label: 'Family Wi-Fi', on: () => go('family') },
         ].map((t) => (
           <button key={t.label} onClick={t.on} className="flex aspect-[4/3] flex-col items-center justify-center gap-1 rounded-2xl bg-white shadow-sm active:bg-slate-50">

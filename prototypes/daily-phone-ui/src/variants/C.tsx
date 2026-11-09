@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useStore } from '../store'
 import { ICON, WIFI, linkVerdict } from '../mock'
-import { Dot, PauseButton, SheetHost, cx, devicesIn, familyGroups, linkFor, stateText, useSheet, verdictTone, type SheetRef } from '../ui'
+import { Dot, PauseButton, SheetHost, cx, devicesIn, familyGroups, linkFor, stateText, useSheet, verdictTone, type SheetRef, QrGlyph } from '../ui'
 
 export const name = 'Network map and group tiles'
 
@@ -17,7 +17,7 @@ export default function VariantC() {
       <header className="pt-safe flex items-center gap-2 px-4 pt-4">
         <h1 className="flex-1 text-xl font-bold">{WIFI.ssid}</h1>
         {fresh.length > 0 && <button onClick={() => open({ k: 'untrusted' })} className="min-h-10 rounded-full bg-amber-100 px-3 text-sm font-semibold text-amber-800">❔ {fresh.length} new</button>}
-        <button onClick={() => open({ k: 'share' })} className="size-10 rounded-full bg-white shadow-sm">🔑</button>
+        <button onClick={() => open({ k: 'share' })} className="size-10 rounded-full bg-white shadow-sm"><QrGlyph className="size-5" /></button>
         <div className="relative">
           <button onClick={() => setMenu(!menu)} className="size-10 rounded-full bg-white shadow-sm">☰</button>
           {menu && (

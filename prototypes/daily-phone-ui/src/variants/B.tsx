@@ -5,6 +5,7 @@ import { HOUR, fmtIn, fmtWhen, groupState, upcoming, running, type Schedule } fr
 import {
   Btn, Card, Dot, PauseButton, Section, SheetHost, aps, activeDevices, cx, devicesIn, familyGroups, groupById, problems,
   stateText, totalRate, useSheet,
+  QrGlyph,
 } from '../ui'
 
 export const name = 'Now and next feed'
@@ -135,7 +136,7 @@ export default function VariantB() {
 
           <div className="mt-6 grid grid-cols-3 gap-2">
             {[
-              { icon: '🔑', label: 'Share Wi-Fi', k: 'share' as const },
+              { icon: <QrGlyph />, label: 'Share Wi-Fi', k: 'share' as const },
               { icon: '📱', label: 'Devices', k: 'devices' as const },
               { icon: '⚡', label: 'Speed test', k: 'network' as const },
               { icon: '❔', label: 'New devices', k: 'untrusted' as const },

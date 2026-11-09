@@ -228,6 +228,15 @@ export function deviceSeries(s: State, d: Device, range: 'live' | '24h' | '7d' |
   return Array.from({ length: 30 }, (_, i) => Math.round(d.usage[i % 7] * (0.7 + 0.6 * Math.abs(Math.sin(i + k))) * 100) / 100)
 }
 
+/** A generic QR-code glyph (there is no QR emoji). Sized like an emoji of the surrounding text. */
+export function QrGlyph({ className = 'size-[1em]' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={cx('inline-block fill-slate-800', className)} aria-hidden="true">
+      <path d="M3 3h8v8H3zm2 2v4h4V5zm8-2h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zm1-9h2v2H6zm11 0h2v2h-2zM6 16h2v2H6zm7-3h2v2h-2zm2 2h2v2h-2zm2-2h2v2h-2zm2 2h2v2h-2zm-6 2h2v2h-2zm4 0h2v2h-2zm2 2h2v2h-2zm-4 0h2v2h-2z" />
+    </svg>
+  )
+}
+
 /** An icon: an emoji, or a photo the person took (stored as a small data URL). */
 export function Icon({ value, className = 'text-5xl', size = 'size-14' }: { value: string; className?: string; size?: string }) {
   if (value.startsWith('data:')) return <img src={value} alt="" className={cx(size, 'rounded-2xl object-cover')} />
