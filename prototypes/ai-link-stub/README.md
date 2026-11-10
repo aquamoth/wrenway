@@ -5,8 +5,11 @@ Throwaway. Question: how does Claude Code or Codex on the owner's computer come 
 `ai-link-stub` serves the router's MCP endpoint, its own OAuth authorization server (approving at once, with no consent page yet), its certificate at `/cert.pem`, and the link scripts in `link/`.
 
 ```sh
-cargo run -- <host> <port> <cert.pem> <key.pem> ./link
+cargo run -- <host> <port> <cert.pem> <key.pem> ./link --ui http://localhost:5188   # consent on the web UI
+cargo run -- <host> <port> <cert.pem> <key.pem> ./link --auto-approve              # scripted link tests
 ```
+
+With `--ui`, `/authorize` sends the browser to the first-boot prototype's consent page (`prototypes/daily-phone-ui`, run with `STUB_URL=https://localhost:<port> pnpm dev`), which checks the admin password the wizard saved. The wizard reaches the stub through Vite's `/stub` proxy, as the real web UI will reach its own router: it gets the copied commands from `/link/info` and polls `/link/status` until the agent has linked.
 
 The certificate must be a `CA:FALSE` leaf with the host in its subject alternative names; Codex refuses a `CA:TRUE` one even when trusted. Backdate its start (`notBefore`): a computer whose clock runs behind, as a dual-booted Windows often does, rejects a certificate made minutes ago as "not time valid", and the router itself may not know the time at first boot.
 

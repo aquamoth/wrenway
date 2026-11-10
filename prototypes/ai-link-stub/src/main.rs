@@ -1,14 +1,17 @@
-//! PROTOTYPE — the router's MCP server and OAuth authorization server, stubbed. Question: how does Claude Code or
-//! Codex on the owner's computer come to trust the router's self-signed certificate and link to it?
-//! (Prototype: linking an AI agent.)
+//! PROTOTYPE — the router's MCP server and OAuth authorization server, stubbed. Questions: how does Claude Code or
+//! Codex on the owner's computer come to trust the router's self-signed certificate and link to it, and what does the
+//! owner see while it happens? (Prototype: linking an AI agent.)
 //!
 //! Serves over HTTPS with the router's certificate:
 //! - MCP streamable HTTP at `/mcp`, with one read-only tool and `instructions` for the agent;
-//! - OAuth 2.1 metadata, dynamic client registration, an `/authorize` that approves at once (the consent page comes
-//!   later), `/token` and `/revoke`;
-//! - `/cert.pem`, and the per-client link scripts under `/link/`, with `{{BASE}}` filled in.
+//! - OAuth 2.1 metadata, dynamic client registration, `/authorize`, `/token` and `/revoke`. `/authorize` sends the
+//!   owner's browser to the web UI's consent page, which posts back to `/authorize/decide` with the admin password;
+//! - `/cert.pem`, and the per-client link scripts under `/link/`, with `{{BASE}}` filled in;
+//! - for the web UI: `/link/info` (the copied commands and the fingerprint), `/link/status` (linked agents), and
+//!   `/prototype/password`, where the mock wizard tells the stub the admin password it saved.
 //!
-//! Usage: ai-link-stub <host> <port> <cert.pem> <key.pem> <link-scripts-dir>
+//! Usage: ai-link-stub <host> <port> <cert.pem> <key.pem> <link-scripts-dir> [--ui <web-ui-url>] [--auto-approve]
+//! With --auto-approve, `/authorize` approves at once (for scripted tests of the link commands).
 
 use axum::{
     Form, Json, Router,
@@ -18,20 +21,31 @@ use axum::{
     routing::{get, post},
 };
 use axum_server::tls_rustls::RustlsConfig;
+use base64::Engine;
 use rand::{Rng, distr::Alphanumeric};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 struct App {
     base: String,
     cert: String,
+    fingerprint: String,
     scripts: PathBuf,
+    ui: Option<String>,
+    auto_approve: bool,
     tokens: Mutex<HashSet<String>>,
+    password: Mutex<Option<String>>,
+    pending: Mutex<HashMap<String, HashMap<String, String>>>, // consent request id -> /authorize parameters
+    codes: Mutex<HashMap<String, String>>,                     // authorization code -> client name
+    registered: Mutex<HashMap<String, String>>,                // DCR client id -> client name
+    grants: Mutex<Vec<Value>>,
 }
 type S = State<Arc<App>>;
 
@@ -43,20 +57,43 @@ fn log(msg: impl AsRef<str>) {
     println!("{}", msg.as_ref());
 }
 
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// The SHA-256 fingerprint of the certificate's DER bytes, in the colon form `openssl x509 -fingerprint` prints.
+fn fingerprint(pem: &str) -> String {
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = base64::engine::general_purpose::STANDARD.decode(b64).expect("certificate PEM");
+    Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+}
+
 #[tokio::main]
 async fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let [_, host, port, cert, key, scripts] = a.as_slice() else {
-        eprintln!("usage: ai-link-stub <host> <port> <cert.pem> <key.pem> <link-scripts-dir>");
+    if a.len() < 6 {
+        eprintln!("usage: ai-link-stub <host> <port> <cert.pem> <key.pem> <link-scripts-dir> [--ui <url>] [--auto-approve]");
         std::process::exit(2);
-    };
+    }
+    let (host, port, cert, key, scripts) = (&a[1], &a[2], &a[3], &a[4], &a[5]);
+    let ui = a.iter().position(|x| x == "--ui").and_then(|i| a.get(i + 1)).cloned();
+    let auto_approve = a.iter().any(|x| x == "--auto-approve");
     let port: u16 = port.parse().expect("port");
     let base = if port == 443 { format!("https://{host}") } else { format!("https://{host}:{port}") };
+    let cert_pem = std::fs::read_to_string(cert).expect("cert");
     let app = Arc::new(App {
         base: base.clone(),
-        cert: std::fs::read_to_string(cert).expect("cert"),
+        fingerprint: fingerprint(&cert_pem),
+        cert: cert_pem,
         scripts: scripts.into(),
+        ui,
+        auto_approve,
         tokens: Mutex::new(HashSet::new()),
+        password: Mutex::new(None),
+        pending: Mutex::new(HashMap::new()),
+        codes: Mutex::new(HashMap::new()),
+        registered: Mutex::new(HashMap::new()),
+        grants: Mutex::new(Vec::new()),
     });
 
     let routes = Router::new()
@@ -65,12 +102,16 @@ async fn main() {
         .route("/.well-known/oauth-authorization-server", get(asm))
         .route("/.well-known/openid-configuration", get(asm))
         .route("/authorize", get(authorize))
+        .route("/authorize/decide", post(decide))
         .route("/token", post(token_ep))
         .route("/register", post(register))
-        .route("/revoke", post(|| async { log("REVOKE"); StatusCode::OK }))
+        .route("/revoke", post(|| async { StatusCode::OK }))
         .route("/mcp", get(mcp_get).post(mcp_post).delete(|| async { StatusCode::OK }))
-        .route("/cert.pem", get(cert_pem))
+        .route("/cert.pem", get(cert_pem_ep))
+        .route("/link/info", get(link_info))
+        .route("/link/status", get(link_status))
         .route("/link/{file}", get(link_script))
+        .route("/prototype/password", post(set_password))
         .with_state(app)
         .layer(axum::middleware::from_fn(log_request));
 
@@ -87,7 +128,7 @@ async fn main() {
 async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let line = format!("{} {}", req.method(), req.uri().path());
     let res = next.run(req).await;
-    log(format!("  {line} -> {}", res.status().as_u16()));
+    log(format!("{line} -> {}", res.status().as_u16()));
     res
 }
 
@@ -118,14 +159,52 @@ async fn asm(State(s): S) -> Json<Value> {
     }))
 }
 
-/// Approves at once. The real page asks the owner, who is signed in with the admin password.
-async fn authorize(State(s): S, Query(q): Query<HashMap<String, String>>) -> Response {
-    log(format!("AUTHORIZE client_id={:?}", q.get("client_id")));
-    let Some(redirect) = q.get("redirect_uri") else { return StatusCode::BAD_REQUEST.into_response() };
+/// The name the owner sees for a client: from its CIMD client id, or what it registered as.
+fn client_name(s: &App, client_id: &str) -> String {
+    if client_id.contains("claude.ai") { return "Claude Code".into() }
+    if client_id.contains("chatgpt.com") { return "Codex".into() }
+    s.registered.lock().unwrap().get(client_id).cloned().unwrap_or_else(|| "An AI agent".into())
+}
+
+fn back_to_client(s: &App, q: &HashMap<String, String>, result: &str) -> Response {
+    let redirect = &q["redirect_uri"];
     let sep = if redirect.contains('?') { '&' } else { '?' };
     let state = q.get("state").cloned().unwrap_or_default();
-    let loc = format!("{redirect}{sep}code={}&state={}&iss={}", token(), enc(&state), enc(&s.base));
-    Redirect::to(&loc).into_response()
+    Redirect::to(&format!("{redirect}{sep}{result}&state={}&iss={}", enc(&state), enc(&s.base))).into_response()
+}
+
+/// The CLI opens this in the owner's browser. It hands over to the web UI's consent page.
+async fn authorize(State(s): S, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !q.contains_key("redirect_uri") { return StatusCode::BAD_REQUEST.into_response() }
+    let client = client_name(&s, q.get("client_id").map(String::as_str).unwrap_or_default());
+    if s.auto_approve || s.ui.is_none() {
+        let code = token();
+        s.codes.lock().unwrap().insert(code.clone(), client);
+        return back_to_client(&s, &q, &format!("code={code}"));
+    }
+    let id = token();
+    s.pending.lock().unwrap().insert(id.clone(), q);
+    Redirect::to(&format!("{}/?consent={id}&client={}", s.ui.as_ref().unwrap(), enc(&client))).into_response()
+}
+
+/// The consent page posts here: Allow needs the admin password; Deny sends the client an access_denied.
+async fn decide(State(s): S, Form(f): Form<HashMap<String, String>>) -> Response {
+    let Some(q) = f.get("req").and_then(|id| s.pending.lock().unwrap().remove(id)) else {
+        return (StatusCode::BAD_REQUEST, "This request has expired. Run the command again.").into_response();
+    };
+    if f.get("allow").map(String::as_str) != Some("1") {
+        return back_to_client(&s, &q, "error=access_denied");
+    }
+    let ok = s.password.lock().unwrap().as_deref().is_some_and(|p| Some(p) == f.get("password").map(String::as_str));
+    if !ok {
+        let id = f["req"].clone();
+        let client = client_name(&s, q.get("client_id").map(String::as_str).unwrap_or_default());
+        s.pending.lock().unwrap().insert(id.clone(), q);
+        return Redirect::to(&format!("{}/?consent={id}&client={}&wrong=1", s.ui.as_ref().unwrap(), enc(&client))).into_response();
+    }
+    let code = token();
+    s.codes.lock().unwrap().insert(code.clone(), client_name(&s, q.get("client_id").map(String::as_str).unwrap_or_default()));
+    back_to_client(&s, &q, &format!("code={code}"))
 }
 
 fn enc(v: &str) -> String {
@@ -138,15 +217,25 @@ fn enc(v: &str) -> String {
 }
 
 async fn token_ep(State(s): S, Form(f): Form<HashMap<String, String>>) -> Json<Value> {
-    log(format!("TOKEN grant={:?} client_id={:?}", f.get("grant_type"), f.get("client_id")));
+    if f.get("grant_type").map(String::as_str) == Some("authorization_code") {
+        let client = f.get("code").and_then(|c| s.codes.lock().unwrap().remove(c));
+        if let Some(client) = client {
+            log(format!("LINKED {client}"));
+            let mut g = s.grants.lock().unwrap();
+            g.retain(|x| x["client"] != client.as_str());
+            g.push(json!({ "client": client, "at": now() }));
+        }
+    }
     let t = token();
     s.tokens.lock().unwrap().insert(t.clone());
     Json(json!({ "access_token": t, "token_type": "Bearer", "expires_in": 3600, "refresh_token": token(), "scope": "wrenway" }))
 }
 
-async fn register(Json(mut j): Json<Value>) -> (StatusCode, Json<Value>) {
-    log(format!("REGISTER {}", j.get("client_name").unwrap_or(&Value::Null)));
-    j["client_id"] = json!(format!("dcr-{}", &token()[..8]));
+async fn register(State(s): S, Json(mut j): Json<Value>) -> (StatusCode, Json<Value>) {
+    let id = format!("dcr-{}", &token()[..8]);
+    let name = j["client_name"].as_str().unwrap_or("An AI agent").to_string();
+    s.registered.lock().unwrap().insert(id.clone(), name);
+    j["client_id"] = json!(id);
     j["token_endpoint_auth_method"] = json!("none");
     (StatusCode::CREATED, Json(j))
 }
@@ -173,12 +262,8 @@ Start with the overview tool, then help the owner with what the router reports. 
 the owner's go-ahead.";
 
 async fn mcp_post(State(s): S, h: HeaderMap, Json(msg): Json<Value>) -> Response {
-    if !authed(&s, &h) {
-        log("POST /mcp without a token -> 401");
-        return challenge(&s);
-    }
+    if !authed(&s, &h) { return challenge(&s) }
     let method = msg["method"].as_str().unwrap_or_default();
-    log(format!("MCP {method}"));
     if method == "server/discover" { return StatusCode::BAD_REQUEST.into_response() }
     let Some(id) = msg.get("id").cloned() else { return StatusCode::ACCEPTED.into_response() };
     let result = match method {
@@ -204,15 +289,38 @@ async fn mcp_post(State(s): S, h: HeaderMap, Json(msg): Json<Value>) -> Response
     r
 }
 
-async fn cert_pem(State(s): S) -> impl IntoResponse {
-    log("GET /cert.pem");
+async fn cert_pem_ep(State(s): S) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/x-pem-file")], s.cert.clone())
+}
+
+/// What the web UI's link page shows: one copied command per client and OS, with the certificate's fingerprint.
+async fn link_info(State(s): S) -> Json<Value> {
+    let (b, fp) = (&s.base, &s.fingerprint);
+    let unix = |c: &str| format!(
+        "mkdir -p ~/.wrenway && curl -fsSk {b}/cert.pem -o ~/.wrenway/router.pem && openssl x509 -in ~/.wrenway/router.pem -noout -fingerprint -sha256 | grep -qi '={fp}$' && curl -fsS --cacert ~/.wrenway/router.pem {b}/link/{c}.sh -o ~/.wrenway/link.sh && sh ~/.wrenway/link.sh");
+    let win = |c: &str| format!(
+        "$d=\"$HOME\\.wrenway\"; $p=\"$d\\router.pem\"; New-Item -ItemType Directory -Force $d | Out-Null; curl.exe -fsSk {b}/cert.pem -o $p; $c=New-Object Security.Cryptography.X509Certificates.X509Certificate2 $p; if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-',':') -eq '{fp}') {{ curl.exe -fsS --ssl-no-revoke --cacert $p {b}/link/{c}.ps1 | Out-String | Invoke-Expression }} else {{ Write-Host 'The certificate does not match the router page.' }}");
+    Json(json!({
+        "base": b, "fingerprint": fp,
+        "commands": {
+            "claude": { "mac": unix("claude"), "linux": unix("claude"), "windows": win("claude") },
+            "codex": { "mac": unix("codex"), "linux": unix("codex"), "windows": win("codex") },
+        },
+    }))
+}
+
+async fn link_status(State(s): S) -> Json<Value> {
+    Json(json!({ "grants": *s.grants.lock().unwrap() }))
+}
+
+async fn set_password(State(s): S, Json(j): Json<Value>) -> StatusCode {
+    *s.password.lock().unwrap() = j["password"].as_str().map(String::from);
+    StatusCode::NO_CONTENT
 }
 
 /// A link script, served over HTTPS. The copied command fetches it only after it trusts the certificate.
 async fn link_script(State(s): S, Path(file): Path<String>) -> Response {
     if file.contains('/') || file.contains("..") { return StatusCode::NOT_FOUND.into_response() }
-    log(format!("GET /link/{file}"));
     match std::fs::read_to_string(s.scripts.join(&file)) {
         Ok(body) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body.replace("{{BASE}}", &s.base)).into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),

@@ -10,7 +10,7 @@ import { StoreProvider, useStore } from '../store'
 import VariantA from '../variants/A'
 import { cx } from '../ui'
 import { WIFI } from '../mock'
-import { Doorway, Rejoin, Restarting, TakeOver, type Ctx, type Fw, type FwWorld, type Scan, type Unit, type Wan } from './steps'
+import { Consent, Doorway, Rejoin, Restarting, TakeOver, type Ctx, type Fw, type FwWorld, type Scan, type Unit, type Wan } from './steps'
 import { Wizard } from './variants'
 import { SCENARIOS, freshInstall, unitName, type Hw, type Known, type Via } from './world'
 
@@ -22,6 +22,9 @@ export interface World { hw: Hw; via: Via; wan: Wan; fw: FwWorld; run: number }
 
 export default function FirstBoot() {
   const [w, setW] = useWorld()
+  // The CLI opens the router's /authorize in the browser, which hands over to this page's consent route.
+  const q = new URLSearchParams(location.search)
+  if (q.get('consent')) return <div className="@container flex min-h-dvh flex-col"><Consent id={q.get('consent')!} client={q.get('client') ?? 'An AI agent'} wrong={q.has('wrong')} /></div>
   return (
     <div className="@container flex min-h-dvh flex-col">
       {import.meta.env.DEV && <Bar w={w} set={setW} />}
@@ -35,6 +38,24 @@ function useWide() {
   const [wide, setWide] = useState(() => matchMedia(q).matches)
   useEffect(() => { const m = matchMedia(q); const h = () => setWide(m.matches); m.addEventListener('change', h); return () => m.removeEventListener('change', h) }, [])
   return wide
+}
+
+/** The AI link needs a terminal, so only a computer gets the offer. A phone on the setup Wi-Fi never does. */
+function isComputer(w: World) {
+  return w.via !== 'wifi' && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)
+}
+
+/** Agents the router has linked, polled from the stub while the AI path is chosen. */
+function useLinked(on: boolean) {
+  const [linked, setLinked] = useState<string[]>([])
+  useEffect(() => {
+    if (!on) return
+    const poll = () => fetch('/stub/link/status').then((r) => r.json()).then((j) => setLinked(j.grants.map((g: { client: string }) => g.client))).catch(() => {})
+    poll()
+    const iv = setInterval(poll, 1500)
+    return () => clearInterval(iv)
+  }, [on])
+  return linked
 }
 
 const ARRIVE_MS = 700 // one household device asks for an address this often
@@ -59,6 +80,8 @@ function Journey({ w }: { w: World }) {
   const [holed, setHoled] = useState<string[]>([])
   const [trusted, setTrusted] = useState<string[]>([])
   const [names, setNames] = useState<Record<string, string>>({})
+  const [aiChosen, setAiChosen] = useState(false)
+  const linked = useLinked(aiChosen)
   const [dev, setDev] = useState<0 | 1>(0) // which device holds setup: the first, or a second that took over
   const [knock, setKnock] = useState(false) // a second device has opened router.local
   useEffect(() => { const h = () => setKnock(true); addEventListener('second-device', h); return () => removeEventListener('second-device', h) }, [])
@@ -119,7 +142,12 @@ function Journey({ w }: { w: World }) {
   const ctx: Ctx = {
     sc, via: w.via, wide, wan: w.wan, online, checking: wanAt !== null && !online,
     fw, fwKind: w.fw, fwProgress, update: () => setFwChoice(Date.now()), declineUpdate: () => setFwChoice('declined'),
-    password, savePassword: setPassword,
+    password,
+    savePassword: (p) => {
+      setPassword(p)
+      // The stub checks the consent page against it. On the real router this is the root account.
+      fetch('/stub/prototype/password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: p }) }).catch(() => {})
+    },
     hasWifi, oldWifi, wifi,
     saveWifi: (x) => {
       // A phone on the setup Wi-Fi drops off whenever the name or password changes.
@@ -134,6 +162,10 @@ function Journey({ w }: { w: World }) {
     trust: (id) => setTrusted((t) => [...t, id]),
     setBlackhole: (id, on) => setHoled((h) => (on ? [...h, id] : h.filter((x) => x !== id))),
     renameUnit: (id, name) => setNames((n) => ({ ...n, [id]: name })),
+    canOfferAgent: online && isComputer(w),
+    aiChosen,
+    chooseAi: setAiChosen,
+    linked,
     canActivate: !!password,
     activate: () => setStage('daily'),
   }

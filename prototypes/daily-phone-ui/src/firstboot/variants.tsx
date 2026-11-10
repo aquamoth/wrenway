@@ -4,15 +4,16 @@
 // docs/design/interaction.md. Back on every page but the first; Forward only returns to pages already visited.
 import { useEffect, useState } from 'react'
 import { cx } from '../ui'
-import { ActionBar, CheckStep, FW_NEW, KnownDevices, NetworkStep, PasswordStep, WifiStep, type Action, type Ctx } from './steps'
+import { ActionBar, AgentStep, CheckStep, FW_NEW, KnownDevices, NetworkStep, PasswordStep, WifiStep, type Action, type Ctx } from './steps'
 import { suggestPassword, suggestWifiName } from './world'
 
-type Step = 'check' | 'password' | 'wifi' | 'network' | 'devices' | 'ready'
+type Step = 'check' | 'password' | 'agent' | 'wifi' | 'network' | 'devices' | 'ready'
 
 export function Wizard({ ctx }: { ctx: Ctx }) {
   // The scan comes before the Wi-Fi: access points it adopts or trusts are what give a plain box Wi-Fi at all, and
   // adopting one reads its current name and password, so the Wi-Fi page can offer to keep them.
-  const steps: Step[] = ['check', 'password', 'network', ...(ctx.hasWifi ? ['wifi' as const] : []), 'devices', 'ready']
+  // Choosing the AI path adds the link step right after the password, which the consent needs.
+  const steps: Step[] = ['check', 'password', ...(ctx.aiChosen ? ['agent' as const] : []), 'network', ...(ctx.hasWifi ? ['wifi' as const] : []), 'devices', 'ready']
   const [i, setI] = useState(0)
   const [max, setMax] = useState(0)
   const [dir, setDir] = useState<'next' | 'back'>('next')
@@ -29,7 +30,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
   const go = (n: number) => { setDir(n < i ? 'back' : 'next'); setI(n); setMax((m) => Math.max(m, n)); scrollTo(0, 0) }
   const next = () => go(Math.min(i + 1, steps.length - 1))
 
-  const title = { check: 'Checking your router', password: 'Admin password', wifi: 'Your Wi-Fi', network: 'Scan your network', devices: 'Your devices', ready: 'Ready' }[step]
+  const title = { check: 'Checking your router', password: 'Admin password', agent: 'Link your AI agent', wifi: 'Your Wi-Fi', network: 'Scan your network', devices: 'Your devices', ready: 'Ready' }[step]
 
   // Each step's actions. The action bar orders them: staying on the page above leaving it, the primary first in each.
   let actions: Action[] = []
@@ -39,11 +40,21 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
         actions = [{ label: `Update to ${FW_NEW}`, primary: true, onClick: ctx.update }, { label: 'Not now', leaves: true, onClick: () => { ctx.declineUpdate(); next() } }]
       } else {
         const busy = ctx.fw === 'checking' || ctx.fw === 'downloading' || ctx.fw === 'installing'
-        actions = [{ label: ctx.online || ctx.checking ? 'Next' : 'Continue without internet', primary: true, leaves: true, onClick: next, disabled: busy }]
+        actions = [{ label: ctx.online || ctx.checking ? 'Next' : 'Continue without internet', primary: true, leaves: true, onClick: () => { ctx.chooseAi(false); next() }, disabled: busy }]
+        // The alternative flow, once there is internet, and only on a device that can run an agent.
+        if (ctx.canOfferAgent && !busy) actions.push({ label: 'Set up with an AI agent', leaves: true, onClick: () => { ctx.chooseAi(true); next() } })
       }
       break
     case 'password':
       actions = [{ label: 'Next', primary: true, leaves: true, onClick: () => { ctx.savePassword(pw); next() }, disabled: pw.length < 12 }]
+      break
+    case 'agent':
+      // The page notices the link by itself, so the button carries the state.
+      actions = [
+        { label: ctx.linked.length ? 'Next' : 'Waiting for the link…', primary: true, leaves: true, onClick: next, disabled: !ctx.linked.length },
+        // Dropping the AI path removes this step, so the wizard is already on the next one.
+        { label: 'Continue without an agent', leaves: true, onClick: () => { setDir('next'); ctx.chooseAi(false) } },
+      ]
       break
     case 'wifi':
       actions = [{ label: 'Next', primary: true, leaves: true, onClick: () => { ctx.saveWifi({ ssid: (ssid ?? '').trim(), pass: pass ?? '' }); next() }, disabled: !ssid?.trim() || (pass ?? '').length < 8 }]
@@ -82,6 +93,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       <div className="mt-8 flex-1 pb-8">
         {step === 'check' && <CheckStep ctx={ctx} />}
         {step === 'password' && <PasswordStep ctx={ctx} value={pw} setValue={setPw} />}
+        {step === 'agent' && <AgentStep ctx={ctx} />}
         {step === 'wifi' && <WifiStep ctx={ctx} ssid={ssid ?? ''} setSsid={setSsid} pass={pass ?? ''} setPass={setPass} />}
         {step === 'network' && <NetworkStep ctx={ctx} />}
         {step === 'devices' && <KnownDevices ctx={ctx} />}

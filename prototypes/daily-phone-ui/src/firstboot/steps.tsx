@@ -52,6 +52,11 @@ export interface Ctx {
   trust: (id: string) => void
   setBlackhole: (id: string, on: boolean) => void
   renameUnit: (id: string, name: string) => void
+  // The AI path. Offered only where it can be delivered: on a computer, with internet.
+  canOfferAgent: boolean
+  aiChosen: boolean
+  chooseAi: (on: boolean) => void
+  linked: string[] // names of the agents that have linked, from the router
   canActivate: boolean
   activate: () => void
 }
@@ -493,6 +498,86 @@ function DeviceSheet({ d, edit, close }: { d: Known; edit: (p: Partial<Known>) =
           </div>
         )}
     </BottomSheet>
+  )
+}
+
+type AgentClient = 'claude' | 'codex'
+type Os = 'mac' | 'linux' | 'windows'
+const AGENT_NAMES: Record<AgentClient, string> = { claude: 'Claude Code', codex: 'Codex' }
+const OS_NAMES: Record<Os, string> = { mac: 'macOS', linux: 'Linux', windows: 'Windows' }
+const thisOs = (): Os => (/Windows/i.test(navigator.userAgent) ? 'windows' : /Mac/i.test(navigator.userAgent) ? 'mac' : 'linux')
+
+/** A small segmented choice. */
+function Segments<T extends string>({ value, set, options }: { value: T; set: (v: T) => void; options: [T, string][] }) {
+  return (
+    <div className="flex rounded-xl bg-slate-200/70 p-1">
+      {options.map(([v, l]) => (
+        <button key={v} type="button" onClick={() => set(v)} className={cx('min-h-10 flex-1 rounded-lg text-sm font-semibold', value === v ? 'bg-white shadow-sm' : 'text-slate-600')}>{l}</button>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * Link an AI agent from this computer: one copied command per client and OS, from the router. It checks the
+ * router's certificate against its fingerprint, makes that CLI trust it, adds the router and opens the browser to
+ * approve. The page notices the link by itself; the wizard's own button carries the state.
+ */
+export function AgentStep({ ctx }: { ctx: Ctx }) {
+  const [client, setClient] = useState<AgentClient>('claude')
+  const [os, setOs] = useState<Os>(thisOs)
+  const [info, setInfo] = useState<{ commands: Record<AgentClient, Record<Os, string>> } | null | 'down'>(null)
+  useEffect(() => { fetch('/stub/link/info').then((r) => r.json()).then(setInfo).catch(() => setInfo('down')) }, [])
+  const cmd = info && info !== 'down' ? info.commands[client][os] : ''
+  return (
+    <div>
+      <p className="text-slate-600">Your agent can finish the setup with you: scan the network, adopt what it finds and sort your devices. You can keep going here at any time.</p>
+      <div className="mt-6"><Segments value={client} set={setClient} options={[['claude', 'Claude Code'], ['codex', 'Codex']]} /></div>
+      <p className="mt-6 text-slate-600">Run this in a terminal on this computer. Your browser then opens to approve the link.</p>
+      <div className="mt-3"><Segments value={os} set={setOs} options={[['mac', OS_NAMES.mac], ['linux', OS_NAMES.linux], ['windows', OS_NAMES.windows]]} /></div>
+      {info === 'down'
+        ? <p className="mt-3 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900">Prototype: start <code>ai-link-stub</code> for the commands.</p>
+        : (
+          // Copy sits in the box's corner, so it stays in view however long the command is.
+          <div className="relative mt-3">
+            <pre className="max-h-40 overflow-auto rounded-2xl bg-slate-900 p-4 pr-20 text-xs leading-relaxed break-all whitespace-pre-wrap text-slate-100">{cmd || '…'}</pre>
+            <button type="button" disabled={!cmd} onClick={() => navigator.clipboard?.writeText(cmd)}
+              className="absolute top-2 right-2 rounded-lg bg-white/15 px-3 py-1.5 text-sm font-semibold text-white active:bg-white/25">⧉ Copy</button>
+          </div>
+        )}
+      {ctx.linked.length > 0 && (
+        <div className="mt-4 divide-y divide-slate-100">
+          {ctx.linked.map((n) => <Row key={n} icon="🤖" name={n} right={<Pill tone="green">Linked</Pill>} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+export const agentName = (c: string) => AGENT_NAMES[c as AgentClient] ?? c
+
+/**
+ * The consent page, reached from the router's /authorize when the CLI opens the browser. Allow needs the admin
+ * password, so only the owner links an agent. It posts straight back to the router, which returns to the CLI.
+ */
+export function Consent({ id, client, wrong }: { id: string; client: string; wrong: boolean }) {
+  return (
+    <form method="post" action="/stub/authorize/decide" className="mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-14">
+      <input type="hidden" name="req" value={id} />
+      <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+      <div className="text-center text-6xl">🤖</div>
+      <h1 className="mt-6 text-center text-3xl font-bold">Link {client}?</h1>
+      <p className="mt-4 text-center text-slate-600">{client} on this computer gets the same rights as you: it can change any setting on the router. You can unlink it at any time.</p>
+      <div className="mt-8 text-sm font-semibold text-slate-500">Admin password</div>
+      <div className="mt-1">
+        <Box><input autoFocus type="password" name="password" autoComplete="current-password" className={cx(bare, 'font-mono text-xl font-semibold')} /></Box>
+      </div>
+      {wrong && <p className="mt-2 text-sm text-red-700">That isn't the admin password.</p>}
+      <div className="flex-1" />
+      <div className="sticky bottom-0 -mx-5 flex flex-col gap-2 bg-slate-50/95 px-5 pt-3 pb-5">
+        <button name="allow" value="1" className="min-h-14 w-full rounded-2xl bg-blue-600 text-lg font-bold text-white active:bg-blue-700">Link {client}</button>
+        <button name="allow" value="0" className="min-h-11 w-full rounded-xl font-semibold text-blue-600 active:bg-blue-50">Don't link</button>
+      </div>
+    </form>
   )
 }
 
