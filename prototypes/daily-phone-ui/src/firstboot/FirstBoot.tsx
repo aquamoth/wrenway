@@ -108,12 +108,19 @@ function Journey({ w }: { w: World }) {
     return [f.id, { status, trusted: trusted.includes(f.id), blackhole: holed.includes(f.id), name: names[f.id] ?? unitName(sc, f) }]
   }))
   const adopted = sc.found.filter((f) => units[f.id].status === 'adopted').map((f) => f.id)
+  // Wi-Fi to configure: radios of its own, or access points the scan adopted or trusted. Once there, the page stays.
+  const apsInUse = sc.found.filter((f) => f.kind === 'ap' && !units[f.id].blackhole && (units[f.id].status === 'adopted' || units[f.id].trusted))
+  const wifiSeen = useRef(false)
+  if (sc.radios || apsInUse.length) wifiSeen.current = true
+  const hasWifi = wifiSeen.current
+  // Adopting an access point reads its Wi-Fi before replacing its other settings.
+  const oldWifi = sc.wifiFromAps && apsInUse.some((f) => units[f.id].status === 'adopted') ? sc.wifiFromAps : null
 
   const ctx: Ctx = {
     sc, via: w.via, wide, wan: w.wan, online, checking: wanAt !== null && !online,
     fw, fwKind: w.fw, fwProgress, update: () => setFwChoice(Date.now()), declineUpdate: () => setFwChoice('declined'),
     password, savePassword: setPassword,
-    hasWifi: sc.radios || !!sc.wifiFromAps, wifi,
+    hasWifi, oldWifi, wifi,
     saveWifi: (x) => {
       // A phone on the setup Wi-Fi drops off whenever the name or password changes.
       if (x && w.via === 'wifi' && (x.ssid !== wifi?.ssid || x.pass !== wifi?.pass)) setRejoin(true)
@@ -127,7 +134,7 @@ function Journey({ w }: { w: World }) {
     trust: (id) => setTrusted((t) => [...t, id]),
     setBlackhole: (id, on) => setHoled((h) => (on ? [...h, id] : h.filter((x) => x !== id))),
     renameUnit: (id, name) => setNames((n) => ({ ...n, [id]: name })),
-    canActivate: online && !!password,
+    canActivate: !!password,
     activate: () => setStage('daily'),
   }
 

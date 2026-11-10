@@ -36,7 +36,8 @@ export interface Ctx {
   declineUpdate: () => void
   password: string | null
   savePassword: (p: string) => void
-  hasWifi: boolean // the box has radios, or there are access points to put the Wi-Fi on
+  hasWifi: boolean // the box has radios, or the scan adopted or trusted access points
+  oldWifi: { ssid: string; pass: string } | null // read from an adopted access point
   wifi: { ssid: string; pass: string } | null
   saveWifi: (w: { ssid: string; pass: string } | null) => void
   known: Known[]
@@ -199,8 +200,10 @@ export function PasswordStep({ ctx, value, setValue }: { ctx: Ctx; value: string
 
 /** The Wi-Fi everyone joins: a display name and a password. Radio details wait for each radio's own page. */
 export function WifiStep({ ctx, ssid, setSsid, pass, setPass }: { ctx: Ctx; ssid: string; setSsid: (v: string) => void; pass: string; setPass: (v: string) => void }) {
+  const byHand = ctx.found.filter((f) => f.kind === 'ap' && ctx.units[f.id].trusted && !ctx.units[f.id].blackhole).map((f) => ctx.units[f.id].name)
   return (
     <div>
+      {ctx.oldWifi && ssid === ctx.oldWifi.ssid && pass === ctx.oldWifi.pass && <p className="mb-5 text-slate-600">Your access points already use these. Keep them, and nothing has to join again.</p>}
       <div className="text-sm font-semibold text-slate-500">Wi-Fi name</div>
       <p className="text-sm text-slate-500">What everyone sees in their list of Wi-Fi networks.</p>
       <div className="mt-2">
@@ -213,6 +216,7 @@ export function WifiStep({ ctx, ssid, setSsid, pass, setPass }: { ctx: Ctx; ssid
         <Box><input name="wifi-key" autoComplete="off" data-bwignore data-1p-ignore spellCheck={false} value={pass} onChange={(e) => setPass(e.target.value)} placeholder="At least 8 characters" className={cx(bare, 'font-mono text-lg font-semibold')} /></Box>
         <button type="button" onClick={() => setPass(suggestPassword())} className={cx(quiet, 'mt-2')}>🎲 New password</button>
       </div>
+      {byHand.length > 0 && <p className="mt-6 text-slate-600">The router can't change {byHand.join(' or ')}: set the same name and password on {byHand.length > 1 ? 'them' : 'it'} by hand.</p>}
     </div>
   )
 }
@@ -315,9 +319,10 @@ interface DrawerAction { label: string; onClick?: () => void; tone?: 'primary' |
  */
 export function Drawer({ onClose, head, children, actions }: { onClose: () => void; head: ReactNode; children?: ReactNode; actions: DrawerAction[] }) {
   const [leaving, setLeaving] = useState(false)
-  const close = () => { if (!leaving) { setLeaving(true); setTimeout(onClose, 200) } }
+  // A finishing action applies once the drawer is away, so its content doesn't change under the slide.
+  const close = (then?: () => void) => { if (!leaving) { setLeaving(true); setTimeout(() => { then?.(); onClose() }, 200) } }
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
     addEventListener('keydown', h)
     document.body.style.overflow = 'hidden'
     return () => { removeEventListener('keydown', h); document.body.style.overflow = '' }
@@ -325,15 +330,16 @@ export function Drawer({ onClose, head, children, actions }: { onClose: () => vo
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center @3xl:items-center">
       {/* Only the backdrop fades; the drawer itself stays opaque while it slides. */}
-      <div onClick={close} className={cx('absolute inset-0 bg-black/40', leaving ? 'fb-fade-out' : 'fb-fade-in')} />
+      <div onClick={() => close()} className={cx('absolute inset-0 bg-black/40', leaving ? 'fb-fade-out' : 'fb-fade-in')} />
       <div className={cx('relative flex max-h-[92%] w-full flex-col rounded-t-3xl bg-slate-50 @3xl:max-w-lg @3xl:rounded-3xl', leaving ? 'fb-sheet-out' : 'fb-sheet-in')}>
-        <button aria-label="Put away" onClick={close} className="mx-auto flex h-6 w-16 shrink-0 items-center justify-center"><span className="h-1.5 w-10 rounded-full bg-slate-300" /></button>
+        <button aria-label="Put away" onClick={() => close()} className="mx-auto flex h-6 w-16 shrink-0 items-center justify-center"><span className="h-1.5 w-10 rounded-full bg-slate-300" /></button>
         <div className="px-5">{head}</div>
         <div className="overflow-y-auto px-5 pt-4">{children}</div>
         <div className="px-5 pt-4 pb-6">
-          {actions.map((a) => (
-            <button key={a.label} disabled={a.disabled} onClick={() => { a.onClick?.(); if (a.closes) close() }}
-              className={cx('w-full font-semibold disabled:opacity-40', a.tone === 'primary' ? 'mb-2 min-h-14 rounded-2xl bg-blue-600 text-lg text-white active:bg-blue-700' : 'min-h-11 rounded-xl text-blue-600 active:bg-blue-50')}>
+          {/* Quiet actions change things without finishing; the primary at the very bottom finishes and puts it away. */}
+          {[...actions.filter((a) => a.tone !== 'primary'), ...actions.filter((a) => a.tone === 'primary')].map((a) => (
+            <button key={a.label} disabled={a.disabled} onClick={() => (a.closes ? close(a.onClick) : a.onClick?.())}
+              className={cx('w-full font-semibold disabled:opacity-40', a.tone === 'primary' ? 'mt-2 min-h-14 rounded-2xl bg-blue-600 text-lg text-white active:bg-blue-700' : 'min-h-11 rounded-xl text-blue-600 active:bg-blue-50')}>
               {a.label}
             </button>
           ))}
@@ -359,13 +365,12 @@ function NameHead({ icon, name, rename, placeholder }: { icon: string; name: str
 function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }) {
   const u = ctx.units[f.id]
   const [confirm, setConfirm] = useState(false)
-  const was = ctx.sc.wifiFromAps
   const wifi = ctx.wifi
   const children = ctx.found.filter((x) => x.parent === f.id).length
   const used = f.ports ? Math.min(f.ports, 1 + children + Math.floor(f.ports / 3)) : 0
   const what = f.kind === 'ap' ? 'access point' : 'switch'
   const steps = f.kind === 'ap'
-    ? ['Turn off its own DHCP server.', 'Set it to access point (bridge) mode.', wifi ? `Set its Wi-Fi to ${wifi.ssid}, with the password from the Wi-Fi page.` : 'Turn its Wi-Fi off, or give it a name and password of its own.']
+    ? ['Turn off its own DHCP server.', 'Set it to access point (bridge) mode.', wifi ? `Set its Wi-Fi to ${wifi.ssid}, with the password from the Wi-Fi page.` : 'Leave its Wi-Fi for now: you choose the name and password next.']
     : ['Turn off its own DHCP server.', 'Put every port on the same network, with no VLANs.']
   const checks = u.status === 'adopted'
     ? ['Settings replaced', 'Reachable', ...(f.kind === 'ap' && wifi ? [`Broadcasting ${wifi.ssid}`] : [])]
@@ -391,16 +396,15 @@ function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }
         <p className="mt-3 text-slate-600">Trust it to make it part of your network. The router shows it on the map and reports its problems, but can't change its settings.</p>
       </>
     )
-    actions = [{ label: 'Trust', tone: 'primary', onClick: () => ctx.trust(f.id) }, hole]
+    actions = [{ label: 'Trust', tone: 'primary', onClick: () => ctx.trust(f.id), closes: true }, hole]
   } else if (f.adoptable) {
     body = (
       <p className="text-slate-600">The router can manage this {what}. Adopting replaces its current settings.
-        {f.kind === 'ap' && was && wifi && (wifi.ssid !== was.ssid || wifi.pass !== was.pass) && (
-          wifi.ssid === was.ssid ? <> Devices on {wifi.ssid} near it need the new password to get back on.</> : <> Devices on {was.ssid} near it must join {wifi.ssid} instead.</>)}
+        {f.kind === 'ap' && (wifi ? <> Its Wi-Fi becomes {wifi.ssid}.</> : <> Its Wi-Fi name and password carry over to the Wi-Fi page.</>)}
       </p>
     )
     actions = confirm
-      ? [{ label: 'Replace its settings', tone: 'primary', onClick: () => { ctx.adopt(f.id); setConfirm(false) } }, { label: 'Cancel', onClick: () => setConfirm(false) }]
+      ? [{ label: 'Replace its settings', tone: 'primary', onClick: () => { ctx.adopt(f.id); setConfirm(false) }, closes: true }, { label: 'Cancel', onClick: () => setConfirm(false) }]
       : [{ label: 'Adopt', tone: 'primary', onClick: () => setConfirm(true) }, hole]
   } else {
     body = (

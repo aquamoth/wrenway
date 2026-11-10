@@ -1,8 +1,8 @@
 // PROTOTYPE — the first-boot wizard on https://router.local, after the doorway. The owner chose the wizard (variant A);
-// the one-page variant B is in the branch history. Order: internet and firmware, admin password, Wi-Fi (when there is
-// Wi-Fi), scan the LAN and adopt, known devices, Activate. One primary button at the bottom drives the wizard; at most
+// the one-page variant B is in the branch history. Order: internet and firmware, admin password, scan the LAN and adopt,
+// Wi-Fi (when the box has radios, or the scan brought access points), known devices, Activate. One primary button at the bottom drives the wizard; at most
 // one quiet alternative sits under it. Back is always there; Forward only returns to pages already visited.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { cx } from '../ui'
 import { CheckStep, FW_NEW, KnownDevices, NetworkStep, PasswordStep, WifiStep, type Ctx } from './steps'
 import { suggestPassword, suggestWifiName } from './world'
@@ -11,14 +11,22 @@ type Step = 'check' | 'password' | 'wifi' | 'network' | 'devices' | 'ready'
 interface Action { label: string; onClick: () => void; disabled?: boolean; tone?: 'go' }
 
 export function Wizard({ ctx }: { ctx: Ctx }) {
-  const steps: Step[] = ['check', 'password', ...(ctx.hasWifi ? ['wifi' as const] : []), 'network', 'devices', 'ready']
+  // The scan comes before the Wi-Fi: access points it adopts or trusts are what give a plain box Wi-Fi at all, and
+  // adopting one reads its current name and password, so the Wi-Fi page can offer to keep them.
+  const steps: Step[] = ['check', 'password', 'network', ...(ctx.hasWifi ? ['wifi' as const] : []), 'devices', 'ready']
   const [i, setI] = useState(0)
   const [max, setMax] = useState(0)
   const [dir, setDir] = useState<'next' | 'back'>('next')
   const [pw, setPw] = useState(() => ctx.password ?? suggestPassword())
-  const [ssid, setSsid] = useState(() => ctx.wifi?.ssid ?? ctx.sc.wifiFromAps?.ssid ?? suggestWifiName(ctx.sc.nearby))
-  const [pass, setPass] = useState(() => ctx.wifi?.pass ?? suggestPassword())
+  // Filled in on first arrival at the Wi-Fi page, once the scan has had its say.
+  const [ssid, setSsid] = useState<string | null>(ctx.wifi?.ssid ?? null)
+  const [pass, setPass] = useState<string | null>(ctx.wifi?.pass ?? null)
   const step = steps[i]
+  useEffect(() => {
+    if (step !== 'wifi' || ssid !== null) return
+    setSsid(ctx.oldWifi?.ssid ?? suggestWifiName(ctx.sc.nearby))
+    setPass(ctx.oldWifi?.pass ?? suggestPassword())
+  }, [step, ssid, ctx.oldWifi, ctx.sc.nearby])
   const go = (n: number) => { setDir(n < i ? 'back' : 'next'); setI(n); setMax((m) => Math.max(m, n)); scrollTo(0, 0) }
   const next = () => go(Math.min(i + 1, steps.length - 1))
 
@@ -40,7 +48,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       primary = { label: 'Next', onClick: () => { ctx.savePassword(pw); next() }, disabled: pw.length < 12 }
       break
     case 'wifi':
-      primary = { label: 'Next', onClick: () => { ctx.saveWifi({ ssid: ssid.trim(), pass }); next() }, disabled: !ssid.trim() || pass.length < 8 }
+      primary = { label: 'Next', onClick: () => { ctx.saveWifi({ ssid: (ssid ?? '').trim(), pass: pass ?? '' }); next() }, disabled: !ssid?.trim() || (pass ?? '').length < 8 }
       // Not offered to a phone on the setup Wi-Fi: it would cut itself off.
       if (ctx.via !== 'wifi') secondary = { label: 'Keep Wi-Fi disabled', onClick: () => { ctx.saveWifi(null); next() } }
       break
@@ -59,7 +67,8 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       if (ctx.scan !== 'scanning') secondary = { label: ctx.scan === 'done' ? 'Scan again' : 'Scan the network', onClick: ctx.startScan }
       break
     case 'ready':
-      primary = { label: ctx.canActivate ? 'Activate' : !ctx.password ? 'Activate · needs a password' : 'Activate · needs internet', onClick: ctx.activate, disabled: !ctx.canActivate, tone: 'go' }
+      // Only the password is needed: a router may run without internet, in a lab say.
+      primary = { label: ctx.canActivate ? 'Activate' : 'Activate · needs a password', onClick: ctx.activate, disabled: !ctx.canActivate, tone: 'go' }
       break
   }
 
@@ -76,7 +85,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       <div className="mt-8 flex-1 pb-8">
         {step === 'check' && <CheckStep ctx={ctx} />}
         {step === 'password' && <PasswordStep ctx={ctx} value={pw} setValue={setPw} />}
-        {step === 'wifi' && <WifiStep ctx={ctx} ssid={ssid} setSsid={setSsid} pass={pass} setPass={setPass} />}
+        {step === 'wifi' && <WifiStep ctx={ctx} ssid={ssid ?? ''} setSsid={setSsid} pass={pass ?? ''} setPass={setPass} />}
         {step === 'network' && <NetworkStep ctx={ctx} />}
         {step === 'devices' && <KnownDevices ctx={ctx} />}
         {step === 'ready' && <Ready ctx={ctx} />}
@@ -96,6 +105,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
 /** The last page: what was set, then the one-time button. */
 function Ready({ ctx }: { ctx: Ctx }) {
   const adopted = Object.values(ctx.units).filter((u) => u.status === 'adopted' && !u.blackhole).length
+  const reported = Object.values(ctx.units).filter((u) => u.trusted && !u.blackhole).length
   const others = ctx.known.filter((d) => !d.me)
   const sorted = others.filter((d) => d.groupId !== 'untrusted').length
   const line = (ok: boolean, text: string) => <li className="flex gap-3 py-2"><span className={ok ? 'text-emerald-600' : 'text-slate-300'}>{ok ? '✓' : '–'}</span><span className={ok ? '' : 'text-slate-500'}>{text}</span></li>
@@ -104,7 +114,7 @@ function Ready({ ctx }: { ctx: Ctx }) {
       {line(ctx.online, ctx.online ? 'Internet' : 'No internet yet')}
       {line(!!ctx.password, 'Admin password')}
       {ctx.hasWifi && line(!!ctx.wifi, ctx.wifi ? `Wi-Fi ${ctx.wifi.ssid}` : 'Wi-Fi disabled')}
-      {line(ctx.scan === 'done', ctx.scan === 'done' ? `Network scanned, ${adopted} adopted` : 'Network not scanned')}
+      {line(ctx.scan === 'done', ctx.scan === 'done' ? `Network scanned: ${adopted} adopted, ${reported} reported` : 'Network not scanned')}
       {line(sorted > 0, `${sorted} of ${others.length} devices sorted, the rest stay Untrusted`)}
     </ul>
   )
