@@ -1,0 +1,39 @@
+# PROTOTYPE — AI link stub
+
+Throwaway. Question: how does Claude Code or Codex on the owner's computer come to trust the router's self-signed certificate, and link to it, with one copied command and no admin rights? (Prototype: linking an AI agent.)
+
+`ai-link-stub` serves the router's MCP endpoint, its own OAuth authorization server (approving at once, with no consent page yet), its certificate at `/cert.pem`, and the link scripts in `link/`.
+
+```sh
+cargo run -- <host> <port> <cert.pem> <key.pem> ./link
+```
+
+The certificate must be a `CA:FALSE` leaf with the host in its subject alternative names; Codex refuses a `CA:TRUE` one even when trusted.
+
+## The copied command
+
+The router's page shows one command per client and OS, with the certificate's SHA-256 fingerprint in it. The command downloads the certificate without trusting it, checks the fingerprint, then fetches the link script over a connection that trusts only that certificate.
+
+macOS and Linux, for `claude.sh` or `codex.sh`:
+
+```sh
+mkdir -p ~/.wrenway && curl -fsSk <base>/cert.pem -o ~/.wrenway/router.pem && openssl x509 -in ~/.wrenway/router.pem -noout -fingerprint -sha256 | grep -qi '=<fingerprint>$' && curl -fsS --cacert ~/.wrenway/router.pem <base>/link/claude.sh | sh
+```
+
+Windows PowerShell, for `claude.ps1` or `codex.ps1` (`curl.exe` ships with Windows; Schannel needs `--ssl-no-revoke` for a self-signed certificate):
+
+```powershell
+$d="$HOME\.wrenway"; $p="$d\router.pem"; New-Item -ItemType Directory -Force $d | Out-Null; curl.exe -fsSk <base>/cert.pem -o $p; $c=New-Object Security.Cryptography.X509Certificates.X509Certificate2 $p; if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-',':') -eq '<fingerprint>') { curl.exe -fsS --ssl-no-revoke --cacert $p <base>/link/claude.ps1 | Out-String | Invoke-Expression } else { Write-Host 'The certificate does not match the router page.' }
+```
+
+## What each script does
+
+- **Claude Code:** sets `NODE_EXTRA_CA_CERTS` in the `env` block of `~/.claude/settings.json` (which adds to the normal roots), then `claude mcp add --scope user` and `claude mcp login`. With no JSON tool to rely on, the sh script edits the file as Claude Code writes it, and changes nothing if it doesn't recognise the layout.
+- **Codex:** writes a bundle of the computer's roots plus the router's certificate to `~/.wrenway/codex-roots.pem` and sets `SSL_CERT_FILE` to it in `~/.codex/.env` (it replaces the system's roots), then `codex mcp add`, which starts the sign-in by itself.
+
+## Tested
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Claude Code 2.1.319 | Links and connects; settings with and without `env`, empty `env`, and a second run | | |
+| Codex 0.167.0 | Links; the bundle still reaches OpenAI | | |
