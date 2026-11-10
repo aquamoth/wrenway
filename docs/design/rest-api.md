@@ -1,0 +1,90 @@
+# The REST API
+
+The domain model behind the REST API, as settled by [Grilling: the domain model behind the REST API](https://github.com/aquamoth/wrenway/issues/15). Every operation is available here; the web UI, the MCP server, the CLI and later native apps are all clients of it. Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
+
+## Principles
+
+- **Simple rules over special cases.** This is a household router. Where a plain rule works, there are no exceptions to it.
+- **One API for every client.** The web UI calls the REST API directly, with no session API of its own. It is tested against the same surface as everyone else.
+- **The appliance computes, clients show.** Anything derived (is a group paused, limited by a schedule, or free; when is its next block) comes from the appliance, so no two clients can disagree.
+
+## Resources
+
+Each resource has two parts:
+
+- **`spec`**: what people set. Clients write it.
+- **`status`**: what the appliance observes and derives. Only the appliance writes it.
+
+Time series (usage, time online, the DNS lookups of devices in Untrusted) are read-only metrics under the resource they belong to, not part of `status`.
+
+Everything sits under `/api/v1`:
+
+| Resource | `spec` | `status` and actions |
+| --- | --- | --- |
+| `accounts` | role, password | sessions (list, sign out) |
+| `agents` | linked agents and their grants | revoke |
+| `devices` | name, icon, type, access group, paused | addresses, attachment point, signal, rate, first and last seen, separation; usage metrics; DNS lookups while in Untrusted |
+| `groups` (access groups) | name, icon, which groups it may reach, management access, filtering, speed, paused; VLAN and subnet (allocated automatically, technical) | paused, limited or free, and its next block; time online |
+| `schedules` | name, access groups, blocks (days, start, end), active | running and next block; `overrides` beneath it: skip the next block, delay by 30 minutes, end the running one |
+| `infrastructure` | kind (appliance, switch, access point), name, adopted or not; access group when not adopted, so the Black hole works for it too | online, model, firmware, separation; `ports` and `radios` beneath it, which are the attachment points; scan and adopt as jobs |
+| `wans` | which port (picked automatically until Activate) | DHCPv4 lease, internet reachable |
+| `wifi` | the household network (name, code); the setup Wi-Fi until Activate | which access points serve it |
+| `links` | none | a link between two items of infrastructure, its expected speed, its last test; test as a job |
+| `setup` | the wizard's place | who drives setup; take over, activate |
+| `system` | none | version, whether an update exists and how severe; update (job), fallback, factory reset |
+| `revisions` | none | list; roll back (owner only) |
+| `changesets` | none | preview, apply, confirm |
+| `jobs` | none | state, progress, result, who started it |
+| `events` | none | the WebSocket: subscribe to any resource or collection |
+| `plugins/<plugin>/…` | the plugin's own | none |
+
+Notes on the nouns:
+
+- **Accounts, not people.** Children have no account; their access groups stand for them.
+- **No word for "a switch or an access point".** They are items of `infrastructure` with a kind. The appliance is one too, so "which port is this device on" works the same on the box and on a switch.
+- **No VLAN or interface resources.** An access group owns its VLAN and subnet. The polished UI never shows them; the API does.
+- **`wans` is a collection** holding one item for now, so a second WAN isn't ruled out.
+- **A device** has an id of the appliance's own and a list of the hardware addresses it has used (later also its own Wi-Fi key). A new address is merged into an existing device only on proof, such as the session cookie of a signed-in browser. Otherwise it is a new device in Untrusted, and the stale one ages out. There is no merging by hand for now.
+- **A pause** is `paused` in the `spec` of an access group or a device. **An override** belongs to one schedule and one of its blocks.
+
+## Transport
+
+- **Writes and actions go over HTTP:** `POST`, `PATCH` and `DELETE`. Each request gets one clear answer, which matters when a connection drops during a Wi-Fi rename or a confirm window.
+- **Reads go over HTTP `GET`, or by subscribing on the WebSocket** at `/api/v1/events`. A subscription sends the current state and then every change, so the web UI never polls. Events the appliance only observes (a new device, an access point going offline, a confirm window running out) arrive on the same socket.
+- **Long actions are jobs.** Scan, adopt, a link test, a firmware update, and later backup and restore all answer `202` with a job; its progress arrives on the socket.
+- **Authentication:** browsers use their session cookie (HttpOnly, Secure, SameSite=Strict) plus an anti-forgery header. Agents, the CLI and apps use bearer tokens.
+- **Errors per request:** "not allowed for a manager", "would cut your own access", "changed since your preview" and the like map onto HTTP status codes.
+
+## Applying changes
+
+- **A single write applies at once.** It returns the new `spec`. `status` shows applying, applied or failed, and the socket pushes the outcome. A single write is a changeset with one operation.
+- **A changeset** applies several operations at once, all or nothing. It can be **previewed** first: a dry run that returns the diff and warnings such as "this cuts your own management access". This is how agents plan before they act. There are no drafts kept on the appliance.
+- **A risky change** reverts after 90 seconds unless the client that made it confirms. A change is risky when its preview says it may cut the caller's management access, or when it touches the WAN, ports, a group's management access, adoption, or a rollback.
+  - The client confirms by itself as soon as it reaches the appliance under the new state. The web UI does so when its socket reconnects. An agent does so with its next MCP request from the same computer; the appliance's own MCP server can't, because reaching itself proves nothing.
+  - If nobody confirms, the change reverts, every client hears it on the socket, and the revert is a revision of its own.
+- **Two people at once:** a previewed changeset carries the revision it was previewed against, and applying it is refused if anything it touches has changed since. Single writes are last-write-wins per field, and every other client sees the result within a second.
+- **The lockout rules** from the map (nobody can pause or move the device they are using, nobody can pause their own group) are refusals with a clear error. The API knows which device a request comes from by its source address.
+
+## Undoing changes
+
+- **Every applied change becomes a revision:** the whole state anyone set, configuration, daily state and accounts and agent grants alike, with when, who (the account, plus web, agent or CLI) and a summary.
+- **Not in a revision:** sessions, which are just who is signed in right now, and anything the appliance only observes. Otherwise a rollback past your own sign-in would sign you out, so you couldn't confirm it.
+- **Rollback** returns the appliance to an earlier revision, exactly as it was then. Only an owner can roll back. It is a risky change, so it goes through the confirm window. It is itself a new revision, so it can be undone. "Undo the last change" is a rollback to the revision before it.
+- **History starts at Activate**, which creates revision 1. The wizard's steps before it are saved but are not revisions, so a rollback never leaves the appliance un-activated; going back to first boot is the factory reset.
+- **How many are kept** is limited only by the storage set aside for them on each platform, not by age.
+- **The list of revisions is the activity log.** There is no separate audit log.
+- Time-based effects need no special care. An override restored from an earlier revision that has already ended is simply over, and schedule blocks are computed, never stored.
+
+## Versioning
+
+- The major version is in the path: `/api/v1`. Within a version, changes are only additive.
+- The OpenAPI document, generated from the Rust code, is served at `/api/v1/openapi.json`.
+- A breaking change gets `/api/v2`, served alongside v1 for a deprecation period.
+- The web UI and the MCP server ship in the same image, so they never lag. The rule protects scripts, third-party clients and the later native apps.
+- Plugin routes sit under `/api/v1/plugins/<plugin>/…`. How a plugin versions its own routes is left to the plugin work.
+
+## Left open elsewhere on the map
+
+- Backups, and identity beyond the root account (household members' enrolment, more roles, agent grants' scopes and expiry). The inventory leaves room for both.
+- How the MCP server presents this API to agents: tool grain, and how preview and confirm become MCP tools.
+- What the core asks of a platform adapter to apply, verify and revert a change: [Grilling: the HAL contract](https://github.com/aquamoth/wrenway/issues/16).

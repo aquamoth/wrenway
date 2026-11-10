@@ -12,6 +12,10 @@ _Avoid_: admin, superadmin, IT person, power user
 A person who uses the appliance's daily features from a phone without configuring the network. Typically holds the manager role.
 _Avoid_: end user, parent, family member (as a role)
 
+**Account**:
+Someone who signs in to the appliance, holding a role (owner or manager). People who never sign in, such as children, have no account; the access groups their devices are in stand for them.
+_Avoid_: user, person, profile
+
 **Root account**:
 The first account, created at first boot, with every right. The owner holds it.
 _Avoid_: admin account, superuser
@@ -21,6 +25,10 @@ The role that runs what an owner has set up, on every access group: pauses group
 _Avoid_: admin, parent
 
 ## Devices and groups
+
+**Device**:
+A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only when the appliance has proof, such as the session of a signed-in browser; otherwise it is a new device in Untrusted.
+_Avoid_: client, host, station, endpoint
 
 **Access group**:
 A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group.
@@ -72,7 +80,7 @@ _Avoid_: parent page, kids' page
 
 **Infrastructure**:
 The appliance and the household's switches and access points, which devices connect through.
-_Avoid_: network gear, equipment
+_Avoid_: network gear, equipment, unit, node (one item is simply a switch or an access point)
 
 **Adopted**:
 A switch or access point whose model is on the supported list, so the appliance configures it and keeps it configured; the owner only connects it. A plugin extends the list.
@@ -112,9 +120,17 @@ _Avoid_: driver, mapping layer, port
 An add-on that brings functionality beyond the core, such as a VPN. An **official plugin** is one maintained in this project.
 _Avoid_: extension, add-on, app
 
+**Revision**:
+The appliance's whole state as anyone set it (configuration, daily state such as pauses and placements, accounts and agent grants), saved each time a change is applied, with when, who and what changed. The appliance keeps as many as its storage allows. What the appliance only observes, such as which devices it has seen, is not part of a revision.
+_Avoid_: version (kept for system versions), snapshot, commit
+
+**Rollback**:
+Returning the appliance to an earlier revision, exactly as it was then. A rollback is itself a new revision, so it can be undone.
+_Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)
+
 **Fallback**:
 Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
-_Avoid_: rollback (kept for returning to an earlier configuration), revert, downgrade
+_Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade
 
 **Factory reset**:
 Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and the installed system version is kept. Nothing is routed again until the owner activates it.
