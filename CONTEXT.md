@@ -115,3 +115,7 @@ _Avoid_: extension, add-on, app
 **Fallback**:
 Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
 _Avoid_: rollback (kept for returning to an earlier configuration), revert, downgrade
+
+**Factory reset**:
+Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and the installed system version is kept. Nothing is routed again until the owner activates it.
+_Avoid_: reset (alone), wipe, reinstall, fallback

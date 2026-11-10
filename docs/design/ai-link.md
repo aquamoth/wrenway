@@ -17,8 +17,8 @@ How the owner links Claude Code or Codex on their own computer to the router, as
 
 ## Where it appears
 
-1. **Check page**, once there is internet: "Set up with an AI agent", a leave-action under Next. Not shown while busy, on a phone, or to a device on the setup Wi-Fi.
-2. Choosing it adds an **agent step** right after the admin password, so the link is approved with the password already set.
+1. **Admin password page**, when there is internet: "Set up with an AI agent", a leave-action under Next. Not shown while busy or on a phone. A computer on the setup Wi-Fi gets it too. (It moved here from the check page in [Grilling: first-boot claim and lockdown rules](https://github.com/aquamoth/wrenway/issues/10), because the link is approved with the password already set.)
+2. Choosing it saves the password, which also gives this computer internet for the agent's model, and goes to the **agent step**.
 3. **The offer**: what the agent does, and that it needs Claude Code or Codex with the owner's own subscription. Two large choices, Claude Code or Codex. The primary is "Link Claude Code" (or Codex); "Continue without an agent" removes the step.
 4. **The command**, only after "Link …": an operating-system choice (preselected from the browser) and the command, with Copy in the box's corner. The primary reads "Waiting for the link…", disabled, and becomes Next once the agent has linked.
 5. **While waiting**, the only way out is **Cancel**, and Back does the same: both withdraw the link and return to the offer, where the owner can pick the other agent or continue without one. Forward is hidden.
@@ -52,14 +52,18 @@ Each script removes an earlier `wrenway` entry before adding it again, so runnin
   - In any other browser it asks for the admin password.
   - The consent form carries an anti-forgery token bound to the session and the request.
 - **The router accepts a link request only while the setup page waits for that agent.** Showing the command starts the wait for that one agent; Cancel ends it and withdraws open consent requests and approvals not yet exchanged for a token. A cancelled run, or one for the other agent, lands on "No longer waiting for Claude Code" and links nothing.
-- **Linked agents** appear on the page as they link (the page polled in the prototype; WebSockets are wanted, see the task).
+- **Linked agents** appear on the page as they link (the page polled in the prototype; the real web UI uses the live channel over WebSockets).
+- **A linked agent is not a device that drives setup.** It acts for the root account through its grant; a takeover by another device leaves it linked.
+- **The setup Wi-Fi rename**: a computer on the setup Wi-Fi drops off when the Wi-Fi takes the household name. The router's instructions tell the agent to warn the owner first, make the rename its last action in that turn, and ask the owner to rejoin under the new name and then say so. Its MCP entry points at `router.local`, which doesn't change, so it carries on after the rejoin; it registers again only if it has to.
 
 ## Scenarios to test
 
 - Both agents on Linux, macOS and Windows: link, then a real conversation through the vendor's model with the trust settings in place.
 - Consent in the browser that saved the password (no password asked) and in another browser (password asked; a wrong one refused).
 - Cancel after the command was copied but before the browser opened; after the consent page opened; then linking the other agent.
-- No offer on a phone, on the setup Wi-Fi, without internet, or while the check is still running.
+- No offer on a phone or without internet; the offer on the password page, not the check page.
+- A computer on the setup Wi-Fi: link, let the agent rename the Wi-Fi, rejoin, and the agent carries on.
+- A takeover by another device while an agent is linked: the agent stays linked.
 - A computer whose clock runs an hour behind.
 
 ## Not prototyped, to implement and test
@@ -68,4 +72,5 @@ Each script removes an earlier `wrenway` entry before adding it again, so runnin
 - **Old Claude Code builds** (the npm build 2.1.114) have no `claude mcp login`. The script should check the version and say what to update.
 - **After Cancel**, the CLI in the terminal keeps waiting until the owner presses Ctrl+C. The router can't stop it.
 - **The prototype's Copy** falls back to an older copy method on plain HTTP. The real router serves HTTPS and doesn't need it.
+- **The prototype's offer** is still on the check page; the real one is on the admin password page.
 - **Unlinking**, and the list of linked agents with their grants, belong to identity on the map.
