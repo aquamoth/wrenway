@@ -11,6 +11,30 @@ import {
 
 export const cx = (...c: (string | false | undefined | null)[]) => c.filter(Boolean).join(' ')
 
+/**
+ * Copies text. The clipboard API exists only on HTTPS and localhost; the prototype also runs on plain HTTP over the
+ * network, so it falls back to selecting a hidden text area and copying that. The real router serves HTTPS.
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true } catch { /* not a secure context: fall back */ }
+  const t = document.createElement('textarea')
+  t.value = text
+  t.setAttribute('readonly', '')
+  t.style.cssText = 'position:fixed;top:0;left:0;opacity:0'
+  document.body.appendChild(t)
+  t.select()
+  const ok = document.execCommand('copy')
+  t.remove()
+  return ok
+}
+
+/** A copy action whose button says "Copied" for a moment: the state sits in the control itself. */
+export function useCopy(): [boolean, (text: string) => void] {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => { if (copied) { const t = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(t) } }, [copied])
+  return [copied, (text) => void copyText(text).then(setCopied)]
+}
+
 // ---------- derived values ----------
 export const activeDevices = (s: State) => s.devices.filter((d) => d.groupId !== 'blackhole' && (d.rate > 0 || d.usage[6] > 0.02))
 export const totalRate = (s: State) => Math.round(s.devices.filter((d) => d.groupId !== 'blackhole').reduce((a, d) => a + d.rate, 0) * 10) / 10
@@ -727,7 +751,7 @@ export function ShareWifi() {
   const { d } = useStore()
   const text = `WIFI:T:WPA;S:${WIFI.ssid};P:${WIFI.pass};;`
   const copy = async () => {
-    try { await navigator.clipboard.writeText(WIFI.pass); d({ t: 'toast', msg: 'Password copied' }) } catch { d({ t: 'toast', msg: 'Copy needs HTTPS. Prototype runs on plain HTTP' }) }
+    if (await copyText(WIFI.pass)) d({ t: 'toast', msg: 'Password copied' })
   }
   return (
     <div className="text-center">

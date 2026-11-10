@@ -3,7 +3,7 @@
 // live in variants.tsx; these pages only hold content and row actions. Standing rule: declutter. Values are edited in
 // place, lists open a page per item with a chevron, and nothing repeats what a button already says.
 import { useEffect, useState, type ReactNode } from 'react'
-import { Btn, Qr, cx } from '../ui'
+import { Btn, Qr, cx, useCopy } from '../ui'
 import { ICON } from '../mock'
 import { suggestPassword, suggestWifiName, type Found, type Known, type Scenario, type Via } from './world'
 
@@ -175,6 +175,7 @@ const bare = 'w-full min-w-0 bg-transparent py-1 outline-none placeholder:text-s
  *  Browsers don't offer a reveal toggle of their own (only Edge does, and only while typing), so the field brings one. */
 export function PasswordStep({ ctx, value, setValue }: { ctx: Ctx; value: string; setValue: (v: string) => void }) {
   const [show, setShow] = useState(true)
+  const [copied, copy] = useCopy()
   return (
     <div>
       <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
@@ -188,7 +189,7 @@ export function PasswordStep({ ctx, value, setValue }: { ctx: Ctx; value: string
         </Box>
         <div className="mt-2 flex justify-between">
           <button type="button" onClick={() => setValue(suggestPassword())} className={quiet}>🎲 New password</button>
-          <button type="button" onClick={() => navigator.clipboard?.writeText(value)} className={quiet}>⧉ Copy</button>
+          <button type="button" onClick={() => copy(value)} className={quiet}>{copied ? '✓ Copied' : '⧉ Copy'}</button>
         </div>
         {value.length > 0 && value.length < 12 && <p className="mt-1 text-sm text-amber-700">At least 12 characters.</p>}
         {/* On a laptop, the phone can scan it into its own password manager. Hidden with the password. */}
@@ -528,6 +529,7 @@ export type { AgentClient }
  */
 export function AgentStep({ ctx, client, setClient, shown }: { ctx: Ctx; client: AgentClient; setClient: (c: AgentClient) => void; shown: boolean }) {
   const [os, setOs] = useState<Os>(thisOs)
+  const [copied, copy] = useCopy()
   const [info, setInfo] = useState<{ commands: Record<AgentClient, Record<Os, string>> } | null | 'down'>(null)
   useEffect(() => { if (shown && !info) fetch('/stub/link/info').then((r) => r.json()).then(setInfo).catch(() => setInfo('down')) }, [shown, info])
   const cmd = info && info !== 'down' ? info.commands[client][os] : ''
@@ -553,8 +555,8 @@ export function AgentStep({ ctx, client, setClient, shown }: { ctx: Ctx; client:
           // Copy sits in the box's corner, so it stays in view however long the command is.
           <div className="relative mt-3">
             <pre className="max-h-40 overflow-auto rounded-2xl bg-slate-900 p-4 pr-20 text-xs leading-relaxed break-all whitespace-pre-wrap text-slate-100">{cmd || '…'}</pre>
-            <button type="button" disabled={!cmd} onClick={() => navigator.clipboard?.writeText(cmd)}
-              className="absolute top-2 right-2 rounded-lg bg-white/15 px-3 py-1.5 text-sm font-semibold text-white active:bg-white/25">⧉ Copy</button>
+            <button type="button" disabled={!cmd} onClick={() => copy(cmd)}
+              className="absolute top-2 right-2 rounded-lg bg-white/15 px-3 py-1.5 text-sm font-semibold text-white active:bg-white/25">{copied ? '✓ Copied' : '⧉ Copy'}</button>
           </div>
         )}
       {ctx.linked.length > 0 && (
