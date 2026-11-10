@@ -2,6 +2,8 @@
 
 Notes for the implementation and its tests, collected while grilling and running the prototype ("Prototype: the first-boot journey"). The prototype itself is throwaway; these rules are what it was for.
 
+> Copied to the `development` branch as `docs/design/first-boot.md`, which is the copy kept up to date.
+
 ## The journey
 
 1. **Doorway** (plain HTTP, from the captive portal): warns that the next page needs a certificate warning accepted, then moves to `https://router.local`. Arriving on HTTPS directly skips it.
