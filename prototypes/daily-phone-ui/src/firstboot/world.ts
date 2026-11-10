@@ -124,7 +124,7 @@ export function suggestWifiName(nearby: string[], not?: string) {
 export interface Known { id: string; name: string; type: DeviceType; groupId: string; me?: boolean }
 
 /** The daily UI's state right after activation: the device that set it up in Home (a placeholder name), the rest where the owner put them. */
-export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; scanned: boolean; adopted: string[]; blackholed: string[]; known: Known[] }): State {
+export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; scanned: boolean; adopted: string[]; blackholed: string[]; names?: Record<string, string>; known: Known[] }): State {
   const now = initialNow()
   const groups: Group[] = [
     { id: 'home', name: 'Home', kind: 'normal', paused: false, filtering: 'Off', icon: '🏠', color: 'bg-sky-500', timeOnline: zeros() },
@@ -150,7 +150,7 @@ export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; sc
   const nodes: NetNode[] = [
     { id: 'internet', name: 'Internet', kind: 'internet', online: opts.online, location: 'Your provider', offlineSince: opts.online ? undefined : now },
     { id: 'router', name: 'Router', kind: 'router', parent: 'internet', online: true, location: '', port: 1, ports: sc.ports, speed: '1 Gbps' },
-    ...present.map((f, i): NetNode => ({ id: f.id, name: unitName(sc, f), kind: f.kind, parent: up(f), online: true, location: '', port: i + 2, ports: f.ports, speed: '1 Gbps' })),
+    ...present.map((f, i): NetNode => ({ id: f.id, name: opts.names?.[f.id] || unitName(sc, f), kind: f.kind, parent: up(f), online: true, location: '', port: i + 2, ports: f.ports, speed: '1 Gbps' })),
   ]
   const links: Link[] = [
     { id: 'l-wan', from: 'internet', to: 'router', medium: 'Internet', expectedDown: 500, expectedUp: 100 },

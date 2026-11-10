@@ -12,3 +12,20 @@ html, body, #root { height: 100%; }
 
 /* Edge adds its own reveal button to password fields; ours is the one in the field. */
 input::-ms-reveal { display: none; }
+
+/* First boot: drawers slide up and down, wizard pages slide in from the side they come from. */
+@keyframes fb-sheet-in { from { transform: translateY(100%); } }
+@keyframes fb-sheet-out { to { transform: translateY(100%); } }
+@keyframes fb-fade-in { from { opacity: 0; } }
+@keyframes fb-fade-out { to { opacity: 0; } }
+@keyframes fb-page-next { from { transform: translateX(48px); opacity: 0; } }
+@keyframes fb-page-back { from { transform: translateX(-48px); opacity: 0; } }
+.fb-sheet-in { animation: fb-sheet-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.fb-sheet-out { animation: fb-sheet-out 0.2s ease-in forwards; }
+.fb-fade-in { animation: fb-fade-in 0.25s ease-out; }
+.fb-fade-out { animation: fb-fade-out 0.2s ease-in forwards; }
+.fb-page-next { animation: fb-page-next 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.fb-page-back { animation: fb-page-back 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .fb-sheet-in, .fb-sheet-out, .fb-fade-in, .fb-fade-out, .fb-page-next, .fb-page-back { animation-duration: 1ms; }
+}

@@ -14,11 +14,12 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
   const steps: Step[] = ['check', 'password', ...(ctx.hasWifi ? ['wifi' as const] : []), 'network', 'devices', 'ready']
   const [i, setI] = useState(0)
   const [max, setMax] = useState(0)
+  const [dir, setDir] = useState<'next' | 'back'>('next')
   const [pw, setPw] = useState(() => ctx.password ?? suggestPassword())
   const [ssid, setSsid] = useState(() => ctx.wifi?.ssid ?? ctx.sc.wifiFromAps?.ssid ?? suggestWifiName(ctx.sc.nearby))
   const [pass, setPass] = useState(() => ctx.wifi?.pass ?? suggestPassword())
   const step = steps[i]
-  const go = (n: number) => { setI(n); setMax((m) => Math.max(m, n)); scrollTo(0, 0) }
+  const go = (n: number) => { setDir(n < i ? 'back' : 'next'); setI(n); setMax((m) => Math.max(m, n)); scrollTo(0, 0) }
   const next = () => go(Math.min(i + 1, steps.length - 1))
 
   const title = { check: 'Checking your router', password: 'Admin password', wifi: 'Your Wi-Fi', network: 'Scan your network', devices: 'Your devices', ready: 'Ready' }[step]
@@ -63,12 +64,14 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-6">
+    <div className="mx-auto flex w-full max-w-md flex-1 flex-col overflow-x-clip px-5 pt-6">
       <div className="flex h-9 items-center">
         <div className="w-24">{i > 0 && <button onClick={() => go(i - 1)} className="text-sm font-semibold text-blue-600">‹ Back</button>}</div>
         <div className="flex flex-1 justify-center gap-1.5">{steps.map((s, k) => <span key={s} className={cx('h-1.5 w-6 rounded-full', k <= i ? 'bg-blue-600' : 'bg-slate-200')} />)}</div>
         <div className="w-24 text-right">{i < max && <button onClick={() => go(i + 1)} className="text-sm font-semibold text-blue-600">Forward ›</button>}</div>
       </div>
+      {/* Keyed by step, so each page slides in from the side it comes from. */}
+      <div key={step} className={cx('flex flex-1 flex-col', dir === 'next' ? 'fb-page-next' : 'fb-page-back')}>
       <h1 className="mt-8 text-center text-3xl font-bold">{title}</h1>
       <div className="mt-8 flex-1 pb-8">
         {step === 'check' && <CheckStep ctx={ctx} />}
@@ -77,6 +80,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
         {step === 'network' && <NetworkStep ctx={ctx} />}
         {step === 'devices' && <KnownDevices ctx={ctx} />}
         {step === 'ready' && <Ready ctx={ctx} />}
+      </div>
       </div>
       <div className="sticky bottom-0 -mx-5 bg-slate-50/95 px-5 pt-3 pb-5 backdrop-blur">
         <button disabled={primary.disabled} onClick={primary.onClick}

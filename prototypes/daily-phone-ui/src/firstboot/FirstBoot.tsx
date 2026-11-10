@@ -12,7 +12,7 @@ import { cx } from '../ui'
 import { WIFI } from '../mock'
 import { Doorway, Rejoin, Restarting, TakeOver, type Ctx, type Fw, type FwWorld, type Scan, type Unit, type Wan } from './steps'
 import { Wizard } from './variants'
-import { SCENARIOS, freshInstall, type Hw, type Known, type Via } from './world'
+import { SCENARIOS, freshInstall, unitName, type Hw, type Known, type Via } from './world'
 
 const WIFI0 = { ...WIFI }
 
@@ -57,6 +57,8 @@ function Journey({ w }: { w: World }) {
   const [adoptAt, setAdoptAt] = useState<Record<string, number>>({})
   const [verifyAt, setVerifyAt] = useState<Record<string, number>>({})
   const [holed, setHoled] = useState<string[]>([])
+  const [trusted, setTrusted] = useState<string[]>([])
+  const [names, setNames] = useState<Record<string, string>>({})
   const [dev, setDev] = useState<0 | 1>(0) // which device holds setup: the first, or a second that took over
   const [knock, setKnock] = useState(false) // a second device has opened router.local
   useEffect(() => { const h = () => setKnock(true); addEventListener('second-device', h); return () => removeEventListener('second-device', h) }, [])
@@ -103,7 +105,7 @@ function Journey({ w }: { w: World }) {
   const units: Record<string, Unit> = Object.fromEntries(sc.found.map((f) => {
     const a = adoptAt[f.id], v = verifyAt[f.id]
     const status = a ? (now - a > ADOPT_MS ? 'adopted' : 'adopting') : v ? (now - v > 2000 ? 'verified' : 'verifying') : 'new'
-    return [f.id, { status, blackhole: holed.includes(f.id) }]
+    return [f.id, { status, trusted: trusted.includes(f.id), blackhole: holed.includes(f.id), name: names[f.id] ?? unitName(sc, f) }]
   }))
   const adopted = sc.found.filter((f) => units[f.id].status === 'adopted').map((f) => f.id)
 
@@ -122,7 +124,9 @@ function Journey({ w }: { w: World }) {
     found, units,
     adopt: (id) => setAdoptAt((a) => ({ ...a, [id]: Date.now() })),
     verify: (id) => setVerifyAt((a) => ({ ...a, [id]: Date.now() })),
+    trust: (id) => setTrusted((t) => [...t, id]),
     setBlackhole: (id, on) => setHoled((h) => (on ? [...h, id] : h.filter((x) => x !== id))),
+    renameUnit: (id, name) => setNames((n) => ({ ...n, [id]: name })),
     canActivate: online && !!password,
     activate: () => setStage('daily'),
   }
@@ -134,13 +138,13 @@ function Journey({ w }: { w: World }) {
       <Wizard key={dev} ctx={ctx} />
       {/* Overlays keep the setup page mounted underneath, so it carries on where it was. */}
       {knock && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-50">
+        <div className="fb-fade-in fixed inset-0 z-50 overflow-y-auto bg-slate-50">
           <TakeOver holder={me.name.replace('This ', 'Your ')} password={password} take={() => { setDev(dev === 0 ? 1 : 0); setKnock(false); scrollTo(0, 0) }} cancel={() => setKnock(false)} />
         </div>
       )}
-      {fw === 'restarting' && <div className="fixed inset-0 z-40 bg-slate-50"><Restarting /></div>}
+      {fw === 'restarting' && <div className="fb-fade-in fixed inset-0 z-40 bg-slate-50"><Restarting /></div>}
       {rejoin && wifi && (
-        <div className="fixed inset-0 z-40 overflow-y-auto bg-slate-50">
+        <div className="fb-fade-in fixed inset-0 z-40 overflow-y-auto bg-slate-50">
           <Rejoin wifi={wifi} />
           {import.meta.env.DEV && (
             <button onClick={() => setRejoin(false)} className="fixed inset-x-4 bottom-4 z-[60] mx-auto max-w-sm rounded-2xl bg-fuchsia-700 px-4 py-3 text-sm font-bold text-white shadow-2xl ring-2 ring-fuchsia-300">
@@ -157,7 +161,7 @@ function Journey({ w }: { w: World }) {
 function Daily({ ctx, adopted }: { ctx: Ctx; adopted: string[] }) {
   const init = () => {
     Object.assign(WIFI, ctx.wifi ?? WIFI0) // the daily UI reads the Wi-Fi from a mock constant
-    return freshInstall(ctx.sc, ctx.via, { online: ctx.online, scanned: ctx.found.length > 0, adopted, blackholed: ctx.found.filter((f) => ctx.units[f.id].blackhole).map((f) => f.id), known: ctx.known })
+    return freshInstall(ctx.sc, ctx.via, { online: ctx.online, scanned: ctx.found.length > 0, adopted, blackholed: ctx.found.filter((f) => ctx.units[f.id].blackhole).map((f) => f.id), names: Object.fromEntries(ctx.found.map((f) => [f.id, ctx.units[f.id].name])), known: ctx.known })
   }
   return (
     <StoreProvider init={init}>
