@@ -518,23 +518,35 @@ function Segments<T extends string>({ value, set, options }: { value: T; set: (v
   )
 }
 
+export type { AgentClient }
+
 /**
- * Link an AI agent from this computer: one copied command per client and OS, from the router. It checks the
- * router's certificate against its fingerprint, makes that CLI trust it, adds the router and opens the browser to
- * approve. The page notices the link by itself; the wizard's own button carries the state.
+ * Link an AI agent from this computer, in two parts. First the offer: what the agent does, what it needs, and which
+ * one. The copied command, which is long and technical, only shows when the owner asks for it. It checks the router's
+ * certificate against its fingerprint, makes that CLI trust it, adds the router and opens the browser to approve.
+ * The page notices the link by itself; the wizard's own button carries the state.
  */
-export function AgentStep({ ctx }: { ctx: Ctx }) {
-  const [client, setClient] = useState<AgentClient>('claude')
+export function AgentStep({ ctx, client, setClient, shown }: { ctx: Ctx; client: AgentClient; setClient: (c: AgentClient) => void; shown: boolean }) {
   const [os, setOs] = useState<Os>(thisOs)
   const [info, setInfo] = useState<{ commands: Record<AgentClient, Record<Os, string>> } | null | 'down'>(null)
-  useEffect(() => { fetch('/stub/link/info').then((r) => r.json()).then(setInfo).catch(() => setInfo('down')) }, [])
+  useEffect(() => { if (shown && !info) fetch('/stub/link/info').then((r) => r.json()).then(setInfo).catch(() => setInfo('down')) }, [shown, info])
   const cmd = info && info !== 'down' ? info.commands[client][os] : ''
+  if (!shown) return (
+    <div>
+      <p className="text-slate-600">An AI agent on this computer can finish the setup with you: scan your network, adopt what it finds, set up the Wi-Fi and sort your devices. You see everything it does here, and you can carry on by hand at any time.</p>
+      <p className="mt-3 text-slate-600">You need Claude Code or Codex installed, with your own subscription.</p>
+      <div className="mt-6 grid grid-cols-2 gap-3">
+        {(['claude', 'codex'] as const).map((c) => (
+          <button key={c} type="button" onClick={() => setClient(c)}
+            className={cx('min-h-20 rounded-2xl text-lg font-bold ring-1', client === c ? 'bg-blue-600 text-white ring-blue-600' : 'bg-white ring-slate-200')}>{AGENT_NAMES[c]}</button>
+        ))}
+      </div>
+    </div>
+  )
   return (
     <div>
-      <p className="text-slate-600">Your agent can finish the setup with you: scan the network, adopt what it finds and sort your devices. You can keep going here at any time.</p>
-      <div className="mt-6"><Segments value={client} set={setClient} options={[['claude', 'Claude Code'], ['codex', 'Codex']]} /></div>
-      <p className="mt-6 text-slate-600">Run this in a terminal on this computer. Your browser then opens to approve the link.</p>
-      <div className="mt-3"><Segments value={os} set={setOs} options={[['mac', OS_NAMES.mac], ['linux', OS_NAMES.linux], ['windows', OS_NAMES.windows]]} /></div>
+      <p className="text-slate-600">Paste this into a terminal on this computer. It checks that it is talking to this router, links {AGENT_NAMES[client]} and opens your browser to approve.</p>
+      <div className="mt-4"><Segments value={os} set={setOs} options={[['mac', OS_NAMES.mac], ['linux', OS_NAMES.linux], ['windows', OS_NAMES.windows]]} /></div>
       {info === 'down'
         ? <p className="mt-3 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900">Prototype: start <code>ai-link-stub</code> for the commands.</p>
         : (
@@ -556,22 +568,31 @@ export function AgentStep({ ctx }: { ctx: Ctx }) {
 export const agentName = (c: string) => AGENT_NAMES[c as AgentClient] ?? c
 
 /**
- * The consent page, reached from the router's /authorize when the CLI opens the browser. Allow needs the admin
- * password, so only the owner links an agent. It posts straight back to the router, which returns to the CLI.
+ * The consent page, reached from the router's /authorize when the CLI opens the browser. The owner's own browser
+ * already holds a session from setting the admin password, so linking is one tap. A browser without that session (the
+ * CLI opened a different one) must give the admin password. It posts straight back to the router, which returns to
+ * the CLI.
  */
 export function Consent({ id, client, wrong }: { id: string; client: string; wrong: boolean }) {
+  const [signedIn, setSignedIn] = useState<boolean | null>(null)
+  useEffect(() => { fetch('/stub/session').then((r) => r.json()).then((j) => setSignedIn(!!j.signedIn)).catch(() => setSignedIn(false)) }, [])
+  if (signedIn === null) return null
   return (
     <form method="post" action="/stub/authorize/decide" className="mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-14">
       <input type="hidden" name="req" value={id} />
-      <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
       <div className="text-center text-6xl">🤖</div>
       <h1 className="mt-6 text-center text-3xl font-bold">Link {client}?</h1>
       <p className="mt-4 text-center text-slate-600">{client} on this computer gets the same rights as you: it can change any setting on the router. You can unlink it at any time.</p>
-      <div className="mt-8 text-sm font-semibold text-slate-500">Admin password</div>
-      <div className="mt-1">
-        <Box><input autoFocus type="password" name="password" autoComplete="current-password" className={cx(bare, 'font-mono text-xl font-semibold')} /></Box>
-      </div>
-      {wrong && <p className="mt-2 text-sm text-red-700">That isn't the admin password.</p>}
+      {!signedIn && (
+        <>
+          <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+          <div className="mt-8 text-sm font-semibold text-slate-500">Admin password</div>
+          <div className="mt-1">
+            <Box><input autoFocus type="password" name="password" autoComplete="current-password" className={cx(bare, 'font-mono text-xl font-semibold')} /></Box>
+          </div>
+          {wrong && <p className="mt-2 text-sm text-red-700">That isn't the admin password.</p>}
+        </>
+      )}
       <div className="flex-1" />
       <div className="sticky bottom-0 -mx-5 flex flex-col gap-2 bg-slate-50/95 px-5 pt-3 pb-5">
         <button name="allow" value="1" className="min-h-14 w-full rounded-2xl bg-blue-600 text-lg font-bold text-white active:bg-blue-700">Link {client}</button>

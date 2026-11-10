@@ -42,6 +42,7 @@ struct App {
     auto_approve: bool,
     tokens: Mutex<HashSet<String>>,
     password: Mutex<Option<String>>,
+    sessions: Mutex<HashSet<String>>, // the owner's signed-in browsers, by session cookie
     pending: Mutex<HashMap<String, HashMap<String, String>>>, // consent request id -> /authorize parameters
     codes: Mutex<HashMap<String, String>>,                     // authorization code -> client name
     registered: Mutex<HashMap<String, String>>,                // DCR client id -> client name
@@ -90,6 +91,7 @@ async fn main() {
         auto_approve,
         tokens: Mutex::new(HashSet::new()),
         password: Mutex::new(None),
+        sessions: Mutex::new(HashSet::new()),
         pending: Mutex::new(HashMap::new()),
         codes: Mutex::new(HashMap::new()),
         registered: Mutex::new(HashMap::new()),
@@ -112,6 +114,7 @@ async fn main() {
         .route("/link/status", get(link_status))
         .route("/link/{file}", get(link_script))
         .route("/prototype/password", post(set_password))
+        .route("/session", get(session_ep))
         .with_state(app)
         .layer(axum::middleware::from_fn(log_request));
 
@@ -188,14 +191,15 @@ async fn authorize(State(s): S, Query(q): Query<HashMap<String, String>>) -> Res
 }
 
 /// The consent page posts here: Allow needs the admin password; Deny sends the client an access_denied.
-async fn decide(State(s): S, Form(f): Form<HashMap<String, String>>) -> Response {
+async fn decide(State(s): S, h: HeaderMap, Form(f): Form<HashMap<String, String>>) -> Response {
     let Some(q) = f.get("req").and_then(|id| s.pending.lock().unwrap().remove(id)) else {
         return (StatusCode::BAD_REQUEST, "This request has expired. Run the command again.").into_response();
     };
     if f.get("allow").map(String::as_str) != Some("1") {
         return back_to_client(&s, &q, "error=access_denied");
     }
-    let ok = s.password.lock().unwrap().as_deref().is_some_and(|p| Some(p) == f.get("password").map(String::as_str));
+    // The owner's own browser already holds a session; anyone else must give the admin password.
+    let ok = signed_in(&s, &h) || s.password.lock().unwrap().as_deref().is_some_and(|p| Some(p) == f.get("password").map(String::as_str));
     if !ok {
         let id = f["req"].clone();
         let client = client_name(&s, q.get("client_id").map(String::as_str).unwrap_or_default());
@@ -313,9 +317,26 @@ async fn link_status(State(s): S) -> Json<Value> {
     Json(json!({ "grants": *s.grants.lock().unwrap() }))
 }
 
-async fn set_password(State(s): S, Json(j): Json<Value>) -> StatusCode {
+/// Saving the admin password signs this browser in, as the root account's first session. The cookie is HttpOnly, so
+/// page scripts can't read it, and SameSite=Strict, so other sites can't make the browser send it. (The real one is
+/// also Secure; the prototype's web UI runs on plain http://localhost.)
+async fn set_password(State(s): S, Json(j): Json<Value>) -> Response {
     *s.password.lock().unwrap() = j["password"].as_str().map(String::from);
-    StatusCode::NO_CONTENT
+    let t = token();
+    s.sessions.lock().unwrap().insert(t.clone());
+    let cookie = format!("wrenway_session={t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+fn signed_in(s: &App, h: &HeaderMap) -> bool {
+    h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).any(|c| {
+        c.trim().strip_prefix("wrenway_session=").is_some_and(|t| s.sessions.lock().unwrap().contains(t))
+    })
+}
+
+/// Whether this browser is the owner's, so the consent page knows whether to ask for the password.
+async fn session_ep(State(s): S, h: HeaderMap) -> Json<Value> {
+    Json(json!({ "signedIn": signed_in(&s, &h) }))
 }
 
 /// A link script, served over HTTPS. The copied command fetches it only after it trusts the certificate.

@@ -4,7 +4,7 @@
 // docs/design/interaction.md. Back on every page but the first; Forward only returns to pages already visited.
 import { useEffect, useState } from 'react'
 import { cx } from '../ui'
-import { ActionBar, AgentStep, CheckStep, FW_NEW, KnownDevices, NetworkStep, PasswordStep, WifiStep, type Action, type Ctx } from './steps'
+import { ActionBar, AgentStep, agentName, CheckStep, FW_NEW, KnownDevices, NetworkStep, PasswordStep, WifiStep, type Action, type AgentClient, type Ctx } from './steps'
 import { suggestPassword, suggestWifiName } from './world'
 
 type Step = 'check' | 'password' | 'agent' | 'wifi' | 'network' | 'devices' | 'ready'
@@ -17,6 +17,9 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
   const [i, setI] = useState(0)
   const [max, setMax] = useState(0)
   const [dir, setDir] = useState<'next' | 'back'>('next')
+  // The link step: which agent, and whether the owner has asked to see the command yet.
+  const [client, setClient] = useState<AgentClient>('claude')
+  const [shown, setShown] = useState(false)
   const [pw, setPw] = useState(() => ctx.password ?? suggestPassword())
   // Filled in on first arrival at the Wi-Fi page, once the scan has had its say.
   const [ssid, setSsid] = useState<string | null>(ctx.wifi?.ssid ?? null)
@@ -30,7 +33,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
   const go = (n: number) => { setDir(n < i ? 'back' : 'next'); setI(n); setMax((m) => Math.max(m, n)); scrollTo(0, 0) }
   const next = () => go(Math.min(i + 1, steps.length - 1))
 
-  const title = { check: 'Checking your router', password: 'Admin password', agent: 'Link your AI agent', wifi: 'Your Wi-Fi', network: 'Scan your network', devices: 'Your devices', ready: 'Ready' }[step]
+  const title = { check: 'Checking your router', password: 'Admin password', agent: shown ? 'Link your AI agent' : 'Set up with an AI agent', wifi: 'Your Wi-Fi', network: 'Scan your network', devices: 'Your devices', ready: 'Ready' }[step]
 
   // Each step's actions. The action bar orders them: staying on the page above leaving it, the primary first in each.
   let actions: Action[] = []
@@ -49,9 +52,12 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       actions = [{ label: 'Next', primary: true, leaves: true, onClick: () => { ctx.savePassword(pw); next() }, disabled: pw.length < 12 }]
       break
     case 'agent':
-      // The page notices the link by itself, so the button carries the state.
+      // First the offer; the command only when asked for. Then the page notices the link by itself, so the button
+      // carries the state.
       actions = [
-        { label: ctx.linked.length ? 'Next' : 'Waiting for the link…', primary: true, leaves: true, onClick: next, disabled: !ctx.linked.length },
+        !shown
+          ? { label: `Link ${agentName(client)}`, primary: true, onClick: () => setShown(true) }
+          : { label: ctx.linked.length ? 'Next' : 'Waiting for the link…', primary: true, leaves: true, onClick: next, disabled: !ctx.linked.length },
         // Dropping the AI path removes this step, so the wizard is already on the next one.
         { label: 'Continue without an agent', leaves: true, onClick: () => { setDir('next'); ctx.chooseAi(false) } },
       ]
@@ -93,7 +99,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       <div className="mt-8 flex-1 pb-8">
         {step === 'check' && <CheckStep ctx={ctx} />}
         {step === 'password' && <PasswordStep ctx={ctx} value={pw} setValue={setPw} />}
-        {step === 'agent' && <AgentStep ctx={ctx} />}
+        {step === 'agent' && <AgentStep ctx={ctx} client={client} setClient={setClient} shown={shown} />}
         {step === 'wifi' && <WifiStep ctx={ctx} ssid={ssid ?? ''} setSsid={setSsid} pass={pass ?? ''} setPass={setPass} />}
         {step === 'network' && <NetworkStep ctx={ctx} />}
         {step === 'devices' && <KnownDevices ctx={ctx} />}
