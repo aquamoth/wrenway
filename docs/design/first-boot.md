@@ -28,7 +28,7 @@ The prototype had a bar of world controls for testing every scenario in seconds.
 
 **Until Activate**, DHCP serves every device but nothing is routed: every device is in effect black-holed, and what it tries to reach is logged.
 
-The AI-agent offer is no longer part of first boot. It needs internet and working management access, and belongs to [Prototype: linking an AI agent](https://github.com/aquamoth/wrenway/issues/9).
+**The AI path**: once the check page has internet, a computer (not a phone, not a device on the setup Wi-Fi) is also offered "Set up with an AI agent". Choosing it adds an agent step after the admin password, where Claude Code or Codex on that computer is linked; the wizard then stays on screen while the agent works. See [`ai-link.md`](ai-link.md), settled by [Prototype: linking an AI agent](https://github.com/aquamoth/wrenway/issues/9). (This replaces the earlier decision to offer AI only after Activate.)
 
 ## Rules
 
