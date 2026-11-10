@@ -35,9 +35,6 @@ Until Activate, DHCP serves every device but nothing is routed: every device is 
 - What the hand-setup checks actually verify depends on what each platform adapter can read from a unit.
 - Firmware release metadata: GitHub releases carry no severity; a signed manifest per release (version, severity, image hashes) is the likely carrier. Belongs to a firmware-update ticket.
 
-## Interaction patterns (standing)
+## Interaction patterns
 
-- Declutter: values are edited in place; no edit-mode buttons; nothing repeats what a button already says.
-- Wizard: one primary button at the bottom drives it, with at most one quiet alternative under it. Back on every page but the first; Forward only to pages already seen.
-- Drawers: no close ✕. The grab handle, a tap outside or Esc puts them away; edits apply as made. Quiet actions that change something without finishing sit above; the primary at the very bottom finishes and puts the drawer away.
-- Transitions: drawers slide over a fading backdrop; wizard pages slide in from the side they come from; reduced motion turns them off.
+The standing UI rules (action bar order, bottom sheets, inline fields, colour, motion) moved to `docs/design/interaction.md`, so they apply beyond first boot.

@@ -275,7 +275,7 @@ const unitLine = (f: Found, u: Unit) =>
     : f.adoptable ? 'Ready to adopt' : 'Needs setting up by hand'
 const settled = (u: Unit) => !u.blackhole && (u.status === 'adopted' || u.trusted)
 
-/** Scan the LAN. Each switch or access point found opens its own drawer. */
+/** Scan the LAN. Each switch or access point found opens its own bottom sheet. */
 export function NetworkStep({ ctx }: { ctx: Ctx }) {
   const [open, setOpen] = useState<string | null>(null)
   const f = ctx.found.find((x) => x.id === open)
@@ -301,7 +301,7 @@ export function NetworkStep({ ctx }: { ctx: Ctx }) {
         <ScanLine ctx={ctx} />
         {ctx.scan === 'done' && !ctx.found.length && <div className="py-4 text-center text-slate-500">No switches or access points found.</div>}
       </div>
-      {f && <UnitDrawer ctx={ctx} f={f} close={() => setOpen(null)} />}
+      {f && <UnitSheet ctx={ctx} f={f} close={() => setOpen(null)} />}
     </>
   )
 }
@@ -311,15 +311,41 @@ function ScanLine({ ctx }: { ctx: Ctx }) {
   return <div className="flex items-center gap-3 py-4 text-slate-500"><span className="size-5 animate-spin rounded-full border-2 border-slate-200 border-t-blue-600" />Scanning…</div>
 }
 
-interface DrawerAction { label: string; onClick?: () => void; tone?: 'primary' | 'quiet'; closes?: boolean; disabled?: boolean }
+/**
+ * An action at the bottom of a page or a bottom sheet. `primary` is emphasis: the one action recommended now.
+ * `leaves` is effect: it moves to another page or puts the sheet away, instead of acting on what is on screen.
+ */
+export interface Action { label: string; onClick?: () => void; primary?: boolean; leaves?: boolean; disabled?: boolean; tone?: 'go' }
 
 /**
- * A bottom drawer with no ✕: the grab handle or a tap outside puts it away, and anything it decides is a button at the
- * bottom, one primary at most. Edits in it apply as they are made, so putting it away never loses or discards anything.
+ * The action bar. Order follows effect: actions that stay on the screen sit above actions that leave it, so the way out
+ * is always the lowest button. Within each group the primary comes first. At most one primary.
  */
-export function Drawer({ onClose, head, children, actions }: { onClose: () => void; head: ReactNode; children?: ReactNode; actions: DrawerAction[] }) {
+export function ActionBar({ actions, leave }: { actions: Action[]; leave?: (a: Action) => void }) {
+  const group = (l: boolean) => actions.filter((a) => !!a.leaves === l).sort((a, b) => Number(!!b.primary) - Number(!!a.primary))
+  return (
+    <div className="flex flex-col gap-2">
+      {[...group(false), ...group(true)].map((a) => (
+        <button key={a.label} disabled={a.disabled}
+          onClick={(e) => { e.currentTarget.blur(); if (a.leaves && leave) leave(a); else a.onClick?.() }}
+          className={cx('w-full font-semibold outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2',
+            a.primary
+              ? cx('min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300', a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : 'bg-blue-600 active:bg-blue-700')
+              : 'min-h-11 rounded-xl text-blue-600 active:bg-blue-50 disabled:opacity-40')}>
+          {a.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * A bottom sheet with no ✕: the drag handle, a tap on the backdrop or Esc dismisses it. Edits in it apply as they are
+ * made, so dismissing never loses anything. Its actions follow the action bar's rules.
+ */
+export function BottomSheet({ onClose, head, children, actions }: { onClose: () => void; head: ReactNode; children?: ReactNode; actions: Action[] }) {
   const [leaving, setLeaving] = useState(false)
-  // A finishing action applies once the drawer is away, so its content doesn't change under the slide.
+  // A leaving action applies once the sheet is away, so its content doesn't change under the slide.
   const close = (then?: () => void) => { if (!leaving) { setLeaving(true); setTimeout(() => { then?.(); onClose() }, 200) } }
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
@@ -329,27 +355,19 @@ export function Drawer({ onClose, head, children, actions }: { onClose: () => vo
   })
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center @3xl:items-center">
-      {/* Only the backdrop fades; the drawer itself stays opaque while it slides. */}
+      {/* Only the backdrop fades; the sheet itself stays opaque while it slides. */}
       <div onClick={() => close()} className={cx('absolute inset-0 bg-black/40', leaving ? 'fb-fade-out' : 'fb-fade-in')} />
       <div className={cx('relative flex max-h-[92%] w-full flex-col rounded-t-3xl bg-slate-50 @3xl:max-w-lg @3xl:rounded-3xl', leaving ? 'fb-sheet-out' : 'fb-sheet-in')}>
-        <button aria-label="Put away" onClick={() => close()} className="mx-auto flex h-6 w-16 shrink-0 items-center justify-center"><span className="h-1.5 w-10 rounded-full bg-slate-300" /></button>
+        <button aria-label="Dismiss" onClick={() => close()} className="mx-auto flex h-6 w-16 shrink-0 items-center justify-center"><span className="h-1.5 w-10 rounded-full bg-slate-300" /></button>
         <div className="px-5">{head}</div>
         <div className="overflow-y-auto px-5 pt-4">{children}</div>
-        <div className="px-5 pt-4 pb-6">
-          {/* Quiet actions change things without finishing; the primary at the very bottom finishes and puts it away. */}
-          {[...actions.filter((a) => a.tone !== 'primary'), ...actions.filter((a) => a.tone === 'primary')].map((a) => (
-            <button key={a.label} disabled={a.disabled} onClick={() => (a.closes ? close(a.onClick) : a.onClick?.())}
-              className={cx('w-full font-semibold disabled:opacity-40', a.tone === 'primary' ? 'mt-2 min-h-14 rounded-2xl bg-blue-600 text-lg text-white active:bg-blue-700' : 'min-h-11 rounded-xl text-blue-600 active:bg-blue-50')}>
-              {a.label}
-            </button>
-          ))}
-        </div>
+        <div className="px-5 pt-4 pb-6"><ActionBar actions={actions} leave={(a) => close(a.onClick)} /></div>
       </div>
     </div>
   )
 }
 
-/** The drawer's head: the item's icon and its name, edited in place. */
+/** The sheet's head: the item's icon and its name, edited in place. */
 function NameHead({ icon, name, rename, placeholder }: { icon: string; name: string; rename?: (n: string) => void; placeholder: string }) {
   return (
     <div className="flex items-center gap-3">
@@ -361,8 +379,8 @@ function NameHead({ icon, name, rename, placeholder }: { icon: string; name: str
   )
 }
 
-/** A unit's drawer: its name, its ports, then adopt it, or set it up by hand, check it and trust it. */
-function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }) {
+/** A unit's sheet: its name, its ports, then adopt it, or set it up by hand, check it and trust it. */
+function UnitSheet({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }) {
   const u = ctx.units[f.id]
   const [confirm, setConfirm] = useState(false)
   const wifi = ctx.wifi
@@ -375,11 +393,11 @@ function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }
   const checks = u.status === 'adopted'
     ? ['Settings replaced', 'Reachable', ...(f.kind === 'ap' && wifi ? [`Broadcasting ${wifi.ssid}`] : [])]
     : ['No DHCP server', f.kind === 'ap' ? 'Bridge mode' : 'One network on every port', ...(f.kind === 'ap' && wifi ? [`Broadcasting ${wifi.ssid}`] : [])]
-  const hole: DrawerAction = { label: 'Move to the Black hole', onClick: () => ctx.setBlackhole(f.id, true) }
-  const done: DrawerAction = { label: 'Done', tone: 'primary', closes: true }
+  const hole: Action = { label: 'Move to the Black hole', onClick: () => ctx.setBlackhole(f.id, true) }
+  const done: Action = { label: 'Done', primary: true, leaves: true }
 
   let body: ReactNode
-  let actions: DrawerAction[]
+  let actions: Action[]
   if (u.blackhole) {
     body = <p className="text-slate-600">In the Black hole. It seems online, but everything it sends is logged and dropped.</p>
     actions = [done, { label: 'Take it out of the Black hole', onClick: () => ctx.setBlackhole(f.id, false) }]
@@ -396,7 +414,7 @@ function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }
         <p className="mt-3 text-slate-600">Trust it to make it part of your network. The router shows it on the map and reports its problems, but can't change its settings.</p>
       </>
     )
-    actions = [{ label: 'Trust', tone: 'primary', onClick: () => ctx.trust(f.id), closes: true }, hole]
+    actions = [{ label: 'Trust', primary: true, leaves: true, onClick: () => ctx.trust(f.id) }, hole]
   } else if (f.adoptable) {
     body = (
       <p className="text-slate-600">The router can manage this {what}. Adopting replaces its current settings.
@@ -404,8 +422,8 @@ function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }
       </p>
     )
     actions = confirm
-      ? [{ label: 'Replace its settings', tone: 'primary', onClick: () => { ctx.adopt(f.id); setConfirm(false) }, closes: true }, { label: 'Cancel', onClick: () => setConfirm(false) }]
-      : [{ label: 'Adopt', tone: 'primary', onClick: () => setConfirm(true) }, hole]
+      ? [{ label: 'Replace its settings', primary: true, leaves: true, onClick: () => { ctx.adopt(f.id); setConfirm(false) } }, { label: 'Cancel', onClick: () => setConfirm(false) }]
+      : [{ label: 'Adopt', primary: true, onClick: () => setConfirm(true) }, hole]
   } else {
     body = (
       <>
@@ -413,11 +431,11 @@ function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }
         <ol className="mt-2 list-decimal space-y-1 pl-5">{steps.map((s) => <li key={s}>{s}</li>)}</ol>
       </>
     )
-    actions = [{ label: 'Check its settings', tone: 'primary', onClick: () => ctx.verify(f.id) }, hole]
+    actions = [{ label: 'Check its settings', primary: true, onClick: () => ctx.verify(f.id) }, hole]
   }
 
   return (
-    <Drawer onClose={close} head={<NameHead icon={ICON[f.kind]} name={u.name} rename={(n) => ctx.renameUnit(f.id, n)} placeholder={`Name this ${what}`} />} actions={actions}>
+    <BottomSheet onClose={close} head={<NameHead icon={ICON[f.kind]} name={u.name} rename={(n) => ctx.renameUnit(f.id, n)} placeholder={`Name this ${what}`} />} actions={actions}>
       {f.ports && (
         <div className="mb-4">
           <div className="text-sm font-semibold text-slate-500">{f.ports} ports</div>
@@ -429,7 +447,7 @@ function UnitDrawer({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }
         </div>
       )}
       <div className="rounded-2xl bg-white p-4">{body}</div>
-    </Drawer>
+    </BottomSheet>
   )
 }
 
@@ -453,15 +471,15 @@ export function KnownDevices({ ctx }: { ctx: Ctx }) {
         })}
         <ScanLine ctx={ctx} />
       </div>
-      {k && <DeviceDrawer d={k} edit={(p) => ctx.editKnown(k.id, p)} close={() => setOpen(null)} />}
+      {k && <DeviceSheet d={k} edit={(p) => ctx.editKnown(k.id, p)} close={() => setOpen(null)} />}
     </>
   )
 }
 
-/** A device's drawer: its name, edited in place, and the group it belongs in. Picking a group is the decision. */
-function DeviceDrawer({ d, edit, close }: { d: Known; edit: (p: Partial<Known>) => void; close: () => void }) {
+/** A device's sheet: its name, edited in place, and the group it belongs in. Picking a group is the decision. */
+function DeviceSheet({ d, edit, close }: { d: Known; edit: (p: Partial<Known>) => void; close: () => void }) {
   return (
-    <Drawer onClose={close} head={<NameHead icon={ICON[d.type]} name={d.name} rename={(name) => edit({ name })} placeholder="Name this device" />} actions={[{ label: 'Done', tone: 'primary', closes: true }]}>
+    <BottomSheet onClose={close} head={<NameHead icon={ICON[d.type]} name={d.name} rename={(name) => edit({ name })} placeholder="Name this device" />} actions={[{ label: 'Done', primary: true, leaves: true }]}>
       {d.me
         ? <p className="text-slate-600">This is the device you're setting up with. It stays in Home.</p>
         : (
@@ -474,7 +492,7 @@ function DeviceDrawer({ d, edit, close }: { d: Known; edit: (p: Partial<Known>) 
             ))}
           </div>
         )}
-    </Drawer>
+    </BottomSheet>
   )
 }
 

@@ -1,14 +1,13 @@
 // PROTOTYPE — the first-boot wizard on https://router.local, after the doorway. The owner chose the wizard (variant A);
 // the one-page variant B is in the branch history. Order: internet and firmware, admin password, scan the LAN and adopt,
-// Wi-Fi (when the box has radios, or the scan brought access points), known devices, Activate. One primary button at the bottom drives the wizard; at most
-// one quiet alternative sits under it. Back is always there; Forward only returns to pages already visited.
+// Wi-Fi (when the box has radios, or the scan brought access points), known devices, Activate. The action bar follows
+// docs/design/interaction.md. Back on every page but the first; Forward only returns to pages already visited.
 import { useEffect, useState } from 'react'
 import { cx } from '../ui'
-import { CheckStep, FW_NEW, KnownDevices, NetworkStep, PasswordStep, WifiStep, type Ctx } from './steps'
+import { ActionBar, CheckStep, FW_NEW, KnownDevices, NetworkStep, PasswordStep, WifiStep, type Action, type Ctx } from './steps'
 import { suggestPassword, suggestWifiName } from './world'
 
 type Step = 'check' | 'password' | 'wifi' | 'network' | 'devices' | 'ready'
-interface Action { label: string; onClick: () => void; disabled?: boolean; tone?: 'go' }
 
 export function Wizard({ ctx }: { ctx: Ctx }) {
   // The scan comes before the Wi-Fi: access points it adopts or trusts are what give a plain box Wi-Fi at all, and
@@ -32,43 +31,41 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
 
   const title = { check: 'Checking your router', password: 'Admin password', wifi: 'Your Wi-Fi', network: 'Scan your network', devices: 'Your devices', ready: 'Ready' }[step]
 
-  let primary: Action
-  let secondary: Action | null = null
+  // Each step's actions. The action bar orders them: staying on the page above leaving it, the primary first in each.
+  let actions: Action[] = []
   switch (step) {
     case 'check':
       if (ctx.fw === 'available') {
-        primary = { label: `Update to ${FW_NEW}`, onClick: ctx.update }
-        secondary = { label: 'Not now', onClick: () => { ctx.declineUpdate(); next() } }
+        actions = [{ label: `Update to ${FW_NEW}`, primary: true, onClick: ctx.update }, { label: 'Not now', leaves: true, onClick: () => { ctx.declineUpdate(); next() } }]
       } else {
         const busy = ctx.fw === 'checking' || ctx.fw === 'downloading' || ctx.fw === 'installing'
-        primary = { label: ctx.online || ctx.checking ? 'Next' : 'Continue without internet', onClick: next, disabled: busy }
+        actions = [{ label: ctx.online || ctx.checking ? 'Next' : 'Continue without internet', primary: true, leaves: true, onClick: next, disabled: busy }]
       }
       break
     case 'password':
-      primary = { label: 'Next', onClick: () => { ctx.savePassword(pw); next() }, disabled: pw.length < 12 }
+      actions = [{ label: 'Next', primary: true, leaves: true, onClick: () => { ctx.savePassword(pw); next() }, disabled: pw.length < 12 }]
       break
     case 'wifi':
-      primary = { label: 'Next', onClick: () => { ctx.saveWifi({ ssid: (ssid ?? '').trim(), pass: pass ?? '' }); next() }, disabled: !ssid?.trim() || (pass ?? '').length < 8 }
+      actions = [{ label: 'Next', primary: true, leaves: true, onClick: () => { ctx.saveWifi({ ssid: (ssid ?? '').trim(), pass: pass ?? '' }); next() }, disabled: !ssid?.trim() || (pass ?? '').length < 8 }]
       // Not offered to a phone on the setup Wi-Fi: it would cut itself off.
-      if (ctx.via !== 'wifi') secondary = { label: 'Keep Wi-Fi disabled', onClick: () => { ctx.saveWifi(null); next() } }
+      if (ctx.via !== 'wifi') actions.push({ label: 'Keep Wi-Fi disabled', leaves: true, onClick: () => { ctx.saveWifi(null); next() } })
       break
     case 'network':
       if (ctx.scan === 'ask' || ctx.scan === 'skipped') {
-        primary = { label: 'Scan', onClick: ctx.startScan }
-        secondary = { label: 'Skip', onClick: () => { ctx.skipScan(); next() } }
+        actions = [{ label: 'Scan', primary: true, onClick: ctx.startScan }, { label: 'Skip', leaves: true, onClick: () => { ctx.skipScan(); next() } }]
       } else {
-        primary = { label: 'Next', onClick: next }
-        if (ctx.scan === 'done') secondary = { label: 'Scan again', onClick: ctx.startScan }
+        actions = [{ label: 'Next', primary: true, leaves: true, onClick: next }]
+        if (ctx.scan === 'done') actions.push({ label: 'Scan again', onClick: ctx.startScan })
       }
       break
     case 'devices':
-      primary = { label: 'Next', onClick: next }
+      actions = [{ label: 'Next', primary: true, leaves: true, onClick: next }]
       // Scanning again reaches through switches adopted since, and finds what hides behind them.
-      if (ctx.scan !== 'scanning') secondary = { label: ctx.scan === 'done' ? 'Scan again' : 'Scan the network', onClick: ctx.startScan }
+      if (ctx.scan !== 'scanning') actions.push({ label: ctx.scan === 'done' ? 'Scan again' : 'Scan the network', onClick: ctx.startScan })
       break
     case 'ready':
       // Only the password is needed: a router may run without internet, in a lab say.
-      primary = { label: ctx.canActivate ? 'Activate' : 'Activate · needs a password', onClick: ctx.activate, disabled: !ctx.canActivate, tone: 'go' }
+      actions = [{ label: ctx.canActivate ? 'Activate' : 'Activate · needs a password', primary: true, leaves: true, onClick: ctx.activate, disabled: !ctx.canActivate, tone: 'go' }]
       break
   }
 
@@ -92,11 +89,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       </div>
       </div>
       <div className="sticky bottom-0 -mx-5 bg-slate-50/95 px-5 pt-3 pb-5 backdrop-blur">
-        <button disabled={primary.disabled} onClick={primary.onClick}
-          className={cx('min-h-14 w-full rounded-2xl text-lg font-bold text-white disabled:bg-slate-300', primary.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : 'bg-blue-600 active:bg-blue-700')}>
-          {primary.label}
-        </button>
-        {secondary && <button onClick={secondary.onClick} className="mt-2 min-h-11 w-full rounded-xl font-semibold text-blue-600 active:bg-blue-50">{secondary.label}</button>}
+        <ActionBar actions={actions} />
       </div>
     </div>
   )

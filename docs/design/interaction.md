@@ -1,0 +1,104 @@
+# Interaction design
+
+How the web UI behaves, so the same decision is made once and applied everywhere. It covers the phone layout, which is the one reviewed so far; laptop layout must not change anything here without a decision recorded in this file.
+
+Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.md`. This file defines the UI words.
+
+## Vocabulary
+
+**Page**: one full screen with a title, its content and an action bar.
+
+**Wizard**: a fixed sequence of pages, such as first boot. Each page is a **step**.
+
+**Action bar**: the strip pinned to the bottom of a page or bottom sheet that holds its buttons.
+
+**Primary button**: the one filled button on a screen, for the action recommended right now. _Avoid_: CTA (marketing term), default button (in desktop dialogs that means the button Enter triggers).
+
+**Text button**: a button drawn as coloured text with no fill, for every action that isn't the primary. _Avoid_: quiet button, silent button, link (a link goes to another document).
+
+**Icon button**: a button that is only an icon, with an accessible label, such as the show-password eye.
+
+**Bottom sheet**: a panel that slides up from the bottom over a dimmed **backdrop**, for one item's details and actions. _Avoid_: drawer (in Material Design a drawer is side navigation), modal, popup.
+
+**Drag handle**: the short bar at the top of a bottom sheet. Tapping it or dragging it down dismisses the sheet.
+
+**Row**: one entry in a list: icon, name, a status line or pill, and a chevron when it opens something.
+
+**Chevron**: the `›` at the end of a row, meaning "opens this item".
+
+**Status line**: one short line of text under a row's name that states its current state, such as "Adopted".
+
+**Pill**: a small rounded label for a category the item belongs to, such as its access group.
+
+**Inline field**: a value shown inside a borderless input, edited where it stands, with no separate edit mode.
+
+## Principles
+
+1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on.
+2. **State lives in the control.** A control shows its own state (a version in red, a button that says what it needs). No added status line appears or disappears and moves the layout.
+3. **Plain words.** Labels are verbs that name the result ("Scan", "Update to 0.9.1", "Replace its settings"). "Next" only when the action is just moving on. No "OK", no "Submit".
+
+## Actions
+
+Every action has two separate properties, and each decides one thing:
+
+- **Emphasis** decides the style. The action recommended now is the primary button; everything else is a text button. At most one primary per screen.
+- **Effect** decides the position. An action either **stays** (it acts on what is on screen: scan, adopt, move to the Black hole) or **leaves** (it moves to another page or dismisses the sheet: Next, Skip, Done, Trust).
+
+**Order in the action bar**: actions that stay sit above actions that leave. Within each group, the primary comes first. The way out is therefore always at the bottom, and a staying action is never mistaken for one that moves on.
+
+| Screen | Top | Bottom | Why |
+| --- | --- | --- | --- |
+| Scan, before scanning | **Scan** (stays, primary) | Skip (leaves) | Scanning is recommended and keeps you here |
+| Scan, after scanning | Scan again (stays) | **Next** (leaves, primary) | Moving on is now recommended |
+| Devices | Scan again (stays) | **Next** (leaves, primary) | Same |
+| Firmware available | **Update to 0.9.1** (stays, primary) | Not now (leaves) | The update runs on this page |
+| Wi-Fi | **Next** (leaves, primary) | Keep Wi-Fi disabled (leaves) | Both leave; primary first |
+| Unit, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
+| Unit, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
+
+**A disabled primary button says what it needs** in its own label ("Activate · needs a password").
+
+**Confirm in place.** An action that overwrites something outside the router (adopting replaces a unit's settings) turns into an explicit second step in the same action bar ("Replace its settings" with Cancel). No dialog boxes.
+
+## Wizard navigation
+
+- Back sits top left on every step but the first.
+- Forward sits top right only when the owner has already been on the next step.
+- Progress shows as one short bar per step at the top.
+- Going forward, the new page slides in from the right; going back, from the left. The action bar stays put.
+
+## Bottom sheets
+
+- No close ✕. The drag handle, a tap on the backdrop or Esc dismisses the sheet.
+- Edits apply as they are made, so dismissing never loses anything and there is no Save.
+- The head is the item's icon and its name as an inline field.
+- The action bar follows the rules above. A leaving action takes effect once the sheet has slid away, so its content never changes during the slide.
+
+## Fields
+
+- Values are inline fields: a borderless input inside a white card that outlines blue while focused.
+- The field gets the full width; actions about it sit on a line under it: generate on the left, copy on the right.
+- Generated values (passwords, Wi-Fi names) are shown by default. A password field has a show/hide icon button inside it, because only Edge offers one of its own; Edge's own toggle is hidden so there is never two.
+- The admin password is a real `new-password` field with a hidden `root` username, so password managers offer to save it. Other secrets, such as the Wi-Fi password, are marked for password managers to ignore.
+
+## Lists
+
+- A row that can be acted on has a chevron and opens a bottom sheet for that item.
+- State goes in the status line ("Ready to adopt", "Adopted", "Reported", "Black hole"); membership goes in a pill (the access group).
+
+## Colour
+
+- Green: fine, current, done. Orange: needs attention. Red: severe, act soon. Severity is carried by the colour of the existing value, such as the installed firmware version, never by an extra badge.
+- Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate.
+
+## Motion and focus
+
+- Bottom sheets slide up in about 0.3 s and down in 0.2 s; only the backdrop fades. Pages slide about 48 px with a fade, in about 0.3 s. Overlay pages fade in.
+- When the device asks for reduced motion, every transition is cut to an instant.
+- Focus rings show only for keyboard focus (`:focus-visible`), as a blue ring. A button blurs after a tap, so no ring lingers on a button that stays on screen.
+
+## Out of scope for now
+
+- Laptop layout: not reviewed. A laptop change that alters the phone view needs a decision here first.
+- Gestures beyond taps (swipe between steps, drag a sheet down) are expected later.
