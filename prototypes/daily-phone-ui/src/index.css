@@ -9,3 +9,6 @@ html { -webkit-tap-highlight-color: transparent; }
   .print-area { position: absolute; inset: 0; }
 }
 html, body, #root { height: 100%; }
+
+/* Edge adds its own reveal button to password fields; ours is the one in the field. */
+input::-ms-reveal { display: none; }

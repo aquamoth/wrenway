@@ -10,7 +10,7 @@ import { StoreProvider, useStore } from '../store'
 import VariantA from '../variants/A'
 import { cx } from '../ui'
 import { WIFI } from '../mock'
-import { Doorway, Rejoin, Restarting, type Ctx, type Fw, type FwWorld, type Scan, type Unit, type Wan } from './steps'
+import { Doorway, Rejoin, Restarting, TakeOver, type Ctx, type Fw, type FwWorld, type Scan, type Unit, type Wan } from './steps'
 import { Wizard } from './variants'
 import { SCENARIOS, freshInstall, type Hw, type Known, type Via } from './world'
 
@@ -57,6 +57,9 @@ function Journey({ w }: { w: World }) {
   const [adoptAt, setAdoptAt] = useState<Record<string, number>>({})
   const [verifyAt, setVerifyAt] = useState<Record<string, number>>({})
   const [holed, setHoled] = useState<string[]>([])
+  const [dev, setDev] = useState<0 | 1>(0) // which device holds setup: the first, or a second that took over
+  const [knock, setKnock] = useState(false) // a second device has opened router.local
+  useEffect(() => { const h = () => setKnock(true); addEventListener('second-device', h); return () => removeEventListener('second-device', h) }, [])
   const [, tick] = useState(0)
   const prevWan = useRef(w.wan) // a ref, not a first-run flag: StrictMode runs effects twice
   useEffect(() => { if (prevWan.current === w.wan) return; prevWan.current = w.wan; setWanAt(w.wan === 'on' ? Date.now() : null) }, [w.wan])
@@ -78,7 +81,11 @@ function Journey({ w }: { w: World }) {
   }
 
   // DHCP serves everyone from the start; nothing is routed. On the box with Wi-Fi, wireless devices arrive once the Wi-Fi is up.
-  const me: Known = { id: 'me', name: w.via === 'wifi' ? 'This phone' : 'This laptop', type: w.via === 'wifi' ? 'phone' : 'laptop', groupId: 'default', me: true }
+  const firstIsPhone = w.via === 'wifi'
+  const isPhone = dev === 0 ? firstIsPhone : !firstIsPhone
+  const me: Known = { id: 'me', name: isPhone ? 'This phone' : 'This laptop', type: isPhone ? 'phone' : 'laptop', groupId: 'home', me: true }
+  // After a takeover the first device stays in Home, logged out.
+  const prev: Known[] = dev === 1 ? [{ id: 'prev', name: firstIsPhone ? 'Phone' : 'Laptop', type: firstIsPhone ? 'phone' : 'laptop', groupId: 'home' }] : []
   const arriveFrom = sc.radios ? wifiAt : openedAt
   const arrived = arriveFrom ? sc.household.slice(0, Math.max(0, Math.floor((now - arriveFrom) / ARRIVE_MS))) : []
 
@@ -92,7 +99,7 @@ function Journey({ w }: { w: World }) {
   const done = list.filter((x) => now - x.at > scanTime)
   const scanned = sc.scanFinds.flatMap(([name, type, behind], i): Known[] =>
     done.some((x) => !behind || x.through.includes(behind)) ? [{ id: `s${i}`, name, type, groupId: 'untrusted' }] : [])
-  const known = [me, ...arrived.map(([name, type], i): Known => ({ id: `h${i}`, name, type, groupId: 'untrusted' })), ...scanned].map((d) => ({ ...d, ...edits[d.id] }))
+  const known = [me, ...prev, ...arrived.map(([name, type], i): Known => ({ id: `h${i}`, name, type, groupId: 'untrusted' })), ...scanned].map((d) => ({ ...d, ...edits[d.id] }))
   const units: Record<string, Unit> = Object.fromEntries(sc.found.map((f) => {
     const a = adoptAt[f.id], v = verifyAt[f.id]
     const status = a ? (now - a > ADOPT_MS ? 'adopted' : 'adopting') : v ? (now - v > 2000 ? 'verified' : 'verifying') : 'new'
@@ -124,8 +131,13 @@ function Journey({ w }: { w: World }) {
   if (stage === 'daily') return <Daily ctx={ctx} adopted={adopted} />
   return (
     <>
-      <Wizard ctx={ctx} />
+      <Wizard key={dev} ctx={ctx} />
       {/* Overlays keep the setup page mounted underneath, so it carries on where it was. */}
+      {knock && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-50">
+          <TakeOver holder={me.name.replace('This ', 'Your ')} password={password} take={() => { setDev(dev === 0 ? 1 : 0); setKnock(false); scrollTo(0, 0) }} cancel={() => setKnock(false)} />
+        </div>
+      )}
       {fw === 'restarting' && <div className="fixed inset-0 z-40 bg-slate-50"><Restarting /></div>}
       {rejoin && wifi && (
         <div className="fixed inset-0 z-40 overflow-y-auto bg-slate-50">
@@ -208,6 +220,7 @@ function Bar({ w, set }: { w: World; set: (p: Partial<World>) => void }) {
         {w.hw === 'radio' && seg([['cable', 'On a cable'], ['wifi', 'On setup Wi-Fi']], w.via, (via) => set({ via, run: w.run + 1 }))}
         {seg([['on', 'WAN works'], ['dead', 'No internet'], ['none', 'No cable']], w.wan, (wan) => set({ wan }))}
         {seg([['current', 'Firmware current'], ['new', 'Newer'], ['security', 'Security fix']], w.fw, (fw) => set({ fw, run: w.run + 1 }))}
+        <button onClick={() => dispatchEvent(new Event('second-device'))} className="rounded-lg bg-white/15 px-2 py-1.5 font-semibold">Second device opens setup</button>
         <button onClick={() => set({ run: w.run + 1 })} className="rounded-lg bg-white/15 px-2 py-1.5 font-semibold">↺ Restart</button>
         <button onClick={() => setMin(true)} className="rounded-lg bg-white/15 px-2 py-1.5">▴</button>
       </div>

@@ -51,7 +51,7 @@ export interface Ctx {
 }
 
 export const GROUPS = [
-  { id: 'default', name: 'Default', icon: '🔑' },
+  { id: 'home', name: 'Home', icon: '🏠' },
   { id: 'visitors', name: 'Visitors', icon: '🧳' },
   { id: 'untrusted', name: 'Untrusted', icon: '❔' },
   { id: 'blackhole', name: 'Black hole', icon: '🕳️' },
@@ -143,20 +143,25 @@ export function Ports({ ctx }: { ctx: Ctx }) {
   )
 }
 
-const iconBtn = 'flex size-11 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-lg active:bg-slate-200'
-
-/** A value edited in place: a borderless input inside a card, with its few actions beside it. */
-function Field({ children, actions }: { children: ReactNode; actions: ReactNode }) {
+/** The usual eye: open to reveal, struck through to hide. Stroke only, so it stays quiet next to the value. */
+function Eye({ open }: { open: boolean }) {
   return (
-    <div className="flex items-center gap-2 rounded-2xl bg-white p-3 pl-4 ring-1 ring-slate-200 focus-within:ring-2 focus-within:ring-blue-500">
-      <div className="min-w-0 flex-1">{children}</div>
-      {actions}
-    </div>
+    <svg viewBox="0 0 24 24" className="size-6" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />
+      {!open && <path d="M4 4l16 16" />}
+    </svg>
   )
 }
+
+/** A value edited in place: a borderless input in a card. Its actions sit under it, so the value gets the full width. */
+function Box({ children }: { children: ReactNode }) {
+  return <div className="flex items-center gap-2 rounded-2xl bg-white px-4 py-3 ring-1 ring-slate-200 focus-within:ring-2 focus-within:ring-blue-500">{children}</div>
+}
+const quiet = 'min-h-10 rounded-lg px-2 text-sm font-semibold text-blue-600 active:bg-blue-50'
 const bare = 'w-full min-w-0 bg-transparent py-1 outline-none placeholder:text-slate-300'
 
-/** The router's admin password: the root account. Shown by default; the eye hides it from onlookers. */
+/** The router's admin password: the root account. Shown by default; a quiet eye in the field hides it from onlookers.
+ *  Browsers don't offer a reveal toggle of their own (only Edge does, and only while typing), so the field brings one. */
 export function PasswordStep({ ctx, value, setValue }: { ctx: Ctx; value: string; setValue: (v: string) => void }) {
   const [show, setShow] = useState(true)
   return (
@@ -164,19 +169,24 @@ export function PasswordStep({ ctx, value, setValue }: { ctx: Ctx; value: string
       <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
       <p className="text-slate-600">This is the router's admin password. You need it to change any setting, on every phone or computer you manage the router from.</p>
       <p className="mt-2 font-semibold text-slate-900">Save it in your password manager, or write it down and keep it somewhere safe.</p>
-      <div className={cx('mt-6', ctx.wide && show && 'flex items-center gap-4')}>
-        {ctx.wide && show && <Qr text={value} className="size-28 shrink-0 rounded-xl bg-white p-1 ring-1 ring-slate-200" />}
-        <div className="min-w-0 flex-1">
-          <Field actions={<>
-            <button type="button" title={show ? 'Hide' : 'Show'} onClick={() => setShow(!show)} className={iconBtn}>{show ? '🙈' : '👁'}</button>
-            <button type="button" title="Copy" onClick={() => navigator.clipboard?.writeText(value)} className={iconBtn}>⧉</button>
-            <button type="button" title="Another suggestion" onClick={() => setValue(suggestPassword())} className={iconBtn}>🎲</button>
-          </>}>
-            <input type={show ? 'text' : 'password'} name="password" autoComplete="new-password" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)}
-              placeholder="At least 12 characters" className={cx(bare, 'font-mono text-xl font-semibold')} />
-          </Field>
-          {value.length > 0 && value.length < 12 && <p className="mt-2 text-sm text-amber-700">At least 12 characters.</p>}
+      <div className="mt-6">
+        <Box>
+          <input type={show ? 'text' : 'password'} name="password" autoComplete="new-password" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)}
+            placeholder="At least 12 characters" className={cx(bare, 'font-mono text-xl font-semibold')} />
+          <button type="button" aria-label={show ? 'Hide password' : 'Show password'} onClick={() => setShow(!show)} className="shrink-0 p-1 text-slate-400 active:text-slate-600"><Eye open={!show} /></button>
+        </Box>
+        <div className="mt-2 flex justify-between">
+          <button type="button" onClick={() => setValue(suggestPassword())} className={quiet}>🎲 New password</button>
+          <button type="button" onClick={() => navigator.clipboard?.writeText(value)} className={quiet}>⧉ Copy</button>
         </div>
+        {value.length > 0 && value.length < 12 && <p className="mt-1 text-sm text-amber-700">At least 12 characters.</p>}
+        {/* On a laptop, the phone can scan it into its own password manager. Hidden with the password. */}
+        {ctx.wide && show && (
+          <div className="mt-4 flex items-center gap-4">
+            <Qr text={value} className="size-24 shrink-0 rounded-xl bg-white p-1 ring-1 ring-slate-200" />
+            <p className="text-sm text-slate-500">Scan it with your phone to keep a copy there.</p>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -189,17 +199,43 @@ export function WifiStep({ ctx, ssid, setSsid, pass, setPass }: { ctx: Ctx; ssid
       <div className="text-sm font-semibold text-slate-500">Wi-Fi name</div>
       <p className="text-sm text-slate-500">What everyone sees in their list of Wi-Fi networks.</p>
       <div className="mt-2">
-        <Field actions={<button type="button" title="Another suggestion" onClick={() => setSsid(suggestWifiName(ctx.sc.nearby, ssid))} className={iconBtn}>🎲</button>}>
-          <input name="ssid" autoComplete="off" value={ssid} onChange={(e) => setSsid(e.target.value)} placeholder="Wi-Fi name" className={cx(bare, 'text-xl font-semibold')} />
-        </Field>
+        <Box><input name="ssid" autoComplete="off" value={ssid} onChange={(e) => setSsid(e.target.value)} placeholder="Wi-Fi name" className={cx(bare, 'text-xl font-semibold')} /></Box>
+        <button type="button" onClick={() => setSsid(suggestWifiName(ctx.sc.nearby, ssid))} className={cx(quiet, 'mt-2')}>🎲 New name</button>
       </div>
       <div className="mt-6 text-sm font-semibold text-slate-500">Wi-Fi password</div>
       <p className="text-sm text-slate-500">You can share it later with a QR code from the app.</p>
       <div className="mt-2">
-        <Field actions={<button type="button" title="Another suggestion" onClick={() => setPass(suggestPassword())} className={iconBtn}>🎲</button>}>
-          <input name="wifi-key" autoComplete="off" data-bwignore data-1p-ignore spellCheck={false} value={pass} onChange={(e) => setPass(e.target.value)} placeholder="At least 8 characters" className={cx(bare, 'font-mono text-lg font-semibold')} />
-        </Field>
+        <Box><input name="wifi-key" autoComplete="off" data-bwignore data-1p-ignore spellCheck={false} value={pass} onChange={(e) => setPass(e.target.value)} placeholder="At least 8 characters" className={cx(bare, 'font-mono text-lg font-semibold')} /></Box>
+        <button type="button" onClick={() => setPass(suggestPassword())} className={cx(quiet, 'mt-2')}>🎲 New password</button>
       </div>
+    </div>
+  )
+}
+
+/**
+ * What a second device sees while another holds setup. Only one device drives setup at a time, but the owner may switch:
+ * the new device takes over, the old one loses its session, and the wizard starts again here with what was saved.
+ * Once the admin password exists, taking over needs it, like any other login.
+ */
+export function TakeOver({ holder, password, take, cancel }: { holder: string; password: string | null; take: () => void; cancel: () => void }) {
+  const [pw, setPw] = useState('')
+  const wrong = !!password && pw.length >= password.length && pw !== password
+  return (
+    <div className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6 py-10">
+      <div className="text-center text-6xl">{ICON.router}</div>
+      <h1 className="mt-4 text-center text-2xl font-bold">Setup is running on another device</h1>
+      <p className="mt-3 text-center text-slate-600">{holder} is setting up the router. Take over to carry on here instead; {holder.toLowerCase()} is logged out.</p>
+      {password && (
+        <form className="mt-6" onSubmit={(e) => { e.preventDefault(); if (pw === password) take() }}>
+          <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+          <div className="text-sm font-semibold text-slate-500">Admin password</div>
+          <div className="mt-1"><Box><input type="password" name="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} className={cx(bare, 'font-mono text-lg')} /></Box></div>
+          {wrong && <p className="mt-1 text-sm text-red-700">That isn't the admin password.</p>}
+          {import.meta.env.DEV && <button type="button" onClick={() => setPw(password)} className="mt-2 rounded-lg bg-fuchsia-700 px-2 py-1 text-xs font-bold text-white">▶ Password manager fills it in</button>}
+        </form>
+      )}
+      <button disabled={!!password && pw !== password} onClick={take} className="mt-8 min-h-14 w-full rounded-2xl bg-blue-600 text-lg font-bold text-white disabled:bg-slate-300">Take over setup</button>
+      <button onClick={cancel} className="mt-2 min-h-11 w-full rounded-xl font-semibold text-blue-600">Leave it there</button>
     </div>
   )
 }
@@ -340,7 +376,7 @@ export function KnownDevices({ ctx }: { ctx: Ctx }) {
             <button key={d.id} onClick={() => setOpen(d.id)} className="flex min-h-14 w-full items-center gap-3 py-2 text-left">
               <span className="w-8 text-center text-2xl">{ICON[d.type]}</span>
               <span className="min-w-0 flex-1 truncate font-medium">{d.name}</span>
-              <Pill tone={d.groupId === 'untrusted' ? 'amber' : d.groupId === 'blackhole' ? 'dark' : d.groupId === 'default' ? 'green' : 'blue'}>{g.icon} {g.name}</Pill>
+              <Pill tone={d.groupId === 'untrusted' ? 'amber' : d.groupId === 'blackhole' ? 'dark' : d.groupId === 'home' ? 'green' : 'blue'}>{g.icon} {g.name}</Pill>
               <span className="text-slate-300">›</span>
             </button>
           )

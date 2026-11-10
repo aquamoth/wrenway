@@ -123,11 +123,11 @@ export function suggestWifiName(nearby: string[], not?: string) {
 
 export interface Known { id: string; name: string; type: DeviceType; groupId: string; me?: boolean }
 
-/** The daily UI's state right after activation: the device that set it up in Default, the rest where the owner put them. */
+/** The daily UI's state right after activation: the device that set it up in Home (a placeholder name), the rest where the owner put them. */
 export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; scanned: boolean; adopted: string[]; blackholed: string[]; known: Known[] }): State {
   const now = initialNow()
   const groups: Group[] = [
-    { id: 'default', name: 'Default', kind: 'normal', paused: false, filtering: 'Off', icon: '🔑', color: 'bg-sky-500', timeOnline: zeros() },
+    { id: 'home', name: 'Home', kind: 'normal', paused: false, filtering: 'Off', icon: '🏠', color: 'bg-sky-500', timeOnline: zeros() },
     { id: 'visitors', name: 'Visitors', kind: 'visitors', paused: false, filtering: 'Off', icon: '🧳', color: 'bg-pink-400', timeOnline: zeros() },
     { id: 'untrusted', name: 'Untrusted', kind: 'untrusted', paused: false, filtering: 'Throttled, isolated, lookups logged', icon: '❔', color: 'bg-slate-400', timeOnline: zeros() },
     { id: 'blackhole', name: 'Black hole', kind: 'blackhole', paused: false, filtering: 'All traffic dropped silently', icon: '🕳️', color: 'bg-slate-900', timeOnline: zeros() },
@@ -138,7 +138,7 @@ export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; sc
   const aps = present.filter((f) => f.kind === 'ap').map((f) => f.id)
   const edge = (i: number) => (aps.length ? aps[i % aps.length] : 'router')
   const me: Device = {
-    id: 'me', name: opts.known.find((k) => k.me)?.name ?? 'This device', type: via === 'wifi' ? 'phone' : 'laptop', groupId: 'default', rate: 0.4,
+    id: 'me', name: opts.known.find((k) => k.me)?.name ?? 'This device', type: via === 'wifi' ? 'phone' : 'laptop', groupId: 'home', rate: 0.4,
     nodeId: via === 'wifi' ? 'router' : present.find((f) => f.kind === 'switch')?.id ?? 'router', band: via === 'wifi' ? '5 GHz' : 'Wired', signal: via === 'wifi' ? 'Great' : 'Wired',
     mac: mac(1), usage: zeros(), thisDevice: true,
   }
