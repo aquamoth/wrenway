@@ -11,6 +11,8 @@ cargo run -- <host> <port> <cert.pem> <key.pem> ./link --auto-approve           
 
 With `--ui`, `/authorize` sends the browser to the first-boot prototype's consent page (`prototypes/daily-phone-ui`, run with `STUB_URL=https://localhost:<port> pnpm dev`), which checks the admin password the wizard saved. The wizard reaches the stub through Vite's `/stub` proxy, as the real web UI will reach its own router: it gets the copied commands from `/link/info` and polls `/link/status` until the agent has linked.
 
+The router accepts a link request only while the setup page waits for that agent: showing the command calls `/link/start` for it, and Cancel (or Back) calls `/link/cancel`, which also withdraws open consent requests and unexchanged codes. A CLI run that was cancelled, or one for the other agent, lands on the consent page's "No longer waiting" view. Both need the owner's session.
+
 Address the router by a name, never by an IP address. Codex 0.167.0 (through the MCP Rust SDK, `rmcp`) refuses an authorization server at a private, shared (`100.64.0.0/10`) or link-local IP literal, even the resource's own, and fails with "names authorization servers …, but none published usable metadata" without fetching it. The same router reached by a name works, even when the name resolves to a private or unique-local address. Loopback is allowed only for a loopback resource. Claude Code accepts both.
 
 The certificate must be a `CA:FALSE` leaf with the host in its subject alternative names; Codex refuses a `CA:TRUE` one even when trusted. Backdate its start (`notBefore`): a computer whose clock runs behind, as a dual-booted Windows often does, rejects a certificate made minutes ago as "not time valid", and the router itself may not know the time at first boot.

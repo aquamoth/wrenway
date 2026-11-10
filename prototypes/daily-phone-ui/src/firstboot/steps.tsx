@@ -577,8 +577,18 @@ export const agentName = (c: string) => AGENT_NAMES[c as AgentClient] ?? c
  */
 export function Consent({ id, client, wrong }: { id: string; client: string; wrong: boolean }) {
   const [signedIn, setSignedIn] = useState<boolean | null>(null)
+  const [open, setOpen] = useState<boolean | null>(null)
   useEffect(() => { fetch('/stub/session').then((r) => r.json()).then((j) => setSignedIn(!!j.signedIn)).catch(() => setSignedIn(false)) }, [])
-  if (signedIn === null) return null
+  useEffect(() => { fetch(`/stub/authorize/request/${encodeURIComponent(id)}`).then((r) => setOpen(r.ok)).catch(() => setOpen(false)) }, [id])
+  if (signedIn === null || open === null) return null
+  // The wizard's Cancel withdrew this request, or it was already answered.
+  if (!open) return (
+    <div className="mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-14 text-center">
+      <div className="text-6xl">🤖</div>
+      <h1 className="mt-6 text-3xl font-bold">No longer waiting for {client}</h1>
+      <p className="mt-4 text-slate-600">The router isn't waiting for this link any more. To link {client}, start again from the setup page.</p>
+    </div>
+  )
   return (
     <form method="post" action="/stub/authorize/decide" className="mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-14">
       <input type="hidden" name="req" value={id} />

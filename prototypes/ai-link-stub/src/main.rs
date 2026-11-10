@@ -47,6 +47,7 @@ struct App {
     codes: Mutex<HashMap<String, String>>,                     // authorization code -> client name
     registered: Mutex<HashMap<String, String>>,                // DCR client id -> client name
     grants: Mutex<Vec<Value>>,
+    armed: Mutex<Option<String>>, // the agent the setup page is waiting for; link requests from any other are refused
 }
 type S = State<Arc<App>>;
 
@@ -96,6 +97,7 @@ async fn main() {
         codes: Mutex::new(HashMap::new()),
         registered: Mutex::new(HashMap::new()),
         grants: Mutex::new(Vec::new()),
+        armed: Mutex::new(None),
     });
 
     let routes = Router::new()
@@ -105,6 +107,7 @@ async fn main() {
         .route("/.well-known/openid-configuration", get(asm))
         .route("/authorize", get(authorize))
         .route("/authorize/decide", post(decide))
+        .route("/authorize/request/{id}", get(request_open))
         .route("/token", post(token_ep))
         .route("/register", post(register))
         .route("/revoke", post(|| async { StatusCode::OK }))
@@ -112,6 +115,8 @@ async fn main() {
         .route("/cert.pem", get(cert_pem_ep))
         .route("/link/info", get(link_info))
         .route("/link/status", get(link_status))
+        .route("/link/cancel", post(link_cancel))
+        .route("/link/start", post(link_start))
         .route("/link/{file}", get(link_script))
         .route("/prototype/password", post(set_password))
         .route("/session", get(session_ep))
@@ -185,8 +190,16 @@ async fn authorize(State(s): S, Query(q): Query<HashMap<String, String>>) -> Res
         s.codes.lock().unwrap().insert(code.clone(), client);
         return back_to_client(&s, &q, &format!("code={code}"));
     }
-    let id = token();
-    s.pending.lock().unwrap().insert(id.clone(), q);
+    // Only while the setup page waits for this agent: a CLI run that the owner cancelled, or one for the other agent,
+    // lands on the consent page's "no longer waiting" view.
+    let id = if s.armed.lock().unwrap().as_deref() == Some(client.as_str()) {
+        let id = token();
+        s.pending.lock().unwrap().insert(id.clone(), q);
+        id
+    } else {
+        log(format!("REFUSED {client}: the setup page isn't waiting for it"));
+        "closed".into()
+    };
     Redirect::to(&format!("{}/?consent={id}&client={}", s.ui.as_ref().unwrap(), enc(&client))).into_response()
 }
 
@@ -225,6 +238,7 @@ async fn token_ep(State(s): S, Form(f): Form<HashMap<String, String>>) -> Json<V
         let client = f.get("code").and_then(|c| s.codes.lock().unwrap().remove(c));
         if let Some(client) = client {
             log(format!("LINKED {client}"));
+            *s.armed.lock().unwrap() = None;
             let mut g = s.grants.lock().unwrap();
             g.retain(|x| x["client"] != client.as_str());
             g.push(json!({ "client": client, "at": now() }));
@@ -339,6 +353,30 @@ async fn session_ep(State(s): S, h: HeaderMap) -> Json<Value> {
     Json(json!({ "signedIn": signed_in(&s, &h) }))
 }
 
+
+/// The wizard's Cancel: withdraws every open link request, and every approval the CLI hasn't yet exchanged for a token,
+/// so a consent page left open in a browser can't complete the link afterwards. Only the owner's browser may do it.
+async fn link_cancel(State(s): S, h: HeaderMap) -> StatusCode {
+    if !signed_in(&s, &h) { return StatusCode::FORBIDDEN }
+    *s.armed.lock().unwrap() = None;
+    let n = s.pending.lock().unwrap().drain().count() + s.codes.lock().unwrap().drain().count();
+    log(format!("CANCELLED {n} open link request(s)"));
+    StatusCode::NO_CONTENT
+}
+
+/// The setup page shows the command for one agent: from now on the router accepts a link request from that agent only.
+async fn link_start(State(s): S, h: HeaderMap, Json(j): Json<Value>) -> StatusCode {
+    if !signed_in(&s, &h) { return StatusCode::FORBIDDEN }
+    let name = match j["client"].as_str() { Some("claude") => "Claude Code", Some("codex") => "Codex", _ => return StatusCode::BAD_REQUEST };
+    *s.armed.lock().unwrap() = Some(name.into());
+    log(format!("WAITING for {name}"));
+    StatusCode::NO_CONTENT
+}
+
+/// Whether a consent request is still open, so the consent page can say so before the owner answers it.
+async fn request_open(State(s): S, Path(id): Path<String>) -> StatusCode {
+    if s.pending.lock().unwrap().contains_key(&id) { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
+}
 /// A link script, served over HTTPS. The copied command fetches it only after it trusts the certificate.
 async fn link_script(State(s): S, Path(file): Path<String>) -> Response {
     if file.contains('/') || file.contains("..") { return StatusCode::NOT_FOUND.into_response() }

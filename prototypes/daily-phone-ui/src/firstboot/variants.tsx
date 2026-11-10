@@ -32,6 +32,9 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
   }, [step, ssid, ctx.oldWifi, ctx.sc.nearby])
   const go = (n: number) => { setDir(n < i ? 'back' : 'next'); setI(n); setMax((m) => Math.max(m, n)); scrollTo(0, 0) }
   const next = () => go(Math.min(i + 1, steps.length - 1))
+  // While a link is under way, leaving means cancelling it: Back and Cancel both withdraw it and return to the offer.
+  const waiting = step === 'agent' && shown && !ctx.linked.length
+  const cancelLink = () => { fetch('/stub/link/cancel', { method: 'POST' }).catch(() => {}); setShown(false) }
 
   const title = { check: 'Checking your router', password: 'Admin password', agent: shown ? 'Link your AI agent' : 'Set up with an AI agent', wifi: 'Your Wi-Fi', network: 'Scan your network', devices: 'Your devices', ready: 'Ready' }[step]
 
@@ -54,13 +57,24 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
     case 'agent':
       // First the offer; the command only when asked for. Then the page notices the link by itself, so the button
       // carries the state.
-      actions = [
-        !shown
-          ? { label: `Link ${agentName(client)}`, primary: true, onClick: () => setShown(true) }
-          : { label: ctx.linked.length ? 'Next' : 'Waiting for the link…', primary: true, leaves: true, onClick: next, disabled: !ctx.linked.length },
-        // Dropping the AI path removes this step, so the wizard is already on the next one.
-        { label: 'Continue without an agent', leaves: true, onClick: () => { setDir('next'); ctx.chooseAi(false) } },
-      ]
+      // While a link is under way, the only way out is Cancel: it withdraws the router's open link requests and goes
+      // back to the offer, where the owner can pick the other agent or go on without one.
+      actions = !shown
+        ? [
+            // Showing the command tells the router to expect this agent, and no other.
+            { label: `Link ${agentName(client)}`, primary: true, onClick: () => {
+              fetch('/stub/link/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client }) }).catch(() => {})
+              setShown(true)
+            } },
+            // Dropping the AI path removes this step, so the wizard is already on the next one.
+            { label: 'Continue without an agent', leaves: true, onClick: () => { setDir('next'); ctx.chooseAi(false) } },
+          ]
+        : ctx.linked.length
+          ? [{ label: 'Next', primary: true, leaves: true, onClick: next }]
+          : [
+              { label: 'Waiting for the link…', primary: true, leaves: true, disabled: true },
+              { label: 'Cancel', onClick: cancelLink },
+            ]
       break
     case 'wifi':
       actions = [{ label: 'Next', primary: true, leaves: true, onClick: () => { ctx.saveWifi({ ssid: (ssid ?? '').trim(), pass: pass ?? '' }); next() }, disabled: !ssid?.trim() || (pass ?? '').length < 8 }]
@@ -89,9 +103,9 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
   return (
     <div className="mx-auto flex w-full max-w-md flex-1 flex-col overflow-x-clip px-5 pt-6">
       <div className="flex h-9 items-center">
-        <div className="w-24">{i > 0 && <button onClick={() => go(i - 1)} className="text-sm font-semibold text-blue-600">‹ Back</button>}</div>
+        <div className="w-24">{i > 0 && <button onClick={() => (waiting ? cancelLink() : go(i - 1))} className="text-sm font-semibold text-blue-600">‹ Back</button>}</div>
         <div className="flex flex-1 justify-center gap-1.5">{steps.map((s, k) => <span key={s} className={cx('h-1.5 w-6 rounded-full', k <= i ? 'bg-blue-600' : 'bg-slate-200')} />)}</div>
-        <div className="w-24 text-right">{i < max && <button onClick={() => go(i + 1)} className="text-sm font-semibold text-blue-600">Forward ›</button>}</div>
+        <div className="w-24 text-right">{i < max && !waiting && <button onClick={() => go(i + 1)} className="text-sm font-semibold text-blue-600">Forward ›</button>}</div>
       </div>
       {/* Keyed by step, so each page slides in from the side it comes from. */}
       <div key={step} className={cx('flex flex-1 flex-col', dir === 'next' ? 'fb-page-next' : 'fb-page-back')}>
