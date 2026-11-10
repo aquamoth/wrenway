@@ -39,5 +39,4 @@ fi
 # Running the command again replaces the link instead of failing on "already exists".
 claude mcp remove --scope user wrenway > /dev/null 2>&1 || true
 claude mcp add --transport http --scope user wrenway "{{BASE}}/mcp"
-# Run through `curl … | sh`, stdin is the script, so the sign-in needs the terminal back.
-claude mcp login wrenway < /dev/tty
+claude mcp login wrenway

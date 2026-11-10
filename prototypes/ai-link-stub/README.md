@@ -14,10 +14,12 @@ The certificate must be a `CA:FALSE` leaf with the host in its subject alternati
 
 The router's page shows one command per client and OS, with the certificate's SHA-256 fingerprint in it. The command downloads the certificate without trusting it, checks the fingerprint, then fetches the link script over a connection that trusts only that certificate.
 
+The script is saved and then run, not piped into `sh`, so the terminal stays its input: the sign-ins need it, and on macOS Claude Code (Bun) cannot reopen `/dev/tty` (`EINVAL`, kqueue).
+
 macOS and Linux, for `claude.sh` or `codex.sh`:
 
 ```sh
-mkdir -p ~/.wrenway && curl -fsSk <base>/cert.pem -o ~/.wrenway/router.pem && openssl x509 -in ~/.wrenway/router.pem -noout -fingerprint -sha256 | grep -qi '=<fingerprint>$' && curl -fsS --cacert ~/.wrenway/router.pem <base>/link/claude.sh | sh
+mkdir -p ~/.wrenway && curl -fsSk <base>/cert.pem -o ~/.wrenway/router.pem && openssl x509 -in ~/.wrenway/router.pem -noout -fingerprint -sha256 | grep -qi '=<fingerprint>$' && curl -fsS --cacert ~/.wrenway/router.pem <base>/link/claude.sh -o ~/.wrenway/link.sh && sh ~/.wrenway/link.sh
 ```
 
 Windows PowerShell, for `claude.ps1` or `codex.ps1` (`curl.exe` ships with Windows; Schannel needs `--ssl-no-revoke` for a self-signed certificate):
@@ -35,5 +37,7 @@ $d="$HOME\.wrenway"; $p="$d\router.pem"; New-Item -ItemType Directory -Force $d 
 
 | | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| Claude Code 2.1.319 | Links and connects; settings with and without `env`, empty `env`, and a second run | | |
-| Codex 0.167.0 | Links; the bundle still reaches OpenAI | | |
+| Claude Code | 2.1.319: links and connects; settings with and without `env`, empty `env`, and a second run | Sonoma 14.8, 2.1.322: links and connects, with the system `curl` (SecureTransport) and LibreSSL | |
+| Codex 0.167.0 | Links; the bundle still reaches OpenAI | Sonoma 14.8: links; bundle from `/etc/ssl/cert.pem` (129 roots) still reaches OpenAI | |
+
+Tests ran in a scratch `HOME`, with a stand-in for the browser that follows `/authorize` and delivers the callback. Codex on macOS ignores `BROWSER`, so there the stand-in was given the URL Codex prints. Neither CLI was signed in to its vendor, so a full chat through the model with the new trust settings is still unchecked; the bundle was checked against `api.openai.com` and `chatgpt.com` with `curl` instead.

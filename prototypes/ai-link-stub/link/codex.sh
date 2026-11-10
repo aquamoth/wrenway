@@ -23,4 +23,4 @@ grep -v '^SSL_CERT_FILE=' "$home/.env" > "$home/.env.tmp" || true
 echo "SSL_CERT_FILE=$bundle" >> "$home/.env.tmp"
 mv "$home/.env.tmp" "$home/.env"
 
-codex mcp add wrenway --url "{{BASE}}/mcp" < /dev/tty
+codex mcp add wrenway --url "{{BASE}}/mcp"
