@@ -1,28 +1,31 @@
 // PROTOTYPE — Question: how should first boot look and behave, from plugging in a laptop or joining the setup Wi-Fi
-// until the root account exists and the owner is offered an AI agent? (Prototype: the first-boot journey)
-// Only our own pages, full viewport, one variant and one hardware setup at a time (?variant=A|B|C, ?hw=plain|complete).
-// Resize the browser to see phone and desktop widths. The prototype bar simulates world facts only: the hardware,
-// how the owner's device is attached, and whether the WAN cable works. The journey ends in the daily UI
-// (variant A of Prototype: the daily phone UI) on a fresh install. Mock data only.
-// Round 2: the workflow is being grilled; the steps below are round 1's guesses until then.
+// until the owner activates the router? (Prototype: the first-boot journey)
+// Only our own pages, full viewport, one variant and one hardware setup at a time (?variant=A|B, ?hw=plain|radio|complete).
+// Resize the browser to see phone and desktop widths. The prototype bar simulates world facts only: the hardware, how the
+// owner's device is attached, whether the WAN cable works, whether newer firmware exists, and the phone rejoining after a
+// Wi-Fi rename. Until Activate, every device gets an address but nothing is routed. Activate lands in the daily UI
+// (variant A of Prototype: the daily phone UI). Mock data only.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { StoreProvider, useStore } from '../store'
 import VariantA from '../variants/A'
 import { cx } from '../ui'
-import { AiOffer, Doorway, type Agent, type Ctx } from './steps'
-import { SetupA, SetupB, SetupC, VARIANTS } from './variants'
-import { SCENARIOS, freshInstall, suggestPassword, type Hw, type Via } from './world'
+import { WIFI } from '../mock'
+import { Doorway, Rejoin, Restarting, type Ctx, type Fw, type Scan } from './steps'
+import { SetupA, SetupB, VARIANTS } from './variants'
+import { SCENARIOS, freshInstall, suggestPassword, suggestWifiCode, type Hw, type Known, type Via } from './world'
+
+const WIFI0 = { ...WIFI }
 
 type Stage = 'doorway' | 'setup' | 'daily'
 
-export interface World { variant: string; hw: Hw; via: Via; wan: boolean; run: number }
+export interface World { variant: string; hw: Hw; via: Via; wan: boolean; fw: boolean; run: number }
 
 export default function FirstBoot() {
   const [w, setW] = useWorld()
   return (
     <div className="@container min-h-dvh">
-      <Journey key={`${w.hw}-${w.via}-${w.variant}-${w.run}`} w={w} />
       {import.meta.env.DEV && <Bar w={w} set={setW} />}
+      <Journey key={`${w.hw}-${w.via}-${w.variant}-${w.run}`} w={w} />
     </div>
   )
 }
@@ -34,60 +37,107 @@ function useWide() {
   return wide
 }
 
+const ARRIVE_MS = 700 // one household device asks for an address this often
+const REVEAL_MS = 800 // the scan finds one unit this often
+const ADOPT_MS = 2500
+
 function Journey({ w }: { w: World }) {
   const sc = SCENARIOS[w.hw]
   const wide = useWide()
   const [stage, setStage] = useState<Stage>('doorway')
+  const [openedAt, setOpenedAt] = useState<number | null>(null)
+  const [wanAt, setWanAt] = useState<number | null>(w.wan ? Date.now() - 10_000 : null)
+  const [fwChoice, setFwChoice] = useState<'declined' | number | null>(null)
   const [password, setPassword] = useState<string | null>(null)
   const [wifi, setWifi] = useState<{ ssid: string; pass: string } | null>(null)
-  const [openedAt, setOpenedAt] = useState<number | null>(null)
-  const [savedAt, setSavedAt] = useState<number | null>(null)
-  const [wanAt, setWanAt] = useState<number | null>(w.wan ? Date.now() - 10_000 : null)
-  const [done, setDone] = useState<{ computer?: string; agent?: Agent } | null>(null)
+  const [wifiAt, setWifiAt] = useState<number | null>(null)
+  const [rejoin, setRejoin] = useState(false)
+  const [edits, setEdits] = useState<Record<string, Partial<Known>>>({})
+  const [scanAt, setScanAt] = useState<number | 'skipped' | null>(null)
+  const [adoptAt, setAdoptAt] = useState<Record<string, number>>({})
   const [, tick] = useState(0)
   const suggestion = useMemo(suggestPassword, [])
-  const first = useRef(true)
-  useEffect(() => { if (first.current) { first.current = false; return } setWanAt(w.wan ? Date.now() : null) }, [w.wan])
-  useEffect(() => { const iv = setInterval(() => tick((n) => n + 1), 400); return () => clearInterval(iv) }, [])
+  const wifiCode = useMemo(suggestWifiCode, [])
+  const prevWan = useRef(w.wan) // a ref, not a first-run flag: StrictMode runs effects twice
+  useEffect(() => { if (prevWan.current === w.wan) return; prevWan.current = w.wan; setWanAt(w.wan ? Date.now() : null) }, [w.wan])
+  useEffect(() => { const iv = setInterval(() => tick((n) => n + 1), 200); return () => clearInterval(iv) }, [])
 
   const now = Date.now()
-  const online = wanAt !== null && now - wanAt > 2500
-  const found = openedAt ? sc.found.filter((_, i) => now - openedAt > 900 * (i + 1)) : []
-  // Adoption starts once the root account exists. The unit the owner's own device hangs off goes last.
-  const order = [...sc.found.filter((f) => f.adoptable)].sort((a, b) => (w.via === 'cable' ? Number(a.id === 'sw1') - Number(b.id === 'sw1') : 0))
-  const adopted = savedAt ? order.filter((_, i) => now - savedAt > 1800 * (i + 1)).map((f) => f.id) : []
-  const waiting = password ? sc.household.map(([name, type], i) => ({ id: `h${i}`, name, type })).reverse() : []
+  const onlineAt = wanAt === null ? null : wanAt + 2500
+  const online = onlineAt !== null && now > onlineAt
+
+  // Firmware: checked once online and the page is open. An accepted update downloads, installs to the other slot, restarts.
+  let fw: Fw = 'hidden'
+  let fwProgress = 0
+  if (typeof fwChoice === 'number') {
+    const t = now - fwChoice
+    fw = t < 4000 ? 'downloading' : t < 6000 ? 'installing' : t < 10_000 ? 'restarting' : 'updated'
+    fwProgress = Math.min(1, t / 4000)
+  } else if (online && openedAt) {
+    fw = now < Math.max(openedAt, onlineAt!) + 1500 ? 'checking' : !w.fw ? 'current' : fwChoice === 'declined' ? 'declined' : 'available'
+  }
+
+  // DHCP serves everyone from the start; nothing is routed. On the box with Wi-Fi, wireless devices arrive once the Wi-Fi is up.
+  const me: Known = { id: 'me', name: w.via === 'wifi' ? 'This phone' : 'This laptop', type: w.via === 'wifi' ? 'phone' : 'laptop', groupId: 'default', me: true }
+  const arriveFrom = sc.radios ? wifiAt : openedAt
+  const arrived = arriveFrom ? sc.household.slice(0, Math.max(0, Math.floor((now - arriveFrom) / ARRIVE_MS))) : []
+  const known = [me, ...arrived.map(([name, type], i): Known => ({ id: `h${i}`, name, type, groupId: 'untrusted' }))].map((d) => ({ ...d, ...edits[d.id] }))
+
+  let scan: Scan = 'ask'
+  let found: typeof sc.found = []
+  if (scanAt === 'skipped') scan = 'skipped'
+  else if (typeof scanAt === 'number') {
+    found = sc.found.filter((_, i) => now - scanAt > REVEAL_MS * (i + 1))
+    scan = now - scanAt > Math.max(2000, REVEAL_MS * (sc.found.length + 1)) ? 'done' : 'scanning'
+  }
+  const adoption = Object.fromEntries(Object.entries(adoptAt).map(([id, t]) => [id, now - t > ADOPT_MS ? 'adopted' : 'adopting'] as const))
+  const adopted = Object.keys(adoption).filter((id) => adoption[id] === 'adopted')
 
   const ctx: Ctx = {
-    sc, via: w.via, wide, online, checking: wanAt !== null && !online, found, adopted, password, wifi, setWifi, waiting,
-    savePassword: (p) => { setPassword(p); setSavedAt(Date.now()); if (w.variant === 'C') setStage('daily') },
-    finish: (o) => { setDone(o ?? {}); setStage('daily') },
+    sc, via: w.via, wide, online, checking: wanAt !== null && !online,
+    fw, fwProgress, update: () => setFwChoice(Date.now()), declineUpdate: () => setFwChoice('declined'),
+    password, savePassword: setPassword,
+    hasWifi: sc.radios || !!sc.wifiFromAps, wifi, wifiCode,
+    saveWifi: (x) => { setWifi(x); setWifiAt((t) => t ?? Date.now()); if (w.via === 'wifi') setRejoin(true) },
+    known, editKnown: (id, p) => setEdits((e) => ({ ...e, [id]: { ...e[id], ...p } })),
+    scan, startScan: () => setScanAt(Date.now()), skipScan: () => setScanAt('skipped'),
+    found, adoption, adopt: (id) => setAdoptAt((a) => ({ ...a, [id]: Date.now() })),
+    canActivate: online && !!password,
+    activate: () => setStage('daily'),
   }
 
   if (stage === 'doorway') return <Doorway start={() => { setStage('setup'); setOpenedAt(Date.now()) }} />
-  if (stage === 'setup') {
-    const S = { A: SetupA, B: SetupB, C: SetupC }[w.variant] ?? SetupA
-    return <S ctx={ctx} suggestion={suggestion} />
-  }
-  return <Daily ctx={ctx} offer={w.variant === 'C' && !done} done={done} online={online} />
+  if (stage === 'daily') return <Daily ctx={ctx} adopted={adopted} />
+  const S = { A: SetupA, B: SetupB }[w.variant] ?? SetupA
+  return (
+    <>
+      <S ctx={ctx} suggestion={suggestion} />
+      {/* Overlays keep the setup page mounted underneath, so it carries on where it was. */}
+      {fw === 'restarting' && <div className="fixed inset-0 z-40 bg-slate-50"><Restarting /></div>}
+      {rejoin && wifi && (
+        <div className="fixed inset-0 z-40 overflow-y-auto bg-slate-50">
+          <Rejoin wifi={wifi} />
+          {import.meta.env.DEV && (
+            <button onClick={() => setRejoin(false)} className="fixed inset-x-4 bottom-4 z-[60] mx-auto max-w-sm rounded-2xl bg-fuchsia-700 px-4 py-3 text-sm font-bold text-white shadow-2xl ring-2 ring-fuchsia-300">
+              ▶ Phone joins {wifi.ssid} and reopens router.local
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  )
 }
 
-/** The daily UI on a fresh install. Variant C shows the AI offer on top of Home. */
-function Daily({ ctx, offer, done, online }: { ctx: Ctx; offer: boolean; done: { computer?: string } | null; online: boolean }) {
+/** The daily UI right after Activate. */
+function Daily({ ctx, adopted }: { ctx: Ctx; adopted: string[] }) {
   const init = () => {
-    const s = freshInstall(ctx.sc, ctx.via, { online, adopted: ctx.adopted })
-    if (done?.computer) s.devices = s.devices.map((d) => (d.id === done.computer ? { ...d, groupId: 'trusted', untrustedSince: undefined } : d))
-    return s
+    Object.assign(WIFI, ctx.wifi ?? WIFI0) // the daily UI reads the Wi-Fi from a mock constant
+    return freshInstall(ctx.sc, ctx.via, { online: ctx.online, scanned: ctx.scan === 'done' || ctx.scan === 'scanning', adopted, known: ctx.known })
   }
   return (
     <StoreProvider init={init}>
-      <SyncInternet online={online} />
+      <SyncInternet online={ctx.online} />
       <VariantA />
-      {offer && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 @3xl:items-center">
-          <div className="w-full rounded-t-3xl bg-slate-50 p-5 pb-8 @3xl:max-w-lg @3xl:rounded-3xl"><AiOffer ctx={ctx} /></div>
-        </div>
-      )}
     </StoreProvider>
   )
 }
@@ -107,25 +157,30 @@ function useWorld() {
   const read = (): World => {
     const p = new URLSearchParams(location.search)
     const variant = (p.get('variant') ?? 'A').toUpperCase()
+    const hw: Hw = p.get('hw') === 'complete' ? 'complete' : p.get('hw') === 'radio' ? 'radio' : 'plain'
     return {
       variant: VARIANTS.some((v) => v.key === variant) ? variant : 'A',
-      hw: p.get('hw') === 'complete' ? 'complete' : 'plain',
-      via: p.get('via') === 'wifi' ? 'wifi' : 'cable',
+      hw,
+      via: hw === 'radio' && p.get('via') === 'wifi' ? 'wifi' : 'cable', // only a box with Wi-Fi has a setup Wi-Fi
       wan: p.get('wan') !== 'off',
+      fw: p.get('fw') === 'new',
       run: 0,
     }
   }
   const [w, setW] = useState(read)
   const set = (patch: Partial<World>) => {
     const n = { ...w, ...patch }
+    if (n.hw !== 'radio') n.via = 'cable'
     const u = new URL(location.href)
-    u.searchParams.set('variant', n.variant); u.searchParams.set('hw', n.hw); u.searchParams.set('via', n.via); u.searchParams.set('wan', n.wan ? 'on' : 'off')
+    u.searchParams.set('variant', n.variant); u.searchParams.set('hw', n.hw); u.searchParams.set('via', n.via)
+    u.searchParams.set('wan', n.wan ? 'on' : 'off'); u.searchParams.set('fw', n.fw ? 'new' : 'current')
     history.replaceState(null, '', u)
     setW(n)
   }
   return [w, set] as const
 }
 
+/** In the page flow at the top, so it never covers our own controls. */
 function Bar({ w, set }: { w: World; set: (p: Partial<World>) => void }) {
   const [min, setMin] = useState(false)
   const i = VARIANTS.findIndex((v) => v.key === w.variant)
@@ -139,26 +194,27 @@ function Bar({ w, set }: { w: World; set: (p: Partial<World>) => void }) {
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   })
-  if (min) return <button onClick={() => setMin(false)} className="fixed right-3 bottom-24 z-[60] rounded-full bg-fuchsia-600 px-3 py-2 text-xs font-bold text-white shadow-xl md:bottom-3">{w.variant} ▴</button>
   const seg = <T extends string>(opts: [T, string][], cur: T, on: (v: T) => void) => (
     <div className="flex overflow-hidden rounded-lg bg-white/15">
       {opts.map(([v, l]) => <button key={v} onClick={() => on(v)} className={cx('px-2 py-1.5 font-semibold', cur === v && 'bg-white text-fuchsia-700')}>{l}</button>)}
     </div>
   )
+  if (min) return <button onClick={() => setMin(false)} className="block w-full bg-fuchsia-700 py-0.5 text-[11px] font-bold text-white">PROTOTYPE {w.variant} · {SCENARIOS[w.hw].title} ▾</button>
   return (
-    <div className="fixed inset-x-0 bottom-20 z-[60] flex justify-center px-2 md:bottom-3">
-      <div className="w-full max-w-xl rounded-2xl bg-fuchsia-700 p-2 text-white shadow-2xl ring-2 ring-fuchsia-300">
+    <div className="bg-fuchsia-700 p-2 text-white">
+      <div className="mx-auto max-w-3xl">
         <div className="flex items-center gap-1">
-          <button onClick={() => step(-1)} className="size-9 rounded-lg bg-white/15 text-lg">‹</button>
+          <button onClick={() => step(-1)} className="size-8 rounded-lg bg-white/15 text-lg">‹</button>
           <div className="min-w-0 flex-1 truncate text-center text-xs font-semibold">{w.variant} — {VARIANTS[i].name}</div>
-          <button onClick={() => step(1)} className="size-9 rounded-lg bg-white/15 text-lg">›</button>
-          <button onClick={() => set({ run: w.run + 1 })} className="h-9 rounded-lg bg-white/15 px-2 text-xs font-semibold">↺ Restart</button>
-          <button onClick={() => setMin(true)} className="size-9 rounded-lg bg-white/15 text-xs">▾</button>
+          <button onClick={() => step(1)} className="size-8 rounded-lg bg-white/15 text-lg">›</button>
+          <button onClick={() => set({ run: w.run + 1 })} className="h-8 rounded-lg bg-white/15 px-2 text-xs font-semibold">↺ Restart</button>
+          <button onClick={() => setMin(true)} className="size-8 rounded-lg bg-white/15 text-xs">▴</button>
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-          {seg([['plain', 'Plain hardware'], ['complete', 'Complete hardware']], w.hw, (hw) => set({ hw, run: w.run + 1 }))}
-          {seg([['cable', 'On a cable'], ['wifi', 'On setup Wi-Fi']], w.via, (via) => set({ via, run: w.run + 1 }))}
+          {seg([['plain', 'Plain box'], ['radio', 'Box with Wi-Fi'], ['complete', 'Managed gear']], w.hw, (hw) => set({ hw, run: w.run + 1 }))}
+          {w.hw === 'radio' && seg([['cable', 'On a cable'], ['wifi', 'On setup Wi-Fi']], w.via, (via) => set({ via, run: w.run + 1 }))}
           {seg([['on', 'WAN works'], ['off', 'WAN dead']], w.wan ? 'on' : 'off', (v) => set({ wan: v === 'on' }))}
+          {seg([['current', 'Firmware current'], ['new', 'Newer firmware']], w.fw ? 'new' : 'current', (v) => set({ fw: v === 'new', run: w.run + 1 }))}
         </div>
       </div>
     </div>
