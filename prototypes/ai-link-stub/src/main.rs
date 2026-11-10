@@ -71,7 +71,8 @@ async fn main() {
         .route("/mcp", get(mcp_get).post(mcp_post).delete(|| async { StatusCode::OK }))
         .route("/cert.pem", get(cert_pem))
         .route("/link/{file}", get(link_script))
-        .with_state(app);
+        .with_state(app)
+        .layer(axum::middleware::from_fn(log_request));
 
     let tls = RustlsConfig::from_pem_file(cert, key).await.expect("tls");
     log(format!("listening on {base}"));
@@ -80,6 +81,14 @@ async fn main() {
         .serve(routes.into_make_service())
         .await
         .unwrap();
+}
+
+/// One line per request with its status, so a client that gives up during discovery shows where.
+async fn log_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let line = format!("{} {}", req.method(), req.uri().path());
+    let res = next.run(req).await;
+    log(format!("  {line} -> {}", res.status().as_u16()));
+    res
 }
 
 async fn prm(State(s): S) -> Json<Value> {

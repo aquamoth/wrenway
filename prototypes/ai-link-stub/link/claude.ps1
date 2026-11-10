@@ -20,5 +20,7 @@ if (Test-Path $settings) { Copy-Item $settings "$settings.bak" -Force }
 $s.env | Add-Member -Force -NotePropertyName NODE_EXTRA_CA_CERTS -NotePropertyValue $pem
 $s | ConvertTo-Json -Depth 32 | Set-Content -Encoding utf8 $settings
 
+# Running the command again replaces the link instead of failing on "already exists".
+claude mcp remove --scope user wrenway *> $null
 claude mcp add --transport http --scope user wrenway '{{BASE}}/mcp'
 claude mcp login wrenway
