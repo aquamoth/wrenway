@@ -47,10 +47,15 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
       if (ctx.scan === 'ask' || ctx.scan === 'skipped') {
         primary = { label: 'Scan', onClick: ctx.startScan }
         secondary = { label: 'Skip', onClick: () => { ctx.skipScan(); next() } }
-      } else primary = { label: 'Next', onClick: next }
+      } else {
+        primary = { label: 'Next', onClick: next }
+        if (ctx.scan === 'done') secondary = { label: 'Scan again', onClick: ctx.startScan }
+      }
       break
     case 'devices':
       primary = { label: 'Next', onClick: next }
+      // Scanning again reaches through switches adopted since, and finds what hides behind them.
+      if (ctx.scan !== 'scanning') secondary = { label: ctx.scan === 'done' ? 'Scan again' : 'Scan the network', onClick: ctx.startScan }
       break
     case 'ready':
       primary = { label: ctx.canActivate ? 'Activate' : !ctx.password ? 'Activate · needs a password' : 'Activate · needs internet', onClick: ctx.activate, disabled: !ctx.canActivate, tone: 'go' }
@@ -86,7 +91,7 @@ export function Wizard({ ctx }: { ctx: Ctx }) {
 
 /** The last page: what was set, then the one-time button. */
 function Ready({ ctx }: { ctx: Ctx }) {
-  const adopted = Object.values(ctx.adoption).filter((v) => v === 'adopted').length
+  const adopted = Object.values(ctx.units).filter((u) => u.status === 'adopted' && !u.blackhole).length
   const others = ctx.known.filter((d) => !d.me)
   const sorted = others.filter((d) => d.groupId !== 'untrusted').length
   const line = (ok: boolean, text: string) => <li className="flex gap-3 py-2"><span className={ok ? 'text-emerald-600' : 'text-slate-300'}>{ok ? '✓' : '–'}</span><span className={ok ? '' : 'text-slate-500'}>{text}</span></li>

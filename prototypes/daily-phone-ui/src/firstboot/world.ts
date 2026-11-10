@@ -26,7 +26,7 @@ export interface Scenario {
   ports: number // the appliance's own Ethernet ports
   radios: boolean // the box has Wi-Fi of its own, so a setup Wi-Fi exists
   found: Found[] // the switches and access points a scan finds
-  scanFinds: [string, DeviceType][] // devices with fixed addresses: never ask DHCP, so only a scan finds them
+  scanFinds: [string, DeviceType, string?][] // fixed addresses never ask DHCP, so only a scan finds them; some only through an adopted unit
   nearby: string[] // Wi-Fi names already on the air nearby
   wifiFromAps: { ssid: string; pass: string } | null // the name the existing access points broadcast today
   household: [string, DeviceType][] // devices already on the network when the appliance goes in
@@ -80,7 +80,7 @@ export const SCENARIOS: Record<Hw, Scenario> = {
       { id: 'ap3', name: 'Access point', kind: 'ap', adoptable: true, parent: 'sw2' },
       { id: 'sw2', name: 'Switch', kind: 'switch', adoptable: false, parent: 'sw1', ports: 5 },
     ],
-    scanFinds: [['NAS', 'desktop']],
+    scanFinds: [['NAS', 'desktop'], ['Office printer', 'printer', 'sw1']],
     nearby: ['Neighbour-5G'],
     wifiFromAps: { ssid: 'Example-Home', pass: 'maple-river-copper-42' },
     household: [
@@ -124,7 +124,7 @@ export function suggestWifiName(nearby: string[], not?: string) {
 export interface Known { id: string; name: string; type: DeviceType; groupId: string; me?: boolean }
 
 /** The daily UI's state right after activation: the device that set it up in Default, the rest where the owner put them. */
-export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; scanned: boolean; adopted: string[]; known: Known[] }): State {
+export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; scanned: boolean; adopted: string[]; blackholed: string[]; known: Known[] }): State {
   const now = initialNow()
   const groups: Group[] = [
     { id: 'default', name: 'Default', kind: 'normal', paused: false, filtering: 'Off', icon: '🔑', color: 'bg-sky-500', timeOnline: zeros() },
@@ -133,7 +133,7 @@ export function freshInstall(sc: Scenario, via: Via, opts: { online: boolean; sc
     { id: 'blackhole', name: 'Black hole', kind: 'blackhole', paused: false, filtering: 'All traffic dropped silently', icon: '🕳️', color: 'bg-slate-900', timeOnline: zeros() },
   ]
   // Only adopted units are configured; a reported one hangs off its nearest present parent.
-  const present = opts.scanned ? sc.found.filter((f) => !f.adoptable || opts.adopted.includes(f.id)) : []
+  const present = opts.scanned ? sc.found.filter((f) => (!f.adoptable || opts.adopted.includes(f.id)) && !opts.blackholed.includes(f.id)) : []
   const up = (f: Found): string => (f.parent === 'router' || present.some((x) => x.id === f.parent) ? f.parent : up(sc.found.find((x) => x.id === f.parent)!))
   const aps = present.filter((f) => f.kind === 'ap').map((f) => f.id)
   const edge = (i: number) => (aps.length ? aps[i % aps.length] : 'router')

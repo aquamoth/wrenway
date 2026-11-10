@@ -1,8 +1,9 @@
 // PROTOTYPE — the pages of the first-boot wizard: the doorway, the check page (internet and firmware), the admin password,
-// the Wi-Fi, the scan of the LAN with adoption, the known devices, and Activate. The wizard's own buttons live in
-// variants.tsx; these pages only hold content and row actions.
+// the Wi-Fi, the scan of the LAN with a page per unit found, the known devices, and Activate. The wizard's own buttons
+// live in variants.tsx; these pages only hold content and row actions. Standing rule: declutter. Values are edited in
+// place, lists open a page per item with a chevron, and nothing repeats what a button already says.
 import { useState, type ReactNode } from 'react'
-import { Btn, Qr, Sheet, cx } from '../ui'
+import { Btn, Sheet, Qr, cx } from '../ui'
 import { ICON } from '../mock'
 import { suggestPassword, suggestWifiName, unitName, type Found, type Known, type Scenario, type Via } from './world'
 
@@ -13,6 +14,10 @@ export type Scan = 'ask' | 'skipped' | 'scanning' | 'done'
 export const FW_NOW = '0.9.0'
 export const FW_NEW = '0.9.1'
 const NOTES = `https://github.com/aquamoth/wrenway/releases/tag/v${FW_NEW}`
+
+/** One switch or access point the scan found. Adoptable units get adopted; the rest get set up by hand and checked. */
+export type UnitStatus = 'new' | 'adopting' | 'adopted' | 'verifying' | 'verified'
+export interface Unit { status: UnitStatus; blackhole: boolean }
 
 export interface Ctx {
   sc: Scenario
@@ -36,9 +41,11 @@ export interface Ctx {
   scan: Scan
   startScan: () => void
   skipScan: () => void
-  found: Found[] // revealed by the scan so far
-  adoption: Record<string, 'adopting' | 'adopted'>
+  found: Found[] // every unit any scan has found
+  units: Record<string, Unit>
   adopt: (id: string) => void
+  verify: (id: string) => void
+  setBlackhole: (id: string, on: boolean) => void
   canActivate: boolean
   activate: () => void
 }
@@ -62,9 +69,10 @@ export function Doorway({ start }: { start: () => void }) {
   )
 }
 
-/** The first HTTPS page: is there internet, and is there newer firmware? */
+/** The first HTTPS page: is there internet, and is there newer firmware? The old version's colour carries the severity. */
 export function CheckStep({ ctx }: { ctx: Ctx }) {
-  const fwDone = ctx.fw === 'current' || ctx.fw === 'declined' || ctx.fw === 'updated'
+  const behind = ctx.fw === 'available' || ctx.fw === 'declined'
+  const newer = behind || ctx.fw === 'downloading' || ctx.fw === 'installing' || ctx.fw === 'updated'
   return (
     <div className="divide-y divide-slate-100">
       <div className="py-3">
@@ -80,25 +88,21 @@ export function CheckStep({ ctx }: { ctx: Ctx }) {
       </div>
       {ctx.fw !== 'hidden' && (
         <div className="py-3">
-          <Row icon="⬆️" name="Firmware" right={
-            ctx.fw === 'checking' ? <Pill tone="grey">Checking…</Pill>
-              : ctx.fw === 'updated' ? <Pill tone="green">{FW_NEW}</Pill>
-              : ctx.fw === 'current' ? <Pill tone="green">{FW_NOW}</Pill>
+          <div className="flex min-h-12 items-center gap-3 py-2">
+            <span className="w-8 text-center text-2xl">⬆️</span>
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">Firmware</div>
+              {newer && <a href={NOTES} target="_blank" rel="noreferrer" className="text-sm text-blue-600">Release notes ↗</a>}
+            </div>
+            {ctx.fw === 'checking' ? <Pill tone="grey">Checking…</Pill>
               : ctx.fw === 'downloading' ? <Pill tone="blue">Downloading</Pill>
               : ctx.fw === 'installing' ? <Pill tone="blue">Installing</Pill>
-              : <Pill tone="grey">{FW_NOW}</Pill>
-          } />
-          {!fwDone && ctx.fw !== 'checking' && (
-            <div className="mt-2 ml-11 rounded-2xl bg-white p-3 ring-1 ring-slate-200">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold">{FW_NEW} is available</span>
-                {ctx.fwKind === 'security' && <Pill tone="red">Security fix</Pill>}
-              </div>
-              <a href={NOTES} target="_blank" rel="noreferrer" className="mt-1 inline-block text-sm font-semibold text-blue-600">Release notes ↗</a>
-              {ctx.fw === 'downloading' && (
-                <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-blue-600 transition-all" style={{ width: `${Math.round(ctx.fwProgress * 100)}%` }} /></div>
-              )}
-            </div>
+              : ctx.fw === 'updated' ? <Pill tone="green">{FW_NEW}</Pill>
+              : behind ? <Pill tone={ctx.fwKind === 'security' ? 'red' : 'amber'}>{FW_NOW}</Pill>
+              : <Pill tone="green">{FW_NOW}</Pill>}
+          </div>
+          {ctx.fw === 'downloading' && (
+            <div className="mt-1 ml-11 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-blue-600 transition-all" style={{ width: `${Math.round(ctx.fwProgress * 100)}%` }} /></div>
           )}
         </div>
       )}
@@ -141,62 +145,60 @@ export function Ports({ ctx }: { ctx: Ctx }) {
 
 const iconBtn = 'flex size-11 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-lg active:bg-slate-200'
 
-/** A generated value the owner can keep, roll again (🎲) or replace (✎). */
-function Generated({ value, setValue, roll, mono, big, min, name, copy, placeholder }: {
-  value: string; setValue: (v: string) => void; roll: () => void; mono?: boolean; big?: boolean; min: number; name: string; copy?: boolean; placeholder?: string
-}) {
-  const [editing, setEditing] = useState(false)
-  if (editing) return (
-    <div>
-      <input autoFocus name={name} autoComplete={name === 'password' ? 'new-password' : 'off'} value={value} onChange={(e) => setValue(e.target.value)} placeholder={placeholder ?? `At least ${min} characters`}
-        className={cx('min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3 text-lg', mono && 'font-mono')} />
-      <button type="button" onClick={() => setEditing(false)} className="mt-2 text-sm font-semibold text-blue-600">Done</button>
+/** A value edited in place: a borderless input inside a card, with its few actions beside it. */
+function Field({ children, actions }: { children: ReactNode; actions: ReactNode }) {
+  return (
+    <div className="flex items-center gap-2 rounded-2xl bg-white p-3 pl-4 ring-1 ring-slate-200 focus-within:ring-2 focus-within:ring-blue-500">
+      <div className="min-w-0 flex-1">{children}</div>
+      {actions}
     </div>
   )
-  const buttons = (
-    <>
-      {copy && <button type="button" title="Copy" onClick={() => navigator.clipboard?.writeText(value)} className={iconBtn}>⧉</button>}
-      <button type="button" title="Another suggestion" onClick={roll} className={iconBtn}>🎲</button>
-      <button type="button" title="Write my own" onClick={() => setEditing(true)} className={iconBtn}>✎</button>
-    </>
-  )
-  const text = <div className={cx('min-w-0 flex-1 break-words', mono && 'font-mono', big ? 'text-2xl font-semibold tracking-tight' : 'text-xl font-semibold')}>{value}</div>
-  // A long value gets the whole width, with its buttons under it.
-  if (big) return <div>{text}<div className="mt-3 flex justify-end gap-2">{buttons}</div></div>
-  return <div className="flex items-center gap-2">{text}{buttons}</div>
 }
+const bare = 'w-full min-w-0 bg-transparent py-1 outline-none placeholder:text-slate-300'
 
-/** The router's admin password: the root account. A suggestion to keep, roll again or replace. */
+/** The router's admin password: the root account. Shown by default; the eye hides it from onlookers. */
 export function PasswordStep({ ctx, value, setValue }: { ctx: Ctx; value: string; setValue: (v: string) => void }) {
+  const [show, setShow] = useState(true)
   return (
     <div>
       <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
       <p className="text-slate-600">This is the router's admin password. You need it to change any setting, on every phone or computer you manage the router from.</p>
       <p className="mt-2 font-semibold text-slate-900">Save it in your password manager, or write it down and keep it somewhere safe.</p>
-      <div className={cx('mt-6 rounded-2xl bg-white p-4 ring-1 ring-slate-200', ctx.wide && 'flex items-center gap-5')}>
-        {ctx.wide && <Qr text={value} className="size-28 shrink-0 rounded-xl bg-white p-1 ring-1 ring-slate-200" />}
+      <div className={cx('mt-6', ctx.wide && show && 'flex items-center gap-4')}>
+        {ctx.wide && show && <Qr text={value} className="size-28 shrink-0 rounded-xl bg-white p-1 ring-1 ring-slate-200" />}
         <div className="min-w-0 flex-1">
-          <Generated value={value} setValue={setValue} roll={() => setValue(suggestPassword())} mono big min={12} name="password" copy />
-          {ctx.wide && <p className="mt-2 text-xs text-slate-500">Scan it with your phone to keep a copy there.</p>}
+          <Field actions={<>
+            <button type="button" title={show ? 'Hide' : 'Show'} onClick={() => setShow(!show)} className={iconBtn}>{show ? '🙈' : '👁'}</button>
+            <button type="button" title="Copy" onClick={() => navigator.clipboard?.writeText(value)} className={iconBtn}>⧉</button>
+            <button type="button" title="Another suggestion" onClick={() => setValue(suggestPassword())} className={iconBtn}>🎲</button>
+          </>}>
+            <input type={show ? 'text' : 'password'} name="password" autoComplete="new-password" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)}
+              placeholder="At least 12 characters" className={cx(bare, 'font-mono text-xl font-semibold')} />
+          </Field>
+          {value.length > 0 && value.length < 12 && <p className="mt-2 text-sm text-amber-700">At least 12 characters.</p>}
         </div>
       </div>
     </div>
   )
 }
 
-/** The Wi-Fi everyone joins: a display name and a password. Radio details wait for the radio's own page. */
+/** The Wi-Fi everyone joins: a display name and a password. Radio details wait for each radio's own page. */
 export function WifiStep({ ctx, ssid, setSsid, pass, setPass }: { ctx: Ctx; ssid: string; setSsid: (v: string) => void; pass: string; setPass: (v: string) => void }) {
   return (
     <div>
       <div className="text-sm font-semibold text-slate-500">Wi-Fi name</div>
       <p className="text-sm text-slate-500">What everyone sees in their list of Wi-Fi networks.</p>
-      <div className="mt-2 rounded-2xl bg-white p-4 ring-1 ring-slate-200">
-        <Generated value={ssid} setValue={setSsid} roll={() => setSsid(suggestWifiName(ctx.sc.nearby, ssid))} min={1} name="ssid" placeholder="Wi-Fi name" />
+      <div className="mt-2">
+        <Field actions={<button type="button" title="Another suggestion" onClick={() => setSsid(suggestWifiName(ctx.sc.nearby, ssid))} className={iconBtn}>🎲</button>}>
+          <input name="ssid" autoComplete="off" value={ssid} onChange={(e) => setSsid(e.target.value)} placeholder="Wi-Fi name" className={cx(bare, 'text-xl font-semibold')} />
+        </Field>
       </div>
       <div className="mt-6 text-sm font-semibold text-slate-500">Wi-Fi password</div>
       <p className="text-sm text-slate-500">You can share it later with a QR code from the app.</p>
-      <div className="mt-2 rounded-2xl bg-white p-4 ring-1 ring-slate-200">
-        <Generated value={pass} setValue={setPass} roll={() => setPass(suggestPassword())} mono min={8} name="wifi-password" />
+      <div className="mt-2">
+        <Field actions={<button type="button" title="Another suggestion" onClick={() => setPass(suggestPassword())} className={iconBtn}>🎲</button>}>
+          <input name="wifi-key" autoComplete="off" data-bwignore data-1p-ignore spellCheck={false} value={pass} onChange={(e) => setPass(e.target.value)} placeholder="At least 8 characters" className={cx(bare, 'font-mono text-lg font-semibold')} />
+        </Field>
       </div>
     </div>
   )
@@ -218,50 +220,114 @@ export function Rejoin({ wifi }: { wifi: { ssid: string; pass: string } }) {
   )
 }
 
-/** Scan the LAN for everything on it: devices that never asked for an address, and units the router can adopt. */
+const unitLine = (f: Found, u: Unit | undefined) =>
+  u?.blackhole ? '🕳️ Black hole'
+    : u?.status === 'adopting' ? 'Adopting…'
+    : u?.status === 'adopted' ? 'Adopted'
+    : u?.status === 'verifying' ? 'Checking…'
+    : u?.status === 'verified' ? 'Set up by hand'
+    : f.adoptable ? 'Ready to adopt' : 'Needs setting up by hand'
+
+/** Scan the LAN. Each switch or access point found opens its own page. */
 export function NetworkStep({ ctx }: { ctx: Ctx }) {
-  const [confirm, setConfirm] = useState<string | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
+  const f = ctx.found.find((x) => x.id === open)
   if (ctx.scan === 'ask' || ctx.scan === 'skipped') return (
     <p className="text-center text-slate-600">Look for everything connected to your network, including switches and access points the router can manage.</p>
   )
-  const was = ctx.sc.wifiFromAps
   return (
-    <div className="divide-y divide-slate-100">
-      <Row icon={ICON.router} name="This router" right={<Pill tone="green">Ready</Pill>} />
-      {ctx.found.map((f) => {
-        const st = ctx.adoption[f.id]
-        const now = ctx.wifi
-        return (
-          <div key={f.id} className="py-1">
-            <Row icon={ICON[f.kind]} name={unitName(ctx.sc, f)} right={
-              !f.adoptable ? <Pill tone="grey">Reported</Pill>
-                : st === 'adopted' ? <Pill tone="green">Adopted</Pill>
-                : st === 'adopting' ? <Pill tone="blue">Adopting…</Pill>
-                : confirm === f.id ? null : <Btn onClick={() => setConfirm(f.id)}>Adopt</Btn>
-            } />
-            {confirm === f.id && !st && (
-              <div className="mb-2 ml-11 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
-                Adopting replaces its current settings.
-                {f.kind === 'ap' && was && now && (now.ssid !== was.ssid || now.pass !== was.pass) && (
-                  now.ssid === was.ssid
-                    ? <> Devices on {now.ssid} near it need the new password to get back on.</>
-                    : <> Devices on {was.ssid} near it must join {now.ssid} instead.</>)}
-                <div className="mt-2 flex gap-2">
-                  <Btn tone="primary" onClick={() => { ctx.adopt(f.id); setConfirm(null) }}>Adopt</Btn>
-                  <Btn tone="ghost" onClick={() => setConfirm(null)}>Cancel</Btn>
-                </div>
-              </div>
-            )}
-          </div>
-        )
-      })}
-      {ctx.scan === 'scanning' && <div className="flex items-center gap-3 py-4 text-slate-500"><span className="size-5 animate-spin rounded-full border-2 border-slate-200 border-t-blue-600" />Scanning…</div>}
-      {ctx.scan === 'done' && ctx.sc.scanFinds.map(([name, type]) => <Row key={name} icon={ICON[type]} name={name} right={<Pill tone="amber">❔ Untrusted</Pill>} />)}
-    </div>
+    <>
+      <div className="divide-y divide-slate-100">
+        {ctx.found.map((x) => {
+          const u = ctx.units[x.id]
+          return (
+            <button key={x.id} onClick={() => setOpen(x.id)} className="flex min-h-14 w-full items-center gap-3 py-2 text-left">
+              <span className="w-8 text-center text-2xl">{ICON[x.kind]}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{unitName(ctx.sc, x)}</span>
+                <span className={cx('block text-sm', !u?.blackhole && (u?.status === 'adopted' || u?.status === 'verified') ? 'text-emerald-700' : 'text-slate-500')}>{unitLine(x, u)}</span>
+              </span>
+              <span className="text-slate-300">›</span>
+            </button>
+          )
+        })}
+        <ScanLine ctx={ctx} />
+        {ctx.scan === 'done' && !ctx.found.length && <div className="py-4 text-center text-slate-500">No switches or access points found.</div>}
+      </div>
+      {f && <UnitSheet ctx={ctx} f={f} close={() => setOpen(null)} />}
+    </>
   )
 }
 
-/** Devices the router knows: asked for an address, or found by the scan. None reaches anything until Activate. */
+function ScanLine({ ctx }: { ctx: Ctx }) {
+  if (ctx.scan !== 'scanning') return null
+  return <div className="flex items-center gap-3 py-4 text-slate-500"><span className="size-5 animate-spin rounded-full border-2 border-slate-200 border-t-blue-600" />Scanning…</div>
+}
+
+/** A unit's own page: its ports, then adopt it, or set it up by hand and have the router check it. */
+function UnitSheet({ ctx, f, close }: { ctx: Ctx; f: Found; close: () => void }) {
+  const u = ctx.units[f.id] ?? { status: 'new', blackhole: false }
+  const [confirm, setConfirm] = useState(false)
+  const was = ctx.sc.wifiFromAps
+  const wifi = ctx.wifi
+  const children = ctx.found.filter((x) => x.parent === f.id).length
+  const used = f.ports ? Math.min(f.ports, 1 + children + Math.floor(f.ports / 3)) : 0
+  const steps = f.kind === 'ap'
+    ? ['Turn off its own DHCP server.', 'Set it to access point (bridge) mode.', wifi ? `Set its Wi-Fi to ${wifi.ssid}, with the password from the Wi-Fi page.` : 'Turn its Wi-Fi off, or give it a name and password of its own.']
+    : ['Turn off its own DHCP server.', 'Put every port on the same network, with no VLANs.']
+  const checks = u.status === 'adopted'
+    ? ['Settings replaced', 'Reachable', ...(f.kind === 'ap' && wifi ? [`Broadcasting ${wifi.ssid}`] : [])]
+    : ['No DHCP server', f.kind === 'ap' ? 'Bridge mode' : 'One network on every port', ...(f.kind === 'ap' && wifi ? [`Broadcasting ${wifi.ssid}`] : [])]
+  return (
+    <Sheet title={<span className="flex items-center gap-2"><span className="text-2xl">{ICON[f.kind]}</span>{unitName(ctx.sc, f)}</span>} onClose={close}>
+      {f.ports && (
+        <div className="rounded-2xl bg-white p-4">
+          <div className="text-sm font-semibold text-slate-500">{f.ports} ports</div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {Array.from({ length: f.ports }, (_, i) => (
+              <div key={i} className={cx('flex h-8 w-9 items-center justify-center rounded-md border-2 text-[11px] font-semibold', i < used ? 'border-emerald-500 bg-emerald-50 text-emerald-800' : 'border-slate-200 text-slate-400')}>{i + 1}</div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {u.blackhole ? (
+        <div className="mt-4 rounded-2xl bg-white p-4">
+          <p className="text-slate-600">In the Black hole. It seems online, but everything it sends is logged and dropped.</p>
+          <Btn className="mt-3 w-full" onClick={() => ctx.setBlackhole(f.id, false)}>Take it out of the Black hole</Btn>
+        </div>
+      ) : u.status === 'adopted' || u.status === 'verified' ? (
+        <ul className="mt-4 rounded-2xl bg-white p-4">
+          {checks.map((c) => <li key={c} className="flex gap-3 py-1"><span className="text-emerald-600">✓</span>{c}</li>)}
+        </ul>
+      ) : u.status === 'adopting' || u.status === 'verifying' ? (
+        <div className="mt-4 flex items-center gap-3 rounded-2xl bg-white p-4 text-slate-600"><span className="size-5 animate-spin rounded-full border-2 border-slate-200 border-t-blue-600" />{u.status === 'adopting' ? 'Adopting…' : 'Checking its settings…'}</div>
+      ) : f.adoptable ? (
+        <div className="mt-4 rounded-2xl bg-white p-4">
+          <p className="text-slate-600">The router can manage this {f.kind === 'ap' ? 'access point' : 'switch'}. Adopting replaces its current settings.
+            {f.kind === 'ap' && was && wifi && (wifi.ssid !== was.ssid || wifi.pass !== was.pass) && (
+              wifi.ssid === was.ssid ? <> Devices on {wifi.ssid} near it need the new password to get back on.</> : <> Devices on {was.ssid} near it must join {wifi.ssid} instead.</>)}
+          </p>
+          {confirm
+            ? <div className="mt-3 flex gap-2"><Btn tone="primary" className="flex-1" onClick={() => { ctx.adopt(f.id); setConfirm(false) }}>Replace its settings</Btn><Btn tone="ghost" onClick={() => setConfirm(false)}>Cancel</Btn></div>
+            : <Btn tone="primary" className="mt-3 w-full" onClick={() => setConfirm(true)}>Adopt</Btn>}
+        </div>
+      ) : (
+        <div className="mt-4 rounded-2xl bg-white p-4">
+          <p className="text-slate-600">The router can't manage this one. Set it up by hand from its own settings page:</p>
+          <ol className="mt-2 list-decimal space-y-1 pl-5">{steps.map((s) => <li key={s}>{s}</li>)}</ol>
+          <Btn tone="primary" className="mt-3 w-full" onClick={() => ctx.verify(f.id)}>Check its settings</Btn>
+        </div>
+      )}
+
+      {!u.blackhole && u.status !== 'adopted' && u.status !== 'adopting' && (
+        <Btn tone="ghost" className="mt-3 w-full" onClick={() => ctx.setBlackhole(f.id, true)}>Move to the Black hole</Btn>
+      )}
+    </Sheet>
+  )
+}
+
+/** Devices the router knows: asked for an address, or found by a scan. None reaches anything until Activate. */
 export function KnownDevices({ ctx }: { ctx: Ctx }) {
   const [open, setOpen] = useState<string | null>(null)
   const k = ctx.known.find((d) => d.id === open)
@@ -279,6 +345,7 @@ export function KnownDevices({ ctx }: { ctx: Ctx }) {
             </button>
           )
         })}
+        <ScanLine ctx={ctx} />
       </div>
       {k && <DeviceSheet d={k} edit={(p) => ctx.editKnown(k.id, p)} close={() => setOpen(null)} />}
     </>
@@ -286,12 +353,12 @@ export function KnownDevices({ ctx }: { ctx: Ctx }) {
 }
 
 function DeviceSheet({ d, edit, close }: { d: Known; edit: (p: Partial<Known>) => void; close: () => void }) {
-  const [name, setName] = useState(d.name)
   return (
-    <Sheet title={<span className="flex items-center gap-2"><span className="text-2xl">{ICON[d.type]}</span>{d.name}</span>} onClose={() => { edit({ name: name.trim() || d.name }); close() }}>
-      <label className="block text-sm font-medium text-slate-500">Name
-        <input value={name} onChange={(e) => setName(e.target.value)} className="mt-1 block min-h-12 w-full rounded-xl border border-slate-300 bg-white px-3 text-lg text-slate-900" />
-      </label>
+    <Sheet title={<span className="flex items-center gap-2"><span className="text-2xl">{ICON[d.type]}</span>{d.name}</span>} onClose={close}>
+      <div className="text-sm font-semibold text-slate-500">Name</div>
+      <div className="mt-1 rounded-2xl bg-white px-4 py-2 ring-1 ring-slate-200 focus-within:ring-2 focus-within:ring-blue-500">
+        <input value={d.name} onChange={(e) => edit({ name: e.target.value })} onBlur={(e) => !e.target.value.trim() && edit({ name: 'Unnamed' })} className={cx(bare, 'text-lg')} />
+      </div>
       {!d.me && (
         <div className="mt-5 grid grid-cols-2 gap-2">
           {GROUPS.map((g) => (
@@ -302,7 +369,6 @@ function DeviceSheet({ d, edit, close }: { d: Known; edit: (p: Partial<Known>) =
           ))}
         </div>
       )}
-      <Btn tone="primary" className="mt-6 w-full" onClick={() => { edit({ name: name.trim() || d.name }); close() }}>Done</Btn>
     </Sheet>
   )
 }

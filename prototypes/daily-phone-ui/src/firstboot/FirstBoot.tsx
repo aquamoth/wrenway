@@ -10,7 +10,7 @@ import { StoreProvider, useStore } from '../store'
 import VariantA from '../variants/A'
 import { cx } from '../ui'
 import { WIFI } from '../mock'
-import { Doorway, Rejoin, Restarting, type Ctx, type Fw, type FwWorld, type Scan, type Wan } from './steps'
+import { Doorway, Rejoin, Restarting, type Ctx, type Fw, type FwWorld, type Scan, type Unit, type Wan } from './steps'
 import { Wizard } from './variants'
 import { SCENARIOS, freshInstall, type Hw, type Known, type Via } from './world'
 
@@ -53,8 +53,10 @@ function Journey({ w }: { w: World }) {
   const [wifiAt, setWifiAt] = useState<number | null>(null)
   const [rejoin, setRejoin] = useState(false)
   const [edits, setEdits] = useState<Record<string, Partial<Known>>>({})
-  const [scanAt, setScanAt] = useState<number | 'skipped' | null>(null)
+  const [scans, setScans] = useState<{ at: number; through: string[] }[] | 'skipped'>([]) // `through`: units adopted when it started
   const [adoptAt, setAdoptAt] = useState<Record<string, number>>({})
+  const [verifyAt, setVerifyAt] = useState<Record<string, number>>({})
+  const [holed, setHoled] = useState<string[]>([])
   const [, tick] = useState(0)
   const prevWan = useRef(w.wan) // a ref, not a first-run flag: StrictMode runs effects twice
   useEffect(() => { if (prevWan.current === w.wan) return; prevWan.current = w.wan; setWanAt(w.wan === 'on' ? Date.now() : null) }, [w.wan])
@@ -80,18 +82,23 @@ function Journey({ w }: { w: World }) {
   const arriveFrom = sc.radios ? wifiAt : openedAt
   const arrived = arriveFrom ? sc.household.slice(0, Math.max(0, Math.floor((now - arriveFrom) / ARRIVE_MS))) : []
 
-  let scan: Scan = 'ask'
-  let found: typeof sc.found = []
-  if (scanAt === 'skipped') scan = 'skipped'
-  else if (typeof scanAt === 'number') {
-    found = sc.found.filter((_, i) => now - scanAt > REVEAL_MS * (i + 1))
-    scan = now - scanAt > Math.max(2000, REVEAL_MS * (sc.found.length + 1)) ? 'done' : 'scanning'
-  }
-  // Devices with fixed addresses never ask DHCP; only the scan finds them.
-  const scanned = scan === 'done' ? sc.scanFinds.map(([name, type], i): Known => ({ id: `s${i}`, name, type, groupId: 'untrusted' })) : []
+  // Each scan reveals units one by one; what any scan found stays found.
+  const scanTime = Math.max(2000, REVEAL_MS * (sc.found.length + 1))
+  const list = scans === 'skipped' ? [] : scans
+  const last = list.at(-1)
+  const scan: Scan = scans === 'skipped' ? 'skipped' : !last ? 'ask' : now - last.at > scanTime ? 'done' : 'scanning'
+  const found = sc.found.filter((_, i) => list.some((x) => now - x.at > REVEAL_MS * (i + 1)))
+  // Devices with fixed addresses never ask DHCP; only a finished scan finds them, some only through a unit adopted before it.
+  const done = list.filter((x) => now - x.at > scanTime)
+  const scanned = sc.scanFinds.flatMap(([name, type, behind], i): Known[] =>
+    done.some((x) => !behind || x.through.includes(behind)) ? [{ id: `s${i}`, name, type, groupId: 'untrusted' }] : [])
   const known = [me, ...arrived.map(([name, type], i): Known => ({ id: `h${i}`, name, type, groupId: 'untrusted' })), ...scanned].map((d) => ({ ...d, ...edits[d.id] }))
-  const adoption = Object.fromEntries(Object.entries(adoptAt).map(([id, t]) => [id, now - t > ADOPT_MS ? 'adopted' : 'adopting'] as const))
-  const adopted = Object.keys(adoption).filter((id) => adoption[id] === 'adopted')
+  const units: Record<string, Unit> = Object.fromEntries(sc.found.map((f) => {
+    const a = adoptAt[f.id], v = verifyAt[f.id]
+    const status = a ? (now - a > ADOPT_MS ? 'adopted' : 'adopting') : v ? (now - v > 2000 ? 'verified' : 'verifying') : 'new'
+    return [f.id, { status, blackhole: holed.includes(f.id) }]
+  }))
+  const adopted = sc.found.filter((f) => units[f.id].status === 'adopted').map((f) => f.id)
 
   const ctx: Ctx = {
     sc, via: w.via, wide, wan: w.wan, online, checking: wanAt !== null && !online,
@@ -104,8 +111,11 @@ function Journey({ w }: { w: World }) {
       setWifi(x); if (x) setWifiAt((t) => t ?? Date.now())
     },
     known, editKnown: (id, p) => setEdits((e) => ({ ...e, [id]: { ...e[id], ...p } })),
-    scan, startScan: () => setScanAt(Date.now()), skipScan: () => setScanAt('skipped'),
-    found, adoption, adopt: (id) => setAdoptAt((a) => ({ ...a, [id]: Date.now() })),
+    scan, startScan: () => setScans((l) => [...(l === 'skipped' ? [] : l), { at: Date.now(), through: adopted }]), skipScan: () => setScans((l) => (l === 'skipped' || !l.length ? 'skipped' : l)),
+    found, units,
+    adopt: (id) => setAdoptAt((a) => ({ ...a, [id]: Date.now() })),
+    verify: (id) => setVerifyAt((a) => ({ ...a, [id]: Date.now() })),
+    setBlackhole: (id, on) => setHoled((h) => (on ? [...h, id] : h.filter((x) => x !== id))),
     canActivate: online && !!password,
     activate: () => setStage('daily'),
   }
@@ -135,7 +145,7 @@ function Journey({ w }: { w: World }) {
 function Daily({ ctx, adopted }: { ctx: Ctx; adopted: string[] }) {
   const init = () => {
     Object.assign(WIFI, ctx.wifi ?? WIFI0) // the daily UI reads the Wi-Fi from a mock constant
-    return freshInstall(ctx.sc, ctx.via, { online: ctx.online, scanned: ctx.scan === 'done' || ctx.scan === 'scanning', adopted, known: ctx.known })
+    return freshInstall(ctx.sc, ctx.via, { online: ctx.online, scanned: ctx.found.length > 0, adopted, blackholed: ctx.found.filter((f) => ctx.units[f.id].blackhole).map((f) => f.id), known: ctx.known })
   }
   return (
     <StoreProvider init={init}>
