@@ -25,7 +25,9 @@ export interface Scenario {
   blurb: string
   ports: number // the appliance's own Ethernet ports
   radios: boolean // the box has Wi-Fi of its own, so a setup Wi-Fi exists
-  found: Found[] // what a scan finds
+  found: Found[] // the switches and access points a scan finds
+  scanFinds: [string, DeviceType][] // devices with fixed addresses: never ask DHCP, so only a scan finds them
+  nearby: string[] // Wi-Fi names already on the air nearby
   wifiFromAps: { ssid: string; pass: string } | null // the name the existing access points broadcast today
   household: [string, DeviceType][] // devices already on the network when the appliance goes in
 }
@@ -37,7 +39,12 @@ export const SCENARIOS: Record<Hw, Scenario> = {
     blurb: 'Two-port box, an unmanaged switch, two access points on stock firmware.',
     ports: 2,
     radios: false,
-    found: [],
+    found: [
+      { id: 'ap1', name: 'ap-upstairs', kind: 'ap', adoptable: false, parent: 'router' },
+      { id: 'ap2', name: 'ap-downstairs', kind: 'ap', adoptable: false, parent: 'router' },
+    ],
+    scanFinds: [['NAS', 'desktop'], ['IP-camera', 'iot']],
+    nearby: [],
     wifiFromAps: null,
     household: [
       ['iPhone', 'phone'], ['Galaxy-S24', 'phone'], ['iPad', 'tablet'], ['Pixel-Tablet', 'tablet'], ['LG-webOS-TV', 'tv'],
@@ -52,6 +59,8 @@ export const SCENARIOS: Record<Hw, Scenario> = {
     ports: 4,
     radios: true,
     found: [],
+    scanFinds: [['IP-camera', 'iot']],
+    nearby: ['Example-Net', 'Otter Den', 'Neighbour-5G', 'Copper Cove'],
     wifiFromAps: null,
     household: [
       ['iPhone', 'phone'], ['Galaxy-S24', 'phone'], ['iPad', 'tablet'], ['LG-webOS-TV', 'tv'], ['Nintendo Switch', 'console'],
@@ -71,6 +80,8 @@ export const SCENARIOS: Record<Hw, Scenario> = {
       { id: 'ap3', name: 'Access point', kind: 'ap', adoptable: true, parent: 'sw2' },
       { id: 'sw2', name: 'Switch', kind: 'switch', adoptable: false, parent: 'sw1', ports: 5 },
     ],
+    scanFinds: [['NAS', 'desktop']],
+    nearby: ['Neighbour-5G'],
     wifiFromAps: { ssid: 'Example-Home', pass: 'maple-river-copper-42' },
     household: [
       ['iPhone', 'phone'], ['iPhone-2', 'phone'], ['Galaxy-S24', 'phone'], ['Pixel-8', 'phone'], ['iPad', 'tablet'], ['iPad-2', 'tablet'],
@@ -89,7 +100,7 @@ export function unitName(sc: Scenario, f: Found) {
 
 /** Suggested passwords: four short words and a number, easy to read aloud and to type once. */
 const WORDS = ['otter', 'maple', 'canyon', 'ember', 'harbor', 'violet', 'quartz', 'meadow', 'falcon', 'cobalt', 'juniper', 'lantern', 'pepper', 'summit', 'willow', 'saffron']
-export function suggestPassword() {
+export function suggestPassword(): string {
   const pick = () => WORDS[Math.floor(Math.random() * WORDS.length)]
   return `${pick()}-${pick()}-${pick()}-${10 + Math.floor(Math.random() * 90)}`
 }
@@ -97,8 +108,18 @@ export function suggestPassword() {
 const zeros = () => [0, 0, 0, 0, 0, 0, 0]
 const mac = (n: number) => `02:00:5e:10:${(n >> 8).toString(16).padStart(2, '0')}:${(n & 255).toString(16).padStart(2, '0')}`
 
-/** A Wi-Fi code: generated unless the owner writes their own. */
-export const suggestWifiCode = suggestPassword
+/** A Wi-Fi password: generated unless the owner writes their own. */
+export const suggestWifiPassword = suggestPassword
+
+/** A Wi-Fi name that is easy to say and doesn't clash with one already on the air nearby. */
+const ADJ = ['Copper', 'Otter', 'Lantern', 'Maple', 'Falcon', 'Willow', 'Cobalt', 'Juniper', 'Ember', 'Quiet']
+const NOUN = ['Den', 'Cove', 'Loft', 'Burrow', 'Nest', 'Harbor', 'Hollow', 'Grove', 'Lodge', 'Ridge']
+export function suggestWifiName(nearby: string[], not?: string) {
+  for (;;) {
+    const n = `${ADJ[Math.floor(Math.random() * ADJ.length)]} ${NOUN[Math.floor(Math.random() * NOUN.length)]}`
+    if (n !== not && !nearby.some((x) => x.toLowerCase() === n.toLowerCase())) return n
+  }
+}
 
 export interface Known { id: string; name: string; type: DeviceType; groupId: string; me?: boolean }
 
