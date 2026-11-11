@@ -1,0 +1,10 @@
+# PROTOTYPE stub. DNS policy per group.
+interface org.wrenway.hal.Dns1
+
+type DnsPolicy (group: string, filtering: bool, log_lookups: bool)
+
+type DnsState (groups: []DnsPolicy)
+
+method Apply(desired: DnsState) -> (summary: string)
+
+error Failed (message: string)

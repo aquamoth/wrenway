@@ -1,0 +1,7 @@
+# PROTOTYPE. WAN area. Only the long hook for now: a speed test that streams its progress.
+interface org.wrenway.hal.Wan1
+
+# [Supports 'more' flag]
+method SpeedTest() -> (percent: int, down_mbps: ?float, up_mbps: ?float, done: bool)
+
+error Failed (message: string)

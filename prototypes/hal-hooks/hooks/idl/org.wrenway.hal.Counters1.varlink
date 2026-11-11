@@ -1,0 +1,12 @@
+# PROTOTYPE. Counters area: which groups to count, and reading the counts.
+interface org.wrenway.hal.Counters1
+
+type CountersState (groups: []string)
+
+type GroupCounter (group: string, rx_bytes: int, tx_bytes: int)
+
+method Apply(desired: CountersState) -> (summary: string)
+
+method Read() -> (groups: []GroupCounter)
+
+error Failed (message: string)

@@ -1,0 +1,10 @@
+# PROTOTYPE stub. DHCP pools per group.
+interface org.wrenway.hal.Dhcp1
+
+type DhcpPool (group: string, subnet: string)
+
+type DhcpState (pools: []DhcpPool)
+
+method Apply(desired: DhcpState) -> (summary: string)
+
+error Failed (message: string)

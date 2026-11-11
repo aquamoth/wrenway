@@ -1,0 +1,13 @@
+# PROTOTYPE. Feature hook: a HAL that serves this interface enforces schedules itself,
+# and the core's base implementation steps aside.
+interface org.wrenway.hal.Schedules1
+
+type Block (days: []string, start: string, end: string)
+
+type Schedule (name: string, groups: []string, blocks: []Block, active: bool)
+
+type SchedulesState (time_zone: string, schedules: []Schedule)
+
+method Apply(desired: SchedulesState) -> (summary: string)
+
+error Failed (message: string)

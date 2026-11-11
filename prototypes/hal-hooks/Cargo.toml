@@ -1,0 +1,33 @@
+# PROTOTYPE: the HAL's hooks in Rust (issue #30). Throwaway code that answers a design question.
+# Not production code. See README.md.
+[workspace]
+resolver = "3"
+members = [
+    "hooks",
+    "varlink",
+    "core",
+    "hals/mock",
+    "hals/cli",
+    "hals/agent-relay",
+    "hals/example-x86-2nic",
+    "bundles/tailscale",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+wrenway-hal = { path = "hooks" }
+wrenway-hal-varlink = { path = "varlink" }
+hal-mock = { path = "hals/mock" }
+tailscale-bundle = { path = "bundles/tailscale" }
+zlink = "0.8.0"
+tokio = { version = "1", features = ["macros", "rt", "time", "sync", "io-std", "io-util", "net", "fs"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures = "0.3"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jiff = { version = "0.2", features = ["serde"] }

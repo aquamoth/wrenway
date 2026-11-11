@@ -1,0 +1,11 @@
+# PROTOTYPE. "Internet off for a group", with an optional end time (RFC 3339).
+# The HAL lifts an entry at `until` by itself.
+interface org.wrenway.hal.InternetOff1
+
+type InternetOff (group: string, until: ?string, why: string)
+
+type InternetOffState (entries: []InternetOff)
+
+method Apply(desired: InternetOffState) -> (summary: string)
+
+error Failed (message: string)

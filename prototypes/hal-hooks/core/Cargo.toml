@@ -1,0 +1,18 @@
+[package]
+name = "wrenway-core"
+description = "PROTOTYPE: just enough of the core to drive the HAL: revisions, the confirm window, the schedules base implementation, supervision."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wrenway-hal.workspace = true
+wrenway-hal-varlink.workspace = true
+tailscale-bundle.workspace = true
+tokio.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+hal-mock.workspace = true
+

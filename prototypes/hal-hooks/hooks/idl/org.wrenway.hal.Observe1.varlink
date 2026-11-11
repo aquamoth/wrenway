@@ -1,0 +1,5 @@
+# PROTOTYPE. The one long-lived observation stream: links, new MAC addresses, drift, ...
+interface org.wrenway.hal.Observe1
+
+# [Supports 'more' flag]
+method Observe() -> (kind: (link_up, link_down, new_mac, drift), port: ?string, mac: ?string, detail: ?string)

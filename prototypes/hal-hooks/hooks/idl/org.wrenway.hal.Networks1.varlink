@@ -1,0 +1,10 @@
+# PROTOTYPE. Networks area: one VLAN and subnet per access group.
+interface org.wrenway.hal.Networks1
+
+type Network (group: string, vlan: int, subnet: string)
+
+type NetworksState (networks: []Network)
+
+method Apply(desired: NetworksState) -> (summary: string)
+
+error Failed (message: string)

@@ -1,0 +1,11 @@
+# PROTOTYPE. Firewall area: which access groups may reach which, and management access.
+interface org.wrenway.hal.Firewall1
+
+type GroupRules (group: string, may_reach: []string, management: bool)
+
+type FirewallState (groups: []GroupRules)
+
+# Converge the firewall to this whole desired state, without a reload.
+method Apply(desired: FirewallState) -> (summary: string)
+
+error Failed (message: string)
