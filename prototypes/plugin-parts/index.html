@@ -1,0 +1,361 @@
+<title>Wrenway Parts Walkthrough</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column. A layered diagram on top, the selected case's steps below it, then the questions to react to. */
+:root {
+  --bg: #f4f6f4;
+  --panel: #ffffff;
+  --fg: #1b2420;
+  --muted: #5a6761;
+  --line: #c6cfca;
+  --core: #2d6b5a;
+  --core-soft: #e1eee9;
+  --priv: #a9502a;
+  --priv-soft: #f6e6dd;
+  --low: #3f679e;
+  --low-soft: #e2eaf5;
+  --osc: #7d4f9e;
+  --osc-soft: #eee4f4;
+  --os: #6c746f;
+  --os-soft: #e7eae8;
+  --danger: #b3261e;
+  --font-body: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121715; --panel: #1a211e; --fg: #e3ebe7; --muted: #9aa8a1; --line: #34403b;
+    --core: #6fc2a8; --core-soft: #1f3530; --priv: #e58f63; --priv-soft: #3a2519;
+    --low: #86aee6; --low-soft: #1d2a3d; --osc: #c39be0; --osc-soft: #2e2238;
+    --os: #a3aca7; --os-soft: #252c29; --danger: #f2867c; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121715; --panel: #1a211e; --fg: #e3ebe7; --muted: #9aa8a1; --line: #34403b;
+  --core: #6fc2a8; --core-soft: #1f3530; --priv: #e58f63; --priv-soft: #3a2519;
+  --low: #86aee6; --low-soft: #1d2a3d; --osc: #c39be0; --osc-soft: #2e2238;
+  --os: #a3aca7; --os-soft: #252c29; --danger: #f2867c; color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1040px; margin: 0 auto; padding-block: 28px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 22px; }
+h1 { font-size: 1.55rem; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+h2 { font-size: 1.05rem; margin: 0; text-wrap: balance; }
+.lede { margin: 6px 0 0; color: var(--muted); max-width: 68ch; }
+.lede b { color: var(--fg); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 0.82rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; border: 1.5px solid; display: inline-block; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.tabs button, .ctl button, .variant button { font: inherit; font-size: 0.88rem; border: 1px solid var(--line); background: var(--panel); color: var(--fg); border-radius: 7px; padding: 6px 11px; cursor: pointer; }
+.tabs button[aria-pressed="true"], .variant button[aria-pressed="true"] { background: var(--core); border-color: var(--core); color: var(--bg); }
+.tabs button:focus-visible, .ctl button:focus-visible, .variant button:focus-visible { outline: 2px solid var(--core); outline-offset: 2px; }
+.diagram { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.diagram svg { display: block; width: 100%; min-width: 700px; height: auto; }
+svg text { font-family: var(--font-body); fill: var(--fg); }
+svg .mono { font-family: var(--font-mono); font-size: 11px; fill: var(--muted); }
+svg .small { font-size: 12px; fill: var(--muted); }
+svg .title { font-size: 14px; font-weight: 700; }
+.node rect { stroke-width: 1.5; transition: opacity .2s, stroke-width .2s; }
+.n-core rect { fill: var(--core-soft); stroke: var(--core); }
+.n-priv rect { fill: var(--priv-soft); stroke: var(--priv); }
+.n-low rect { fill: var(--low-soft); stroke: var(--low); }
+.n-osc rect { fill: var(--osc-soft); stroke: var(--osc); }
+.n-os rect { fill: var(--os-soft); stroke: var(--os); }
+.n-client rect { fill: var(--panel); stroke: var(--fg); }
+.frame { fill: none; stroke: var(--line); stroke-dasharray: 5 4; }
+.frame-label { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; fill: var(--muted); }
+.edge { stroke: var(--line); stroke-width: 2; fill: none; transition: stroke .2s, opacity .2s; }
+.edge.risky { stroke-dasharray: 4 4; }
+.edge.on { stroke: var(--core); stroke-width: 3.5; stroke-dasharray: 9 7; animation: flow 0.9s linear infinite; }
+.edge.on.rev { animation-direction: reverse; }
+.edge.on.risky { stroke: var(--danger); }
+@keyframes flow { to { stroke-dashoffset: -16; } }
+@media (prefers-reduced-motion: reduce) { .edge.on { animation: none; stroke-dasharray: none; } }
+.dim .node:not(.on) rect { opacity: .38; }
+.dim .node:not(.on) text { opacity: .45; }
+.node.on rect { stroke-width: 3; }
+.node.fail rect { stroke: var(--danger); stroke-width: 3; stroke-dasharray: 6 4; }
+.case { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+@media (max-width: 760px) { .case { grid-template-columns: minmax(0, 1fr); } }
+.steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; counter-reset: s; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 8px; padding: 8px 10px; border-radius: 8px; color: var(--muted); cursor: pointer; border: 1px solid transparent; }
+.steps li::before { content: counter(s); font-family: var(--font-mono); font-size: .8rem; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--line); }
+.steps li.cur { color: var(--fg); background: var(--panel); border-color: var(--line); }
+.steps li.cur::before { background: var(--core); border-color: var(--core); color: var(--bg); }
+.steps li.warn.cur::before { background: var(--danger); border-color: var(--danger); }
+.steps code, .q code, .lede code { font-family: var(--font-mono); font-size: .85em; background: var(--os-soft); padding: 0 4px; border-radius: 4px; }
+.ctl { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.ctl .count { font-family: var(--font-mono); font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.variant { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; font-size: .88rem; color: var(--muted); }
+.about { color: var(--muted); margin: 6px 0 12px; max-width: 60ch; }
+.q { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+.q ol { margin: 10px 0 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: 75ch; }
+.q li::marker { color: var(--muted); font-family: var(--font-mono); font-size: .85em; }
+.tag { font-size: .72rem; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>How a plugin, the core, the HAL and the OS fit together</h1>
+    <p class="lede">Your model: <b>a plugin service is to its OS component what the HAL is to the operating system's own packages.</b> Each one drives something powerful underneath it and turns what it learns into hooks the core understands. Pick a case and step through it. The diagram lights up who talks to whom at each step.</p>
+  </header>
+
+  <div class="legend" aria-label="Legend">
+    <span><i class="sw" style="background:var(--core-soft);border-color:var(--core)"></i>Core, unprivileged</span>
+    <span><i class="sw" style="background:var(--priv-soft);border-color:var(--priv)"></i>Privileged process</span>
+    <span><i class="sw" style="background:var(--low-soft);border-color:var(--low)"></i>Low-trust process</span>
+    <span><i class="sw" style="background:var(--osc-soft);border-color:var(--osc)"></i>Third-party software on the OS</span>
+    <span><i class="sw" style="background:var(--os-soft);border-color:var(--os)"></i>Operating system</span>
+  </div>
+
+  <nav class="tabs" id="tabs" aria-label="Cases"></nav>
+
+  <div class="diagram">
+    <svg id="svg" viewBox="0 0 1000 650" role="img" aria-label="Diagram of the appliance's parts">
+      <!-- frames -->
+      <rect class="frame" x="28" y="128" width="944" height="226" rx="12"/>
+      <text class="frame-label" x="44" y="146">Core · one unprivileged program</text>
+      <rect class="frame" x="28" y="478" width="722" height="164" rx="12"/>
+      <text class="frame-label" x="44" y="632">Operating system (Debian 13) on the box's hardware</text>
+      <text class="frame-label" x="760" y="632">The household network</text>
+
+      <!-- edges, drawn under nodes -->
+      <path class="edge" id="e_ui_web" d="M190 92 V176"/>
+      <path class="edge" id="e_pui_web" d="M380 80 V176"/>
+      <path class="edge" id="e_mcp_web" d="M760 92 V176"/>
+      <path class="edge" id="e_web_logic" d="M200 214 V238"/>
+      <path class="edge" id="e_web_host" d="M760 214 V238"/>
+      <path class="edge" id="e_logic_store" d="M340 280 H362"/>
+      <path class="edge" id="e_store_host" d="M562 280 H582"/>
+      <path class="edge" id="e_logic_hal" d="M210 324 V398"/>
+      <path class="edge" id="e_host_ts" d="M635 324 V398"/>
+      <path class="edge" id="e_host_sw" d="M860 324 V398"/>
+      <path class="edge" id="e_hal_os" d="M210 468 V500"/>
+      <path class="edge" id="e_ts_osc" d="M635 468 V500"/>
+      <path class="edge" id="e_sw_net" d="M860 468 V500"/>
+      <path class="edge risky" id="e_osc_fw" d="M528 540 H412"/>
+      <text class="mono" x="218" y="364">hooks over Varlink</text>
+      <text class="mono" x="643" y="364">hooks</text>
+      <text class="mono" x="868" y="364">hooks</text>
+
+      <!-- clients -->
+      <g class="node n-client" id="n_webui"><rect x="40" y="22" width="440" height="70" rx="9"/>
+        <text class="title" x="56" y="50">Web UI</text><text class="small" x="56" y="72">in the owner's browser</text></g>
+      <g class="node n-low" id="n_pui"><rect x="300" y="34" width="166" height="46" rx="7"/>
+        <text class="title" x="314" y="55" style="font-size:13px">Plugin UI</text><text class="small" x="314" y="71">Tailscale's pages</text></g>
+      <g class="node n-client" id="n_mcp"><rect x="560" y="22" width="400" height="70" rx="9"/>
+        <text class="title" x="576" y="50">MCP server · CLI · agents</text><text class="small" x="576" y="72">other clients of the same REST API</text></g>
+
+      <!-- core -->
+      <g class="node n-core" id="n_web"><rect x="44" y="176" width="912" height="38" rx="7"/>
+        <text class="title" x="60" y="200">Web server · REST API · WebSocket</text></g>
+      <g class="node n-core" id="n_logic"><rect x="44" y="238" width="296" height="86" rx="8"/>
+        <text class="title" x="60" y="262">Core logic</text>
+        <text class="small" x="60" y="282">revisions and the confirm window</text>
+        <text class="small" x="60" y="298">lockout rules, privileges</text>
+        <text class="small" x="60" y="314">base implementations (schedules)</text></g>
+      <g class="node n-core" id="n_store"><rect x="362" y="238" width="200" height="86" rx="8"/>
+        <text class="title" x="378" y="262">Store</text>
+        <text class="small" x="378" y="282">SQLite</text>
+        <text class="small" x="378" y="298">revisions, plugin settings</text></g>
+      <g class="node n-core" id="n_host"><rect x="582" y="238" width="374" height="86" rx="8"/>
+        <text class="title" x="598" y="262">Plugin host</text>
+        <text class="small" x="598" y="282">starts and watches plugin services</text>
+        <text class="small" x="598" y="298">routes their hooks, REST routes, MCP tools</text>
+        <text class="small" x="598" y="314">runs no plugin code itself</text></g>
+
+      <!-- processes -->
+      <g class="node n-priv" id="n_hal"><rect x="40" y="398" width="380" height="70" rx="9"/>
+        <text class="title" id="halTitle" x="56" y="426">HAL</text>
+        <text class="small" id="halSub" x="56" y="448">privileged process · drives the OS's own packages</text></g>
+      <g class="node n-low" id="n_ts"><rect x="530" y="398" width="210" height="70" rx="9"/>
+        <text class="title" x="546" y="424" style="font-size:13px">Tailscale plugin service</text>
+        <text class="small" x="546" y="446">low trust · drives tailscaled</text></g>
+      <g class="node n-low" id="n_sw"><rect x="760" y="398" width="200" height="70" rx="9"/>
+        <text class="title" x="776" y="424" style="font-size:13px">Adoption plugin service</text>
+        <text class="small" x="776" y="446">low trust · one switch family</text></g>
+
+      <!-- os -->
+      <g class="node n-os" id="n_os"><rect x="40" y="500" width="372" height="98" rx="9"/>
+        <text class="title" x="56" y="526">The OS's own packages</text>
+        <text class="small" x="56" y="548">nftables firewall · networkd · Kea DHCP</text>
+        <text class="small" x="56" y="566">Unbound DNS · hostapd · RADIUS server</text></g>
+      <g class="node n-osc" id="n_osc"><rect x="528" y="500" width="212" height="98" rx="9"/>
+        <text class="title" x="544" y="526" style="font-size:13px">OS component</text>
+        <text class="small" x="544" y="548">tailscaled and its config</text>
+        <text class="small" x="544" y="566">signed image on /var</text></g>
+      <g class="node n-client" id="n_net"><rect x="760" y="500" width="200" height="98" rx="9"/>
+        <text class="title" x="776" y="526" style="font-size:13px">Switch</text>
+        <text class="small" x="776" y="548">reached over the network</text>
+        <text class="small" x="776" y="566">SNMP or the vendor's API</text></g>
+    </svg>
+  </div>
+
+  <section class="case">
+    <div>
+      <h2 id="caseTitle"></h2>
+      <p class="about" id="caseAbout"></p>
+      <div class="variant" id="variant" hidden></div>
+      <ol class="steps" id="steps"></ol>
+      <div class="ctl">
+        <button id="prev" type="button">Previous</button>
+        <button id="next" type="button">Next</button>
+        <span class="count" id="count"></span>
+      </div>
+    </div>
+    <div class="q">
+      <span class="tag">Decided</span>
+      <h2>What the owner settled</h2>
+      <ol>
+        <li><b>The parallel holds.</b> A plugin service is to its OS component what the HAL is to the OS's own packages.</li>
+        <li><b>Only the HAL is privileged in the first version.</b> It holds no business logic: the core decides, and the HAL carries it out as simply as it can. So the HAL writes Tailscale's firewall rules; the second version of "Put Tailscale in Home" is kept only to show why.</li>
+        <li><b>The HAL installs OS components.</b> Its plugin-installer hook writes them to the disk's writable plugin area when the core tells it to.</li>
+        <li><b>A plugin service never talks to the HAL</b> and is never privileged. It talks to its own OS component and to the core.</li>
+        <li><b>Later:</b> a plugin that truly needs privileges gets extra warnings for the owner at install time. Plugin UI tiers get their own names later.</li>
+      </ol>
+    </div>
+  </section>
+</div>
+
+<script>
+const cases = [
+  { id: "pause", name: "Pause the Kids group",
+    about: "A built-in feature. No plugin is involved: the core talks only to the HAL.",
+    steps: [
+      { n: ["n_webui", "n_web"], e: ["e_ui_web"], t: "A household member taps Pause on Kids. The web UI sends <code>PATCH /api/v1/groups/kids</code>." },
+      { n: ["n_web", "n_logic"], e: ["e_web_logic"], t: "The REST API hands it to the core logic, which checks the lockout rules: nobody can pause the group their own device is in." },
+      { n: ["n_logic", "n_store"], e: ["e_logic_store"], t: "The store saves a new revision: Kids is paused." },
+      { n: ["n_logic", "n_hal"], e: ["e_logic_hal"], t: "The core hands the HAL the new desired state of one area: the “internet off” list now includes Kids." },
+      { n: ["n_hal", "n_os"], e: ["e_hal_os"], t: "The HAL converges nftables by adding Kids to the internet-off set. Nothing reloads, so counters and the DNS cache survive." },
+      { n: ["n_hal", "n_logic", "n_web", "n_webui"], e: ["e_logic_hal", "e_web_logic", "e_ui_web"], rev: true, t: "The HAL reports that it converged. The WebSocket tells every open web UI that Kids is paused, within a second." }
+    ] },
+  { id: "install", name: "Install the Tailscale plugin",
+    about: "One package from one developer. It carries three parts: an OS component, a plugin service and a plugin UI.",
+    steps: [
+      { n: ["n_webui", "n_web", "n_host"], e: ["e_ui_web", "e_web_host"], t: "The owner picks Tailscale from the plugin list. The plugin host checks the package's signature." },
+      { n: ["n_host", "n_webui"], e: ["e_web_host", "e_ui_web"], rev: true, t: "The web UI shows what the plugin asks for, such as “its own network interface” and “a port open on the internet side”, and the owner approves." },
+      { n: ["n_host", "n_store"], e: ["e_store_host"], t: "The store keeps the plugin and its settings. Its OS component goes to the read/write partition as a signed image." },
+      { n: ["n_logic", "n_hal", "n_os", "n_osc"], e: ["e_logic_hal", "e_hal_os"], t: "The core is unprivileged, so it tells the HAL's plugin-installer hook to install the OS component in the writable plugin area. Tailscale's own programs appear on the OS, but its daemon doesn't start until the plugin says so." },
+      { n: ["n_host", "n_ts"], e: ["e_host_ts"], t: "The plugin host starts the Tailscale plugin service as a low-trust process with no network privileges." },
+      { n: ["n_ts", "n_host"], e: ["e_host_ts"], rev: true, t: "The plugin service announces what it brings: its hooks, its settings, REST routes under <code>/api/v1/plugins/tailscale/</code>, and MCP tools." },
+      { n: ["n_host", "n_web", "n_pui"], e: ["e_web_host", "e_pui_web"], rev: true, t: "The plugin UI appears inside the web UI." }
+    ] },
+  { id: "join", name: "Put Tailscale in Home",
+    about: "The owner lets devices on the tailnet reach the Home group. Pick who writes the firewall rules, then compare.",
+    variants: [
+      { id: "hal", name: "The HAL writes them" },
+      { id: "self", name: "Tailscale writes its own (not allowed)" }
+    ],
+    common: [
+      { n: ["n_pui", "n_web", "n_host"], e: ["e_pui_web", "e_web_host"], t: "The owner turns on “Reach Home from Tailscale” in the plugin UI. It sends <code>PATCH /api/v1/plugins/tailscale</code>." },
+      { n: ["n_host", "n_store", "n_ts"], e: ["e_store_host", "e_host_ts"], t: "The core saves the setting in a revision and hands it to the plugin service through its hook." },
+      { n: ["n_ts", "n_osc"], e: ["e_ts_osc"], t: "The plugin service tells tailscaled, through Tailscale's own local API, to bring up <code>tailscale0</code>. This is the plugin service acting as the HAL for its OS component." }
+    ],
+    byVariant: {
+      hal: [
+        { n: ["n_ts", "n_host"], e: ["e_host_ts"], rev: true, t: "The plugin service asks the core for a firewall contribution: <code>tailscale0</code> belongs to Home, and UDP 41641 is open on the internet side." },
+        { n: ["n_host", "n_logic", "n_hal"], e: ["e_logic_hal"], t: "The core checks the request against the privileges the owner approved, then hands the HAL the new firewall area." },
+        { n: ["n_hal", "n_os"], e: ["e_hal_os"], t: "The HAL writes the rules into its own nftables table. tailscaled runs with its own firewall handling off. If Tailscale breaks, only its own rules are lost." }
+      ],
+      self: [
+        { n: ["n_osc", "n_os"], e: ["e_osc_fw"], risky: true, t: "tailscaled writes its own nftables tables, as it does on an ordinary Linux box." },
+        { n: ["n_osc", "n_os", "n_hal"], e: ["e_osc_fw"], risky: true, t: "Its <code>accept</code> rules lose to the HAL's <code>drop</code> (tested), so traffic from the tailnet stays blocked unless the HAL opens a hole for it anyway." },
+        { n: ["n_osc", "n_os"], e: ["e_osc_fw"], risky: true, t: "To write firewall rules, tailscaled needs <code>CAP_NET_ADMIN</code> in the appliance's namespace. That same capability lets it flush the HAL's whole firewall (tested)." },
+        { n: ["n_hal", "n_os", "n_logic"], e: ["e_hal_os", "e_logic_hal"], rev: true, t: "The HAL sees the firewall drift from what it set, converges it back and reports it. A bad Tailscale and the HAL now fight." }
+      ]
+    } },
+  { id: "crash", name: "The Tailscale plugin service crashes",
+    about: "A failing plugin fails alone. The core and the firewall keep running.",
+    steps: [
+      { n: ["n_ts"], fail: ["n_ts"], e: [], t: "The Tailscale plugin service dies." },
+      { n: ["n_host"], fail: ["n_ts"], e: ["e_host_ts"], t: "The plugin host notices that the connection dropped, marks Tailscale as failed and restarts it, waiting longer between each try." },
+      { n: ["n_host", "n_web", "n_webui", "n_pui"], fail: ["n_ts"], e: ["e_web_host", "e_ui_web"], rev: true, t: "The web UI shows Tailscale as failed, and its plugin UI says so in place of its pages." },
+      { n: ["n_hal", "n_os", "n_logic"], fail: ["n_ts"], e: [], t: "Nothing else changes. The HAL and the firewall keep the last confirmed state, Tailscale's own rules included when the HAL wrote them. tailscaled may well keep running on its own." }
+    ] },
+  { id: "swap", name: "Swap the HAL",
+    about: "The same core program runs against whichever HAL is started. Step through the four.",
+    steps: [
+      { n: ["n_hal", "n_logic"], e: ["e_logic_hal"], hal: ["Mock HAL", "inside the core's unit tests · records each hook call"], t: "In unit tests, a mock HAL runs inside the test and records what the core asked it to do. There is no OS at all." },
+      { n: ["n_hal", "n_logic"], e: ["e_logic_hal"], hal: ["CLI HAL", "a terminal · a person sees each hook call and answers"], t: "For manual testing, the CLI HAL prints each hook call in a terminal, and a person accepts it or types a reply." },
+      { n: ["n_hal", "n_logic"], e: ["e_logic_hal"], hal: ["Agent-driven HAL", "an AI agent answers the hook calls"], t: "For developing complex workflows, an AI agent answers the hook calls, for example by playing a modem that comes up late." },
+      { n: ["n_hal", "n_logic", "n_os"], e: ["e_logic_hal", "e_hal_os"], hal: ["HAL for one hardware model", "privileged process · ships in that model's installer"], t: "In production, the HAL for the box's hardware model drives the real OS packages. The core binary is the same in all four." }
+    ] },
+  { id: "adopt", name: "Adopt a switch",
+    about: "An adoption plugin has no OS component. It reaches the switch over the network.",
+    steps: [
+      { n: ["n_webui", "n_web", "n_logic"], e: ["e_ui_web", "e_web_logic"], t: "The owner taps Adopt on a switch. Adoption is risky, so the change is pending until it is confirmed within 90 seconds." },
+      { n: ["n_host", "n_sw"], e: ["e_web_host", "e_host_sw"], t: "The core hands the adoption plugin service the switch's desired state: which VLANs go on which ports, and where to ask for RADIUS answers." },
+      { n: ["n_sw", "n_net"], e: ["e_sw_net"], t: "The plugin service configures the switch port by port, leaving the owner's own device for last. It doesn't save the switch's settings yet." },
+      { n: ["n_logic", "n_hal", "n_os"], e: ["e_logic_hal", "e_hal_os"], t: "Meanwhile the HAL's RADIUS server tells the switch which VLAN each device belongs to." },
+      { n: ["n_webui", "n_web", "n_logic", "n_host", "n_sw", "n_net"], e: ["e_ui_web", "e_web_host", "e_host_sw", "e_sw_net"], t: "The owner's browser reconnects and confirms the change. On that confirmation, the plugin service saves the switch's settings for good and reports its ports and separation." }
+    ] }
+];
+
+const HAL_DEFAULT = ["HAL", "privileged process · drives the OS's own packages"];
+let ci = 0, si = 0, vi = 0;
+const $ = (id) => document.getElementById(id);
+
+function stepsOf(c) {
+  if (!c.variants) return c.steps;
+  return c.common.concat(c.byVariant[c.variants[vi].id]);
+}
+
+function renderTabs() {
+  $("tabs").innerHTML = "";
+  cases.forEach((c, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = c.name; b.setAttribute("aria-pressed", String(i === ci));
+    b.addEventListener("click", () => { ci = i; si = 0; vi = 0; render(); });
+    $("tabs").appendChild(b);
+  });
+}
+
+function render() {
+  renderTabs();
+  const c = cases[ci], steps = stepsOf(c), s = steps[si];
+  $("caseTitle").textContent = c.name;
+  $("caseAbout").textContent = c.about;
+  const v = $("variant");
+  if (c.variants) {
+    v.hidden = false; v.innerHTML = "<span>Firewall rules:</span>";
+    c.variants.forEach((x, i) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = x.name; b.setAttribute("aria-pressed", String(i === vi));
+      b.addEventListener("click", () => { vi = i; if (si >= stepsOf(c).length) si = 0; render(); });
+      v.appendChild(b);
+    });
+  } else { v.hidden = true; }
+  const ol = $("steps"); ol.innerHTML = "";
+  steps.forEach((x, i) => {
+    const li = document.createElement("li");
+    li.innerHTML = "<span>" + x.t + "</span>";
+    if (i === si) li.classList.add("cur");
+    if (x.risky) li.classList.add("warn");
+    li.addEventListener("click", () => { si = i; render(); });
+    ol.appendChild(li);
+  });
+  $("count").textContent = (si + 1) + " / " + steps.length;
+  $("prev").disabled = si === 0; $("next").disabled = si === steps.length - 1;
+  const svg = $("svg"); svg.classList.add("dim");
+  svg.querySelectorAll(".node").forEach((g) => g.classList.toggle("on", s.n.includes(g.id)));
+  svg.querySelectorAll(".node").forEach((g) => g.classList.toggle("fail", !!(s.fail && s.fail.includes(g.id))));
+  svg.querySelectorAll(".edge").forEach((p) => {
+    const on = s.e.includes(p.id);
+    p.classList.toggle("on", on);
+    p.classList.toggle("rev", on && !!s.rev);
+  });
+  const hal = s.hal || HAL_DEFAULT;
+  $("halTitle").textContent = hal[0]; $("halSub").textContent = hal[1];
+}
+
+$("prev").addEventListener("click", () => { if (si > 0) { si--; render(); } });
+$("next").addEventListener("click", () => { if (si < stepsOf(cases[ci]).length - 1) { si++; render(); } });
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.closest && ev.target.closest("input,textarea")) return;
+  if (ev.key === "ArrowRight") $("next").click();
+  if (ev.key === "ArrowLeft") $("prev").click();
+});
+render();
+</script>
