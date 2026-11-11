@@ -98,5 +98,5 @@ World facts and events, in any combination with the above:
 - **The AI offer** is still on the check page in the prototype; it moves to the admin password page.
 - The factory reset button on the sign-in page, and the page that explains the danger.
 - The live channel (WebSockets) that tells the web UI about takeovers, linked agents and the agent's progress.
-- What the hand-setup checks verify depends on what each platform adapter can read from a unit.
+- What the hand-setup checks verify depends on what the appliance can read from a reported unit (LLDP, SNMP and the like), not on the HAL.
 - Firmware release metadata: GitHub releases carry no severity field. A signed manifest per release (version, severity, image hashes) is the likely carrier.

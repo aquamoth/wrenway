@@ -1,0 +1,101 @@
+# The HAL
+
+The contract between the core and the hardware access layer, as settled by [Grilling: the HAL contract](https://github.com/aquamoth/wrenway/issues/16) and [Prototype: how plugins, the core, the HAL and the OS fit together](https://github.com/aquamoth/wrenway/issues/33). Why only the HAL is privileged is in [ADR 0002](../adr/0002-only-the-hal-is-privileged.md). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
+
+## Principles
+
+- **The core decides, the HAL carries it out.** The HAL holds no business logic. Schedules, separation, the lockout rules and first-boot policy are all worked out in the core. The HAL does what it is told as simply as it can, with the tools its platform already has (nftables, networkd, the DHCP and DNS daemons).
+- **Only the HAL is privileged.** The core, the web server and every plugin service run unprivileged. Nothing but the core talks to the HAL.
+- **Declarative, whole state per area.** Each hook takes the whole desired state of one area, never a list of changes. A rollback simply hands each area its old state.
+- **Converge, don't reload.** The HAL brings the OS to the desired state with the smallest change it can, so counters, leases and the DNS cache survive.
+- **The store is the only source of truth.** The HAL keeps nothing between boots. Within a run it may remember what one area told it when another needs it, such as the interface names that the firewall area needs from the networks area.
+
+## How it runs
+
+- **One HAL per platform**, and in practice one per hardware model, shipped in that model's image with the core and updated with it.
+- **A process of its own**, started by systemd with the privileges it needs (`CAP_NET_ADMIN` and the right to manage systemd units). The core talks to it over **one Varlink socket** (`zlink` in Rust).
+- **One contract, one version.** The core and the HAL ship together, so the contract has one version number, checked at a handshake when the core connects. A core refuses a HAL whose version it doesn't support.
+- **Capabilities are live, named facts.** The HAL reports what it can do (VLANs on a port, Wi-Fi radios, taking over schedules). A capability it doesn't name counts as unsupported, and the UI hides that feature.
+- **Every call is asynchronous and can fail on its own.** The core puts a time limit on each hook call. A HAL that dies or hangs is restarted by systemd. The core reconnects and re-applies every area from the running revision, and a confirm window keeps running, since its timer is the core's.
+- **Long hooks stream.** A speed test streams its progress, and the observation stream is a long-lived call of its own.
+
+## The hooks
+
+**Primitive hooks**, one per area. Every HAL has all of them:
+
+| Area | What the core hands over or asks |
+| --- | --- |
+| Networks | interfaces, VLANs and subnets per access group, the WAN port |
+| Reachability | which groups reach which other groups and the appliance's management; pauses of groups and devices; the black hole |
+| Internet off | the groups and devices whose internet is off, each with an optional end time the HAL keeps by itself |
+| Rate limits | speed per access group, including Untrusted's throttle |
+| DNS | filtering per access group, and logging the lookups of devices in Untrusted |
+| DHCP | leases and reservations per subnet |
+| RADIUS | the VLAN for each hardware address, answered to switches and access points |
+| Counters | traffic per device and per access group |
+| WAN | the DHCPv4 lease, internet reachability, the speed test |
+| Clock | the time now, whether it is synced, an event when it jumps, and timers that wake the core at a time or after a duration |
+| Plugin installer | install, remove and mark broken a plugin's OS component; start and stop its daemons; give it a network namespace |
+| Observations | a stream of what the HAL sees: links up and down, new hardware addresses, leases, drift |
+
+**Feature hooks** are optional. Schedules are the first: the core has a **base implementation** built from primitive hooks (it works out the blocks and calls Internet off). A HAL that can do better, for example with nftables time matching, may take the feature over. It then only enforces, and the core still computes everything derived, such as the next block. This is how a better HAL adds progressive enhancement.
+
+**The clock** is a hook so that the core never reads time from the OS directly. The mock HAL drives time in unit tests: a DST change, a dead clock battery at boot, an NTP jump.
+
+## OS components
+
+- **The HAL installs them** through the plugin-installer hook, when the core tells it to. An OS component is a signed system extension (sysext), kept in a store in the writable plugin area on `/var` and matched by our own `SYSEXT_LEVEL`, from [Research: plugin OS components on a read-only appliance image](https://github.com/aquamoth/wrenway/issues/29).
+- **At boot**, a unit in the image links each verified version that isn't marked broken into `/run/extensions/`. A version that fails to load is marked broken for the next boot.
+- **The HAL starts and stops their daemons**, as the plugin's manifest declares them, on the core's instruction. The plugin service only talks to their APIs, such as Tailscale's local API. A new version gets a one-boot trial.
+- **A daemon that needs network powers runs in its own network namespace.** It may be root there, but it can't touch the box's own firewall. The HAL connects the namespace to the box like any other network, in the access group the core says. Tailscale runs this way, with `--netfilter-mode=off`.
+- **A plugin service never talks to the HAL** and is never privileged. Whatever a plugin needs from the firewall or the network, it asks of the core, and the core hands the HAL the new desired state.
+
+## Boot
+
+1. The image boots closed, as at first boot: a static ruleset in the image is loaded before any interface comes up, so nothing is routed.
+2. systemd starts the HAL and the core.
+3. The core reads the last confirmed revision from the store and hands every area to the HAL. A revision that was still pending when the appliance stopped is reverted.
+4. The HAL converges the OS and starts the OS components the core names.
+
+An update's health check counts a boot as good only once the core has converged, so an update whose core won't start falls back by itself.
+
+**The core crashing is fatal:** the appliance restarts. A HAL may later offer a hardware watchdog with a continuous health check into the core, but that isn't part of the first version.
+
+## Revisions, confirm and drift
+
+- **The confirm window lives in the core.** A risky change is applied to the HAL at once and stays pending for 90 seconds. Every change made while the window is open joins it, whoever makes it, and each one restarts the 90 seconds. They are confirmed or reverted together, all or none, and a warning banner shows on every client meanwhile.
+- **Drift on the box:** the HAL reads the real state back, compares it parsed (never as text), converges it back and reports it on the observation stream.
+- **Drift on switches and access points** isn't the HAL's: an adoption plugin reverts a hand edit on an adopted one and tells the owner, and a reported one only gets the owner told.
+
+## Plugin settings
+
+A plugin's settings are an opaque blob. The core keeps it in the store and in each revision, together with the plugin and the plugin version that wrote it. Reading an old version and migrating it is the plugin's job.
+
+## HALs in development and testing
+
+- **The mock HAL** runs inside the core's unit tests and records each hook call.
+- **One HAL per hardware model** in production.
+- **Every HAL passes one behaviour suite**, run in the VM lab.
+- **An agent-driven HAL**, where an AI agent answers the hook calls, helps develop complex workflows.
+- **A CLI HAL**, where a person answers the hook calls, isn't built until it is needed.
+
+The prototype is on `prototype/hal-hooks` ([Prototype: the HAL's hooks in Rust](https://github.com/aquamoth/wrenway/issues/30)); the walkthrough of the parts is on `prototype/plugin-parts`.
+
+## Room to grow
+
+None of this is needed in the first version, but the hooks must leave room for it, from [Research: OPNsense and pfSense plugins against the proposed plugin architecture](https://github.com/aquamoth/wrenway/issues/32):
+
+- sets the HAL owns and fills at runtime, such as addresses learnt from DNS answers;
+- ways in from the internet (port forwards, exposed services) with a registry of who uses which port;
+- an inspect hook for intrusion prevention, which lets traffic through when the inspector fails;
+- block lists handed over as DNS data;
+- discovery (mDNS and the like) between access groups in the reachability matrix;
+- plugins that truly need privileges, with extra warnings for the owner at install time;
+- a hardware watchdog.
+
+## Left open elsewhere
+
+- How plugins are built, signed, trusted and shown in the web UI, and what a rollback does across a plugin upgrade: [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31).
+- Kea or dnsmasq, and the rest of the Debian HAL's choices: the Debian HAL's own follow-up.
+- The exact systemd confinement of an OS component in its own namespace: to be checked in the VM lab.
+- Checking the Varlink interface description against the Rust types in CI.

@@ -21,4 +21,6 @@ The first platform, a two-NIC x86 box of Intel NUC class, runs a custom image bu
 - A new image boots on trial. It is kept once it is healthy: the core runs, the firewall is loaded, it stays up for three minutes, devices reconnect and traffic flows, and the internet is reachable if it was before the update. An owner login confirms it early. Otherwise the appliance falls back, the owner may try again or discard the update, and automatic updates skip that version.
 - After an update is kept, the owner can still return to the previous image: from the web UI, from the boot menu, or by a power-cycle gesture. Each boots the previous image once without changing the default.
 - OS packages can't be added at run time, so plugins must ship some other way.
+
+_Note, 2026-11-11:_ plugins now ship their OS components as signed system extensions in a writable plugin area, installed by the HAL ([ADR 0002](0002-only-the-hal-is-privileged.md), [`docs/design/hal.md`](../design/hal.md)). What this ADR calls a platform adapter is now the HAL.
 - Platforms that can't hold two images may go without A/B.

@@ -62,6 +62,7 @@ Notes on the nouns:
 - **A risky change** reverts after 90 seconds unless the client that made it confirms. A change is risky when its preview says it may cut the caller's management access, or when it touches the WAN, ports, a group's management access, adoption, or a rollback.
   - The client confirms by itself as soon as it reaches the appliance under the new state. The web UI does so when its socket reconnects. An agent does so with its next MCP request from the same computer; the appliance's own MCP server can't, because reaching itself proves nothing.
   - If nobody confirms, the change reverts, every client hears it on the socket, and the revert is a revision of its own.
+- **Changes made while a confirm window is open join it**, whoever makes them, and each restarts the 90 seconds. They are confirmed or reverted together, all or none, and every client shows a warning banner meanwhile. Nothing is refused for being made during the window.
 - **Two people at once:** a previewed changeset carries the revision it was previewed against, and applying it is refused if anything it touches has changed since. Single writes are last-write-wins per field, and every other client sees the result within a second.
 - **The lockout rules** from the map (nobody can pause or move the device they are using, nobody can pause their own group) are refusals with a clear error. The API knows which device a request comes from by its source address.
 
@@ -87,4 +88,4 @@ Notes on the nouns:
 
 - Backups, and identity beyond the root account (household members' enrolment, more roles, agent grants' scopes and expiry). The inventory leaves room for both.
 - How the MCP server presents this API to agents: tool grain, and how preview and confirm become MCP tools.
-- What the core asks of a platform adapter to apply, verify and revert a change: [Grilling: the HAL contract](https://github.com/aquamoth/wrenway/issues/16).
+- What the core asks of the HAL to apply, verify and revert a change is in [`docs/design/hal.md`](hal.md).

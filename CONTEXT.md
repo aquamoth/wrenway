@@ -83,11 +83,11 @@ The appliance and the household's switches and access points, which devices conn
 _Avoid_: network gear, equipment, unit, node (one item is simply a switch or an access point)
 
 **Adopted**:
-A switch or access point whose model is on the supported list, so the appliance configures it and keeps it configured; the owner only connects it. A plugin extends the list.
+A switch or access point whose model is on the supported list, so the appliance fully controls its configuration; the owner only connects it. A hand edit is reverted at once and the owner is told. When the appliance loses control, after a factory reset or a changed password, the adoption is **broken** until the owner adopts it again. An owner who wants to configure it by hand un-adopts it first. A plugin extends the list.
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
-A switch or access point the appliance doesn't configure. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand.
+A switch or access point the appliance doesn't configure. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 _Avoid_: unmanaged, unsupported
 
 **Attachment point**:
@@ -108,17 +108,45 @@ _Avoid_: splash page, login page, hotspot portal
 A combination of hardware and operating system the appliance runs on, such as a two-port x86 box with a given Linux base.
 _Avoid_: target, device (ambiguous with a household's devices)
 
-**HAL**:
-The contract between the management system and the platforms: what the system may ask for and what a platform promises back.
-_Avoid_: driver layer, backend
+**Core**:
+Our system code running on the appliance: the plugin host and the hooks it offers, the store, the REST API, the web server and the HAL. It runs no plugin code itself. Its parts with a swappable implementation, such as the HAL and the store, are not plugins.
+_Avoid_: backend, daemon, the system (taken by system versions)
 
-**Platform adapter**:
-The code that fulfils the HAL on one platform by driving the packages that platform already has. Others can write their own.
-_Avoid_: driver, mapping layer, port
+**Hook**:
+A named, versioned point where the core calls out to the HAL or a plugin service, or where they call in.
+_Avoid_: callback, endpoint, extension point
+
+**HAL**:
+The hardware access layer: the part of the core that reaches the box's own hardware through its operating system, behind one interface that is the same on every platform. It runs as a process of its own and is the only privileged part of the appliance, and it holds no business logic: the core decides, and the HAL carries that out as simply as it can. Each platform has its own HAL, which drives the packages that platform already has and installs plugins' OS components when the core tells it to. Switches and access points are not reached through it.
+_Avoid_: hardware abstraction layer, platform adapter, driver, backend
+
+**Store**:
+The core's database of the appliance's state, such as revisions, plugins' settings, the wizard's place, observations and statistics. It is the only source of truth: the HAL keeps nothing between boots.
+_Avoid_: database, config
+
+**Web server**:
+The part of the core that serves clients the web UI, the REST API and the live updates over the WebSocket.
+_Avoid_: frontend server, proxy
 
 **Plugin**:
-An add-on that brings functionality beyond the core, such as a VPN. An **official plugin** is one maintained in this project.
-_Avoid_: extension, add-on, app
+An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is made of up to three parts: an OS component, a plugin service and a plugin UI. Most features are meant to be plugins. An **official plugin** is one maintained in this project.
+_Avoid_: package (taken by the OS's packages), extension, add-on, app, bundle
+
+**OS component**:
+The third-party software a plugin brings for the operating system, such as Tailscale's own programs and configuration, built for each platform the plugin supports. The HAL installs it in the disk's writable plugin area when the core tells it to.
+_Avoid_: package, payload, dependency
+
+**Plugin service**:
+A plugin's own program, running as an unprivileged, low-trust process. It drives the plugin's OS component and talks to the core through hooks, never to the HAL.
+_Avoid_: daemon (the OS component's own programs), agent (taken by AI agents), adapter, worker
+
+**Plugin UI**:
+What a plugin adds to the web UI. A plugin whose settings the core can show by itself has none.
+_Avoid_: bundle, web part, extension
+
+**Adoption plugin**:
+A plugin that adopts one family of switch or access point models.
+_Avoid_: recipe, driver, infrastructure adapter
 
 **Revision**:
 The appliance's whole state as anyone set it (configuration, daily state such as pauses and placements, accounts and agent grants), saved each time a change is applied, with when, who and what changed. The appliance keeps as many as its storage allows. What the appliance only observes, such as which devices it has seen, is not part of a revision.
