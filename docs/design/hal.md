@@ -75,7 +75,7 @@ A plugin's settings are an opaque blob. The core keeps it in the store and in ea
 
 - **The mock HAL** runs inside the core's unit tests and records each hook call.
 - **One HAL per hardware model** in production.
-- **Every HAL passes one behaviour suite**, run in the VM lab.
+- **Every HAL passes one behaviour suite**, run in the VM lab with no core (see [`testing.md`](testing.md)).
 - **An agent-driven HAL**, where an AI agent answers the hook calls, helps develop complex workflows.
 - **A CLI HAL**, where a person answers the hook calls, isn't built until it is needed.
 

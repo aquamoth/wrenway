@@ -163,3 +163,33 @@ _Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade
 **Factory reset**:
 Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and the installed system version is kept. Nothing is routed again until the owner activates it.
 _Avoid_: reset (alone), wipe, reinstall, fallback
+
+## Development and testing
+
+**Mock HAL**:
+A stand-in for the HAL inside the core's unit tests, which answers each hook call and records it.
+_Avoid_: fake HAL, stub HAL
+
+**Agent-driven HAL**:
+A stand-in for the HAL whose hook calls an AI agent answers, while the same agent drives the core through the REST API or the MCP server. It lets an agent develop the core's workflows with no hardware and no VM.
+_Avoid_: AI HAL, relay
+
+**Behaviour suite**:
+The tests every HAL must pass. They play the core against one HAL on its real operating system and check the effects as real network traffic.
+_Avoid_: conformance tests, HAL tests
+
+**Smoke test**:
+A test of a whole, unchanged image of the appliance, with only the world outside it simulated: the ISP, clients, cables and power.
+_Avoid_: end-to-end test, integration test
+
+**VM lab**:
+Where the appliance's image boots in virtual machines on a developer's computer, with a simulated ISP and clients around it, for behaviour suites and smoke tests. Each run is a **lab instance** with a name of its own.
+_Avoid_: test bench (kept for real hardware), sandbox
+
+**Topology**:
+A description of what a test is wired to: the appliance and its ports, the ISP, the clients and any switches, and what plugs in where.
+_Avoid_: scenario (kept for the test steps), setup, network
+
+**Testbed**:
+What a test drives, whatever backs it: a lab instance, a real bench or the hardware simulator. Tests reach ports, the ISP, clients, cables, power, the console and the appliance's API only through it.
+_Avoid_: target, environment
