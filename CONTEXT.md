@@ -125,7 +125,7 @@ The core's database of the appliance's state, such as revisions, plugins' settin
 _Avoid_: database, config
 
 **Web server**:
-The part of the core that serves clients the web UI, the REST API and the live updates over the WebSocket.
+The part of the core that serves clients the web UI, the REST API and the live updates over the WebSocket. Intent lives in the core, committed to the store or not, and live state in the HAL: the web server and the browser may cache some of it for the web UI's speed, and own none of it.
 _Avoid_: frontend server, proxy
 
 **Plugin**:
