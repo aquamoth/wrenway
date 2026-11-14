@@ -76,8 +76,7 @@ A plugin's settings are an opaque blob. The core keeps it in the store and in ea
 - **The mock HAL** runs inside the core's unit tests and records each hook call.
 - **One HAL per hardware model** in production.
 - **Every HAL passes one behaviour suite**, run in the VM lab with no core (see [`testing.md`](testing.md)).
-- **An agent-driven HAL**, where an AI agent answers the hook calls, helps develop complex workflows.
-- **A CLI HAL**, where a person answers the hook calls, isn't built until it is needed.
+- **The hardware simulator** stands in for the HAL over the same socket, so the real core, REST API and web UI run on top of it. An agent drives it to develop complex workflows (the agent-driven HAL), and a person drives it from its command line. See [`testing.md`](testing.md).
 
 The prototype is on `prototype/hal-hooks` ([Prototype: the HAL's hooks in Rust](https://github.com/aquamoth/wrenway/issues/30)); the walkthrough of the parts is on `prototype/plugin-parts`.
 

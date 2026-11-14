@@ -11,7 +11,7 @@ The prototype's UI is the starting point for the real web UI. It is a React, Vit
 
 It covers the phone layout only. The laptop layout has not been reviewed, and laptop changes must not alter the agreed phone view.
 
-The prototype had a bar of world controls for testing every scenario in seconds. The real web UI needs the same against simulated hardware: [Grilling: a hardware simulator for developing the web UI](https://github.com/aquamoth/wrenway/issues/25).
+The prototype had a bar of world controls for testing every scenario in seconds. The real web UI is tested against the hardware simulator instead, driven by an agent or from its command line, which gains each case below as its test is written ([`testing.md`](testing.md)).
 
 ## The journey
 

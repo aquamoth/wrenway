@@ -35,6 +35,17 @@ Only layers 4 and 5 need the VM lab.
 - **The command line** is the same for a person and an agent: `lab up <topology> [--name]`, `lab exec <node> -- <command>`, `lab shell <node>`, `lab cable <port> up|down`, `lab power cycle`, `lab test <spec>`, `lab down`.
 - **Results** go to one directory per run: a JSON summary, JUnit XML, Playwright traces, the serial console log of each VM, a pcap per bridge and the appliance's journal.
 
+## The hardware simulator
+
+The fast inner loop, settled by [Grilling: a hardware simulator for developing the web UI](https://github.com/aquamoth/wrenway/issues/25). The VM lab stays the slow, truthful one.
+
+- **A stand-in HAL.** A program of its own on the HAL's Varlink socket, so the real core, REST API and web UI run on top of it. It is the agent-driven HAL and the CLI HAL in one: an agent drives it through its interface, a person through its command line, with the same commands.
+- **Linux and Windows.** On Windows the core and the simulator talk over loopback TCP, since `zlink` ships only a Unix socket transport; its core crate builds on Windows and takes a custom transport of about a hundred lines.
+- **Built in lockstep with the tests.** It gains a state, a timeout or an event only when a test needs it, hard-coded where that is simplest. Nothing is built ahead: no general world model, no catalogue of scenarios, no panel, no seed data.
+- **Devices are data it reports**: leases, hardware addresses and IP addresses. There are no device simulators. How a request is tied to a simulated client is for the implementation to prove, and is scrutinised before it is merged.
+- **Switches and access points** are not simulated ahead of time. Adoption plugins are built against real switches; the behaviour recorded from a real switch then becomes a shallow mock for regression tests.
+- **Never in an image.** It is a separate program, built only for development.
+
 ## Topologies
 
 A **topology** is a small TOML file: the appliance and its ports, the ISP and the port it plugs into, clients with their port, VLAN and MAC address, and reported switches with their hand-made port configuration. Test steps are code that names a topology. Addresses in topologies are documentation ranges such as `192.0.2.0/24` and `198.51.100.0/24`.

@@ -170,8 +170,12 @@ _Avoid_: reset (alone), wipe, reinstall, fallback
 A stand-in for the HAL inside the core's unit tests, which answers each hook call and records it.
 _Avoid_: fake HAL, stub HAL
 
+**Hardware simulator**:
+A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
+_Avoid_: simulated HAL, fake router, emulator, CLI HAL
+
 **Agent-driven HAL**:
-A stand-in for the HAL whose hook calls an AI agent answers, while the same agent drives the core through the REST API or the MCP server. It lets an agent develop the core's workflows with no hardware and no VM.
+The hardware simulator driven by an AI agent, while the same agent drives the core through the REST API or the MCP server. It lets an agent develop the core's workflows with no hardware and no VM.
 _Avoid_: AI HAL, relay
 
 **Behaviour suite**:
