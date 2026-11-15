@@ -129,7 +129,7 @@ The part of the core that serves clients the web UI, the REST API and the live u
 _Avoid_: frontend server, proxy
 
 **Plugin**:
-An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is made of up to three parts: an OS component, a plugin service and a plugin UI. Most features are meant to be plugins. An **official plugin** is one maintained in this project.
+An installable package from one developer that brings one feature, such as Tailscale or the adoption of a family of switches. It is made of up to three parts: an OS component, a plugin service and a plugin UI. A feature becomes a plugin when it brings third-party software, talks to hardware or services outside the box, or only some households want it; what the daily view and first boot need is the core's. New features start in the core and are moved out into plugins only once that pays off. An **official plugin** is one maintained in this project.
 _Avoid_: package (taken by the OS's packages), extension, add-on, app, bundle
 
 **OS component**:
