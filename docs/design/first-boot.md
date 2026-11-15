@@ -18,6 +18,7 @@ The prototype had a bar of world controls for testing every scenario in seconds.
 1. **Doorway** (plain HTTP, from the captive portal): warns that the next page needs a certificate warning accepted, then moves to `https://router.local`. Arriving on HTTPS directly skips it.
 2. **Check**: internet first, then firmware.
    - No cable: ask for the internet cable in a free port. Cable but no internet: say so. Deeper analysis (PPPoE and the like) waits for a later release.
+   - The WAN row names the link it uses, such as "Port 2". Its address and upstream gateway show only when the owner asks for them. "Change" on that row sets the WAN port by hand (see The WAN). The owner is never asked which port to use.
    - Firmware is only checked with internet. The installed version shows green when current or updated, orange when an update exists, and red when the update fixes a security issue. Release notes are a small link under the label.
    - With an update, the primary button is "Update to x.y.z", with "Not now" under it. Updating downloads, installs to the other slot, restarts (ADR 0001), and the page carries on by itself.
 3. **Admin password** (the root account): a suggestion shown by default and edited in place, with a show/hide icon button in the field, and "New password" and "Copy" under it. A real `new-password` field with a hidden `root` username, so password managers save the right thing. A QR code at laptop width only, hidden with the password. Saving it signs this browser in and gives this device internet (see Rules). On a computer with internet, "Set up with an AI agent" is a leave-action under Next (see The AI path).
@@ -54,10 +55,16 @@ Settled by [Grilling: first-boot claim and lockdown rules](https://github.com/aq
 
 ### The WAN
 
-- **Picked automatically only until Activate.** Every port listens for an upstream DHCP server; the first port whose lease reaches the internet becomes the WAN, so a late modem just turns the check green. Until Activate the WAN may move, for example when the owner moves the modem cable. Detecting the move may take a power cycle.
-- **Fixed after Activate.** The WAN never moves by itself, so a travel router plugged into a LAN port can't become the WAN. Changing it is an advanced setting, later.
-- **A second port with a foreign DHCP server**, such as an old router left on the LAN side, gets no DHCP from us. The check says "Another router is handing out addresses on this port".
-- **No internet on any port**: Activate is still allowed, with no WAN.
+Settled by [Grilling: our router behind another of our routers](https://github.com/aquamoth/wrenway/issues/34).
+
+- **Picked automatically only until Activate.** Every port listens for an upstream DHCP server at the same time, so no port waits for another to time out. Any port with a lease is a WAN candidate, with or without internet.
+  - The first lease that reaches the internet makes its port the WAN at once, without waiting for the other ports. A late modem just turns the check green.
+  - With leases but no internet, the first port that got a lease becomes the WAN. The router may sit behind another router that isn't online yet, and nobody is asked about it.
+  - Until Activate the WAN may move, for example when the owner moves the modem cable. Detecting the move may take a power cycle.
+- **Set by hand**: the owner can make any port the WAN, even one with no lease yet. Before Activate it is done from the WAN row on the check page. After Activate it is done in the owner's configuration UI, as a risky change that reverts unless confirmed within 90 seconds ([`rest-api.md`](rest-api.md)). The WAN uses DHCPv4 only in the first version.
+- **Fixed after Activate.** The WAN never moves by itself, so a travel router plugged into a LAN port can't become the WAN.
+- **Another port with a foreign DHCP server**, such as an old router left on the LAN side, gets no DHCP from us. The check says "Another router is handing out addresses on this port".
+- **No lease on any port**: Activate is still allowed, with no WAN.
 - **The internet check** resolves DNS and opens HTTPS to the host of the release manifest, which the firmware check contacts anyway. Nothing else is probed.
 
 ### Factory reset
@@ -83,7 +90,7 @@ Hardware setups:
 
 World facts and events, in any combination with the above:
 
-- WAN: works, cable but no internet, no cable; plugging the cable in during setup; a modem that comes up minutes later; moving the cable to another port before Activate; an old router serving DHCP on a LAN port; a DHCP server appearing on a LAN port after Activate (the WAN stays put).
+- WAN: works, cable but no internet, no cable; a lease from another router with no internet (that port becomes the WAN); leases on several ports, where the first to reach the internet wins without waiting for the slower ones; setting the WAN by hand before Activate, and after it with and without confirming; plugging the cable in during setup; a modem that comes up minutes later; moving the cable to another port before Activate; an old router serving DHCP on a LAN port; a DHCP server appearing on a LAN port after Activate (the WAN stays put).
 - Firmware: current, newer, newer with a security fix.
 - The phone rejoining after the Wi-Fi rename.
 - A second device opening setup, before and after the admin password exists: the first device is told within seconds, loses internet and lands in Untrusted.
