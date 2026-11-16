@@ -31,6 +31,7 @@ export class Testbed {
   private simulator?: ChildProcess
   private core?: ChildProcess
   private coreStarts = 0
+  private simulatorStarts = 0
   private browser?: Browser
   /** The testbed's own session, once `savePassword` gave it one. */
   private session?: string
@@ -65,8 +66,25 @@ export class Testbed {
 
   /** The simulator, with `wrenway-sim run` options. Resolves once its control socket is there. */
   async startSimulator(options: string[] = []) {
-    this.simulator = this.spawn('wrenway-sim', ['--socket', this.halSocket, '--control', this.controlSocket, 'run', ...options], 'simulator.log')
+    const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
+    this.simulator = this.spawn('wrenway-sim', ['--socket', this.halSocket, '--control', this.controlSocket, 'run', ...options], log)
     await until('the simulator', async () => fs.existsSync(this.controlSocket))
+  }
+
+  /**
+   * Stops the simulator and starts a fresh one on the same sockets, as a HAL that its service
+   * manager restarted: the core connects to it again by itself. The fresh one knows none of the old
+   * one's leases or upstreams, and its clock tells the computer's time again.
+   */
+  async restartSimulator() {
+    const simulator = this.simulator
+    if (simulator && simulator.exitCode === null) {
+      // It removes its sockets as it stops, so the new one's control socket is the one waited for.
+      const exited = new Promise((resolve) => simulator.once('exit', resolve))
+      simulator.kill('SIGTERM')
+      await exited
+    }
+    await this.startSimulator()
   }
 
   /**

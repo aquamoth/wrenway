@@ -2,6 +2,8 @@
 // prototype/daily-phone-ui. Four tabs, Home, Family, Network and Devices, in a tab bar at the bottom
 // of a phone's screen, and the bottom sheets any tab opens (sheets.tsx).
 //
+// While a confirm window is open, its banner lies over the top of every tab and sheet (confirm/).
+//
 // Each tab's page is a folder under pages/ and an entry in TABS. The tab shown is kept in the
 // address (`#family`), so a reload stays on it.
 import { useState, type ComponentType } from 'react'
@@ -9,6 +11,8 @@ import { HomeTab } from '../pages/home/HomeTab'
 import { FamilyTab } from '../pages/family/FamilyTab'
 import { NetworkTab } from '../pages/network/NetworkTab'
 import { DevicesTab } from '../pages/devices/DevicesTab'
+import { ConfirmBanner } from '../confirm/ConfirmBanner'
+import { ConfirmOnLoad } from '../confirm/confirm'
 import { cx } from '../ui/cx'
 import { SheetHost } from './sheets'
 import type { TabId, TabProps } from './tab'
@@ -34,6 +38,8 @@ export function Daily() {
   const { Page } = current
   return (
     <SheetHost>
+      <ConfirmBanner />
+      <ConfirmOnLoad />
       <div className="min-h-dvh">
         <main className="pt-safe mx-auto w-full max-w-3xl px-4 pb-28">
           <Page go={go} />
