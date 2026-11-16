@@ -1739,6 +1739,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description It came just after a confirm window ran out, before the appliance had reverted it: the window reverts now, and nothing else changes */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware */
             422: {
                 headers: {

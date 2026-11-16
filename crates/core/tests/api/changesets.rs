@@ -161,12 +161,14 @@ async fn another_client(core: &TestCore) -> Client {
     other
 }
 
-/// Both clients' live sockets, each subscribed to `topic`, with its snapshot read.
-async fn both_following(first: &Client, second: &Client, topic: &str) -> [Live; 2] {
+/// Both clients' live sockets, each subscribed to every topic in `topics`, with its snapshot read.
+async fn both_following(first: &Client, second: &Client, topics: &[&str]) -> [Live; 2] {
     let mut both = [first.live().await, second.live().await];
     for live in &mut both {
-        live.subscribe(topic).await;
-        live.next().await;
+        for topic in topics {
+            live.subscribe(topic).await;
+            live.next().await;
+        }
     }
     both
 }
@@ -193,7 +195,7 @@ async fn a_change_another_client_makes_while_one_is_pending_joins_the_window_and
     let tablet = with_the_tablet_at_home(&core).await;
     let other = another_client(&core).await;
     assert_eq!(core.post("/api/v1/revisions/1/rollback", json!({})).await.0, 201);
-    let mut live = both_following(&core.client, &other, "confirm_window").await;
+    let mut live = both_following(&core.client, &other, &["confirm_window"]).await;
     core.mock.set_time("2030-01-01T00:01:00Z".parse().unwrap());
 
     let (status, home) = other.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
@@ -229,11 +231,7 @@ async fn with_no_confirm_every_change_in_the_window_reverts_together_at_its_last
     core.post("/api/v1/revisions/1/rollback", json!({})).await;
     core.mock.set_time("2030-01-01T00:01:00Z".parse().unwrap());
     other.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
-    let [mut first, mut second] = both_following(&core.client, &other, "revisions").await;
-    for live in [&mut first, &mut second] {
-        live.subscribe("confirm_window").await;
-        live.next().await;
-    }
+    let [mut first, mut second] = both_following(&core.client, &other, &["revisions", "confirm_window"]).await;
 
     // The rollback's own deadline passes: the rename restarted the 90 seconds.
     core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
@@ -302,4 +300,23 @@ async fn a_change_pending_when_the_core_stops_is_reverted_when_it_starts() {
         revisions["items"][0]["status"]["summary"],
         "Reverted revision 3: the appliance restarted before it was confirmed"
     );
+}
+
+#[tokio::test]
+async fn a_change_that_comes_after_the_deadline_before_the_hal_said_so_is_refused_and_the_window_reverts() {
+    let core = TestCore::activated().await;
+    let tablet = with_the_tablet_at_home(&core).await;
+    core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    // The deadline passes by the HAL's clock, and its reading hasn't reached the core yet.
+    core.mock.set_time("2030-01-01T00:01:31Z".parse().unwrap());
+
+    let (status, refused) = core.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
+
+    assert_eq!((status, refused["code"].as_str()), (409, Some("reverted")));
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    assert_eq!(revisions["items"][0]["status"]["summary"], "Reverted revision 3: nobody confirmed it");
+    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["name"], "Home");
+    assert_eq!(core.get(&tablet).await.1["spec"]["group"], "home");
+    assert_eq!(routed(&core), in_group("home"));
 }

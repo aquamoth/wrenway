@@ -75,6 +75,7 @@ async fn list_revisions(
         (status = 201, description = "Rolled back: the new revision, pending in the confirm window it opened or joined", body = ConfirmWindow),
         (status = 400, description = "The id isn't a revision's id", body = ApiError),
         (status = 404, description = "There is no such revision", body = ApiError),
+        (status = 409, description = "It came just after a confirm window ran out, before the appliance had reverted it: the window reverts now, and nothing else changes", body = ApiError),
         (status = 422, description = "It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware", body = ApiError)
     )
 )]

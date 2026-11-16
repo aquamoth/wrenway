@@ -254,8 +254,10 @@ test('a change made on a page while one is pending joins it: every page\'s banne
 
   // A rename, which isn't risky by itself, on one page's Devices tab.
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Devices' }).click()
+  await expect(page.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible()
   await page.getByRole('main').getByRole('button', { name: /tablet/ }).click()
   const name = page.getByRole('dialog').getByRole('textbox', { name: 'Name' })
+  await expect(name).toHaveValue('tablet')
   await name.fill('Kitchen tablet')
   await name.press('Enter')
 

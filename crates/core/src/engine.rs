@@ -563,6 +563,9 @@ impl Engine {
     ///   A change made once the deadline has passed by the HAL's clock comes too late to join: the
     ///   window reverts then and there, and the change is refused, since it was made on top of
     ///   what was just reverted.
+    ///
+    /// It takes the HAL connection to change (`&mut`), not only to read, because a change that comes
+    /// too late hands the HAL the reverted state itself, before it is refused.
     async fn commit(
         &self,
         conn: &mut HalConnection,
@@ -594,15 +597,12 @@ impl Engine {
             true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
             false => None,
         };
-        // The deadline may have passed before the HAL's reading of it reached the core. Then the
-        // window has run out, and the changes in it revert, as that reading would have made them.
-        // This change was worked out on top of them, so it isn't made: it would bring them back.
-        if let (Some(Stamp { made_at, .. }), Some(window)) = (&stamp, &window)
-            && *made_at >= window.deadline
+        // The window may have run out before the HAL's reading of its deadline reached the core.
+        // Then its changes revert, and this change, worked out on top of them, isn't made: it would
+        // bring them back.
+        if let Some(Stamp { made_at, .. }) = &stamp
+            && self.revert_if_run_out(conn, *made_at).await?
         {
-            let changed = self.revert(*made_at, Unconfirmed::Deadline)?;
-            hand_over_saved(conn, self.desired()?).await;
-            self.announce_all(changed);
             return Err(Refusal::conflict(
                 "reverted",
                 "The changes waiting to be confirmed were reverted just now, since nobody confirmed them in \
@@ -620,11 +620,11 @@ impl Engine {
                 // or not: a revert returns to the last confirmed revision, so it takes back every
                 // change made since, and each one gets the full 90 seconds to be confirmed.
                 let pending = verdict == Verdict::Risky || window.is_some();
-                let window = match pending {
+                let window_after = match pending {
                     true => WindowAfter::Pending { deadline: made_at + CONFIRM_WITHIN },
                     false => WindowAfter::Unchanged,
                 };
-                let revision = store.save_revision(state, &made, window)?;
+                let revision = store.save_revision(state, &made, window_after)?;
                 self.announce(Changed::Revision(revision));
                 if pending {
                     self.announce(Changed::ConfirmWindow(confirm_window_in(&**store, self.now().as_ref())?));
@@ -685,13 +685,10 @@ impl Engine {
         let Some(hal) = conn.hal.clone() else {
             return Err(no_hal("it can't be confirmed").into());
         };
-        // The deadline may have passed before the HAL's reading of it reached the core: then the
-        // change reverts, as that reading would have made it, and the confirm is too late.
+        // The window may have run out before the HAL's reading of its deadline reached the core:
+        // then the confirm is too late.
         let now = hal.now().await?.now.0;
-        if self.store().window()?.is_some_and(|window| now >= window.deadline) {
-            let changed = self.revert(now, Unconfirmed::Deadline)?;
-            hand_over_saved(&mut conn, self.desired()?).await;
-            self.announce_all(changed);
+        if self.revert_if_run_out(&mut conn, now).await? {
             return Err(not_pending(Some(id)).into());
         }
         self.store().close_window()?;
@@ -699,6 +696,20 @@ impl Engine {
         // The alarm no longer needs to wake the core for the deadline.
         hand_over_saved(&mut conn, self.desired()?).await;
         Ok(())
+    }
+
+    /// Whether the open confirm window has run out by `now`, a time just read from the HAL's clock,
+    /// before the HAL's reading of its deadline reached the core. If so, its changes revert then and
+    /// there, as that reading would have made them: the HAL is handed what follows, and clients hear
+    /// of it. This is for a confirm or a change that comes in just then: either is too late.
+    async fn revert_if_run_out(&self, conn: &mut HalConnection, now: jiff::Timestamp) -> Result<bool, Error> {
+        if self.store().window()?.is_none_or(|window| now < window.deadline) {
+            return Ok(false);
+        }
+        let changed = self.revert(now, Unconfirmed::Deadline)?;
+        hand_over_saved(conn, self.desired()?).await;
+        self.announce_all(changed);
+        Ok(true)
     }
 
     /// Checks the confirm window against a reading of the HAL's clock, `now`, and gives what clients
@@ -737,7 +748,7 @@ impl Engine {
                 .revision_state(reverts_to)?
                 .ok_or_else(|| StoreError::new(format!("revision {} to revert to is gone", reverts_to.0)))?;
             let last = window.status.revisions.last().map_or(window.id, |revision| revision.id);
-            let summary = reverted(window.id, last, why);
+            let summary = revert_summary(window.id, last, why);
             let made = RevisionStatus { made_at: at, made_by: None, summary };
             (store.state()?, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?)
         };
@@ -1114,7 +1125,7 @@ enum Unconfirmed {
 /// The summary of the revert of a window that held the revisions from `first` to `last`, as the
 /// owner reads it in the history: "Reverted revision 4: nobody confirmed it", and for several,
 /// "Reverted revisions 4 and 5: nobody confirmed them", or "Reverted revisions 4 to 6: …".
-fn reverted(first: RevisionId, last: RevisionId, why: Unconfirmed) -> String {
+fn revert_summary(first: RevisionId, last: RevisionId, why: Unconfirmed) -> String {
     let (what, several) = match last.0.saturating_sub(first.0) {
         0 => (format!("revision {}", first.0), false),
         1 => (format!("revisions {} and {}", first.0, last.0), true),

@@ -19,12 +19,12 @@ export function ConfirmBanner() {
   const { revisions, deadline } = open.status
   // The time of day on the wall at home, as the appliance wrote it: 2030-01-07T21:31:30-05:00.
   const at = deadline.slice(11, 19)
-  const what = revisions.length > 1 ? `${revisions.length} changes revert` : 'Reverts'
+  const lead = revisions.length > 1 ? `${revisions.length} changes revert` : 'Reverts'
   return (
     <div role="alert" className="pt-safe pointer-events-none fixed inset-x-0 top-0 z-50 border-b border-amber-300 bg-amber-100 text-sm text-amber-950">
       <p className="mx-auto max-w-3xl truncate px-4 py-0.5">
         <span aria-hidden="true">⚠️ </span>
-        <span className="font-semibold">{what} at {at} unless confirmed:</span> {revisions.map((r) => r.status.summary).join(', ')}
+        <span className="font-semibold">{lead} at {at} unless confirmed:</span> {revisions.map((r) => r.status.summary).join(', ')}
       </p>
     </div>
   )
