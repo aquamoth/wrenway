@@ -35,4 +35,4 @@ zlink = { version = "0.9", default-features = false, features = ["tokio", "servi
 # Test-only
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 tempfile = "3"
-tokio-tungstenite = "0.30"
+tokio-tungstenite = "0.29"
