@@ -25,7 +25,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::session;
 use crate::{
     engine::{Changed, Engine},
-    resources::{Device, Group, Wan},
+    resources::{Device, Group, Revision, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -42,6 +42,9 @@ pub enum Topic {
     Groups,
     /// Every WAN.
     Wans,
+    /// The revisions: the newest, newest first, as `GET /api/v1/revisions` lists them, then each new
+    /// one as it is made.
+    Revisions,
 }
 
 /// What a client sends on the socket.
@@ -59,6 +62,7 @@ pub enum ServerMessage {
     Devices(CollectionEvent<Device>),
     Groups(CollectionEvent<Group>),
     Wans(CollectionEvent<Wan>),
+    Revisions(CollectionEvent<Revision>),
 }
 
 /// The kinds of message every topic sends.
@@ -140,6 +144,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::Devices => engine.devices().map(|items| ServerMessage::Devices(Snapshot { items })),
         Topic::Groups => engine.groups().map(|items| ServerMessage::Groups(Snapshot { items })),
         Topic::Wans => engine.wans().map(|items| ServerMessage::Wans(Snapshot { items })),
+        Topic::Revisions => engine.latest_revisions(None).map(|items| ServerMessage::Revisions(Snapshot { items })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -152,6 +157,7 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
         Changed::Device(item) => (Topic::Devices, ServerMessage::Devices(Item { item })),
         Changed::Group(item) => (Topic::Groups, ServerMessage::Groups(Item { item })),
         Changed::Wan(item) => (Topic::Wans, ServerMessage::Wans(Item { item })),
+        Changed::Revision(item) => (Topic::Revisions, ServerMessage::Revisions(Item { item })),
     };
     topics.contains(&topic).then_some(message)
 }

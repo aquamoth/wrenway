@@ -51,6 +51,9 @@ pub trait Store: Send {
     fn save_revision(&mut self, state: &State, made: &RevisionStatus) -> Result<Revision, StoreError>;
     /// Every revision, oldest first. Empty until Activate.
     fn revisions(&self) -> Result<Vec<Revision>, StoreError>;
+    /// The newest revisions, newest first: at most `limit`, and with `before`, only those older than
+    /// that one. Each comes with when, who and its summary, without the state it holds.
+    fn latest_revisions(&self, before: Option<RevisionId>, limit: usize) -> Result<Vec<Revision>, StoreError>;
     /// The whole state a revision holds, exactly as it was saved; `None` for a revision there isn't.
     fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError>;
 

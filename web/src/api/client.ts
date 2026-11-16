@@ -15,6 +15,7 @@ export const api = createClient<paths>({ headers: { 'Wrenway-Anti-Forgery': '1' 
 export type Schemas = components['schemas']
 export type Device = Schemas['Device']
 export type Group = Schemas['Group']
+export type Revision = Schemas['Revision']
 export type Access = Schemas['Access']
 export type Setup = Schemas['Setup']
 export type Step = Schemas['Step']
