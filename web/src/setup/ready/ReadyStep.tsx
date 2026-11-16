@@ -1,13 +1,46 @@
-// The last step: what was set before Activate. Activate itself, the one-time button, comes with
-// its own slice; until then this page has nothing to press. Each line shows only what this build
-// sets.
-import type { StepProps } from '../step'
+// The last step: what was set, then Activate, the one-time button that ends first boot. Grown from
+// the Ready page on prototype/first-boot-journey. Each line shows only what this build sets.
+//
+// Activate needs only the admin password: internet is not required, since a router may run in a
+// lab without it, and neither is a WAN. It is the one primary button filled green. Once the
+// appliance says it is activated, the wizard asks where setup is again, and the app leaves it for
+// the daily view.
+import { useState } from 'react'
+import { api } from '../../api/client'
+import { useLive } from '../../api/live'
+import { StepActions, type StepProps } from '../step'
 
-export function ReadyStep({ setup }: StepProps) {
+export function ReadyStep({ setup, refresh }: StepProps) {
+  const online = useLive('wans')?.[0]?.status.internet ?? false
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const ready = setup.status.password_saved
+
+  const activate = async () => {
+    if (busy) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      const { response } = await api.POST('/api/v1/setup/activate')
+      // 409: another browser activated it meanwhile, which is just as done.
+      if (response.ok || response.status === 409) return await refresh()
+      setFailed(true)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const label = !ready ? 'Activate · needs a password' : failed ? 'Activate · try again' : 'Activate'
   return (
-    <ul className="divide-y divide-slate-200">
-      <Line done={setup.status.password_saved}>Admin password</Line>
-    </ul>
+    <>
+      <ul className="divide-y divide-slate-200">
+        <Line done={online}>{online ? 'Internet' : 'No internet yet'}</Line>
+        <Line done={ready}>Admin password</Line>
+      </ul>
+      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !ready || busy, onClick: activate }]} />
+    </>
   )
 }
 

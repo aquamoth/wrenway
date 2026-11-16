@@ -10,9 +10,17 @@ test('a device reported from the command line is in Untrusted, and the simulator
   await expect.poll(async () => ((await testbed.get('/api/v1/devices')).body as { items: unknown[] }).items).toEqual([
     expect.objectContaining({ spec: { name: 'tv', group: 'untrusted' } }),
   ])
+  // Before Activate the access groups are there with their rules, but nobody is routed.
   await expect.poll(async () => JSON.parse(await testbed.sim('show'))).toEqual({
     networks: { wan: null },
-    reachability: { black_hole: ['02:00:00:00:00:0a'] },
+    reachability: {
+      groups: [
+        { id: 'home', devices: [], reaches: ['home'], internet: true, management: true },
+        { id: 'visitors', devices: [], reaches: [], internet: true, management: false },
+        { id: 'untrusted', devices: [], reaches: [], internet: true, management: false },
+      ],
+      black_hole: ['02:00:00:00:00:0a'],
+    },
     dhcp: { ports: [1, 2, 3, 4] },
   })
 })

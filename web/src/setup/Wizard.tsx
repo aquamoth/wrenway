@@ -5,6 +5,10 @@
 // (Next, Back, Forward) is saved there first, so the wizard resumes at the same step after a
 // reload or a restart of the core, and on any signed-in browser.
 //
+// Activate, on the last step, ends the wizard for good: from then on the appliance refuses to move
+// it, and the app shows the daily view instead. A browser still on the wizard when another one
+// activates leaves it at its next move.
+//
 // **Adding a step:** a folder under setup/ with its page, and an entry in STEPS in the wizard's
 // order, with the same id as its variant of `Step` in the core (crates/core/src/state/setup.rs).
 // The build fails while a step the core knows has no page here. A page gets `StepProps` and puts
@@ -37,8 +41,15 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
   const { title, Page } = STEPS[at]
 
+  const refresh = async () => {
+    const { data } = await api.GET('/api/v1/setup')
+    if (data) onChange(data)
+  }
+
   const go = async (to: number) => {
-    const { data } = await api.PATCH('/api/v1/setup', { body: { spec: { step: STEPS[to].id } } })
+    const { data, error } = await api.PATCH('/api/v1/setup', { body: { spec: { step: STEPS[to].id } } })
+    // Activated from another browser meanwhile: the wizard is gone, so leave it.
+    if (error?.code === 'activated') await refresh()
     if (!data) return false
     setDirection(to < at ? 'back' : 'next')
     onChange(data)
@@ -61,7 +72,7 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
           <h1 className="mt-8 text-center text-3xl font-bold">{title}</h1>
           <div className="mt-8 flex-1 pb-8">
             <ActionSlot.Provider value={bar}>
-              <Page setup={setup} next={() => go(Math.min(at + 1, STEPS.length - 1))} />
+              <Page setup={setup} next={() => go(Math.min(at + 1, STEPS.length - 1))} refresh={refresh} />
             </ActionSlot.Provider>
           </div>
         </div>
