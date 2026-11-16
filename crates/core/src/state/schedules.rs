@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::{GroupId, checked_name};
+use super::{Done, GroupId, checked_name};
 use crate::refusal::Refusal;
 
 /// A schedule's id: the appliance's own, a whole number written as a string ("1", "2", …). It
@@ -25,7 +25,9 @@ impl ScheduleId {
         ScheduleId((highest + 1).to_string())
     }
 
-    /// Where the schedule goes in a list: by its number, oldest first.
+    /// Where the schedule goes in a list: by its number, oldest first. The id is text, and text sorts
+    /// "10" before "2"; comparing the length first puts every shorter number before the longer ones,
+    /// and numbers of one length sort as text does, so "2" comes before "10".
     pub fn order(&self) -> (usize, &str) {
         (self.0.len(), &self.0)
     }
@@ -179,18 +181,52 @@ impl ScheduleSpec {
         Ok(ScheduleSpec { name, groups: kept, blocks, active: self.active })
     }
 
-    /// What changed from `before` to this spec, as a revision's summary says it.
-    pub fn summary_since(&self, before: &ScheduleSpec) -> String {
-        let renamed = self.name != before.name;
-        let reactivated = self.active != before.active;
-        let rest = self.groups != before.groups || self.blocks != before.blocks;
-        match (renamed, reactivated, rest) {
-            (true, false, false) => format!("Renamed schedule \"{}\" to \"{}\"", before.name, self.name),
-            (false, true, false) if self.active => format!("Activated schedule \"{}\"", self.name),
-            (false, true, false) => format!("Deactivated schedule \"{}\"", self.name),
-            _ => format!("Changed schedule \"{}\"", self.name),
+    /// What changed from `before` to this spec, as a revision's summary says it: each thing the
+    /// change did, saying what the schedule is now (`Set schedule "Bedtime" to cover Home and
+    /// Visitors and deactivated it`). `group_name` gives an access group's name by its id.
+    pub fn summary_since(&self, before: &ScheduleSpec, group_name: impl Fn(&GroupId) -> String) -> String {
+        let item = format!("schedule \"{}\"", before.name);
+        let mut done = Vec::new();
+        if self.name != before.name {
+            done.push(Done::renamed(&item, &self.name));
         }
+        if self.groups != before.groups {
+            let groups = and_list(self.groups.iter().map(group_name).collect());
+            done.push(Done {
+                first: format!("Set {item} to cover {groups}"),
+                then: format!("set it to cover {groups}"),
+            });
+        }
+        if self.blocks != before.blocks {
+            let blocks = self.blocks.iter().map(BlockSpec::words).collect::<Vec<_>>().join("; ");
+            done.push(Done { first: format!("Set {item} to {blocks}"), then: format!("set it to {blocks}") });
+        }
+        if self.active != before.active {
+            let (first, then) = if self.active { ("Activated", "activated") } else { ("Deactivated", "deactivated") };
+            done.push(Done { first: format!("{first} {item}"), then: format!("{then} it") });
+        }
+        // The engine saves no change that changes nothing, so this fallback is never a revision's.
+        Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
     }
+}
+
+impl BlockSpec {
+    /// The block in words, for a revision's summary: `21:00–07:00 on Monday and Tuesday`, or
+    /// `22:00–06:30 every day`.
+    fn words(&self) -> String {
+        let hours = format!("{}–{}", self.start, self.end);
+        if self.days.len() == 7 {
+            return format!("{hours} every day");
+        }
+        format!("{hours} on {}", and_list(self.days.iter().map(|d| format!("{d:?}")).collect()))
+    }
+}
+
+/// Words joined as a sentence lists them: "Home", "Home and Visitors", "Home, Visitors and
+/// Untrusted".
+fn and_list(mut words: Vec<String>) -> String {
+    let Some(last) = words.pop() else { return String::new() };
+    if words.is_empty() { last } else { format!("{} and {last}", words.join(", ")) }
 }
 
 /// A change to a schedule's spec, as a client writes it. A field left out stays as it is; a field
@@ -344,18 +380,40 @@ mod tests {
         assert_eq!(ScheduleSpecPatch::default().apply_to(&bedtime(), &GroupId::built_in()), Ok(bedtime()));
     }
 
+    /// An access group's name, as the engine gives it to a summary.
+    fn name(id: &GroupId) -> String {
+        id.default_spec().map_or_else(|| id.to_string(), |spec| spec.name)
+    }
+
     #[test]
-    fn a_change_says_what_changed() {
+    fn a_change_says_each_thing_it_did_and_what_the_schedule_is_now() {
         let before = bedtime();
         let with = |patch: ScheduleSpecPatch| patch.apply_to(&before, &GroupId::built_in()).unwrap();
 
         let off = with(ScheduleSpecPatch { active: Some(false), ..Default::default() });
-        assert_eq!(off.summary_since(&before), "Deactivated schedule \"Bedtime\"");
-        assert_eq!(before.summary_since(&off), "Activated schedule \"Bedtime\"");
-        let renamed = with(ScheduleSpecPatch { name: Some("Night".into()), ..Default::default() });
-        assert_eq!(renamed.summary_since(&before), "Renamed schedule \"Bedtime\" to \"Night\"");
-        let moved = with(ScheduleSpecPatch { groups: Some(vec![GroupId::visitors()]), ..Default::default() });
-        assert_eq!(moved.summary_since(&before), "Changed schedule \"Bedtime\"");
+        assert_eq!(off.summary_since(&before, name), "Deactivated schedule \"Bedtime\"");
+        assert_eq!(before.summary_since(&off, name), "Activated schedule \"Bedtime\"");
+        let renamed = with(ScheduleSpecPatch { name: Some("Night".into()), active: Some(false), ..Default::default() });
+        assert_eq!(
+            renamed.summary_since(&before, name),
+            "Renamed schedule \"Bedtime\" to \"Night\" and deactivated it"
+        );
+        let groups = Some(vec![GroupId::visitors(), GroupId::untrusted(), GroupId::home()]);
+        let moved = with(ScheduleSpecPatch { groups, ..Default::default() });
+        assert_eq!(
+            moved.summary_since(&before, name),
+            "Set schedule \"Bedtime\" to cover Visitors, Untrusted and Home"
+        );
+        use Day::*;
+        let all = vec![Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday];
+        let every_day = BlockSpec { days: all, start: time("22:00"), end: time("06:30") };
+        let blocks = Some(vec![weeknights(), every_day]);
+        let hours = with(ScheduleSpecPatch { blocks, groups: Some(vec![GroupId::visitors()]), ..Default::default() });
+        assert_eq!(
+            hours.summary_since(&before, name),
+            "Set schedule \"Bedtime\" to cover Visitors and set it to 21:00–07:00 on Monday and Tuesday; \
+             22:00–06:30 every day"
+        );
     }
 
     #[test]

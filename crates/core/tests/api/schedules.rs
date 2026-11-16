@@ -178,3 +178,16 @@ async fn schedules_survive_a_restart_of_the_core_and_a_block_that_runs_is_handed
     assert_eq!(schedule["spec"]["name"], "Late");
     assert_eq!(schedule["status"]["running"], block("2029-12-31T23:00:00+00:00", "2030-01-01T01:00:00+00:00"));
 }
+
+#[tokio::test]
+async fn a_paused_group_says_paused_while_a_block_of_its_schedule_runs_and_limited_once_resumed() {
+    let core = TestCore::activated().await;
+    core.post("/api/v1/schedules", json!({ "spec": every_day("Late", &["home"], "23:00", "01:00") })).await;
+
+    let (_, paused) = core.patch("/api/v1/groups/home", json!({ "spec": { "paused": true } })).await;
+    assert_eq!(paused["status"]["access"], "paused");
+    assert_eq!(paused["status"]["limited_by"], block("2029-12-31T23:00:00+00:00", "2030-01-01T01:00:00+00:00"));
+
+    let (_, resumed) = core.patch("/api/v1/groups/home", json!({ "spec": { "paused": false } })).await;
+    assert_eq!(resumed["status"]["access"], "limited");
+}

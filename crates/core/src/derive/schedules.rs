@@ -1,7 +1,7 @@
 //! Schedules, worked out from the state and the time: each schedule's blocks as they fall on the
-//! calendar, the internet off area they make, and when the core must wake next. This is the core's
-//! base implementation of schedules: it works the blocks out and hands the HAL only which groups'
-//! internet is off now.
+//! calendar, and each schedule as clients see it. This is the core's base implementation of
+//! schedules: it works the blocks out here, and hands the HAL only which groups' internet is off now
+//! (`internet_off.rs`) and when to wake the core next (`alarm.rs`).
 //!
 //! Every function takes the time as a reading of the HAL's clock in the appliance's time zone (a
 //! `jiff::Zoned`), so the blocks follow the clocks at home: "21:00" is 21:00 there, before and after
@@ -13,10 +13,7 @@
 //! (such as an override that skips one) changes the schedules' status, the groups' status, the
 //! internet off area and the alarm together.
 
-use std::collections::BTreeMap;
-
 use jiff::{ToSpan, Zoned};
-use wrenway_hal::{Alarm, InternetOff, InternetOffGroup, Time};
 
 use crate::{
     resources::{Block, Moment, Schedule, ScheduleStatus},
@@ -98,69 +95,56 @@ pub fn schedules(state: &State, now: Option<&Zoned>) -> Vec<Schedule> {
     ids.into_iter().filter_map(|id| schedule(state, id, now)).collect()
 }
 
-/// The internet off area: every access group that a running block covers, each once, with the end
-/// of the last of its running blocks, which the HAL keeps by itself. Empty while nobody can tell
-/// the time.
-pub fn internet_off(state: &State, now: Option<&Zoned>) -> InternetOff {
-    let Some(now) = now else { return InternetOff::default() };
-    let mut off = BTreeMap::<&GroupId, jiff::Timestamp>::new();
-    for block in blocks(state, now).iter().filter(|b| runs_at(b, now)) {
-        let Some(spec) = state.schedules.get(&block.schedule) else { continue };
-        for group in &spec.groups {
-            let end = block.end.0.timestamp();
-            off.entry(group).and_modify(|until| *until = (*until).max(end)).or_insert(end);
-        }
-    }
-    let groups = off.into_iter().map(|(id, until)| InternetOffGroup { id: id.0.clone(), until: Some(Time(until)) });
-    InternetOff { groups: groups.collect() }
-}
-
-/// When the core must wake next: the first moment after `now` at which any block starts or ends,
-/// since that is when the internet off area and the statuses change. No alarm while no schedule is
-/// active, or while nobody can tell the time.
-pub fn alarm(state: &State, now: Option<&Zoned>) -> Alarm {
-    let Some(now) = now else { return Alarm::default() };
-    let after = |moment: &Moment| (moment.0.timestamp() > now.timestamp()).then(|| moment.0.timestamp());
-    let next = blocks(state, now).iter().flat_map(|b| [after(&b.start), after(&b.end)]).flatten().min();
-    Alarm { wake_at: next.map(Time) }
-}
-
+/// Schedules to work out blocks from, for the tests of this module and of those that use its blocks.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::{BlockSpec, Day, TimeOfDay};
+pub(super) mod fixtures {
+    use jiff::Zoned;
+
+    use crate::state::{BlockSpec, Day, GroupId, ScheduleId, ScheduleSpec, State, TimeOfDay};
+
+    /// Every day of the week.
+    pub const EVERY_DAY: &[Day] =
+        &[Day::Monday, Day::Tuesday, Day::Wednesday, Day::Thursday, Day::Friday, Day::Saturday, Day::Sunday];
 
     /// A wall-clock time in a zone, such as `zoned("2030-01-07 21:00", "UTC")`.
-    pub(crate) fn zoned(civil: &str, zone: &str) -> Zoned {
+    pub fn zoned(civil: &str, zone: &str) -> Zoned {
         civil.parse::<jiff::civil::DateTime>().unwrap().to_zoned(jiff::tz::TimeZone::get(zone).unwrap()).unwrap()
     }
 
-    fn utc(civil: &str) -> Zoned {
+    pub fn utc(civil: &str) -> Zoned {
         zoned(civil, "UTC")
     }
 
-    fn block(days: &[Day], start: &str, end: &str) -> BlockSpec {
+    /// A block on `days`, from `start` to `end`, written as a client writes them.
+    pub fn block(days: &[Day], start: &str, end: &str) -> BlockSpec {
         let time = |t: &str| TimeOfDay::try_from(t.to_string()).unwrap();
         BlockSpec { days: days.to_vec(), start: time(start), end: time(end) }
     }
 
-    fn spec(name: &str, groups: &[GroupId], blocks: Vec<BlockSpec>) -> ScheduleSpec {
+    pub fn spec(name: &str, groups: &[GroupId], blocks: Vec<BlockSpec>) -> ScheduleSpec {
         ScheduleSpec { name: name.into(), groups: groups.to_vec(), blocks, active: true }
     }
 
-    fn with(schedules: Vec<ScheduleSpec>) -> State {
+    /// A state with these schedules, numbered from "1" in the order given.
+    pub fn with(schedules: Vec<ScheduleSpec>) -> State {
         let mut state = State::default();
         for (n, spec) in schedules.into_iter().enumerate() {
             state.schedules.insert(ScheduleId((n + 1).to_string()), spec);
         }
         state
     }
+}
 
-    fn one(id: &str) -> ScheduleId {
+#[cfg(test)]
+mod tests {
+    use super::{fixtures::*, *};
+    use crate::state::Day;
+
+    fn id(id: &str) -> ScheduleId {
         ScheduleId(id.into())
     }
 
-    /// A block of schedule "1" as RFC 3339 text: (start, end).
+    /// A block as RFC 3339 text, as clients get it: (start, end).
     fn shown(block: &Option<Block>) -> Option<(String, String)> {
         let text = |m: &Moment| m.0.timestamp().display_with_offset(m.0.offset()).to_string();
         block.as_ref().map(|b| (text(&b.start), text(&b.end)))
@@ -170,15 +154,12 @@ mod tests {
         Some((start.into(), end.into()))
     }
 
-    const EVERY_DAY: &[Day] =
-        &[Day::Monday, Day::Tuesday, Day::Wednesday, Day::Thursday, Day::Friday, Day::Saturday, Day::Sunday];
-
     // 2030-01-07 is a Monday.
 
     #[test]
     fn a_block_runs_from_its_start_up_to_its_end_on_its_days_and_the_next_one_is_a_week_on() {
         let state = with(vec![spec("Homework", &[GroupId::home()], vec![block(&[Day::Monday], "16:00", "18:00")])]);
-        let status = |at: &str| schedule(&state, &one("1"), Some(&utc(at))).unwrap().status;
+        let status = |at: &str| schedule(&state, &id("1"), Some(&utc(at))).unwrap().status;
 
         let before = status("2030-01-07 15:59");
         assert_eq!(shown(&before.running), None);
@@ -200,7 +181,7 @@ mod tests {
             &[GroupId::home()],
             vec![block(&[Day::Monday], "21:00", "07:00"), block(&[Day::Saturday], "00:00", "00:00")],
         )]);
-        let status = |at: &str| schedule(&state, &one("1"), Some(&utc(at))).unwrap().status;
+        let status = |at: &str| schedule(&state, &id("1"), Some(&utc(at))).unwrap().status;
 
         assert_eq!(
             shown(&status("2030-01-08 06:59").running),
@@ -222,22 +203,18 @@ mod tests {
         let state = with(vec![bedtime]);
         let now = utc("2030-01-07 23:00");
 
-        let status = schedule(&state, &one("1"), Some(&now)).unwrap().status;
+        let status = schedule(&state, &id("1"), Some(&now)).unwrap().status;
 
         assert_eq!((status.running, status.next), (None, None));
-        assert_eq!(internet_off(&state, Some(&now)), InternetOff::default());
-        assert_eq!(alarm(&state, Some(&now)), Alarm { wake_at: None });
     }
 
     #[test]
     fn while_nobody_can_tell_the_time_nothing_runs_and_nothing_is_next() {
         let state = with(vec![spec("Bedtime", &[GroupId::home()], vec![block(EVERY_DAY, "00:00", "00:00")])]);
 
-        let status = schedule(&state, &one("1"), None).unwrap().status;
+        let status = schedule(&state, &id("1"), None).unwrap().status;
 
         assert_eq!((status.running, status.next), (None, None));
-        assert_eq!(internet_off(&state, None), InternetOff::default());
-        assert_eq!(alarm(&state, None), Alarm { wake_at: None });
     }
 
     #[test]
@@ -247,7 +224,7 @@ mod tests {
         let state = with(vec![spec("Bedtime", &[GroupId::home()], vec![block(EVERY_DAY, "21:00", "07:00")])]);
         let now = zoned("2030-03-09 22:00", "America/New_York");
 
-        let running = schedule(&state, &one("1"), Some(&now)).unwrap().status.running;
+        let running = schedule(&state, &id("1"), Some(&now)).unwrap().status.running;
 
         assert_eq!(shown(&running), texts("2030-03-09T21:00:00-05:00", "2030-03-10T07:00:00-04:00"));
         let block = running.unwrap();
@@ -261,7 +238,7 @@ mod tests {
         let state = with(vec![spec("Bedtime", &[GroupId::home()], vec![block(EVERY_DAY, "21:00", "07:00")])]);
         let now = zoned("2030-11-02 21:00", "America/New_York");
 
-        let running = schedule(&state, &one("1"), Some(&now)).unwrap().status.running;
+        let running = schedule(&state, &id("1"), Some(&now)).unwrap().status.running;
 
         assert_eq!(shown(&running), texts("2030-11-02T21:00:00-04:00", "2030-11-03T07:00:00-05:00"));
         let block = running.unwrap();
@@ -275,7 +252,7 @@ mod tests {
         // summer time, which by UTC is an hour earlier than Saturday's 23:00 was.
         let now = zoned("2030-03-10 12:00", "America/New_York");
 
-        let next = schedule(&state, &one("1"), Some(&now)).unwrap().status.next;
+        let next = schedule(&state, &id("1"), Some(&now)).unwrap().status.next;
 
         assert_eq!(shown(&next), texts("2030-03-10T23:00:00-04:00", "2030-03-11T06:00:00-04:00"));
         assert_eq!(next.unwrap().start.0.timestamp().to_string(), "2030-03-11T03:00:00Z");
@@ -286,54 +263,17 @@ mod tests {
         let state = with(vec![spec("Early", &[GroupId::home()], vec![block(&[Day::Sunday], "02:30", "04:00")])]);
         let now = zoned("2030-03-09 12:00", "America/New_York");
 
-        let next = schedule(&state, &one("1"), Some(&now)).unwrap().status.next;
+        let next = schedule(&state, &id("1"), Some(&now)).unwrap().status.next;
 
         assert_eq!(shown(&next), texts("2030-03-10T03:30:00-04:00", "2030-03-10T04:00:00-04:00"));
     }
 
     #[test]
-    fn internet_off_names_each_group_a_running_block_covers_once_until_the_last_of_its_blocks_ends() {
-        let state = with(vec![
-            spec("Homework", &[GroupId::home(), GroupId::visitors()], vec![block(&[Day::Monday], "16:00", "18:00")]),
-            spec("Dinner", &[GroupId::home()], vec![block(&[Day::Monday], "17:30", "18:30")]),
-            spec("Later", &[GroupId::untrusted()], vec![block(&[Day::Monday], "20:00", "21:00")]),
-        ]);
-        let at = |civil: &str| Some(Time(utc(civil).timestamp()));
-
-        assert_eq!(
-            internet_off(&state, Some(&utc("2030-01-07 17:45"))),
-            InternetOff {
-                groups: vec![
-                    InternetOffGroup { id: "home".into(), until: at("2030-01-07 18:30") },
-                    InternetOffGroup { id: "visitors".into(), until: at("2030-01-07 18:00") },
-                ]
-            }
-        );
-        assert_eq!(internet_off(&state, Some(&utc("2030-01-07 19:00"))), InternetOff::default());
-    }
-
-    #[test]
-    fn the_alarm_is_the_next_moment_any_block_starts_or_ends() {
-        let state = with(vec![
-            spec("Homework", &[GroupId::home()], vec![block(&[Day::Monday], "16:00", "18:00")]),
-            spec("Dinner", &[GroupId::visitors()], vec![block(&[Day::Monday], "17:30", "18:30")]),
-        ]);
-        let wake = |civil: &str| alarm(&state, Some(&utc(civil))).wake_at.map(|t| t.0.to_string());
-
-        assert_eq!(wake("2030-01-07 12:00").as_deref(), Some("2030-01-07T16:00:00Z"));
-        assert_eq!(wake("2030-01-07 16:00").as_deref(), Some("2030-01-07T17:30:00Z"), "not the start it is at");
-        assert_eq!(wake("2030-01-07 17:30").as_deref(), Some("2030-01-07T18:00:00Z"));
-        assert_eq!(wake("2030-01-07 18:00").as_deref(), Some("2030-01-07T18:30:00Z"));
-        assert_eq!(wake("2030-01-07 18:30").as_deref(), Some("2030-01-14T16:00:00Z"));
-        assert_eq!(alarm(&State::default(), Some(&utc("2030-01-07 12:00"))), Alarm { wake_at: None });
-    }
-
-    #[test]
     fn schedules_are_listed_oldest_first() {
         let mut state = State::default();
-        for id in ["10", "2", "1"] {
-            let named = spec(&format!("Schedule {id}"), &[GroupId::home()], vec![block(EVERY_DAY, "21:00", "07:00")]);
-            state.schedules.insert(one(id), named);
+        for n in ["10", "2", "1"] {
+            let named = spec(&format!("Schedule {n}"), &[GroupId::home()], vec![block(EVERY_DAY, "21:00", "07:00")]);
+            state.schedules.insert(ScheduleId(n.into()), named);
         }
 
         let ids: Vec<String> = schedules(&state, None).into_iter().map(|s| s.id.0).collect();

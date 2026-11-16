@@ -36,9 +36,8 @@ async function internetOff(testbed: Testbed) {
   return (await areas(testbed)).internet_off?.groups ?? []
 }
 
-/** A group's card on the Family tab: its button reads its name and how many devices it has. */
-const groupCard = (page: Page, name: string) =>
-  page.getByRole('main').locator('div.rounded-2xl', { has: page.getByRole('button', { name: new RegExp(`^${name} \\d+ devices?$`) }) })
+/** A group's access line on the Family tab, by its words, such as "Internet off · Bedtime until Tue 07:00". */
+const access = (page: Page, words: string) => page.getByRole('main').getByText(words, { exact: true })
 const scheduleRow = (page: Page, name: string) => page.getByRole('main').getByRole('button', { name: new RegExp(`^${name}`) })
 
 test('a schedule made on the Family tab turns its groups’ internet off while its block runs, and their management stays reachable', async ({ testbed }) => {
@@ -47,7 +46,7 @@ test('a schedule made on the Family tab turns its groups’ internet off while i
   await testbed.activate()
   const page = await onFamily(testbed)
   await expect(page.getByText('No schedules.')).toBeVisible()
-  await expect(groupCard(page, 'Home')).toContainText('Online')
+  await expect(access(page, 'Online')).toHaveCount(3)
 
   await page.getByRole('button', { name: '+ New schedule' }).click()
   const sheet = page.getByRole('dialog', { name: 'New schedule' })
@@ -64,14 +63,14 @@ test('a schedule made on the Family tab turns its groups’ internet off while i
 
   await expect(scheduleRow(page, 'Homework')).toContainText('11:00–13:00 · Weekdays · Home')
   await expect(scheduleRow(page, 'Homework')).toContainText('Running until Mon 13:00')
-  await expect(groupCard(page, 'Home')).toContainText('Internet off · Homework until Mon 13:00')
-  await expect(groupCard(page, 'Visitors')).toContainText('Online')
+  await expect(access(page, 'Internet off · Homework until Mon 13:00')).toBeVisible()
+  await expect(access(page, 'Online')).toHaveCount(2)
   expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-01-07T13:00:00Z' }])
   const home = (await areas(testbed)).reachability.groups.find((g) => g.id === 'home')
   expect(home?.management).toBe(true)
   // The page is served by the appliance's management, which stays reachable: it is still live.
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
-  await expect(groupCard(page, 'Untrusted')).toContainText('1 device')
+  await expect(page.getByRole('main').getByRole('button', { name: 'Untrusted 1 device' })).toBeVisible()
 })
 
 test('when the block ends the simulator wakes the core, the internet comes back on, and the next block is shown', async ({ testbed }) => {
@@ -80,11 +79,11 @@ test('when the block ends the simulator wakes the core, the internet comes back 
   await schedule(testbed, 'Homework', ['home'], '11:00', '13:00')
   const page = await onFamily(testbed)
   await testbed.sim('clock', '2030-01-07T12:59:55Z')
-  await expect(groupCard(page, 'Home')).toContainText('Internet off · Homework until Mon 13:00')
+  await expect(access(page, 'Internet off · Homework until Mon 13:00')).toBeVisible()
   expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-01-07T13:00:00Z' }])
 
   // Nobody does anything: five seconds later, by the simulator's clock, the block ends.
-  await expect(groupCard(page, 'Home')).toContainText('Online · Homework Tue 11:00', { timeout: 15_000 })
+  await expect(access(page, 'Online · Homework Tue 11:00')).toBeVisible({ timeout: 15_000 })
   expect(await internetOff(testbed)).toEqual([])
 })
 
@@ -105,8 +104,7 @@ test('a deactivated schedule turns nothing off until it is activated again from 
   await expect(sheet.getByRole('button', { name: 'Activate' })).toBeVisible()
   await expect.poll(() => internetOff(testbed)).toEqual([])
   await expect(scheduleRow(page, 'Bedtime')).toContainText('Deactivated')
-  await expect(groupCard(page, 'Home')).toContainText('Online')
-  await expect(groupCard(page, 'Home')).not.toContainText('Bedtime')
+  await expect(access(page, 'Online')).toHaveCount(3)
 
   await sheet.getByRole('button', { name: 'Activate' }).click()
   await expect(sheet).toContainText('Running until Tue 07:00')
@@ -147,15 +145,22 @@ test('a block keeps its hours on the wall across the night the clocks go forward
   await testbed.activate()
   await schedule(testbed, 'Night', ['home'], '23:00', '07:00')
   const page = await onFamily(testbed)
-  // New York: the clocks go from 02:00 to 03:00 on Sunday 2030-03-10. It is 06:59:55 on the wall,
-  // summer time already, inside the block from 23:00 to 07:00.
-  await testbed.sim('clock', '2030-03-10T06:59:55', '--zone', 'America/New_York')
-
-  await expect(groupCard(page, 'Home')).toContainText('Internet off · Night until Sun 07:00')
-  // 07:00 on summer time is 11:00 UTC; on winter time it would have been 12:00.
+  // New York: the clocks go from 02:00 to 03:00 on Sunday 2030-03-10. At 01:59:58 on the wall it is
+  // still winter time, in the block from 23:00 to 07:00, which ends at 07:00 on summer time: 11:00
+  // UTC, not the 12:00 it would be on winter time.
+  await testbed.sim('clock', '2030-03-10T01:59:58', '--zone', 'America/New_York')
+  await expect(access(page, 'Internet off · Night until Sun 07:00')).toBeVisible()
   expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-03-10T11:00:00Z' }])
 
-  await expect(groupCard(page, 'Home')).toContainText('Online · Night Sun 23:00', { timeout: 15_000 })
+  // The clocks go forward under the block, by the simulator's clock: nothing changes.
+  const now = async () => (JSON.parse(await testbed.sim('clock')) as { now: string }).now
+  await expect.poll(now, { timeout: 10_000 }).toMatch(/^2030-03-10T07:00:0\d/)
+  await expect(access(page, 'Internet off · Night until Sun 07:00')).toBeVisible()
+  expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-03-10T11:00:00Z' }])
+
+  // Five seconds before 07:00 on the wall, now summer time, the block ends by itself.
+  await testbed.sim('clock', '2030-03-10T06:59:55')
+  await expect(access(page, 'Online · Night Sun 23:00')).toBeVisible({ timeout: 15_000 })
   expect(await internetOff(testbed)).toEqual([])
   const { body } = await testbed.get('/api/v1/schedules/1')
   expect((body as { status: { next: { start: string } } }).status.next.start).toBe('2030-03-10T23:00:00-04:00')
@@ -167,14 +172,14 @@ test('a clock that jumps into a block turns the internet off at once, and one th
   await testbed.activate()
   await schedule(testbed, 'Bedtime', ['home'], '21:00', '07:00')
   const page = await onFamily(testbed)
-  await expect(groupCard(page, 'Home')).toContainText('Online · Bedtime Mon 21:00')
+  await expect(access(page, 'Online · Bedtime Mon 21:00')).toBeVisible()
 
   await testbed.sim('clock', '2030-01-09T23:00:00Z')
-  await expect(groupCard(page, 'Home')).toContainText('Internet off · Bedtime until Thu 07:00')
+  await expect(access(page, 'Internet off · Bedtime until Thu 07:00')).toBeVisible()
   expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-01-10T07:00:00Z' }])
 
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
-  await expect(groupCard(page, 'Home')).toContainText('Online · Bedtime Mon 21:00')
+  await expect(access(page, 'Online · Bedtime Mon 21:00')).toBeVisible()
   expect(await internetOff(testbed)).toEqual([])
 })
 
@@ -191,6 +196,6 @@ test('schedules survive a restart of the core, which works out from the time whe
   const page = await onFamily(testbed)
 
   await expect(scheduleRow(page, 'Bedtime')).toContainText('Running until Tue 07:00')
-  await expect(groupCard(page, 'Home')).toContainText('Internet off · Bedtime until Tue 07:00')
+  await expect(access(page, 'Internet off · Bedtime until Tue 07:00')).toBeVisible()
   await expect.poll(() => internetOff(testbed)).toEqual([{ id: 'home', until: '2030-01-08T07:00:00Z' }])
 })

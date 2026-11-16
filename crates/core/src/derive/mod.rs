@@ -3,9 +3,11 @@
 //! needs it, so everything here is a plain unit test.
 
 mod accounts;
+mod alarm;
 mod devices;
 mod dhcp;
 mod groups;
+mod internet_off;
 mod networks;
 mod rate_limits;
 mod reachability;
@@ -14,13 +16,15 @@ mod setup;
 mod wans;
 
 pub use accounts::account;
+pub use alarm::alarm;
 pub use devices::{device, devices};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
+pub use internet_off::internet_off;
 pub use networks::networks;
 pub use rate_limits::rate_limits;
 pub use reachability::reachability;
-pub use schedules::{alarm, blocks, internet_off, schedule, schedules};
+pub use schedules::{blocks, schedule, schedules};
 pub use setup::setup;
 pub use wans::wans;
 

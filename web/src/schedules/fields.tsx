@@ -7,7 +7,7 @@ import type { BlockSpec, Day } from '../api/client'
 import { useGroups } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { cx } from '../ui/cx'
-import { LETTER, WEEK } from './words'
+import { DAY, WEEK } from './words'
 
 /** `items` with `item` added, or taken out when it is in. */
 export const toggled = <T,>(items: T[], item: T) => (items.includes(item) ? items.filter((i) => i !== item) : [...items, item])
@@ -33,16 +33,6 @@ export function GroupChips({ chosen, toggle }: { chosen: string[]; toggle: (id: 
   )
 }
 
-const DAY_NAME: Record<Day, string> = {
-  monday: 'Monday',
-  tuesday: 'Tuesday',
-  wednesday: 'Wednesday',
-  thursday: 'Thursday',
-  friday: 'Friday',
-  saturday: 'Saturday',
-  sunday: 'Sunday',
-}
-
 /** A block's days, Monday first, as seven round buttons. */
 export function DayButtons({ chosen, toggle }: { chosen: Day[]; toggle: (day: Day) => void }) {
   return (
@@ -51,12 +41,12 @@ export function DayButtons({ chosen, toggle }: { chosen: Day[]; toggle: (day: Da
         <button
           key={day}
           type="button"
-          aria-label={DAY_NAME[day]}
+          aria-label={DAY[day].name}
           aria-pressed={chosen.includes(day)}
           onClick={() => toggle(day)}
           className={cx('aspect-square rounded-full text-sm font-semibold', chosen.includes(day) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm active:bg-slate-50')}
         >
-          {LETTER[day]}
+          {DAY[day].letter}
         </button>
       ))}
     </div>

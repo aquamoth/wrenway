@@ -6,25 +6,15 @@ import type { BlockSpec, Day, Schedule } from '../api/client'
 /** The days of the week, Monday first, as the appliance names them. */
 export const WEEK: Day[] = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
 
-const SHORT: Record<Day, string> = {
-  monday: 'Mon',
-  tuesday: 'Tue',
-  wednesday: 'Wed',
-  thursday: 'Thu',
-  friday: 'Fri',
-  saturday: 'Sat',
-  sunday: 'Sun',
-}
-
-/** The one-letter name of each day, for the day buttons. */
-export const LETTER: Record<Day, string> = {
-  monday: 'M',
-  tuesday: 'T',
-  wednesday: 'W',
-  thursday: 'T',
-  friday: 'F',
-  saturday: 'S',
-  sunday: 'S',
+/** Each day's words: its name, its short name in lists and times, and its letter on the day buttons. */
+export const DAY: Record<Day, { name: string; short: string; letter: string }> = {
+  monday: { name: 'Monday', short: 'Mon', letter: 'M' },
+  tuesday: { name: 'Tuesday', short: 'Tue', letter: 'T' },
+  wednesday: { name: 'Wednesday', short: 'Wed', letter: 'W' },
+  thursday: { name: 'Thursday', short: 'Thu', letter: 'T' },
+  friday: { name: 'Friday', short: 'Fri', letter: 'F' },
+  saturday: { name: 'Saturday', short: 'Sat', letter: 'S' },
+  sunday: { name: 'Sunday', short: 'Sun', letter: 'S' },
 }
 
 /** A moment from the appliance as its day and time on the wall at home: "Mon 21:00". */
@@ -33,7 +23,7 @@ export function when(moment: string): string {
   const [year, month, day] = date.split('-').map(Number)
   // getUTCDay counts from Sunday.
   const weekday = WEEK[(new Date(Date.UTC(year, month - 1, day)).getUTCDay() + 6) % 7]
-  return `${SHORT[weekday]} ${time.slice(0, 5)}`
+  return `${DAY[weekday].short} ${time.slice(0, 5)}`
 }
 
 /** A block's hours: "21:00–07:00". */
@@ -49,9 +39,9 @@ export function days(chosen: Day[]): string {
   // A run of three or more days in a row, over the end of the week too, such as Sunday to Thursday.
   for (let first = 0; set.length >= 3 && first < 7; first++) {
     const run = set.map((_, i) => WEEK[(first + i) % 7])
-    if (is(run)) return `${SHORT[run[0]]}–${SHORT[run[run.length - 1]]}`
+    if (is(run)) return `${DAY[run[0]].short}–${DAY[run[run.length - 1]].short}`
   }
-  return set.map((d) => SHORT[d]).join(', ')
+  return set.map((d) => DAY[d].short).join(', ')
 }
 
 /** What a schedule is doing, in a few words: "Running until Tue 07:00", "Next Mon 21:00" or "Deactivated". */

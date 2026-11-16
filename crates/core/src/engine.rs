@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use jiff::Zoned;
 use tokio::sync::broadcast;
-use wrenway_hal::{Alarm, Hal, HalError, Observation};
+use wrenway_hal::{Alarm, ClockReading, Hal, HalError, Observation};
 
 use crate::{
     credentials,
@@ -276,7 +276,9 @@ impl Engine {
         if spec == *current {
             return self.schedule(id);
         }
-        let summary = spec.summary_since(current);
+        let name =
+            |group: &GroupId| derive::group(&before, group, None).map_or_else(|| group.to_string(), |g| g.spec.name);
+        let summary = spec.summary_since(current, name);
         let mut state = before.clone();
         state.schedules.insert(id.clone(), spec);
         self.commit(&conn, by, &state, summary).await?;
@@ -300,8 +302,8 @@ impl Engine {
     /// hear of every schedule and access group that changed with it.
     async fn schedule_saved(&self, conn: &mut HalConnection, before: &state::State, after: &state::State) {
         let earlier = self.now();
-        if let Err(e) = self.read_clock(conn).await {
-            tracing::warn!("the HAL's clock couldn't be read; the last reading stands: {e}");
+        if let Some(reading) = read_clock(conn).await {
+            *self.clock() = Some(reading);
         }
         let changed = differences((before, earlier.as_ref()), (after, self.now().as_ref()));
         match self.desired() {
@@ -309,14 +311,6 @@ impl Engine {
             Err(e) => tracing::error!("the HAL wasn't handed the change: {e}"),
         }
         self.announce_all(changed);
-    }
-
-    /// Reads the HAL's clock, when a HAL is connected, and keeps the reading.
-    async fn read_clock(&self, conn: &HalConnection) -> Result<(), Error> {
-        let Some(hal) = conn.hal.clone() else { return Ok(()) };
-        let reading = hal.now().await?.zoned()?;
-        *self.clock() = Some(reading);
-        Ok(())
     }
 
     // ---- first boot: the wizard's place, the root account and sessions ----
@@ -552,9 +546,9 @@ impl Engine {
         ports.dedup();
         let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;
         changed.extend(self.change_online(Online::clear)?);
-        let (state, earlier) = (self.store().state()?, self.now());
-        self.read_clock(&conn).await?;
-        changed.extend(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())));
+        if let Some(reading) = read_clock(&conn).await {
+            changed.extend(self.change_clock(reading)?);
+        }
         self.announce_all(changed);
         let desired = self.desired()?;
         hand_over(&mut conn, desired).await?;
@@ -591,15 +585,12 @@ impl Engine {
         let hal = conn.hal.clone().ok_or_else(|| HalError::Unreachable("no HAL is connected".into()))?;
         let mut changed = Vec::new();
         if let Some(reading) = &observation.clock {
-            let reading = reading.zoned()?;
-            let (state, earlier) = (self.store().state()?, self.now());
-            *self.clock() = Some(reading);
-            changed.extend(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())));
             // An alarm wakes the core once, so the HAL holds none now: it is handed the next one,
             // even when that is the same time again.
             if let Some(handed) = conn.handed.as_mut() {
                 handed.alarm = Alarm::default();
             }
+            changed.extend(self.change_clock(in_its_zone(reading))?);
         }
         if let Some(lease) = &observation.lease {
             let now = hal.now().await?.now.0;
@@ -634,6 +625,16 @@ impl Engine {
         // What was observed is kept whatever the HAL or the store says, so clients hear of it.
         self.announce_all(changed);
         handed
+    }
+
+    /// Makes `reading` the time from now on, and gives the announcements for every access group and
+    /// schedule that changed with it, such as a group whose block began. As with the ports, the
+    /// change is made even when the store can't be read.
+    fn change_clock(&self, reading: Zoned) -> Result<Vec<Changed>, Error> {
+        let state = self.store().state();
+        let earlier = self.clock().replace(reading);
+        let state = state?;
+        Ok(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())))
     }
 
     /// Changes what the HAL says about the ports with `change`, and gives the announcements for
@@ -732,12 +733,20 @@ async fn stamp_revision(conn: &HalConnection, by: Option<Author>, what: &str) ->
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
-/// first, since the other areas are about the networks they name.
+/// first of the areas, since the others are about the networks they name.
+///
+/// The alarm goes before them all. Should an area fail, the HAL still wakes the core when the alarm
+/// goes off, and since nothing counts as handed after a failure, every area is handed again then.
+/// (The HAL's reading arrives on the observation stream, which the engine follows one observation
+/// at a time under the connection lock, so an alarm that goes off at once is handled after this.)
 async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), HalError> {
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
     let before = conn.handed.take();
+    if before.as_ref().map(|b| &b.alarm) != Some(&desired.alarm) {
+        hal.apply_alarm(desired.alarm.clone()).await?;
+    }
     if before.as_ref().map(|b| &b.networks) != Some(&desired.networks) {
         hal.apply_networks(desired.networks.clone()).await?;
     }
@@ -753,12 +762,31 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     if before.as_ref().map(|b| &b.dhcp) != Some(&desired.dhcp) {
         hal.apply_dhcp(desired.dhcp.clone()).await?;
     }
-    // The alarm last, once the areas are as they should be until it goes off.
-    if before.as_ref().map(|b| &b.alarm) != Some(&desired.alarm) {
-        hal.apply_alarm(desired.alarm.clone()).await?;
-    }
     conn.handed = Some(desired);
     Ok(())
+}
+
+/// Asks the HAL's clock for the time, when a HAL is connected. `None`, with a warning, when it
+/// can't tell: then the last reading stands, and whatever asked goes on without a fresh one.
+async fn read_clock(conn: &HalConnection) -> Option<Zoned> {
+    let hal = conn.hal.clone()?;
+    match hal.now().await {
+        Ok(reading) => Some(in_its_zone(&reading)),
+        Err(e) => {
+            tracing::warn!("the HAL's clock couldn't be read; the last reading stands: {e}");
+            None
+        }
+    }
+}
+
+/// A reading of the HAL's clock as a time in its zone. A zone the time zone database doesn't know is
+/// taken as UTC, with a warning, rather than stopping anything: the HAL still gets every area and
+/// its alarm, and the blocks are by UTC until it names a zone the core knows.
+fn in_its_zone(reading: &ClockReading) -> Zoned {
+    reading.zoned().unwrap_or_else(|e| {
+        tracing::warn!("{e}; telling the time in UTC");
+        reading.now.0.to_zoned(jiff::tz::TimeZone::UTC)
+    })
 }
 
 /// What clients must hear when the state, or the time it is worked out at, changed from `before`
@@ -884,12 +912,12 @@ mod tests {
             first.calls(),
             vec![
                 Call::Now,
+                Call::ApplyAlarm(Alarm::default()),
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&[])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
                 Call::ApplyDhcp(every_port.clone()),
-                Call::ApplyAlarm(Alarm::default()),
             ]
         );
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
@@ -902,12 +930,12 @@ mod tests {
             second.calls(),
             vec![
                 Call::Now,
+                Call::ApplyAlarm(Alarm::default()),
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&["02:00:00:00:00:01"])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
                 Call::ApplyDhcp(every_port),
-                Call::ApplyAlarm(Alarm::default()),
             ]
         );
     }
@@ -2348,7 +2376,13 @@ mod tests {
         assert_eq!(changed.spec.groups, vec![GroupId::untrusted()]);
         assert_eq!(times(&changed.status.running), from_to("2030-01-07T11:00:00Z", "2030-01-07T13:00:00Z"));
         assert_eq!(mock.internet_off(), off(&[("untrusted", "2030-01-07T13:00:00Z")]));
-        assert_eq!(summaries(&engine)[1..], ["Created schedule \"Bedtime\"", "Changed schedule \"Bedtime\""]);
+        assert_eq!(
+            summaries(&engine)[1..],
+            [
+                "Created schedule \"Bedtime\"",
+                "Set schedule \"Bedtime\" to cover Untrusted and set it to 11:00–13:00 every day"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2459,6 +2493,29 @@ mod tests {
         assert_eq!(mock.alarm(), wakes_at("2030-01-08T02:00:00Z"));
         let next = engine.schedule(&one()).unwrap().status.next.unwrap();
         assert_eq!(next.start.0.to_string(), "2030-01-07T21:00:00-05:00[America/New_York]");
+    }
+
+    #[tokio::test]
+    async fn a_time_zone_the_core_does_not_know_is_taken_as_utc_and_stops_nothing() {
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+        mock.set_zone("Atlantis/Lost");
+
+        let reading = ClockReading { now: Time(utc("2030-01-07T22:00:00Z")), zone: "Atlantis/Lost".into() };
+        engine.observed(Observation::clock(reading)).await.unwrap();
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T07:00:00Z"));
+
+        // A HAL that connects with that zone is still handed every area.
+        let later = MockHal::new();
+        later.set_zone("Atlantis/Lost");
+        later.set_time(utc("2030-01-07T22:00:00Z"));
+        engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
+        assert_eq!(later.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
+        assert!(later.networks().is_some() && later.dhcp().is_some());
     }
 
     // ---- promoting a device out of Untrusted ----

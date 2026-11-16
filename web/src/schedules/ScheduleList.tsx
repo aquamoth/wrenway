@@ -23,7 +23,7 @@ function ScheduleRow({ schedule }: { schedule: Schedule }) {
   const openSheet = useOpenSheet()
   const groups = useGroups()
   const { name, blocks, active } = schedule.spec
-  const when = blocks.map((b) => `${hours(b)} · ${days(b.days)}`).join(', ')
+  const hoursAndDays = blocks.map((b) => `${hours(b)} · ${days(b.days)}`).join(', ')
   const who = schedule.spec.groups.map((id) => groups?.find((g) => g.id === id)?.spec.name ?? id).join(', ')
   return (
     <button
@@ -33,7 +33,7 @@ function ScheduleRow({ schedule }: { schedule: Schedule }) {
     >
       <span className="min-w-0 flex-1">
         <span className="block truncate font-semibold">{name}</span>
-        <span className="block truncate text-xs text-slate-500">{`${when} · ${who}`}</span>
+        <span className="block truncate text-xs text-slate-500">{`${hoursAndDays} · ${who}`}</span>
         <span className="block truncate text-xs text-slate-700">{doing(schedule)}</span>
       </span>
       <span className="text-xl text-slate-300" aria-hidden="true">›</span>
