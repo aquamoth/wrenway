@@ -10,7 +10,7 @@
 // Only the page that made the change confirms it: every other one only shows the banner. The window
 // it opened is kept for this tab (sessionStorage), so a page reloaded meanwhile still confirms it,
 // once its first snapshot arrives (`ConfirmOnLoad`).
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { api } from '../api/client'
 import { reconnected, useLive } from '../api/live'
 
@@ -31,9 +31,13 @@ async function confirmIfOpen(id: string, windows: { id: string }[]) {
 /** On a page that loaded while a change it made was pending: its first snapshot confirms it. */
 export function ConfirmOnLoad() {
   const windows = useLive('confirm_window')
+  // Only the first snapshot after the page loaded: later ones belong to `confirmWhenReconnected`.
+  const done = useRef(false)
   useEffect(() => {
+    if (!windows || done.current) return
+    done.current = true
     const id = remembered()
-    if (windows && id) void confirmIfOpen(id, windows)
+    if (id) void confirmIfOpen(id, windows)
   }, [windows])
   return null
 }
