@@ -24,8 +24,8 @@ pub fn alarm(state: &State, now: Option<&Zoned>, deadline: Option<Timestamp>) ->
 mod tests {
     use super::*;
     use crate::{
-        derive::schedules::fixtures::{EVERY_DAY, block, spec, utc, with},
-        state::{Day, GroupId},
+        derive::schedules::fixtures::{EVERY_DAY, block, overridden, spec, utc, with},
+        state::{Day, GroupId, OverrideKind},
     };
 
     // 2030-01-07 is a Monday.
@@ -73,5 +73,16 @@ mod tests {
         assert_eq!(alarm(&State::default(), Some(&monday), None), Alarm { wake_at: None });
         assert_eq!(alarm(&off, Some(&monday), None), Alarm { wake_at: None });
         assert_eq!(alarm(&on, None, None), Alarm { wake_at: None });
+    }
+
+    #[test]
+    fn it_follows_the_overrides_a_delayed_block_wakes_it_when_it_starts_and_a_skipped_one_not_at_all() {
+        let state = with(vec![spec("Bedtime", &[GroupId::home()], vec![block(EVERY_DAY, "21:00", "07:00")])]);
+        let wake = |state: &State| alarm(state, Some(&utc("2030-01-07 20:00")), None).wake_at.map(|t| t.0.to_string());
+
+        let delayed = overridden(&state, "1", OverrideKind::Delay, "2030-01-07T21:00:00Z", "2030-01-07 20:00");
+        assert_eq!(wake(&delayed).as_deref(), Some("2030-01-07T21:30:00Z"));
+        let skipped = overridden(&state, "1", OverrideKind::Skip, "2030-01-07T21:00:00Z", "2030-01-07 20:00");
+        assert_eq!(wake(&skipped).as_deref(), Some("2030-01-08T21:00:00Z"), "the block after it");
     }
 }

@@ -10,8 +10,9 @@ fn every_day(name: &str, groups: &[&str], start: &str, end: &str) -> Value {
     json!({ "name": name, "groups": groups, "blocks": [{ "days": days, "start": start, "end": end }] })
 }
 
+/// A block of schedule 1 as clients get it, starting as scheduled.
 fn block(start: &str, end: &str) -> Value {
-    json!({ "schedule": "1", "start": start, "end": end })
+    json!({ "schedule": "1", "start": start, "end": end, "scheduled_start": start })
 }
 
 fn off(groups: &[(&str, &str)]) -> Option<InternetOff> {
@@ -36,6 +37,7 @@ async fn a_schedule_is_created_listed_and_read_by_its_id_with_its_next_block() {
         "status": {
             "running": null,
             "next": block("2030-01-01T16:00:00+00:00", "2030-01-01T18:00:00+00:00"),
+            "overrides": [],
         },
     });
     assert_eq!((status, &created), (201, &expected));
@@ -120,7 +122,7 @@ async fn deactivating_a_schedule_turns_its_internet_off_back_on_until_it_is_acti
 
     let (status, deactivated) = core.patch("/api/v1/schedules/1", json!({ "spec": { "active": false } })).await;
     assert_eq!((status, &deactivated["spec"]["active"]), (200, &json!(false)));
-    assert_eq!(deactivated["status"], json!({ "running": null, "next": null }));
+    assert_eq!(deactivated["status"], json!({ "running": null, "next": null, "overrides": [] }));
     assert_eq!(core.mock.internet_off(), off(&[]));
 
     let (_, activated) = core.patch("/api/v1/schedules/1", json!({ "spec": { "active": true } })).await;
@@ -190,4 +192,98 @@ async fn a_paused_group_says_paused_while_a_block_of_its_schedule_runs_and_limit
 
     let (_, resumed) = core.patch("/api/v1/groups/home", json!({ "spec": { "paused": false } })).await;
     assert_eq!(resumed["status"]["access"], "limited");
+}
+
+// ---- overrides ----
+
+/// `POST /api/v1/schedules/1/overrides`: an override of `kind` on the block that starts at `block`
+/// as scheduled.
+async fn override_one(core: &TestCore, kind: &str, block: &str) -> (u16, Value) {
+    core.post("/api/v1/schedules/1/overrides", json!({ "kind": kind, "block": block })).await
+}
+
+#[tokio::test]
+async fn an_override_names_a_block_by_its_scheduled_start_and_the_schedule_and_its_groups_follow_it() {
+    let core = TestCore::activated().await;
+    core.post("/api/v1/schedules", json!({ "spec": every_day("Late", &["home"], "23:00", "01:00") })).await;
+
+    let (status, ended) = override_one(&core, "end", "2029-12-31T23:00:00+00:00").await;
+    assert_eq!(status, 200, "{ended}");
+    assert_eq!(ended["status"]["running"], Value::Null);
+    let tonight = block("2030-01-01T23:00:00+00:00", "2030-01-02T01:00:00+00:00");
+    assert_eq!(ended["status"]["next"], tonight);
+    assert_eq!(core.mock.internet_off(), off(&[]), "the internet is back on at once");
+    let (_, home) = core.get("/api/v1/groups/home").await;
+    assert_eq!((&home["status"]["access"], &home["status"]["next_block"]), (&json!("free"), &tonight));
+
+    let (_, delayed) = override_one(&core, "delay", "2030-01-01T23:00:00+00:00").await;
+    let later = json!({
+        "schedule": "1",
+        "start": "2030-01-01T23:30:00+00:00",
+        "end": "2030-01-02T01:00:00+00:00",
+        "scheduled_start": "2030-01-01T23:00:00+00:00",
+    });
+    assert_eq!(delayed["status"]["next"], later);
+
+    let (_, skipped) = override_one(&core, "skip", "2030-01-01T23:00:00+00:00").await;
+    assert_eq!(skipped["status"]["next"], block("2030-01-02T23:00:00+00:00", "2030-01-03T01:00:00+00:00"));
+    // Each override a client made can be read back until its block has ended.
+    assert_eq!(
+        skipped["status"]["overrides"],
+        json!([
+            { "kind": "end", "block": "2029-12-31T23:00:00+00:00", "end": "2030-01-01T00:00:00+00:00" },
+            { "kind": "delay", "block": "2030-01-01T23:00:00+00:00", "start": "2030-01-01T23:30:00+00:00" },
+            { "kind": "skip", "block": "2030-01-01T23:00:00+00:00" },
+        ])
+    );
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    let summaries: Vec<&str> =
+        revisions["items"].as_array().unwrap().iter().map(|r| r["status"]["summary"].as_str().unwrap()).collect();
+    assert_eq!(
+        summaries[..3],
+        [
+            "Skipped schedule \"Late\" on Tue 1 Jan at 23:30",
+            "Delayed schedule \"Late\" to Tue 1 Jan at 23:30",
+            "Ended schedule \"Late\" early, on Tue 1 Jan at 00:00",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_override_that_can_not_be_made_is_refused() {
+    let core = TestCore::activated().await;
+    core.post("/api/v1/schedules", json!({ "spec": every_day("Late", &["home"], "23:00", "01:00") })).await;
+    let core = &core;
+    let refused = |kind: &'static str, block: &'static str| async move {
+        let (status, answer) = override_one(core, kind, block).await;
+        (status, answer["code"].as_str().map(str::to_owned))
+    };
+    let code = |status: u16, code: &str| (status, Some(code.to_string()));
+
+    assert_eq!(refused("skip", "2029-12-31T23:00:00+00:00").await, code(422, "block_running"));
+    assert_eq!(refused("end", "2030-01-01T23:00:00+00:00").await, code(422, "block_not_running"));
+    assert_eq!(refused("delay", "2030-01-01T22:00:00+00:00").await, code(422, "no_such_block"));
+    assert_eq!(refused("pause", "2030-01-01T23:00:00+00:00").await, code(422, "invalid_request"));
+    assert_eq!(refused("skip", "tonight").await, code(422, "invalid_request"));
+    let (status, missing) =
+        core.post("/api/v1/schedules/2/overrides", json!({ "kind": "skip", "block": "2030-01-01T23:00:00Z" })).await;
+    assert_eq!((status, &missing["code"]), (404, &json!("no_such_schedule")));
+    let anonymous = core.anonymous();
+    let body = json!({ "kind": "skip", "block": "2030-01-01T23:00:00Z" });
+    assert_eq!(anonymous.post("/api/v1/schedules/1/overrides", body).await.0, 401);
+    let (_, schedule) = core.get("/api/v1/schedules/1").await;
+    assert_eq!(schedule["status"]["next"], block("2030-01-01T23:00:00+00:00", "2030-01-02T01:00:00+00:00"));
+}
+
+#[tokio::test]
+async fn subscribers_to_schedules_hear_an_override_as_the_schedule_it_changed() {
+    let core = TestCore::activated().await;
+    core.post("/api/v1/schedules", json!({ "spec": every_day("Late", &["home"], "23:00", "01:00") })).await;
+    let mut live = core.live().await;
+    live.subscribe("schedules").await;
+    live.next().await;
+
+    let (_, skipped) = override_one(&core, "skip", "2030-01-01T23:00:00Z").await;
+
+    assert_eq!(live.next().await, json!({ "topic": "schedules", "kind": "changed", "item": skipped }));
 }

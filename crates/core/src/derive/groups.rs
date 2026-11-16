@@ -164,4 +164,21 @@ mod tests {
         assert_eq!(home.access, Access::Paused);
         assert_eq!(block(home.limited_by), at("1", "2030-01-07T16:00:00Z", "2030-01-07T18:00:00Z"));
     }
+
+    #[test]
+    fn a_group_follows_its_schedules_overrides_free_once_its_block_is_ended_and_next_after_a_skip() {
+        use crate::{derive::schedules::fixtures::overridden, state::OverrideKind};
+        let mut state = State::default();
+        schedule(&mut state, "1", &[GroupId::home()], "16:00", "18:00");
+        let status = |state: &State, civil: &str| group(state, &GroupId::home(), Some(&utc(civil))).unwrap().status;
+
+        let ended = overridden(&state, "1", OverrideKind::End, "2030-01-07T16:00:00Z", "2030-01-07 17:00");
+        let home = status(&ended, "2030-01-07 17:00");
+        assert_eq!((home.access, home.limited_by), (Access::Free, None));
+        assert_eq!(block(home.next_block), at("1", "2030-01-14T16:00:00Z", "2030-01-14T18:00:00Z"));
+
+        let skipped = overridden(&state, "1", OverrideKind::Skip, "2030-01-07T16:00:00Z", "2030-01-07 09:00");
+        let home = status(&skipped, "2030-01-07 09:00");
+        assert_eq!(block(home.next_block), at("1", "2030-01-14T16:00:00Z", "2030-01-14T18:00:00Z"));
+    }
 }

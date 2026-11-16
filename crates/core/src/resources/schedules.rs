@@ -20,17 +20,38 @@ pub struct ScheduleStatus {
     pub running: Option<Block>,
     /// The next block to start; null while the schedule is deactivated.
     pub next: Option<Block>,
+    /// The overrides made on its blocks that aren't over, earliest block first: each stays until
+    /// its block, as scheduled, has ended.
+    pub overrides: Vec<ScheduleOverride>,
+}
+
+/// An override of one of a schedule's blocks, as clients see it: what it does to which block. The
+/// block is named by its `scheduled_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleOverride {
+    /// The block doesn't run.
+    Skip { block: Moment },
+    /// The block starts at `start` instead.
+    Delay { block: Moment, start: Moment },
+    /// The block was ended early, at `end`.
+    End { block: Moment, end: Moment },
 }
 
 /// One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the
-/// schedule's access groups is off. Blocks are worked out from the schedules and the time whenever
-/// they are needed, never kept.
+/// schedule's access groups is off. Blocks are worked out from the schedules, their overrides and
+/// the time whenever they are needed, never kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Block {
     /// The schedule it is a block of.
     pub schedule: ScheduleId,
+    /// When it starts, after any override: a delayed block starts later than scheduled.
     pub start: Moment,
+    /// When it ends.
     pub end: Moment,
+    /// When it starts as scheduled: the same as `start` unless it was delayed. With the schedule,
+    /// it names the block in an override (`POST /schedules/{id}/overrides`).
+    pub scheduled_start: Moment,
 }
 
 /// A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone

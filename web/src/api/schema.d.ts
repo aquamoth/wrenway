@@ -301,6 +301,30 @@ export interface paths {
         patch: operations["update_schedule"];
         trace?: never;
     };
+    "/api/v1/schedules/{id}/overrides": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make an exception for one block of a schedule, without changing the schedule: skip a block that
+         *     hasn't started, delay one by 30 minutes, or end the one that runs. The block is named by its
+         *     `scheduled_start`, as the schedule's `status` gives it. The override applies at once, to every
+         *     access group the schedule covers, and once its block has passed it is simply over. Skipping a
+         *     block that is skipped already changes nothing. Every live subscriber hears the schedule, and the
+         *     access groups it changes.
+         */
+        post: operations["override_block"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/setup": {
         parameters: {
             query?: never;
@@ -445,13 +469,20 @@ export interface components {
         };
         /**
          * @description One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the
-         *     schedule's access groups is off. Blocks are worked out from the schedules and the time whenever
-         *     they are needed, never kept.
+         *     schedule's access groups is off. Blocks are worked out from the schedules, their overrides and
+         *     the time whenever they are needed, never kept.
          */
         Block: {
+            /** @description When it ends. */
             end: components["schemas"]["Moment"];
             /** @description The schedule it is a block of. */
             schedule: components["schemas"]["ScheduleId"];
+            /**
+             * @description When it starts as scheduled: the same as `start` unless it was delayed. With the schedule,
+             *     it names the block in an override (`POST /schedules/{id}/overrides`).
+             */
+            scheduled_start: components["schemas"]["Moment"];
+            /** @description When it starts, after any override: a delayed block starts later than scheduled. */
             start: components["schemas"]["Moment"];
         };
         /**
@@ -834,10 +865,28 @@ export interface components {
              */
             password: string;
         };
+        /** @description An override of one block of a schedule: what to do to which block. */
+        NewOverride: {
+            /**
+             * Format: date-time
+             * @description The block, by its `scheduled_start`: RFC 3339, with any offset.
+             * @example 2030-01-07T21:00:00-05:00
+             */
+            block: string;
+            kind: components["schemas"]["OverrideKind"];
+        };
         /** @description A new schedule: its whole `spec`. */
         NewSchedule: {
             spec: components["schemas"]["ScheduleSpec"];
         };
+        /**
+         * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
+         *     run. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now
+         *     and starts again in 30 minutes; each delay adds 30 minutes more. `end`: the block that runs now
+         *     ends, and the internet is back on at once.
+         * @enum {string}
+         */
+        OverrideKind: "skip" | "delay" | "end";
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
          *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
@@ -894,6 +943,25 @@ export interface components {
             items: components["schemas"]["Schedule"][];
         };
         /**
+         * @description An override of one of a schedule's blocks, as clients see it: what it does to which block. The
+         *     block is named by its `scheduled_start`.
+         */
+        ScheduleOverride: {
+            block: components["schemas"]["Moment"];
+            /** @enum {string} */
+            kind: "skip";
+        } | {
+            block: components["schemas"]["Moment"];
+            /** @enum {string} */
+            kind: "delay";
+            start: components["schemas"]["Moment"];
+        } | {
+            block: components["schemas"]["Moment"];
+            end: components["schemas"]["Moment"];
+            /** @enum {string} */
+            kind: "end";
+        };
+        /**
          * @description What people set for a schedule: recurring blocks of time during which its access groups'
          *     internet is off. The appliance's management stays reachable, so a schedule never locks anyone
          *     out.
@@ -946,6 +1014,11 @@ export interface components {
          */
         ScheduleStatus: {
             next?: components["schemas"]["Block"] | null;
+            /**
+             * @description The overrides made on its blocks that aren't over, earliest block first: each stays until
+             *     its block, as scheduled, has ended.
+             */
+            overrides: components["schemas"]["ScheduleOverride"][];
             running?: components["schemas"]["Block"] | null;
         };
         /** @description A change to a schedule: the fields of its `spec` to change. Fields left out stay as they are. */
@@ -1818,6 +1891,50 @@ export interface operations {
                 };
             };
             /** @description The change can't be made, such as an empty name */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    override_block: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The schedule's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewOverride"];
+            };
+        };
+        responses: {
+            /** @description The schedule, with the override made */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be made: the schedule has no such block running or to come (`no_such_block`), a skip names a block that has started (`block_running`), or an end one that hasn't (`block_not_running`) */
             422: {
                 headers: {
                     [name: string]: unknown;
