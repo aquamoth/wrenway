@@ -1,6 +1,7 @@
-//! `/api/v1/changesets`: changes as clients apply them. So far only what the confirm window needs:
-//! the window that is open (`/changesets/pending`) and its confirm. Preview and applying several
-//! operations at once come later, here.
+//! `/api/v1/changesets`: changes as clients apply them. A changeset applies several operations at
+//! once, all or none, as one revision (`POST /changesets`), and can be previewed first
+//! (`POST /changesets/preview`), which keeps nothing on the appliance. The confirm window is here too:
+//! the window that is open (`/changesets/pending`) and its confirm.
 
 use std::sync::Arc;
 
@@ -11,11 +12,81 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::error::{ApiError, Json, Rejection};
 use crate::{
     engine::Engine,
-    resources::{Author, ConfirmWindow, RevisionId},
+    resources::{AppliedChangeset, Author, ChangesetSpec, ConfirmWindow, Preview, RevisionId},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(get_pending)).routes(routes!(confirm))
+    OpenApiRouter::new()
+        .routes(routes!(apply))
+        .routes(routes!(preview))
+        .routes(routes!(get_pending))
+        .routes(routes!(confirm))
+}
+
+/// A changeset, as a client sends it.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewChangeset {
+    pub spec: ChangesetSpec,
+}
+
+/// Preview a changeset: what applying it would do now, worked out without saving anything. It
+/// answers what its revision would say, every device, access group, WAN and schedule it would
+/// change as it would be before and after, and what it may cut off (`warnings`), each of which makes
+/// it risky. It is refused as applying it would be. Nothing is kept on the appliance: the answer's
+/// `spec` is the changeset with the revision it was previewed against as its `base`, and applying
+/// that is refused with 409 `changed_since_preview` once anything it touches has changed since.
+#[utoipa::path(
+    post,
+    path = "/changesets/preview",
+    tag = "changesets",
+    request_body = NewChangeset,
+    responses(
+        (status = 200, description = "What it would do", body = Preview),
+        (status = 404, description = "An operation names something there isn't, or `base` is no revision", body = ApiError),
+        (status = 409, description = "Something it touches changed since `base` (`changed_since_preview`)", body = ApiError),
+        (status = 422, description = "An operation can't be made; the refusal says which", body = ApiError)
+    )
+)]
+async fn preview(State(engine): State<Arc<Engine>>, Json(new): Json<NewChangeset>) -> Result<Json<Preview>, Rejection> {
+    // Which device the request comes from: nothing can tell yet (issue #45), so a preview over HTTP
+    // never warns that a change cuts the caller's own management access.
+    Ok(Json(engine.preview(&new.spec, None).await?))
+}
+
+/// Apply a changeset: every operation in order, each on what the ones before it left, all of them
+/// or none, saved as one revision. Each is the same change as its single write (`update_device` is
+/// `PATCH /devices/{id}`). Every live subscriber hears each item that changed.
+///
+/// A risky changeset (its preview says so) is applied at once and answers the confirm window it is
+/// pending in: unless the client confirms it (`POST /changesets/pending/confirm`) before the
+/// window's deadline, 90 seconds by the appliance's clock, it reverts, and the revert is a revision
+/// of its own.
+#[utoipa::path(
+    post,
+    path = "/changesets",
+    tag = "changesets",
+    request_body = NewChangeset,
+    responses(
+        (status = 201, description = "Applied: the revision it made, and the confirm window when it is risky", body = AppliedChangeset),
+        (status = 200, description = "It changes nothing, so nothing was saved", body = AppliedChangeset),
+        (status = 404, description = "An operation names something there isn't, or `base` is no revision", body = ApiError),
+        (status = 409, description = "Something it touches changed since `base`, the revision it was previewed against (`changed_since_preview`): preview it again", body = ApiError),
+        (status = 422, description = "An operation can't be made (the refusal says which), a change is pending, or the appliance can't reach its hardware", body = ApiError)
+    )
+)]
+async fn apply(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Json(new): Json<NewChangeset>,
+) -> Result<(StatusCode, Json<AppliedChangeset>), Rejection> {
+    // Which device the request comes from: nothing can tell yet (issue #45).
+    let applied = engine.apply(&new.spec, by.map(|Extension(author)| author), None).await?;
+    let status = match applied.status.revision {
+        Some(_) => StatusCode::CREATED,
+        None => StatusCode::OK,
+    };
+    Ok((status, Json(applied)))
 }
 
 /// A confirm: the window it confirms, by its id.

@@ -62,6 +62,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/changesets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a changeset: every operation in order, each on what the ones before it left, all of them
+         *     or none, saved as one revision. Each is the same change as its single write (`update_device` is
+         *     `PATCH /devices/{id}`). Every live subscriber hears each item that changed.
+         * @description A risky changeset (its preview says so) is applied at once and answers the confirm window it is
+         *     pending in: unless the client confirms it (`POST /changesets/pending/confirm`) before the
+         *     window's deadline, 90 seconds by the appliance's clock, it reverts, and the revert is a revision
+         *     of its own.
+         */
+        post: operations["apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/changesets/pending": {
         parameters: {
             query?: never;
@@ -98,6 +123,30 @@ export interface paths {
          *     window's changes than the one the client saw. Every live subscriber hears the window close.
          */
         post: operations["confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/changesets/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a changeset: what applying it would do now, worked out without saving anything. It
+         *     answers what its revision would say, every device, access group, WAN and schedule it would
+         *     change as it would be before and after, and what it may cut off (`warnings`), each of which makes
+         *     it risky. It is refused as applying it would be. Nothing is kept on the appliance: the answer's
+         *     `spec` is the changeset with the revision it was previewed against as its `base`, and applying
+         *     that is refused with 409 `changed_since_preview` once anything it touches has changed since.
+         */
+        post: operations["preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -462,6 +511,15 @@ export interface components {
             /** @example A device's name needs 1 to 64 characters. */
             message: string;
         };
+        /** @description A changeset that was applied. */
+        AppliedChangeset: {
+            spec: components["schemas"]["ChangesetSpec"];
+            status: components["schemas"]["AppliedStatus"];
+        };
+        AppliedStatus: {
+            pending?: components["schemas"]["ConfirmWindow"] | null;
+            revision?: components["schemas"]["Revision"] | null;
+        };
         /** @description Who made a change: the account, and the kind of client it came through. */
         Author: {
             account: components["schemas"]["AccountId"];
@@ -504,6 +562,15 @@ export interface components {
              * @example 21:00
              */
             start: string;
+        };
+        /**
+         * @description A changeset: several operations, made in order, all or none, and saved as one revision. A
+         *     single write is a changeset with one operation.
+         */
+        ChangesetSpec: {
+            base?: components["schemas"]["RevisionId"] | null;
+            /** @description What to change, in order: each operation works on what the ones before it left. */
+            operations: components["schemas"]["Operation"][];
         };
         /** @description What a client sends on the socket. */
         ClientMessage: {
@@ -764,6 +831,32 @@ export interface components {
         DeviceUpdate: {
             spec: components["schemas"]["DeviceSpecPatch"];
         };
+        /** @description One item a changeset would change, before and after. */
+        Difference: {
+            after: components["schemas"]["Device"];
+            before: components["schemas"]["Device"];
+            id: string;
+            /** @enum {string} */
+            resource: "devices";
+        } | {
+            after: components["schemas"]["Group"];
+            before: components["schemas"]["Group"];
+            id: string;
+            /** @enum {string} */
+            resource: "groups";
+        } | {
+            after: components["schemas"]["Wan"];
+            before: components["schemas"]["Wan"];
+            id: string;
+            /** @enum {string} */
+            resource: "wans";
+        } | {
+            after?: components["schemas"]["Schedule"] | null;
+            before?: components["schemas"]["Schedule"] | null;
+            id: string;
+            /** @enum {string} */
+            resource: "schedules";
+        };
         /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
          *     exactly one.
@@ -865,6 +958,10 @@ export interface components {
              */
             password: string;
         };
+        /** @description A changeset, as a client sends it. */
+        NewChangeset: {
+            spec: components["schemas"]["ChangesetSpec"];
+        };
         /** @description An override of one block of a schedule: what to do to which block. */
         NewOverride: {
             /**
@@ -880,6 +977,56 @@ export interface components {
             spec: components["schemas"]["ScheduleSpec"];
         };
         /**
+         * @description One change in a changeset: what one single write does, with what it names (the path's id) and
+         *     what it sends (its body).
+         */
+        Operation: {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "update_device";
+            spec: components["schemas"]["DeviceSpecPatch"];
+        } | {
+            /** @example home */
+            id: string;
+            /** @enum {string} */
+            op: "update_group";
+            spec: components["schemas"]["GroupSpecPatch"];
+        } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "update_wan";
+            spec: components["schemas"]["WanSpecPatch"];
+        } | {
+            /** @enum {string} */
+            op: "create_schedule";
+            spec: components["schemas"]["ScheduleSpec"];
+        } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "update_schedule";
+            spec: components["schemas"]["ScheduleSpecPatch"];
+        } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "delete_schedule";
+        } | {
+            /**
+             * Format: date-time
+             * @description The block, by its `scheduled_start`: RFC 3339, with any offset.
+             * @example 2030-01-07T21:00:00-05:00
+             */
+            block: string;
+            /** @example 1 */
+            id: string;
+            kind: components["schemas"]["OverrideKind"];
+            /** @enum {string} */
+            op: "override_block";
+        };
+        /**
          * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
          *     run. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now
          *     and starts again in 30 minutes; each delay adds 30 minutes more. `end`: the block that runs now
@@ -887,6 +1034,31 @@ export interface components {
          * @enum {string}
          */
         OverrideKind: "skip" | "delay" | "end";
+        /**
+         * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
+         *     is the changeset with `base` filled in, ready to apply as it is.
+         */
+        Preview: {
+            spec: components["schemas"]["ChangesetSpec"];
+            status: components["schemas"]["PreviewStatus"];
+        };
+        PreviewStatus: {
+            /**
+             * @description Every device, access group, WAN and schedule it would change, as clients would see it before
+             *     and after: what people set, and what the appliance works out from it, such as an access
+             *     group's next block once a schedule covers it.
+             */
+            diff: components["schemas"]["Difference"][];
+            /**
+             * @description Whether it is a risky change: applied, it opens the confirm window, and it reverts 90 seconds
+             *     later by the appliance's clock unless the client confirms it.
+             */
+            risky: boolean;
+            /** @description What its revision would say it did; null when it changes nothing. */
+            summary?: string | null;
+            /** @description What it may cut off, such as the caller's own management access. Each makes it risky. */
+            warnings: components["schemas"]["Warning"][];
+        };
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
          *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
@@ -1194,6 +1366,16 @@ export interface components {
         WanUpdate: {
             spec: components["schemas"]["WanSpecPatch"];
         };
+        /** @description Something a change may cut off: a reason it is risky. */
+        Warning: {
+            /**
+             * @description A stable code, such as `cuts_your_management_access`.
+             * @example management_access
+             */
+            code: string;
+            /** @example Turns off management access for access group "Home": its devices can no longer reach this appliance's web UI and API. */
+            message: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -1351,6 +1533,66 @@ export interface operations {
             };
         };
     };
+    apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewChangeset"];
+            };
+        };
+        responses: {
+            /** @description It changes nothing, so nothing was saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppliedChangeset"];
+                };
+            };
+            /** @description Applied: the revision it made, and the confirm window when it is risky */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppliedChangeset"];
+                };
+            };
+            /** @description An operation names something there isn't, or `base` is no revision */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Something it touches changed since `base`, the revision it was previewed against (`changed_since_preview`): preview it again */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description An operation can't be made (the refusal says which), a change is pending, or the appliance can't reach its hardware */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_pending: {
         parameters: {
             query?: never;
@@ -1409,6 +1651,57 @@ export interface operations {
                 };
             };
             /** @description The appliance can't reach its hardware right now, so nobody can tell whether the change is in effect: the window keeps running */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewChangeset"];
+            };
+        };
+        responses: {
+            /** @description What it would do */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+            /** @description An operation names something there isn't, or `base` is no revision */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Something it touches changed since `base` (`changed_since_preview`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description An operation can't be made; the refusal says which */
             422: {
                 headers: {
                     [name: string]: unknown;

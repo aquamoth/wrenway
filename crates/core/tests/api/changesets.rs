@@ -4,6 +4,8 @@
 
 use serde_json::{Value, json};
 
+use wrenway_hal::mock::Call;
+
 use crate::support::{PASSWORD, TestCore};
 
 const TABLET: &str = "02:00:00:00:00:01";
@@ -198,4 +200,180 @@ async fn a_change_pending_when_the_core_stops_is_reverted_when_it_starts() {
         revisions["items"][0]["status"]["summary"],
         "Reverted revision 3: the appliance restarted before it was confirmed"
     );
+}
+
+// ---- changesets: several operations at once, and their preview ----
+
+/// A changeset of these operations, as a client sends it.
+fn changeset(operations: Value) -> Value {
+    json!({ "spec": { "operations": operations } })
+}
+
+#[tokio::test]
+async fn a_changeset_applies_all_its_operations_as_one_revision_and_every_subscriber_hears_them() {
+    let core = TestCore::activated().await;
+    let tablet = core.report_lease(TABLET, "tablet").await;
+    let id = tablet["id"].as_str().unwrap();
+    let mut live = core.live().await;
+    live.subscribe("devices").await;
+    live.next().await;
+
+    let (status, applied) = core
+        .post(
+            "/api/v1/changesets",
+            changeset(json!([
+                { "op": "update_device", "id": id, "spec": { "name": "Kitchen tablet", "group": "home" } },
+                { "op": "update_group", "id": "visitors", "spec": { "paused": true } },
+                { "op": "create_schedule", "spec": {
+                    "name": "Lunch", "groups": ["home"], "blocks": [{ "days": ["monday"], "start": "11:00", "end": "13:00" }]
+                } },
+            ])),
+        )
+        .await;
+
+    let summary = "Renamed device \"tablet\" to \"Kitchen tablet\" and moved it to Home; \
+                   Paused access group \"Visitors\"; Created schedule \"Lunch\"";
+    let revision = by_root("2", "2030-01-01T00:00:00Z", summary);
+    assert_eq!((status, &applied["status"]), (201, &json!({ "revision": revision, "pending": null })));
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    assert_eq!(revisions["items"].as_array().unwrap().len(), 2, "one revision for them all");
+    assert_eq!(revisions["items"][0], revision);
+    let heard = live.next().await;
+    assert_eq!((&heard["kind"], &heard["item"]["spec"]["name"]), (&json!("changed"), &json!("Kitchen tablet")));
+    assert_eq!(core.get("/api/v1/groups/visitors").await.1["spec"]["paused"], true);
+    assert_eq!(core.get("/api/v1/schedules/1").await.1["spec"]["name"], "Lunch");
+    assert_eq!(routed(&core), in_group("home"));
+}
+
+#[tokio::test]
+async fn a_changeset_with_one_operation_that_can_not_be_made_changes_nothing_and_names_it() {
+    let core = TestCore::activated().await;
+    let tablet = core.report_lease(TABLET, "tablet").await;
+    let id = tablet["id"].as_str().unwrap();
+    let operations = json!([
+        { "op": "update_device", "id": id, "spec": { "group": "home" } },
+        { "op": "update_device", "id": "9", "spec": { "name": "Phone" } },
+    ]);
+
+    let applied = core.post("/api/v1/changesets", changeset(operations.clone())).await;
+    let previewed = core.post("/api/v1/changesets/preview", changeset(operations.clone())).await;
+    let unreadable = core.post("/api/v1/changesets", changeset(json!([{ "op": "reboot" }]))).await;
+    let (nobody, _) = core.anonymous().post("/api/v1/changesets", changeset(operations)).await;
+
+    let missing = json!({ "code": "no_such_device", "message": "Operation 2: There is no device 9." });
+    assert_eq!(applied, (404, missing.clone()));
+    assert_eq!(previewed, (404, missing));
+    assert_eq!((unreadable.0, unreadable.1["code"].as_str()), (422, Some("invalid_request")));
+    assert_eq!(nobody, 401);
+    assert_eq!(core.get(&format!("/api/v1/devices/{id}")).await.1["spec"]["group"], "untrusted");
+    assert_eq!(core.get("/api/v1/revisions").await.1["items"].as_array().unwrap().len(), 1);
+    assert_eq!(routed(&core), in_group("untrusted"));
+}
+
+#[tokio::test]
+async fn a_preview_answers_the_diff_and_the_revision_it_was_made_against_and_changes_nothing() {
+    let core = TestCore::activated().await;
+    let tablet = core.report_lease(TABLET, "tablet").await;
+    let id = tablet["id"].as_str().unwrap();
+    let operations =
+        json!([{ "op": "update_device", "id": id, "spec": { "name": "Kitchen tablet", "group": "home" } }]);
+    let calls = core.mock.calls().len();
+
+    let (status, preview) = core.post("/api/v1/changesets/preview", changeset(operations.clone())).await;
+
+    let mut after = tablet.clone();
+    after["spec"] = json!({ "name": "Kitchen tablet", "group": "home", "paused": false });
+    assert_eq!(status, 200);
+    assert_eq!(
+        preview,
+        json!({
+            "spec": { "operations": operations, "base": "1" },
+            "status": {
+                "summary": "Renamed device \"tablet\" to \"Kitchen tablet\" and moved it to Home",
+                "diff": [{ "resource": "devices", "id": id, "before": tablet, "after": after }],
+                "warnings": [],
+                "risky": false
+            }
+        })
+    );
+    assert_eq!(core.get(&format!("/api/v1/devices/{id}")).await.1, tablet, "nothing changed");
+    assert_eq!(core.get("/api/v1/revisions").await.1["items"].as_array().unwrap().len(), 1);
+    assert!(core.mock.calls()[calls..].iter().all(|call| *call == Call::Now), "the HAL was handed nothing");
+
+    let (status, applied) = core.post("/api/v1/changesets", json!({ "spec": preview["spec"] })).await;
+
+    assert_eq!((status, &applied["spec"]["base"]), (201, &json!("1")));
+    assert_eq!(core.get(&format!("/api/v1/devices/{id}")).await.1, after);
+}
+
+#[tokio::test]
+async fn applying_a_previewed_changeset_is_refused_when_something_it_touches_changed_in_between() {
+    let core = TestCore::activated().await;
+    let tablet = with_the_tablet_at_home(&core).await;
+    let rename =
+        json!([{ "op": "update_device", "id": tablet.rsplit('/').next(), "spec": { "name": "Kitchen tablet" } }]);
+    let pause_visitors = json!([{ "op": "update_group", "id": "visitors", "spec": { "paused": true } }]);
+    let (_, renaming) = core.post("/api/v1/changesets/preview", changeset(rename)).await;
+    let (_, pausing) = core.post("/api/v1/changesets/preview", changeset(pause_visitors)).await;
+
+    // Another client pauses the tablet in between: the rename touches it, pausing Visitors doesn't.
+    assert_eq!(core.patch(&tablet, json!({ "spec": { "paused": true } })).await.0, 200);
+
+    let stale = core.post("/api/v1/changesets", json!({ "spec": renaming["spec"] })).await;
+    let applied = core.post("/api/v1/changesets", json!({ "spec": pausing["spec"] })).await;
+
+    let refused = json!({
+        "code": "changed_since_preview",
+        "message": format!("Device {} changed since this changeset was previewed at revision 2: preview it again.", tablet.rsplit('/').next().unwrap())
+    });
+    assert_eq!(stale, (409, refused));
+    assert_eq!(core.get(&tablet).await.1["spec"]["name"], "tablet");
+    assert_eq!(applied.0, 201);
+    assert_eq!(core.get("/api/v1/groups/visitors").await.1["spec"]["paused"], true);
+    let gone = json!({ "spec": { "operations": [], "base": "9" } });
+    assert_eq!(core.post("/api/v1/changesets", gone).await.1["code"], "no_such_revision");
+}
+
+/// The cut of the caller's own management access waits on the core telling which device a request
+/// comes from (issue #45): over HTTP, a changeset is risky for what the core can tell already, such as
+/// turning off Home's management access.
+#[tokio::test]
+async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_opens_the_window_when_applied() {
+    let core = TestCore::activated().await;
+    let off = changeset(json!([
+        { "op": "update_group", "id": "home", "spec": { "name": "Family", "management": false } },
+    ]));
+
+    let (_, preview) = core.post("/api/v1/changesets/preview", off).await;
+
+    assert_eq!(preview["status"]["risky"], true);
+    assert_eq!(
+        preview["status"]["warnings"],
+        json!([{
+            "code": "management_access",
+            "message": "Turns off management access for access group \"Home\": its devices would no longer reach this \
+                        appliance's web UI and API."
+        }])
+    );
+    let mut live = core.live().await;
+    live.subscribe("confirm_window").await;
+    live.next().await;
+
+    let (status, applied) = core.post("/api/v1/changesets", json!({ "spec": preview["spec"] })).await;
+
+    let summary = "Renamed access group \"Home\" to \"Family\" and turned off its management access";
+    let window = json!({
+        "id": "2",
+        "status": {
+            "revisions": [by_root("2", "2030-01-01T00:00:00Z", summary)],
+            "reverts_to": "1",
+            "deadline": "2030-01-01T00:01:30+00:00"
+        }
+    });
+    assert_eq!((status, &applied["status"]["pending"]), (201, &window));
+    assert!(!core.mock.reachability().unwrap().groups[0].management, "applied at once");
+    assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "changed", "item": window }));
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "2" })).await.0, 204);
+    core.mock.jump_to("2030-01-01T00:05:00Z".parse().unwrap());
+    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["management"], false, "confirmed: it stays");
 }
