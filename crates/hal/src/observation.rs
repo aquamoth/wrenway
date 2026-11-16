@@ -10,12 +10,46 @@ pub struct Observation {
     // A device asked the appliance's DHCP server for an address and got this lease.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<Lease>,
+    // What one port of the appliance sees upstream now: a lease from a DHCP server there (a
+    // modem, or another router), or none, and whether the internet comes through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Upstream>,
 }
 
 impl Observation {
     pub fn lease(lease: Lease) -> Self {
-        Observation { lease: Some(lease) }
+        Observation { lease: Some(lease), ..Observation::default() }
     }
+
+    pub fn upstream(upstream: Upstream) -> Self {
+        Observation { upstream: Some(upstream), ..Observation::default() }
+    }
+}
+
+/// What one port sees upstream, as it is now. Every port of the appliance listens for an upstream
+/// DHCP server at the same time, so no port waits for another. A new report for a port replaces
+/// the one before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Upstream {
+    // The port, by the number printed on the box, from 1.
+    pub port: u32,
+    // The lease the appliance's own DHCP client got on this port. Absent when nothing upstream
+    // hands out addresses: no cable, the cable was pulled, or the far end is a device, not a router.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<UpstreamLease>,
+    // Whether the internet check passes over this port: DNS resolves and HTTPS opens to the host
+    // of the release manifest. Always false without a lease.
+    pub internet: bool,
+}
+
+/// A lease an upstream DHCP server gave the appliance on one of its ports (DHCPv4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct UpstreamLease {
+    // The IPv4 address leased to the appliance.
+    pub address: String,
+    // The gateway (router) the lease names, if it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
 }
 
 /// A lease the appliance's DHCP server handed a device.

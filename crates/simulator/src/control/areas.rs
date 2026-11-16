@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use wrenway_hal::Reachability;
+use wrenway_hal::{Networks, Reachability};
 
 use crate::world::{Areas, World};
 
@@ -15,7 +15,7 @@ pub struct Shown {
     pub areas: Areas,
 }
 
-#[zlink::interface("org.wrenway.simulator.Areas", types = [Reachability])]
+#[zlink::interface("org.wrenway.simulator.Areas", types = [Networks, Reachability])]
 impl AreasInterface {
     /// The desired state the core last handed each area.
     async fn show(&self) -> Shown {

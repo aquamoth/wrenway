@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    CONTRACT_VERSION, Hal, Lease, Observation, Reachability,
+    CONTRACT_VERSION, Hal, Lease, Networks, Observation, Reachability, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -142,4 +142,34 @@ async fn no_hal_on_the_socket_is_unreachable() {
     let err = client.handshake().await.unwrap_err();
 
     assert!(matches!(err, wrenway_hal::HalError::Unreachable(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_networks_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = Networks { wan: Some(2) };
+
+    served.client().apply_networks(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyNetworks(desired)]);
+}
+
+#[tokio::test]
+async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
+    let leased = Observation::upstream(Upstream {
+        port: 2,
+        lease: Some(UpstreamLease { address: "198.51.100.102".into(), gateway: Some("198.51.100.1".into()) }),
+        internet: true,
+    });
+    let pulled = Observation::upstream(Upstream { port: 2, lease: None, internet: false });
+    let mock = MockHal::new();
+    mock.report(leased.clone());
+    mock.report(pulled.clone());
+    let served = Served::start(mock);
+
+    let mut stream = served.client().observe().await.unwrap();
+
+    assert_eq!(stream.next().await, Some(leased));
+    assert_eq!(stream.next().await, Some(pulled));
 }

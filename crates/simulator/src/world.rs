@@ -4,7 +4,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use tokio::sync::broadcast;
-use wrenway_hal::{Lease, Observation, Reachability};
+use wrenway_hal::{Lease, Networks, Observation, Reachability, Upstream, UpstreamLease};
 
 #[derive(Debug)]
 pub struct World {
@@ -17,6 +17,9 @@ pub struct World {
 struct Inner {
     /// Every lease handed out so far. A core that connects hears them first.
     leases: Vec<Lease>,
+    /// The ports with an upstream that gave the appliance a lease, in the order they got it. A
+    /// core that connects hears them in that order, so it sees the same port get its lease first.
+    upstreams: Vec<Upstream>,
     /// The desired state the core last handed each area; `None` until it has.
     areas: Areas,
 }
@@ -24,6 +27,7 @@ struct Inner {
 /// The desired state the core last handed each area.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, zlink::introspect::Type)]
 pub struct Areas {
+    pub networks: Option<Networks>,
     pub reachability: Option<Reachability>,
 }
 
@@ -47,11 +51,49 @@ impl World {
         lease
     }
 
+    /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,
+    /// with the internet coming through it or not. Port N gets the documentation address
+    /// 198.51.100.(100 + N), with 198.51.100.1 as its gateway. A port that has an upstream already
+    /// keeps its place in the order, and the internet as said here.
+    pub fn upstream(&self, port: u32, internet: bool) -> Upstream {
+        let lease =
+            UpstreamLease { address: format!("198.51.100.{}", 100 + port), gateway: Some("198.51.100.1".into()) };
+        let upstream = Upstream { port, lease: Some(lease), internet };
+        let mut inner = self.lock();
+        match inner.upstreams.iter_mut().find(|u| u.port == port) {
+            Some(known) => *known = upstream.clone(),
+            None => inner.upstreams.push(upstream.clone()),
+        }
+        self.report(upstream)
+    }
+
+    /// The cable on `port` was pulled: whatever was upstream there is gone.
+    pub fn unplug(&self, port: u32) -> Upstream {
+        let mut inner = self.lock();
+        inner.upstreams.retain(|u| u.port != port);
+        self.report(Upstream { port, lease: None, internet: false })
+    }
+
+    /// The internet beyond the upstream on `port` came up or went down. `None`: the port has no
+    /// upstream, so there is no internet to come or go.
+    pub fn internet(&self, port: u32, up: bool) -> Option<Upstream> {
+        let mut inner = self.lock();
+        let known = inner.upstreams.iter_mut().find(|u| u.port == port)?;
+        known.internet = up;
+        let upstream = known.clone();
+        Some(self.report(upstream))
+    }
+
     /// What a core that starts observing now hears first, and the live feed after it.
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();
-        let known = inner.leases.iter().cloned().map(Observation::lease).collect();
-        (known, self.live.subscribe())
+        let leases = inner.leases.iter().cloned().map(Observation::lease);
+        let upstreams = inner.upstreams.iter().cloned().map(Observation::upstream);
+        (leases.chain(upstreams).collect(), self.live.subscribe())
+    }
+
+    pub fn handed_networks(&self, desired: Networks) {
+        self.lock().areas.networks = Some(desired);
     }
 
     pub fn handed_reachability(&self, desired: Reachability) {
@@ -60,6 +102,13 @@ impl World {
 
     pub fn areas(&self) -> Areas {
         self.lock().areas.clone()
+    }
+
+    /// Sends what a port sees upstream to every observing core. Called under the lock, so that a
+    /// core that starts observing sees each report exactly once.
+    fn report(&self, upstream: Upstream) -> Upstream {
+        let _ = self.live.send(Observation::upstream(upstream.clone()));
+        upstream
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
