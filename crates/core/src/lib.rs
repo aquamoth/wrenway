@@ -9,11 +9,14 @@
 //! - [`store`]: the store, behind a trait, with SQLite underneath.
 //! - [`engine`]: applies changes and observations, hands the HAL what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
-//! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document.
+//! - [`credentials`]: how passwords and session tokens are kept: hashes only.
+//! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document, and who may
+//!   call it (sessions and the anti-forgery header).
 //! - [`web`]: the web server: HTTPS with the appliance's own certificate for the API and the
 //!   built web UI, and the doorway on plain HTTP.
 
 pub mod api;
+pub mod credentials;
 pub mod derive;
 pub mod engine;
 pub mod hal_link;

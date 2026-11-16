@@ -3,16 +3,21 @@
 //!
 //! What the appliance only observes, such as which devices it has seen, is not here: that is in
 //! [`crate::observations`]. A resource's `spec` comes from here, its `status` from observations
-//! and derivation.
+//! and derivation. The wizard's place ([`WizardPlace`]) is something people set too, but it is
+//! kept in a row of its own, since no revision holds it.
 //!
 //! The document is stored as JSON. A field added later needs `#[serde(default)]`, so that a
 //! document saved before it still reads.
 
+mod accounts;
 mod devices;
 mod groups;
+mod setup;
 
+pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::GroupId;
+pub use setup::{SetupSpecPatch, Step, WizardPlace};
 
 use std::collections::BTreeMap;
 
@@ -24,4 +29,8 @@ pub struct State {
     /// has no entry here, and has the default spec (see [`crate::derive::device`]).
     #[serde(default)]
     pub devices: BTreeMap<DeviceId, DeviceSpec>,
+    /// The accounts that can sign in. Empty until the admin password is saved, which creates the
+    /// root account; from then on the API needs a session.
+    #[serde(default)]
+    pub accounts: BTreeMap<AccountId, Account>,
 }

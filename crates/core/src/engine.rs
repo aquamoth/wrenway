@@ -17,10 +17,11 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Hal, HalError, Observation};
 
 use crate::{
+    credentials,
     derive::{self, Desired},
     refusal::Refusal,
-    resources::Device,
-    state::{DeviceId, DeviceSpecPatch},
+    resources::{Account, Device, Setup},
+    state::{self, AccountId, DeviceId, DeviceSpecPatch, Role, SetupSpecPatch},
     store::{Store, StoreError},
 };
 
@@ -109,6 +110,111 @@ impl Engine {
         Ok(device)
     }
 
+    // ---- first boot: the wizard's place, the root account and sessions ----
+
+    pub fn setup(&self) -> Result<Setup, Error> {
+        let store = self.store();
+        Ok(derive::setup(&store.state()?, &store.wizard_place()?))
+    }
+
+    /// Moves the wizard. Its place is saved before this returns, so it resumes there after a
+    /// restart. Nothing reaches the HAL: the place is the wizard's alone.
+    pub fn update_setup(&self, patch: &SetupSpecPatch) -> Result<Setup, Error> {
+        let mut store = self.store();
+        let state = store.state()?;
+        let mut place = store.wizard_place()?;
+        if let Some(step) = patch.step {
+            place = place.moved_to(step, !state.accounts.is_empty())?;
+            store.save_wizard_place(&place)?;
+        }
+        Ok(derive::setup(&state, &place))
+    }
+
+    /// Whether the admin password is saved. From then on every request needs a session.
+    pub fn password_saved(&self) -> Result<bool, Error> {
+        Ok(!self.store().state()?.accounts.is_empty())
+    }
+
+    /// The account signed in by the session with this token, if it is one.
+    pub fn session_account(&self, token: &str) -> Result<Option<AccountId>, Error> {
+        Ok(self.store().session_account(&credentials::token_hash(token))?)
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>, Error> {
+        Ok(self.store().state()?.accounts.iter().map(|(id, account)| derive::account(id, account)).collect())
+    }
+
+    /// Gives an account a new password. Every session stays signed in.
+    pub async fn change_password(&self, id: &AccountId, password: &str) -> Result<Account, Error> {
+        state::check_password(password)?;
+        if !self.store().state()?.accounts.contains_key(id) {
+            return Err(no_account(id).into());
+        }
+        let hash = hash_password(password).await;
+        let mut conn = self.connection.lock().await;
+        let (account, desired) = {
+            let mut store = self.store();
+            let mut state = store.state()?;
+            let saved = state.accounts.get_mut(id).ok_or_else(|| no_account(id))?;
+            saved.password_hash = hash;
+            let account = derive::account(id, saved);
+            store.save_state(&state)?;
+            (account, derive::desired(&state, &store.seen_devices()?))
+        };
+        if let Err(e) = hand_over(&mut conn, desired).await {
+            tracing::warn!("the HAL didn't take the change yet: {e}");
+        }
+        Ok(account)
+    }
+
+    /// Signs in to an account with its password: a new session, whose token it answers with.
+    pub async fn sign_in(&self, id: &AccountId, password: &str) -> Result<String, Error> {
+        let hash = {
+            let state = self.store().state()?;
+            let account = state.accounts.get(id).ok_or_else(|| no_account(id))?;
+            account.password_hash.clone()
+        };
+        if !password_matches(password, &hash).await {
+            return Err(Refusal::wrong_password().into());
+        }
+        let (token, token_hash) = credentials::new_session();
+        self.store().add_session(&token_hash, id)?;
+        Ok(token)
+    }
+
+    /// Saves the admin password, which creates the root account, and starts a session for the
+    /// browser that saved it. It answers with the account and the new session's token. Refused
+    /// when the root account exists already: from then on its password is changed, not saved.
+    pub async fn save_password(&self, password: &str) -> Result<(Account, String), Error> {
+        state::check_password(password)?;
+        let hash = hash_password(password).await;
+        let mut conn = self.connection.lock().await;
+        let (account, token, desired) = {
+            let mut store = self.store();
+            let mut state = store.state()?;
+            let root = AccountId::root();
+            if state.accounts.contains_key(&root) {
+                return Err(Refusal::conflict(
+                    "password_saved",
+                    "The admin password is saved already. Change it on the root account instead.",
+                )
+                .into());
+            }
+            let saved = state::Account { role: Role::Owner, password_hash: hash };
+            let account = derive::account(&root, &saved);
+            state.accounts.insert(root.clone(), saved);
+            store.save_state(&state)?;
+            let (token, token_hash) = credentials::new_session();
+            store.add_session(&token_hash, &root)?;
+            (account, token, derive::desired(&state, &store.seen_devices()?))
+        };
+        // Like any change of the state, the HAL is handed what follows from it.
+        if let Err(e) = hand_over(&mut conn, desired).await {
+            tracing::warn!("the HAL didn't take the change yet: {e}");
+        }
+        Ok((account, token))
+    }
+
     /// A HAL connected: from now on it gets every change. It is handed every area right away.
     pub async fn connected(&self, hal: Arc<dyn Hal>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
@@ -175,6 +281,25 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     }
     conn.handed = Some(desired);
     Ok(())
+}
+
+/// A password's hash, worked out on a thread for blocking work: it takes tens of milliseconds of
+/// CPU, which would hold up other requests on the threads that serve them.
+async fn hash_password(password: &str) -> String {
+    let password = password.to_owned();
+    tokio::task::spawn_blocking(move || credentials::hash_password(&password)).await.expect("hashing never panics")
+}
+
+/// Whether `password` is the one `hash` was made from, worked out off the serving threads too.
+async fn password_matches(password: &str, hash: &str) -> bool {
+    let (password, hash) = (password.to_owned(), hash.to_owned());
+    tokio::task::spawn_blocking(move || credentials::password_matches(&password, &hash))
+        .await
+        .expect("checking never panics")
+}
+
+fn no_account(id: &AccountId) -> Refusal {
+    Refusal::not_found("no_such_account", format!("There is no account {id}."))
 }
 
 fn no_device(id: &DeviceId) -> Refusal {

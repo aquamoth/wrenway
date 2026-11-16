@@ -15,6 +15,10 @@ pub enum RefusalKind {
     NotFound,
     /// The request is understood, but its values can't be used (422).
     Invalid,
+    /// What the request would create exists already (409).
+    Conflict,
+    /// The password given isn't the account's (401).
+    WrongPassword,
 }
 
 impl Refusal {
@@ -24,6 +28,14 @@ impl Refusal {
 
     pub fn invalid(code: &'static str, message: impl Into<String>) -> Self {
         Refusal { kind: RefusalKind::Invalid, code, message: message.into() }
+    }
+
+    pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Refusal { kind: RefusalKind::Conflict, code, message: message.into() }
+    }
+
+    pub fn wrong_password() -> Self {
+        Refusal { kind: RefusalKind::WrongPassword, code: "wrong_password", message: "That isn't the password.".into() }
     }
 
     /// A stable, machine-readable code, such as `invalid_name`.

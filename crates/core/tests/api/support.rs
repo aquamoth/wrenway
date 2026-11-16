@@ -1,25 +1,60 @@
 //! A running core for API tests.
+//!
+//! A [`TestCore`] is a core with the mock HAL, and a [`Client`] that calls it as one browser
+//! would. On a fresh appliance (`TestCore::start`) there is no admin password yet, so the API needs
+//! no session. `TestCore::signed_in` saves the password first, so its client holds the session
+//! that saving it gave, as the browser that saved it does. `core.anonymous()` is another browser,
+//! with no session.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
+use reqwest::{Method, header::COOKIE};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest},
+};
 use wrenway_core::{api, engine::Engine, hal_link, store::SqliteStore};
 use wrenway_hal::{Lease, Observation, mock::MockHal};
 
+/// The password the signed-in helpers save.
+pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
+
+/// The session cookie's name, as the core sets it.
+pub const SESSION_COOKIE: &str = "__Host-wrenway-session";
+
 pub struct TestCore {
     pub mock: Arc<MockHal>,
-    base: String,
-    http: reqwest::Client,
+    /// This core's own browser. `core.get(…)` and the like call the API through it.
+    pub client: Client,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl TestCore {
-    /// A core connected to a fresh mock HAL, serving on a free port.
+    /// A fresh appliance: a core connected to a fresh mock HAL, with an in-memory store, serving
+    /// on a free port.
     pub async fn start() -> Self {
-        let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+        Self::with_store(SqliteStore::open_in_memory().unwrap()).await
+    }
+
+    /// A core whose store is the file at `db`. Start another on the same file to restart it.
+    pub async fn start_on(db: &Path) -> Self {
+        Self::with_store(SqliteStore::open(db).unwrap()).await
+    }
+
+    /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
+    /// by the session that saving it gave.
+    pub async fn signed_in() -> Self {
+        let mut core = Self::start().await;
+        let (status, _) = core.client.save_password(PASSWORD).await;
+        assert_eq!(status, 201, "saving the password");
+        core
+    }
+
+    async fn with_store(store: SqliteStore) -> Self {
+        let engine = Engine::new(store);
         let mock = MockHal::new();
         let link = tokio::spawn({
             let (engine, mock) = (engine.clone(), mock.clone());
@@ -34,19 +69,27 @@ impl TestCore {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let core = TestCore { mock, base, http: reqwest::Client::new(), tasks: vec![link, server] };
+        let client = Client { base, http: reqwest::Client::new(), session: None };
+        let core = TestCore { mock, client, tasks: vec![link, server] };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
     }
 
+    /// Another browser, with no session.
+    pub fn anonymous(&self) -> Client {
+        Client { session: None, ..self.client.clone() }
+    }
+
     pub async fn get(&self, path: &str) -> (u16, Value) {
-        let response = self.http.get(format!("{}{path}", self.base)).send().await.unwrap();
-        (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+        self.client.get(path).await
     }
 
     pub async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
-        let response = self.http.patch(format!("{}{path}", self.base)).json(&body).send().await.unwrap();
-        (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
+        self.client.patch(path, body).await
+    }
+
+    pub async fn live(&self) -> Live {
+        self.client.live().await
     }
 
     /// The HAL reports a lease for `mac`, and the core has handled it once the device is listed.
@@ -66,13 +109,6 @@ impl TestCore {
         }
         panic!("the core never listed {mac}");
     }
-
-    /// A live-updates socket.
-    pub async fn live(&self) -> Live {
-        let url = format!("{}/api/v1/events", self.base.replacen("http", "ws", 1));
-        let (socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        Live(socket)
-    }
 }
 
 impl Drop for TestCore {
@@ -81,6 +117,106 @@ impl Drop for TestCore {
             task.abort();
         }
     }
+}
+
+/// One browser: it keeps the session cookie the core gives it, and sends the anti-forgery header
+/// with every write, as the web UI does.
+#[derive(Clone)]
+pub struct Client {
+    base: String,
+    http: reqwest::Client,
+    /// The session cookie's value, once the core has given one.
+    pub session: Option<String>,
+}
+
+impl Client {
+    pub async fn get(&self, path: &str) -> (u16, Value) {
+        answer(self.request(Method::GET, path).send().await.unwrap()).await
+    }
+
+    pub async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
+        answer(self.write(Method::PATCH, path).json(&body).send().await.unwrap()).await
+    }
+
+    /// A request with this browser's session cookie, if it has one, and nothing else.
+    pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self.http.request(method, format!("{}{path}", self.base));
+        match &self.session {
+            Some(session) => request.header(COOKIE, format!("{SESSION_COOKIE}={session}")),
+            None => request,
+        }
+    }
+
+    /// A write, as the web UI sends it: with the anti-forgery header.
+    pub fn write(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.request(method, path).header("Wrenway-Anti-Forgery", "1")
+    }
+
+    /// Saves the admin password, as the password step does, and keeps the session it gives.
+    pub async fn save_password(&mut self, password: &str) -> (u16, Value) {
+        let response = self
+            .write(Method::POST, "/api/v1/accounts")
+            .json(&json!({ "spec": { "password": password } }))
+            .send()
+            .await;
+        let response = response.unwrap();
+        self.keep_session(&response);
+        answer(response).await
+    }
+
+    /// Signs in to the root account, as the sign-in page does, and keeps the session it gives.
+    pub async fn sign_in(&mut self, password: &str) -> (u16, Value) {
+        let response = self
+            .write(Method::POST, "/api/v1/accounts/root/sessions")
+            .json(&json!({ "password": password }))
+            .send()
+            .await
+            .unwrap();
+        self.keep_session(&response);
+        answer(response).await
+    }
+
+    fn keep_session(&mut self, response: &reqwest::Response) {
+        if let Some(session) = session_cookie(response) {
+            self.session = Some(session);
+        }
+    }
+
+    /// A live-updates socket.
+    pub async fn live(&self) -> Live {
+        match self.try_live().await {
+            Ok(live) => live,
+            Err(status) => panic!("the socket was refused with {status}"),
+        }
+    }
+
+    /// A live-updates socket, or the HTTP status it was refused with.
+    pub async fn try_live(&self) -> Result<Live, u16> {
+        let url = format!("{}/api/v1/events", self.base.replacen("http", "ws", 1));
+        let mut request = url.into_client_request().unwrap();
+        if let Some(session) = &self.session {
+            request.headers_mut().insert(COOKIE, format!("{SESSION_COOKIE}={session}").parse().unwrap());
+        }
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((socket, _)) => Ok(Live(socket)),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+            Err(e) => panic!("the socket failed: {e}"),
+        }
+    }
+}
+
+/// The value of the session cookie a response sets, if it sets one.
+pub fn session_cookie(response: &reqwest::Response) -> Option<String> {
+    set_cookie(response)?.split(';').next()?.strip_prefix(&format!("{SESSION_COOKIE}=")).map(str::to_owned)
+}
+
+/// The `Set-Cookie` header of a response, if it has one.
+pub fn set_cookie(response: &reqwest::Response) -> Option<String> {
+    Some(response.headers().get(reqwest::header::SET_COOKIE)?.to_str().unwrap().to_owned())
+}
+
+async fn answer(response: reqwest::Response) -> (u16, Value) {
+    (response.status().as_u16(), response.json().await.unwrap_or(Value::Null))
 }
 
 pub struct Live(WebSocketStream<MaybeTlsStream<TcpStream>>);

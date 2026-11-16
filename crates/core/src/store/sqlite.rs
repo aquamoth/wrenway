@@ -6,12 +6,13 @@ use wrenway_hal::Lease;
 use super::{Store, StoreError};
 use crate::{
     observations::SeenDevice,
-    state::{DeviceId, State},
+    state::{AccountId, DeviceId, State, WizardPlace},
 };
 
 /// The schema, one migration per file, applied in order. `PRAGMA user_version` says how many a
 /// database has had. Add a file and a line at the end; never edit one that has shipped.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_state_and_devices.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("migrations/0001_state_and_devices.sql"), include_str!("migrations/0002_setup_and_sessions.sql")];
 
 /// The store on SQLite. One connection; the engine serialises the calls.
 pub struct SqliteStore {
@@ -110,6 +111,40 @@ impl Store for SqliteStore {
         Ok(())
     }
 
+    fn wizard_place(&self) -> Result<WizardPlace, StoreError> {
+        let document: Option<String> =
+            self.db.query_row("SELECT document FROM setup WHERE id = 1", [], |r| r.get(0)).optional()?;
+        match document {
+            Some(document) => Ok(serde_json::from_str(&document)?),
+            None => Ok(WizardPlace::default()),
+        }
+    }
+
+    fn save_wizard_place(&mut self, place: &WizardPlace) -> Result<(), StoreError> {
+        let document = serde_json::to_string(place)?;
+        self.db.execute(
+            "INSERT INTO setup (id, document) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET document = excluded.document",
+            [document],
+        )?;
+        Ok(())
+    }
+
+    fn add_session(&mut self, token_hash: &str, account: &AccountId) -> Result<(), StoreError> {
+        self.db
+            .execute("INSERT INTO sessions (token_hash, account) VALUES (?1, ?2)", params![token_hash, account.0])?;
+        Ok(())
+    }
+
+    fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError> {
+        let account = self
+            .db
+            .prepare_cached("SELECT account FROM sessions WHERE token_hash = ?1")?
+            .query_row([token_hash], |r| r.get(0))
+            .optional()?;
+        Ok(account.map(AccountId))
+    }
+
     fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError> {
         self.select_seen_devices("ORDER BY id", [])
     }
@@ -161,7 +196,7 @@ impl Store for SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{DeviceSpec, GroupId};
+    use crate::state::{DeviceSpec, GroupId, Step};
 
     fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
         Lease { hardware_address: mac.into(), ip_address: ip.into(), hostname: hostname.map(Into::into) }
@@ -261,6 +296,28 @@ mod tests {
     }
 
     #[test]
+    fn the_wizard_starts_at_its_first_step_and_its_place_reads_back_as_saved() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        assert_eq!(store.wizard_place().unwrap(), WizardPlace::default());
+        let place = WizardPlace { step: Step::Password, furthest_step: Step::Ready };
+
+        store.save_wizard_place(&place).unwrap();
+        store.save_wizard_place(&place).unwrap();
+
+        assert_eq!(store.wizard_place().unwrap(), place);
+    }
+
+    #[test]
+    fn a_session_is_found_by_its_token_hash_and_only_by_it() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+
+        store.add_session("hash-1", &AccountId::root()).unwrap();
+
+        assert_eq!(store.session_account("hash-1").unwrap(), Some(AccountId::root()));
+        assert_eq!(store.session_account("hash-2").unwrap(), None);
+    }
+
+    #[test]
     fn everything_is_still_there_when_the_file_is_opened_again() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deeper/store.sqlite");
@@ -274,6 +331,8 @@ mod tests {
                 .devices
                 .insert(seen.id.clone(), DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted() });
             store.save_state(&state).unwrap();
+            store.save_wizard_place(&WizardPlace { step: Step::Ready, furthest_step: Step::Ready }).unwrap();
+            store.add_session("hash-1", &AccountId::root()).unwrap();
             seen
         };
 
@@ -281,5 +340,7 @@ mod tests {
 
         assert_eq!(store.state().unwrap(), state);
         assert_eq!(store.seen_devices().unwrap(), vec![seen]);
+        assert_eq!(store.wizard_place().unwrap().step, Step::Ready);
+        assert_eq!(store.session_account("hash-1").unwrap(), Some(AccountId::root()));
     }
 }

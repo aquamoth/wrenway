@@ -15,6 +15,7 @@ wrenway-hal = { path = "crates/hal" }
 wrenway-core = { path = "crates/core" }
 
 anyhow = "1"
+argon2 = "0.6"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws", "macros"] }
 clap = { version = "4", features = ["derive"] }
@@ -37,6 +38,7 @@ zlink = { version = "0.9", default-features = false, features = ["tokio", "servi
 axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
 tower-http = { version = "0.6", features = ["fs"] }
 
 # Test-only
@@ -46,3 +48,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 x509-parser = "0.18"
+
+# Argon2 is slow on purpose, and unoptimised it is slower still: tens of milliseconds become
+# seconds. Every build, tests included, optimises it, so a sign-in in a debug build takes as long
+# as on the appliance.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

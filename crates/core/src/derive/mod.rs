@@ -2,11 +2,15 @@
 //! see it, and to the desired state of each HAL area. No I/O, and time is an input when a rule
 //! needs it, so everything here is a plain unit test.
 
+mod accounts;
 mod devices;
 mod reachability;
+mod setup;
 
+pub use accounts::account;
 pub use devices::{device, devices};
 pub use reachability::reachability;
+pub use setup::setup;
 
 use wrenway_hal::Reachability;
 

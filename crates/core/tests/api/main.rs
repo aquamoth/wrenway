@@ -3,6 +3,10 @@
 
 mod support;
 
+mod accounts;
+mod anti_forgery;
 mod devices;
 mod events;
 mod openapi;
+mod sessions;
+mod setup;

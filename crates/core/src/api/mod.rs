@@ -8,16 +8,21 @@
 //! **Adding a resource:** a file here with its handlers and a `routes()` function, merged in
 //! [`v1`] below, and its message types in [`events`] if it is live.
 //!
-//! There is no authentication yet. Sessions and the anti-forgery header come with the admin
-//! password, as a layer on the router in [`router`].
+//! **Who may call it** is decided in one place, [`session::guard`], a layer on every route in
+//! [`router`]: a write needs the anti-forgery header, and once the admin password exists every
+//! request needs a session, except the few that setup must answer before sign-in, which that
+//! module lists. A new route is guarded without doing anything.
 
+mod accounts;
 mod devices;
 mod error;
 pub mod events;
+mod session;
+mod setup;
 
 use std::sync::Arc;
 
-use axum::{Json, routing::get};
+use axum::{Json, middleware, routing::get};
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 
@@ -32,15 +37,43 @@ use crate::engine::Engine;
         version = "1",
         description = "The REST API of a Wrenway appliance. Every resource has a `spec` that \
             clients write and a `status` that only the appliance writes. Live updates arrive over \
-            the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s."
+            the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s.\n\n\
+            Every write (`POST`, `PATCH`, `DELETE`) carries the `anti_forgery` header, or it is \
+            refused with 403. Until the admin password is saved, nothing else is needed. Once it \
+            is, every request and every live subscription needs the `session` cookie, or it is \
+            refused with 401 `not_signed_in`; only signing in needs none. Saving the password and \
+            signing in set the cookie, and every answer to a signed-in request sets it again."
     ),
-    components(schemas(events::ClientMessage, events::ServerMessage))
+    components(schemas(events::ClientMessage, events::ServerMessage)),
+    modifiers(&Security)
 )]
 struct ApiDoc;
 
+/// The session cookie and the anti-forgery header, named in the OpenAPI document for clients.
+struct Security;
+
+impl utoipa::Modify for Security {
+    fn modify(&self, document: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+        let components = document.components.get_or_insert_with(Default::default);
+        let cookie = ApiKeyValue::with_description(
+            session::COOKIE,
+            "The session: HttpOnly, Secure and SameSite=Strict, set by saving the admin password or signing in.",
+        );
+        components.add_security_scheme("session", SecurityScheme::ApiKey(ApiKey::Cookie(cookie)));
+        let header =
+            ApiKeyValue::with_description(session::ANTI_FORGERY, "On every write, with any value, such as `1`.");
+        components.add_security_scheme("anti_forgery", SecurityScheme::ApiKey(ApiKey::Header(header)));
+    }
+}
+
 /// Every route under `/api/v1`, with its part of the OpenAPI document.
 fn v1() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().merge(devices::routes()).merge(events::routes())
+    OpenApiRouter::new()
+        .merge(setup::routes())
+        .merge(accounts::routes())
+        .merge(devices::routes())
+        .merge(events::routes())
 }
 
 fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -67,5 +100,8 @@ pub fn openapi_json() -> String {
 pub fn router(engine: Arc<Engine>) -> axum::Router {
     let (api, _) = routes().split_for_parts();
     let document = Arc::new(openapi());
-    api.route("/api/v1/openapi.json", get(move || async move { Json(document.as_ref().clone()) })).with_state(engine)
+    api.route("/api/v1/openapi.json", get(move || async move { Json(document.as_ref().clone()) }))
+        // Every route above, and only those: the web UI's own files need no session.
+        .route_layer(middleware::from_fn_with_state(engine.clone(), session::guard))
+        .with_state(engine)
 }
