@@ -1,19 +1,20 @@
-//! `/api/v1/revisions`: the appliance's history, which is its activity log. There is no other.
+//! `/api/v1/revisions`: the appliance's history, which is its activity log (there is no other), and
+//! rolling back to one of them.
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::{Extension, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::error::{Json, Query, Rejection};
+use super::error::{ApiError, Json, Path, Query, Rejection};
 use crate::{
     engine::Engine,
-    resources::{Revision, RevisionId},
+    resources::{Author, ConfirmWindow, Revision, RevisionId},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(list_revisions))
+    OpenApiRouter::new().routes(routes!(list_revisions)).routes(routes!(roll_back))
 }
 
 /// Revisions, newest first.
@@ -54,4 +55,33 @@ async fn list_revisions(
     Query(query): Query<RevisionsQuery>,
 ) -> Result<Json<RevisionList>, Rejection> {
     Ok(Json(RevisionList { items: engine.latest_revisions(query.before.map(RevisionId))? }))
+}
+
+/// Roll back to this revision: the appliance returns to it, exactly as it was then, as a new
+/// revision, so that it can be undone the same way. Everything anyone set returns to what it was
+/// then, the accounts' passwords included; who is signed in, and what the appliance only observes,
+/// stays as it is.
+///
+/// It is a risky change: it is applied at once and answers the confirm window it opens. Unless the
+/// client confirms it (`POST /changesets/pending/confirm`) before the window's deadline, 90 seconds
+/// by the appliance's clock, it reverts, and the revert is a revision of its own.
+#[utoipa::path(
+    post,
+    path = "/revisions/{id}/rollback",
+    tag = "revisions",
+    params(("id" = String, Path, description = "The revision to return to")),
+    responses(
+        (status = 201, description = "Rolled back: the new revision, pending in the confirm window", body = ConfirmWindow),
+        (status = 400, description = "The id isn't a revision's id", body = ApiError),
+        (status = 404, description = "There is no such revision", body = ApiError),
+        (status = 422, description = "It can't be rolled back now: the appliance is as it was then already, a change is pending, or the appliance can't reach its hardware", body = ApiError)
+    )
+)]
+async fn roll_back(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<u64>,
+    by: Option<Extension<Author>>,
+) -> Result<(StatusCode, Json<ConfirmWindow>), Rejection> {
+    let window = engine.roll_back(RevisionId(id), by.map(|Extension(author)| author)).await?;
+    Ok((StatusCode::CREATED, Json(window)))
 }

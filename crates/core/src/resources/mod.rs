@@ -3,6 +3,7 @@
 //! send them. One file per resource.
 
 mod accounts;
+mod changesets;
 mod devices;
 mod groups;
 mod revisions;
@@ -11,6 +12,7 @@ mod setup;
 mod wans;
 
 pub use accounts::{Account, AccountSpec, AccountStatus};
+pub use changesets::{ConfirmWindow, ConfirmWindowStatus};
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};

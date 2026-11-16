@@ -62,6 +62,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/changesets/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the confirm window, while one is open: a risky change was applied, and reverts at its
+         *     `deadline` unless the client that made it confirms. The live topic `confirm_window` follows it.
+         */
+        get: operations["get_pending"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/changesets/pending/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm the confirm window: every change in it stays, and it no longer reverts. The client that
+         *     made a risky change confirms once it reaches the appliance again under the new state: the web UI
+         *     when its live socket reconnects. Name the window by its id, so that a confirm never keeps another
+         *     window's changes than the one the client saw. Every live subscriber hears the window close.
+         */
+        post: operations["confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices": {
         parameters: {
             query?: never;
@@ -181,6 +223,31 @@ export interface paths {
         get: operations["list_revisions"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/revisions/{id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roll back to this revision: the appliance returns to it, exactly as it was then, as a new
+         *     revision, so that it can be undone the same way. Everything anyone set returns to what it was
+         *     then, the accounts' passwords included; who is signed in, and what the appliance only observes,
+         *     stays as it is.
+         * @description It is a risky change: it is applied at once and answers the confirm window it opens. Unless the
+         *     client confirms it (`POST /changesets/pending/confirm`) before the window's deadline, 90 seconds
+         *     by the appliance's clock, it reverts, and the revert is a revision of its own.
+         */
+        post: operations["roll_back"];
         delete?: never;
         options?: never;
         head?: never;
@@ -445,6 +512,37 @@ export interface components {
             type: "subscribe";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_ConfirmWindow: {
+            items: {
+                /**
+                 * @description The window's id: the id of the first revision in it. A confirm names it, so that it never
+                 *     confirms another window than the one its client saw.
+                 */
+                id: components["schemas"]["RevisionId"];
+                status: components["schemas"]["ConfirmWindowStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
+             *     made it confirms before the deadline. While it is open, every client shows a warning. There is
+             *     at most one at a time.
+             *
+             *     It has no `spec`: nobody sets it, a risky change opens it.
+             */
+            item: {
+                /**
+                 * @description The window's id: the id of the first revision in it. A confirm names it, so that it never
+                 *     confirms another window than the one its client saw.
+                 */
+                id: components["schemas"]["RevisionId"];
+                status: components["schemas"]["ConfirmWindowStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_Device: {
             items: {
                 id: components["schemas"]["DeviceId"];
@@ -548,6 +646,36 @@ export interface components {
             };
             /** @enum {string} */
             kind: "changed";
+        };
+        /** @description A confirm: the window it confirms, by its id. */
+        Confirm: {
+            id: components["schemas"]["RevisionId"];
+        };
+        /**
+         * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
+         *     made it confirms before the deadline. While it is open, every client shows a warning. There is
+         *     at most one at a time.
+         *
+         *     It has no `spec`: nobody sets it, a risky change opens it.
+         */
+        ConfirmWindow: {
+            /**
+             * @description The window's id: the id of the first revision in it. A confirm names it, so that it never
+             *     confirms another window than the one its client saw.
+             */
+            id: components["schemas"]["RevisionId"];
+            status: components["schemas"]["ConfirmWindowStatus"];
+        };
+        ConfirmWindowStatus: {
+            /**
+             * @description When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change
+             *     was made.
+             */
+            deadline: components["schemas"]["Moment"];
+            /** @description The revision a revert returns to: the last one confirmed. */
+            reverts_to: components["schemas"]["RevisionId"];
+            /** @description The revisions pending in it, oldest first: applied, and reverted together unless confirmed. */
+            revisions: components["schemas"]["Revision"][];
         };
         /**
          * @description A day of the week.
@@ -658,6 +786,11 @@ export interface components {
         /** @description What people set for an access group. */
         GroupSpec: {
             /**
+             * @description Management access: whether its devices may reach the appliance's management (the web UI,
+             *     the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
+             */
+            management: boolean;
+            /**
              * @description The name people know it by.
              * @example Home
              */
@@ -671,6 +804,13 @@ export interface components {
         };
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
+            /**
+             * @description `false` turns the group's management access off, `true` on. Only Home's can change so far:
+             *     Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
+             *     value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
+             *     unless it is confirmed (`/changesets/pending`).
+             */
+            management?: boolean | null;
             /**
              * @description A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted
              *     keep their names: for them only the name they have is taken.
@@ -774,8 +914,7 @@ export interface components {
              * @description When the change was applied, by the appliance's clock.
              */
             made_at: string;
-            /** @description Who made it. */
-            made_by: components["schemas"]["Author"];
+            made_by?: components["schemas"]["Author"] | null;
             /**
              * @description What changed, in a few words, as the list of revisions shows it.
              * @example Activated
@@ -902,6 +1041,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Schedule"] & {
             /** @enum {string} */
             topic: "schedules";
+        }) | (components["schemas"]["CollectionEvent_ConfirmWindow"] & {
+            /** @enum {string} */
+            topic: "confirm_window";
         });
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
@@ -957,7 +1099,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -1200,6 +1342,74 @@ export interface operations {
             };
             /** @description There is no such account, such as before the admin password is saved */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_pending: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmWindow"];
+                };
+            };
+            /** @description No change is pending */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Confirm"];
+            };
+        };
+        responses: {
+            /** @description Confirmed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That window isn't open: it was confirmed or reverted already */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The appliance can't reach its hardware right now, so nobody can tell whether the change is in effect: the window keeps running */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1477,6 +1687,56 @@ export interface operations {
             };
             /** @description `before` isn't a revision's id */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    roll_back: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The revision to return to */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rolled back: the new revision, pending in the confirm window */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmWindow"];
+                };
+            };
+            /** @description The id isn't a revision's id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such revision */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be rolled back now: the appliance is as it was then already, a change is pending, or the appliance can't reach its hardware */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

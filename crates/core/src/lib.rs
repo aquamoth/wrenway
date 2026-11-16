@@ -7,6 +7,7 @@
 //! - [`observations`]: what the HAL reported, as the store keeps it.
 //! - [`derive`]: state and observations in, resources and the HAL's desired state out (pure).
 //! - [`store`]: the store, behind a trait, with SQLite underneath.
+//! - [`rules`]: whether a change may be made, and whether it is risky (pure).
 //! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
 //!   what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
@@ -24,6 +25,7 @@ pub mod hal_link;
 pub mod observations;
 pub mod refusal;
 pub mod resources;
+pub mod rules;
 pub mod state;
 pub mod store;
 pub mod wan_pick;

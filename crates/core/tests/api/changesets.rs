@@ -1,0 +1,201 @@
+//! Rollback and the confirm window at the HTTP level: `POST /revisions/{id}/rollback`, the open
+//! window at `/changesets/pending`, its confirm, and the `confirm_window` topic. The mock HAL's clock
+//! stands at 2030-01-01T00:00:00Z, so a risky change made then is pending until 00:01:30.
+
+use serde_json::{Value, json};
+
+use crate::support::{PASSWORD, TestCore};
+
+const TABLET: &str = "02:00:00:00:00:01";
+
+/// An activated appliance with the tablet moved to Home: revision 2.
+async fn with_the_tablet_at_home(core: &TestCore) -> String {
+    let tablet = core.report_lease(TABLET, "tablet").await;
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    assert_eq!(core.patch(&path, json!({ "spec": { "group": "home" } })).await.0, 200);
+    path
+}
+
+/// A revision as clients see it, made by root through the web UI at `made_at`.
+fn by_root(id: &str, made_at: &str, summary: &str) -> Value {
+    json!({ "id": id, "status": { "made_at": made_at, "made_by": { "account": "root", "via": "web" }, "summary": summary } })
+}
+
+/// The window the rollback to revision 1 opens, as revision 3.
+fn rollback_window() -> Value {
+    json!({
+        "id": "3",
+        "status": {
+            "revisions": [by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1")],
+            "reverts_to": "2",
+            "deadline": "2030-01-01T00:01:30+00:00"
+        }
+    })
+}
+
+/// The groups the HAL was last handed in its reachability area, each with its devices.
+fn routed(core: &TestCore) -> Vec<(String, Vec<String>)> {
+    core.mock.reachability().unwrap().groups.into_iter().map(|g| (g.id, g.devices)).collect()
+}
+
+fn in_group(group: &str) -> Vec<(String, Vec<String>)> {
+    ["home", "visitors", "untrusted"]
+        .iter()
+        .map(|id| (id.to_string(), if *id == group { vec![TABLET.to_string()] } else { vec![] }))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_rollback_hands_the_hal_that_revisions_state_and_answers_the_window_every_subscriber_hears_open() {
+    let core = TestCore::activated().await;
+    let tablet = with_the_tablet_at_home(&core).await;
+    let mut live = core.live().await;
+    live.subscribe("confirm_window").await;
+    assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] }));
+
+    let answer = core.post("/api/v1/revisions/1/rollback", json!({})).await;
+
+    assert_eq!(answer, (201, rollback_window()));
+    assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "changed", "item": rollback_window() }));
+    assert_eq!(core.get("/api/v1/changesets/pending").await, (200, rollback_window()));
+    assert_eq!(routed(&core), in_group("untrusted"));
+    assert_eq!(core.get(&tablet).await.1["spec"]["group"], "untrusted");
+}
+
+#[tokio::test]
+async fn a_confirm_names_the_window_and_every_subscriber_hears_it_close() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+    core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    let mut live = core.live().await;
+    live.subscribe("confirm_window").await;
+    live.next().await;
+
+    let confirmed = core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3" })).await;
+
+    assert_eq!(confirmed, (204, Value::Null));
+    assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] }));
+    let nothing = json!({ "code": "not_pending", "message": "No change is pending." });
+    assert_eq!(core.get("/api/v1/changesets/pending").await, (404, nothing));
+    let again = core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3" })).await;
+    let gone =
+        json!({ "code": "not_pending", "message": "No change is pending in window 3: it was confirmed or reverted." });
+    assert_eq!(again, (404, gone));
+    core.mock.jump_to("2030-01-01T00:05:00Z".parse().unwrap());
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    assert_eq!(revisions["items"][0]["status"]["summary"], "Rolled back to revision 1", "nothing reverted");
+    assert_eq!(routed(&core), in_group("untrusted"));
+}
+
+#[tokio::test]
+async fn with_no_confirm_it_reverts_at_its_deadline_by_the_hals_clock_and_every_client_hears_it() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+    core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    let (mut first, mut second) = (core.live().await, core.live().await);
+    for live in [&mut first, &mut second] {
+        live.subscribe("confirm_window").await;
+        live.next().await;
+        live.subscribe("revisions").await;
+        live.next().await;
+    }
+
+    core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
+
+    let revert = json!({
+        "id": "4",
+        "status": { "made_at": "2030-01-01T00:01:30Z", "made_by": null, "summary": "Reverted revision 3: nobody confirmed it" }
+    });
+    for live in [&mut first, &mut second] {
+        let heard = [live.next().await, live.next().await];
+        assert!(heard.contains(&json!({ "topic": "revisions", "kind": "changed", "item": revert })), "{heard:?}");
+        assert!(heard.contains(&json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] })), "{heard:?}");
+    }
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+    assert_eq!(routed(&core), in_group("home"));
+}
+
+#[tokio::test]
+async fn a_change_to_the_wan_or_to_a_groups_management_access_goes_through_the_window_too() {
+    let core = TestCore::activated().await;
+
+    assert_eq!(core.patch("/api/v1/wans/1", json!({ "spec": { "port": 4 } })).await.0, 200);
+
+    let (status, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(
+        (status, &window["status"]["revisions"][0]["status"]["summary"]),
+        (200, &json!("Set the WAN to port 4"))
+    );
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await.0, 204);
+
+    let (status, home) = core.patch("/api/v1/groups/home", json!({ "spec": { "management": false } })).await;
+
+    assert_eq!((status, &home["spec"]["management"]), (200, &json!(false)));
+    assert!(!core.mock.reachability().unwrap().groups[0].management, "applied at once");
+    let (_, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(
+        window["status"]["revisions"][0]["status"]["summary"],
+        "Turned off management access for access group \"Home\""
+    );
+    core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
+    let home = core.get_until("/api/v1/groups/home", |home| home["spec"]["management"] == true).await;
+    assert_eq!(home["spec"]["management"], true, "reverted");
+    assert!(core.mock.reachability().unwrap().groups[0].management);
+    assert_eq!(core.get("/api/v1/wans/1").await.1["spec"]["port"], 4, "the confirmed WAN stays");
+}
+
+#[tokio::test]
+async fn while_a_change_is_pending_another_is_refused_and_a_fixed_groups_management_access_never_changes() {
+    let core = TestCore::activated().await;
+    core.patch("/api/v1/wans/1", json!({ "spec": { "port": 4 } })).await;
+
+    let (status, refused) = core.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
+    let (fixed, _) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "management": true } })).await;
+
+    assert_eq!((status, refused["code"].as_str()), (422, Some("change_pending")));
+    assert_eq!(fixed, 422);
+    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["name"], "Home");
+}
+
+#[tokio::test]
+async fn a_rollback_to_a_revision_there_is_not_or_to_where_it_is_is_refused_and_so_is_one_from_nobody() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+
+    let (missing, missing_error) = core.post("/api/v1/revisions/9/rollback", json!({})).await;
+    let (there, there_error) = core.post("/api/v1/revisions/2/rollback", json!({})).await;
+    let (nobody, _) = core.anonymous().post("/api/v1/revisions/1/rollback", json!({})).await;
+    let (unreadable, _) = core.post("/api/v1/revisions/latest/rollback", json!({})).await;
+
+    assert_eq!((missing, missing_error["code"].as_str()), (404, Some("no_such_revision")));
+    assert_eq!((there, there_error["code"].as_str()), (422, Some("already_there")));
+    assert_eq!(nobody, 401);
+    assert_eq!(unreadable, 400);
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_change_pending_when_the_core_stops_is_reverted_when_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let tablet = {
+        let mut core = TestCore::start_on(&db).await;
+        core.client.save_password(PASSWORD).await;
+        assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
+        let tablet = with_the_tablet_at_home(&core).await;
+        assert_eq!(core.post("/api/v1/revisions/1/rollback", json!({})).await.0, 201);
+        tablet
+    };
+
+    let mut core = TestCore::start_on(&db).await;
+    core.client.sign_in(PASSWORD).await;
+
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+    assert_eq!(core.get(&tablet).await.1["spec"]["group"], "home");
+    assert_eq!(routed(&core), in_group("home"));
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    assert_eq!(
+        revisions["items"][0]["status"]["summary"],
+        "Reverted revision 3: the appliance restarted before it was confirmed"
+    );
+}

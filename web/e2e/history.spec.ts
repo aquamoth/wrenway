@@ -22,7 +22,7 @@ test('History lists every change since Activate, newest first, with when and who
 
   await expect(rows).toHaveText([/^Moved device "tablet" to Home/, /^Activated/])
   for (const row of await rows.all()) {
-    await expect(row).toContainText(/\d{4}.* · root, web UI$/)
+    await expect(row).toContainText(/\d{4}.* · root, web UI/)
   }
 
   await testbed.request('PATCH', '/api/v1/groups/home', { spec: { name: 'Family' } })

@@ -5,7 +5,7 @@ use crate::support::TestCore;
 fn group(id: &str, name: &str, fixed: bool) -> serde_json::Value {
     json!({
         "id": id,
-        "spec": { "name": name, "paused": false },
+        "spec": { "name": name, "paused": false, "management": id == "home" },
         "status": { "built_in": true, "fixed": fixed, "access": "free", "limited_by": null, "next_block": null },
     })
 }
@@ -113,7 +113,7 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
 
     let expected = json!({
         "id": "untrusted",
-        "spec": { "name": "Untrusted", "paused": true },
+        "spec": { "name": "Untrusted", "paused": true, "management": false },
         "status": { "built_in": true, "fixed": true, "access": "paused", "limited_by": null, "next_block": null },
     });
     assert_eq!((status, &paused), (200, &expected));

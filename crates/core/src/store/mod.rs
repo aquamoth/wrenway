@@ -3,8 +3,8 @@
 //!
 //! [`Store`] is the trait the rest of the core uses; [`SqliteStore`] is the implementation, on
 //! SQLite with its C library built in. Inside it, the current state is one JSON document, each
-//! revision is one row holding a whole state with when, who and a summary, the wizard's place and
-//! the sessions are rows of their own, and observations are normal tables.
+//! revision is one row holding a whole state with when, who and a summary, the wizard's place, the
+//! sessions and the confirm window are rows of their own, and observations are normal tables.
 
 mod sqlite;
 
@@ -22,6 +22,13 @@ use crate::{
 #[error("the store failed: {0}")]
 pub struct StoreError(String);
 
+impl StoreError {
+    /// The store holds something it can't: a broken invariant, such as a revision that is gone.
+    pub fn new(message: impl Into<String>) -> Self {
+        StoreError(message.into())
+    }
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         StoreError(e.to_string())
@@ -32,6 +39,28 @@ impl From<serde_json::Error> for StoreError {
     fn from(e: serde_json::Error) -> Self {
         StoreError(format!("the saved state doesn't read: {e}"))
     }
+}
+
+/// The confirm window, as the store keeps it while one is open: a risky change was applied and is
+/// pending until `deadline`, by the HAL's clock. Every revision after `reverts_to` is in it: a
+/// confirm keeps them, and a revert returns to the state of `reverts_to`, the last confirmed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub reverts_to: RevisionId,
+    pub deadline: jiff::Timestamp,
+}
+
+/// What saving a revision does to the confirm window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAfter {
+    /// Nothing: it stays as it is, open or not.
+    Unchanged,
+    /// The revision is a risky change, pending until `deadline`: it opens the window, which reverts
+    /// to the revision before it. (Only when no window is open: while one is, the engine makes no
+    /// change.)
+    Pending { deadline: jiff::Timestamp },
+    /// The revision is a revert: it closes the window.
+    Closed,
 }
 
 /// Everything the core keeps. Calls are quick and blocking; the engine makes them under a lock.
@@ -45,10 +74,16 @@ pub trait Store: Send {
     // ---- revisions: history, from Activate on ----
 
     /// Saves `state` as the current state and as the next revision, with when, who and a summary
-    /// (`made`), in one transaction: the state never becomes current without its revision, nor the
-    /// other way round. Answers the revision, numbered: the first is revision 1. This is how every
-    /// change that becomes a revision is saved, Activate's first.
-    fn save_revision(&mut self, state: &State, made: &RevisionStatus) -> Result<Revision, StoreError>;
+    /// (`made`), and does `window` to the confirm window, in one transaction: the state never becomes
+    /// current without its revision, nor a risky one without its window, nor the other way round.
+    /// Answers the revision, numbered: the first is revision 1. This is how every change that becomes
+    /// a revision is saved, Activate's first.
+    fn save_revision(
+        &mut self,
+        state: &State,
+        made: &RevisionStatus,
+        window: WindowAfter,
+    ) -> Result<Revision, StoreError>;
     /// Every revision, oldest first. Empty until Activate.
     fn revisions(&self) -> Result<Vec<Revision>, StoreError>;
     /// The newest revisions, newest first: at most `limit`, and with `before`, only those older than
@@ -56,6 +91,15 @@ pub trait Store: Send {
     fn latest_revisions(&self, before: Option<RevisionId>, limit: usize) -> Result<Vec<Revision>, StoreError>;
     /// The whole state a revision holds, exactly as it was saved; `None` for a revision there isn't.
     fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError>;
+
+    // ---- the confirm window, a row of its own ----
+
+    /// The confirm window, while one is open.
+    fn window(&self) -> Result<Option<Window>, StoreError>;
+    /// Closes the window: it was confirmed, and every revision in it stays.
+    fn close_window(&mut self) -> Result<(), StoreError>;
+    /// Moves the open window's deadline.
+    fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError>;
 
     // ---- the wizard's place, a row of its own ----
 

@@ -156,6 +156,14 @@ _Avoid_: version (kept for system versions), snapshot, commit
 Returning the appliance to an earlier revision, exactly as it was then. A rollback is itself a new revision, so it can be undone.
 _Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)
 
+**Risky change**:
+A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, adoption, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
+_Avoid_: dangerous change, unsafe change
+
+**Confirm window**:
+The time, 90 seconds by the appliance's clock, during which a risky change is pending. The client that made it confirms it by itself once it reaches the appliance again under the new state; if nobody confirms, the change reverts, and the revert is a revision of its own. Every client shows a warning banner while it is open.
+_Avoid_: grace period, timeout, trial
+
 **Fallback**:
 Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
 _Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade

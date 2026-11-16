@@ -8,6 +8,7 @@
 
 mod accounts;
 mod alarm;
+mod confirm_window;
 mod devices;
 mod dhcp;
 mod groups;
@@ -21,6 +22,7 @@ mod wans;
 
 pub use accounts::account;
 pub use alarm::alarm;
+pub use confirm_window::confirm_window;
 pub use devices::{device, devices};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
@@ -54,15 +56,22 @@ pub struct Desired {
 }
 
 /// What the HAL should have, from the state, what the HAL sees, and `now`: the last reading of the
-/// HAL's clock, in the appliance's time zone (`None` while nobody can tell the time).
-pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports, now: Option<&Zoned>) -> Desired {
+/// HAL's clock, in the appliance's time zone (`None` while nobody can tell the time). `deadline` is
+/// the open confirm window's, which joins the alarm.
+pub fn desired(
+    state: &State,
+    seen: &[SeenDevice],
+    ports: &Ports,
+    now: Option<&Zoned>,
+    deadline: Option<jiff::Timestamp>,
+) -> Desired {
     Desired {
         networks: networks(state, &ports.leases),
         reachability: reachability(state, seen),
         rate_limits: rate_limits(state, seen),
         dhcp: dhcp(state, ports),
         internet_off: internet_off(state, now),
-        alarm: alarm(state, now),
+        alarm: alarm(state, now, deadline),
     }
 }
 
