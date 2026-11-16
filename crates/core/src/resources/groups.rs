@@ -34,4 +34,8 @@ pub struct GroupStatus {
 pub enum Access {
     /// Nothing stops it: its devices reach what its rules say.
     Free,
+    /// It is paused (`spec.paused`): all its devices' network access is stopped, the appliance's
+    /// management included, until someone resumes it. A pause outranks anything else that would
+    /// stop it.
+    Paused,
 }

@@ -5,7 +5,7 @@ use crate::support::TestCore;
 fn group(id: &str, name: &str, fixed: bool) -> serde_json::Value {
     json!({
         "id": id,
-        "spec": { "name": name },
+        "spec": { "name": name, "paused": false },
         "status": { "built_in": true, "fixed": fixed, "access": "free" },
     })
 }
@@ -100,4 +100,28 @@ async fn a_subscription_sends_every_group_first_and_then_each_rename() {
     for live in [&mut first, &mut second] {
         assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": renamed }));
     }
+}
+
+#[tokio::test]
+async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_hears_it() {
+    let core = TestCore::activated().await;
+    let mut live = core.live().await;
+    live.subscribe("groups").await;
+    live.next().await;
+
+    let (status, paused) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": true } })).await;
+
+    let expected = json!({
+        "id": "untrusted",
+        "spec": { "name": "Untrusted", "paused": true },
+        "status": { "built_in": true, "fixed": true, "access": "paused" },
+    });
+    assert_eq!((status, &paused), (200, &expected));
+    assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": expected }));
+    assert_eq!(core.get("/api/v1/groups/untrusted").await, (200, expected));
+
+    let (status, resumed) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": false } })).await;
+
+    assert_eq!((status, &resumed), (200, &group("untrusted", "Untrusted", true)));
+    assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": resumed }));
 }

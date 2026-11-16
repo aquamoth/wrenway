@@ -278,7 +278,7 @@ export interface components {
          *     out, so that every client shows the same.
          * @enum {string}
          */
-        Access: "free";
+        Access: "free" | "paused";
         /** @description Someone who signs in to the appliance. This build has only the root account, the owner's. */
         Account: {
             id: components["schemas"]["AccountId"];
@@ -445,6 +445,13 @@ export interface components {
              * @example Kitchen tablet
              */
             name: string;
+            /**
+             * @description Whether it is paused: all its network access is stopped, the appliance's management
+             *     included, until someone resumes it. Only this device: its access group is untouched, and it
+             *     stays in it. A device is also stopped while its group is paused (the group's
+             *     `status.access`), whatever this says.
+             */
+            paused: boolean;
         };
         /** @description A change to a device's spec, as a client writes it. A field left out stays as it is. */
         DeviceSpecPatch: {
@@ -457,6 +464,8 @@ export interface components {
             group?: string | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
+            /** @description `true` pauses the device, `false` resumes it. Its access group is untouched. */
+            paused?: boolean | null;
         };
         /** @description What the appliance observes about a device. Only the appliance writes it. */
         DeviceStatus: {
@@ -520,6 +529,12 @@ export interface components {
              * @example Home
              */
             name: string;
+            /**
+             * @description Whether it is paused: all network access of its devices is stopped, the appliance's
+             *     management included, whatever its schedules say, until someone resumes it. Its devices stay
+             *     in it.
+             */
+            paused: boolean;
         };
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
@@ -528,6 +543,11 @@ export interface components {
              *     keep their names: for them only the name they have is taken.
              */
             name?: string | null;
+            /**
+             * @description `true` pauses the group, `false` resumes it. Every group can be paused, Visitors and
+             *     Untrusted included.
+             */
+            paused?: boolean | null;
         };
         /** @description What the appliance works out about an access group. Only the appliance writes it. */
         GroupStatus: {

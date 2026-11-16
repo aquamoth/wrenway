@@ -10,11 +10,8 @@ pub fn group(state: &State, id: &GroupId) -> Option<Group> {
         return None;
     }
     let spec = state.groups.get(id).cloned().or_else(|| id.default_spec())?;
-    Some(Group {
-        id: id.clone(),
-        spec,
-        status: GroupStatus { built_in: true, fixed: id.is_fixed(), access: Access::Free },
-    })
+    let access = if spec.paused { Access::Paused } else { Access::Free };
+    Some(Group { id: id.clone(), spec, status: GroupStatus { built_in: true, fixed: id.is_fixed(), access } })
 }
 
 /// Every access group, in the order they are offered. So far these are the built-in ones.
@@ -30,7 +27,7 @@ mod tests {
     fn named(id: &str, name: &str, fixed: bool) -> Group {
         Group {
             id: GroupId(id.into()),
-            spec: GroupSpec { name: name.into() },
+            spec: GroupSpec { name: name.into(), paused: false },
             status: GroupStatus { built_in: true, fixed, access: Access::Free },
         }
     }
@@ -51,10 +48,22 @@ mod tests {
     #[test]
     fn a_group_someone_renamed_has_its_new_name_and_keeps_its_place() {
         let mut state = State::default();
-        state.groups.insert(GroupId::home(), GroupSpec { name: "Family".into() });
+        state.groups.insert(GroupId::home(), GroupSpec { name: "Family".into(), paused: false });
 
         assert_eq!(group(&state, &GroupId::home()), Some(named("home", "Family", false)));
         assert_eq!(groups(&state)[0], named("home", "Family", false));
+    }
+
+    #[test]
+    fn a_paused_group_says_so_in_its_status_and_is_free_again_once_resumed() {
+        let mut state = State::default();
+        state.groups.insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: true });
+
+        assert_eq!(group(&state, &GroupId::untrusted()).unwrap().status.access, Access::Paused);
+        assert_eq!(group(&state, &GroupId::home()).unwrap().status.access, Access::Free, "only that group");
+
+        state.groups.insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: false });
+        assert_eq!(group(&state, &GroupId::untrusted()).unwrap().status.access, Access::Free);
     }
 
     #[test]

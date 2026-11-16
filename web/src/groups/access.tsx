@@ -7,6 +7,13 @@ import { cx } from '../ui/cx'
 
 const ACCESS: Record<Access, { dot: string; text: string }> = {
   free: { dot: 'bg-emerald-500', text: 'Online' },
+  paused: { dot: 'bg-red-500', text: 'Paused' },
+}
+
+/** The group's access as its dot alone, such as on the choice of a group whose access is stopped. */
+export function AccessDot({ group }: { group: Group }) {
+  const { dot, text } = ACCESS[group.status.access]
+  return <span role="img" aria-label={text} className={cx('size-2.5 shrink-0 rounded-full', dot)} />
 }
 
 /** The group's access as a dot and its words, such as under its name on the Family tab. */

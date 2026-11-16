@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::checked_name;
+use super::{Done, checked_name};
 use crate::refusal::Refusal;
 
 /// An access group's id: a short, stable string of the appliance's own. The built-in groups are
@@ -70,7 +70,7 @@ impl GroupId {
             "black_hole" => "Black hole",
             _ => return None,
         };
-        Some(GroupSpec { name: name.into() })
+        Some(GroupSpec { name: name.into(), paused: false })
     }
 
     /// What this group's devices may reach once the appliance is activated. `None` for the Black
@@ -117,6 +117,13 @@ pub struct GroupSpec {
     /// The name people know it by.
     #[schema(example = "Home")]
     pub name: String,
+    /// Whether it is paused: all network access of its devices is stopped, the appliance's
+    /// management included, whatever its schedules say, until someone resumes it. Its devices stay
+    /// in it.
+    // Saved documents from before pauses existed have no such field: they read as not paused.
+    #[serde(default)]
+    #[schema(required)]
+    pub paused: bool,
 }
 
 /// A change to an access group's spec, as a client writes it. A field left out stays as it is.
@@ -127,12 +134,25 @@ pub struct GroupSpecPatch {
     /// keep their names: for them only the name they have is taken.
     #[serde(default)]
     pub name: Option<String>,
+    /// `true` pauses the group, `false` resumes it. Every group can be paused, Visitors and
+    /// Untrusted included.
+    #[serde(default)]
+    pub paused: Option<bool>,
 }
 
 impl GroupSpec {
     /// What changed from `before` to this spec, as a revision's summary says it.
     pub fn summary_since(&self, before: &GroupSpec) -> String {
-        format!("Renamed access group \"{}\" to \"{}\"", before.name, self.name)
+        let item = format!("access group \"{}\"", before.name);
+        let mut done = Vec::new();
+        if self.name != before.name {
+            done.push(Done::renamed(&item, &self.name));
+        }
+        if self.paused != before.paused {
+            done.push(Done::paused(&item, self.paused));
+        }
+        // The engine saves no change that changes nothing, so this fallback is never a revision's.
+        Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
     }
 }
 
@@ -148,6 +168,9 @@ impl GroupSpecPatch {
                 return Err(Refusal::invalid("fixed_group", format!("{} is built in: it keeps its name.", spec.name)));
             }
             spec.name = name;
+        }
+        if let Some(paused) = self.paused {
+            spec.paused = paused;
         }
         Ok(spec)
     }
@@ -209,18 +232,18 @@ mod tests {
     }
 
     fn rename(name: &str) -> GroupSpecPatch {
-        GroupSpecPatch { name: Some(name.into()) }
+        GroupSpecPatch { name: Some(name.into()), ..Default::default() }
     }
 
     fn home() -> GroupSpec {
-        GroupSpec { name: "Home".into() }
+        GroupSpec { name: "Home".into(), paused: false }
     }
 
     #[test]
     fn home_can_be_renamed_and_the_new_name_is_trimmed() {
         let renamed = rename("  Family ").apply_to(&GroupId::home(), &home()).unwrap();
 
-        assert_eq!(renamed, GroupSpec { name: "Family".into() });
+        assert_eq!(renamed, GroupSpec { name: "Family".into(), paused: false });
     }
 
     #[test]
@@ -255,11 +278,45 @@ mod tests {
     fn the_black_hole_can_be_renamed_like_home() {
         let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &GroupId::black_hole().default_spec().unwrap());
 
-        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into() }));
+        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into(), paused: false }));
     }
 
     #[test]
     fn a_patch_without_a_name_leaves_the_spec_of_any_group() {
         assert_eq!(GroupSpecPatch::default().apply_to(&GroupId::untrusted(), &home()), Ok(home()));
+    }
+
+    fn pause(paused: bool) -> GroupSpecPatch {
+        GroupSpecPatch { paused: Some(paused), ..Default::default() }
+    }
+
+    #[test]
+    fn every_group_is_paused_and_resumed_by_a_patch_and_keeps_its_name_even_a_fixed_one() {
+        for id in GroupId::built_in() {
+            let spec = id.default_spec().unwrap();
+            assert!(!spec.paused, "{id} starts unpaused");
+
+            let paused = pause(true).apply_to(&id, &spec).unwrap();
+
+            assert_eq!(paused, GroupSpec { paused: true, ..spec.clone() }, "for {id}");
+            assert_eq!(pause(false).apply_to(&id, &paused), Ok(spec), "for {id}");
+        }
+    }
+
+    #[test]
+    fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
+        let paused = GroupSpec { paused: true, ..home() };
+        let renamed_and_paused = GroupSpec { name: "Family".into(), paused: true };
+
+        assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
+        assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");
+        assert_eq!(
+            GroupSpec { name: "Family".into(), ..home() }.summary_since(&home()),
+            "Renamed access group \"Home\" to \"Family\""
+        );
+        assert_eq!(
+            renamed_and_paused.summary_since(&home()),
+            "Renamed access group \"Home\" to \"Family\" and paused it"
+        );
     }
 }

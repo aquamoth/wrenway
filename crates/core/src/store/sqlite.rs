@@ -289,9 +289,10 @@ mod tests {
     fn the_state_reads_back_as_it_was_saved() {
         let mut store = SqliteStore::open_in_memory().unwrap();
         let mut state = State::default();
-        state
-            .devices
-            .insert(DeviceId("1".into()), DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted() });
+        state.devices.insert(
+            DeviceId("1".into()),
+            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+        );
 
         store.save_state(&state).unwrap();
         store.save_state(&state).unwrap();
@@ -389,9 +390,10 @@ mod tests {
 
     fn activated() -> State {
         let mut state = State { activated: true, wan_port: Some(2), ..State::default() };
-        state
-            .devices
-            .insert(DeviceId("1".into()), DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home() });
+        state.devices.insert(
+            DeviceId("1".into()),
+            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false },
+        );
         state
     }
 
@@ -456,7 +458,9 @@ mod tests {
             .unwrap();
         store.add_session("session-hash-5e1d", &AccountId::root()).unwrap();
         let mut state = activated();
-        state.devices.insert(seen.id, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home() });
+        state
+            .devices
+            .insert(seen.id, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
 
         store.save_revision(&state, &made("2030-01-01T10:00:00Z", "Moved device \"Kitchen tablet\" to Home")).unwrap();
 
@@ -533,9 +537,10 @@ mod tests {
             let seen = store
                 .record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"))
                 .unwrap();
-            state
-                .devices
-                .insert(seen.id.clone(), DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted() });
+            state.devices.insert(
+                seen.id.clone(),
+                DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+            );
             store.save_state(&state).unwrap();
             store.save_wizard_place(&WizardPlace { step: Step::Ready, furthest_step: Step::Ready }).unwrap();
             store.add_session("hash-1", &AccountId::root()).unwrap();

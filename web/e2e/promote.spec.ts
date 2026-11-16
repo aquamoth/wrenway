@@ -94,7 +94,7 @@ test('the same control moves a device between any two groups, into the Black hol
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
   await tabs(page).getByRole('button', { name: 'Family' }).click()
-  await page.getByRole('main').getByRole('button', { name: /Home/ }).click()
+  await page.getByRole('main').getByRole('button', { name: /^Home/ }).click()
   await page.getByRole('dialog', { name: 'Home' }).getByRole('button', { name: /tablet/ }).click()
   const chooser = groupChooser(page, 'tablet')
 

@@ -13,14 +13,16 @@ async function onFamily(testbed: Testbed): Promise<Page> {
   return page
 }
 
-const card = (page: Page, name: string | RegExp) => page.getByRole('main').getByRole('button', { name })
+/** A group's card: the button that opens its sheet, named after the group. Its pause button ("⏸ Pause") is not it. */
+const card = (page: Page, name: string | RegExp) =>
+  page.getByRole('main').getByRole('button', { name }).filter({ hasNotText: /^\W*(Pause|Resume)$/ })
 
 test('the access groups are listed, every one but the Black hole, and a new device lands in Untrusted live', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const page = await onFamily(testbed)
 
-  const cards = page.getByRole('main').getByRole('button')
+  const cards = page.getByRole('main').getByRole('button', { name: /devices?$/ })
   await expect(cards).toHaveCount(3)
   for (const [i, name] of ['Home', 'Visitors', 'Untrusted'].entries()) {
     await expect(cards.nth(i)).toContainText(name)

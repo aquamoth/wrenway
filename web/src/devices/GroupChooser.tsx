@@ -3,9 +3,12 @@
 // a group is the decision, and moves the device at once, as every edit in a sheet does; out of
 // Untrusted, that is promoting it. The chosen group is the one the appliance has, outlined blue as the
 // chosen port is on the WAN sheet (filled blue is only for a primary button), and a choice the
-// appliance refused is outlined red: the state is in the control.
+// appliance refused is outlined red: the state is in the control. A group whose access something
+// stops, such as a pause, has its access dot after its name, so a device's own pause button, green
+// while its group is paused, isn't taken for the whole story.
 import { useState } from 'react'
 import { api, type Device } from '../api/client'
+import { AccessDot } from '../groups/access'
 import { useGroups } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { cx } from '../ui/cx'
@@ -41,6 +44,7 @@ export function GroupChooser({ device }: { device: Device }) {
           >
             <span className="text-xl" aria-hidden="true">{lookOf(g.id).icon}</span>
             {g.spec.name}
+            {g.status.access !== 'free' && <AccessDot group={g} />}
           </button>
         )
       })}

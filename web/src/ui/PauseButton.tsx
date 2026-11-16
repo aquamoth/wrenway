@@ -1,0 +1,37 @@
+// The pause button, grown from PauseToggle on prototype/daily-phone-ui (variant A). Its colour is the
+// state, green while access runs and red while it is paused, and its label names what a tap does
+// (Pause, Resume), so colour never carries the meaning alone. Nothing beside it repeats the state,
+// and it keeps its size whatever it says, so nothing moves when the state changes
+// (docs/design/interaction.md: state lives in the control). It shows the state the appliance has:
+// a tap asks for the other one, and the button turns once the appliance has it, on every client.
+import { cx } from './cx'
+
+export function PauseButton({ paused, name, setPaused, wide = false }: {
+  /** Whether the appliance has it paused. */
+  paused: boolean
+  /** What it pauses, for its accessible name: "Pause Home". */
+  name: string
+  setPaused: (paused: boolean) => void
+  /** Full width, under the head of a sheet; otherwise a pill, such as right of a name on a card. */
+  wide?: boolean
+}) {
+  const action = paused ? 'Resume' : 'Pause'
+  return (
+    <button
+      type="button"
+      aria-label={`${action} ${name}`}
+      onClick={(e) => {
+        setPaused(!paused)
+        // A button blurs after a tap, so no focus ring lingers on one that stays on screen.
+        e.currentTarget.blur()
+      }}
+      className={cx(
+        'shrink-0 px-3 text-sm font-semibold text-white',
+        paused ? 'bg-red-600 active:bg-red-700' : 'bg-emerald-600 active:bg-emerald-700',
+        wide ? 'min-h-11 w-full rounded-xl' : 'min-h-10 w-28 rounded-full',
+      )}
+    >
+      <span aria-hidden="true">{paused ? '▶' : '⏸'}</span> {action}
+    </button>
+  )
+}

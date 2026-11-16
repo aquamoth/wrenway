@@ -92,6 +92,7 @@ Every action has two separate properties, and each decides one thing:
 
 - Green: fine, current, done. Orange: needs attention. Red: severe, act soon. Severity is carried by the colour of the existing value, such as the installed firmware version, never by an extra badge.
 - Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate.
+- The one exception is the **pause button** of an access group or a device, as on `prototype/daily-phone-ui` (variant A): filled green while access runs and red while it is paused. Its colour is its state, its label names what a tap does (Pause, Resume), and it keeps its size whichever it says. It is neither a primary nor a text button, so several can share a screen, one on each group's card.
 
 ## Motion and focus
 
