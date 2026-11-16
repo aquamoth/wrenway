@@ -6,4 +6,4 @@ mod reachability;
 
 pub use dhcp::Dhcp;
 pub use networks::Networks;
-pub use reachability::Reachability;
+pub use reachability::{AccessGroup, Reachability};

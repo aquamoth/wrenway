@@ -138,6 +138,23 @@ export class Testbed {
     this.session = session
   }
 
+  /**
+   * Activates the appliance, as Activate on the Ready page does, saving the admin password first
+   * unless `savePassword` already did. First boot is over then: a signed-in phone opens on the daily
+   * view, and every device is routed as its access group says. This is how a test starts from an
+   * appliance in daily use: `await testbed.activate()`, then `testbed.phone({ signedIn: true })`.
+   */
+  async activate() {
+    if (!this.session) await this.savePassword()
+    const { status } = await this.call('POST', '/api/v1/setup/activate')
+    if (status !== 201) throw new Error(`activating answered ${status}`)
+  }
+
+  /** Signs the testbed's own requests in with `PASSWORD`, when a page saved it rather than `savePassword`. */
+  async signIn() {
+    this.session = await this.newSession()
+  }
+
   /** A GET of the REST API over HTTPS, trusting only this core's certificate, with the testbed's session if it has one. */
   get(apiPath: string): Promise<{ status: number; body: unknown }> {
     return this.request('GET', apiPath)

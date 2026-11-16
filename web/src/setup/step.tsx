@@ -8,6 +8,8 @@ export type StepProps = {
   setup: Setup
   /** Moves the wizard on to the next step; resolves `false` when the appliance refused. */
   next: () => Promise<boolean>
+  /** Asks the appliance where setup is again, and shows that: once it is activated, the daily view. */
+  refresh: () => Promise<void>
 }
 
 /** Where a step's action bar goes: outside the sliding page, so it stays put between steps. */

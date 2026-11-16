@@ -7,7 +7,8 @@
 //! - [`observations`]: what the HAL reported, as the store keeps it.
 //! - [`derive`]: state and observations in, resources and the HAL's desired state out (pure).
 //! - [`store`]: the store, behind a trait, with SQLite underneath.
-//! - [`engine`]: applies changes and observations, hands the HAL what changed, announces it live.
+//! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
+//!   what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
 //! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document, and who may

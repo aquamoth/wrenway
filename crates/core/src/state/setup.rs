@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::State;
 use crate::refusal::Refusal;
 
 /// A step of the first-boot wizard. The variants are in the wizard's order, and the order
@@ -56,9 +57,38 @@ pub struct SetupSpecPatch {
     pub step: Option<Step>,
 }
 
+/// Whether the appliance can be activated now. Activate needs only the admin password, so that
+/// routing starts when the owner says so: no internet, no WAN, no step of the wizard. It runs once.
+pub fn check_activate(state: &State) -> Result<(), Refusal> {
+    if !state.password_saved() {
+        return Err(Refusal::invalid("needs_password", "Activate needs the admin password: save it first."));
+    }
+    if state.activated {
+        return Err(Refusal::conflict("activated", "The appliance is activated already: Activate runs once."));
+    }
+    Ok(())
+}
+
+/// Whether the wizard may still move: not once the appliance is activated. First boot is over then,
+/// for good; only a factory reset starts it again.
+pub fn check_wizard_open(state: &State) -> Result<(), Refusal> {
+    if state.activated {
+        return Err(Refusal::invalid("activated", "The appliance is activated: first boot is over."));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        refusal::RefusalKind,
+        state::{Account, AccountId, Role},
+    };
+
+    fn root() -> Account {
+        Account { role: Role::Owner, password_hash: "$argon2id$v=19$not-a-real-hash".into() }
+    }
 
     #[test]
     fn a_fresh_wizard_is_at_its_first_step() {
@@ -72,6 +102,36 @@ mod tests {
         assert_eq!(refusal.code(), "needs_password");
         assert!(WizardPlace::default().moved_to(Step::Password, false).is_ok());
         assert!(WizardPlace::default().moved_to(Step::Check, false).is_ok());
+    }
+
+    #[test]
+    fn activate_needs_only_the_admin_password() {
+        let fresh = State::default();
+        let password_saved = State { accounts: [(AccountId::root(), root())].into(), ..State::default() };
+
+        let refusal = check_activate(&fresh).unwrap_err();
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "needs_password"));
+        assert_eq!(refusal.message(), "Activate needs the admin password: save it first.");
+        assert_eq!(check_activate(&password_saved), Ok(()), "no WAN, no internet, no device needed");
+    }
+
+    #[test]
+    fn activate_runs_once() {
+        let activated = State { accounts: [(AccountId::root(), root())].into(), activated: true, ..State::default() };
+
+        let refusal = check_activate(&activated).unwrap_err();
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Conflict, "activated"));
+    }
+
+    #[test]
+    fn the_wizard_is_gone_once_the_appliance_is_activated() {
+        assert_eq!(check_wizard_open(&State::default()), Ok(()));
+
+        let refusal = check_wizard_open(&State { activated: true, ..State::default() }).unwrap_err();
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "activated"));
+        assert_eq!(refusal.message(), "The appliance is activated: first boot is over.");
     }
 
     #[test]

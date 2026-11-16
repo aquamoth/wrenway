@@ -1,14 +1,15 @@
 // The walking skeleton at phone width: a device reported from the simulator's command line shows
-// up live, and a rename reaches every other open client and survives a restart of the core. No
-// admin password is saved, so the API needs no session. The daily view is at /#devices until
-// Activate exists.
+// up live, and a rename reaches every other open client and survives a restart of the core. The
+// appliance is activated, so signed-in phones open on the daily view, which lands on the Devices
+// page until the daily view has its four tabs.
 import { expect, test } from './testbed'
 
 test('a reported device shows up live, and a rename reaches every client and survives a restart', async ({ testbed }) => {
   await testbed.start()
-  const [page, other] = [await testbed.phone(), await testbed.phone()]
+  await testbed.activate()
+  const [page, other] = [await testbed.phone({ signedIn: true }), await testbed.phone({ signedIn: true })]
   for (const p of [page, other]) {
-    await p.goto('/#devices')
+    await p.goto('/')
     await expect(p.getByText('No devices yet.')).toBeVisible()
   }
 

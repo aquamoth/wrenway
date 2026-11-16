@@ -2,8 +2,9 @@
 //! boots.
 //!
 //! [`Store`] is the trait the rest of the core uses; [`SqliteStore`] is the implementation, on
-//! SQLite with its C library built in. Inside it, the state model is one JSON document, and
-//! observations are normal tables.
+//! SQLite with its C library built in. Inside it, the current state is one JSON document, each
+//! revision is one row holding a whole state with when, who and a summary, the wizard's place and
+//! the sessions are rows of their own, and observations are normal tables.
 
 mod sqlite;
 
@@ -13,6 +14,7 @@ use wrenway_hal::Lease;
 
 use crate::{
     observations::SeenDevice,
+    resources::{Revision, RevisionId, RevisionStatus},
     state::{AccountId, DeviceId, State, WizardPlace},
 };
 
@@ -39,6 +41,18 @@ pub trait Store: Send {
     /// The current state: everything anyone set. A fresh store has the empty state.
     fn state(&self) -> Result<State, StoreError>;
     fn save_state(&mut self, state: &State) -> Result<(), StoreError>;
+
+    // ---- revisions: history, from Activate on ----
+
+    /// Saves `state` as the current state and as the next revision, with when, who and a summary
+    /// (`made`), in one transaction: the state never becomes current without its revision, nor the
+    /// other way round. Answers the revision, numbered: the first is revision 1. This is how every
+    /// change that becomes a revision is saved, Activate's first.
+    fn save_revision(&mut self, state: &State, made: &RevisionStatus) -> Result<Revision, StoreError>;
+    /// Every revision, oldest first. Empty until Activate.
+    fn revisions(&self) -> Result<Vec<Revision>, StoreError>;
+    /// The whole state a revision holds, exactly as it was saved; `None` for a revision there isn't.
+    fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError>;
 
     // ---- the wizard's place, a row of its own ----
 

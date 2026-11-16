@@ -1,0 +1,162 @@
+// Ready and Activate, the end of first boot, at phone width: Activate needs only the admin
+// password, leaves the wizard for good, and from then on the core hands the simulator the
+// reachability the access groups say, with the WAN fixed where it was.
+import type { Page } from '@playwright/test'
+import { PASSWORD, expect, test, type Testbed } from './testbed'
+
+/** Walks a fresh appliance's wizard to the Ready page with no internet, saving the suggested password or
+ *  `password`, and leaving every device in Untrusted. */
+async function toReady(page: Page, password?: string) {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  if (password) await page.getByLabel('Admin password').fill(password)
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+}
+
+/** What the simulator says the core last handed each area. */
+async function areas(testbed: Testbed) {
+  return JSON.parse(await testbed.sim('show'))
+}
+
+/** The built-in groups that route, as the simulator is handed them, with these devices in each. */
+function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[]; visitors?: string[]; untrusted?: string[] }) {
+  return [
+    { id: 'home', devices: home, reaches: ['home'], internet: true, management: true },
+    { id: 'visitors', devices: visitors, reaches: [], internet: true, management: false },
+    { id: 'untrusted', devices: untrusted, reaches: [], internet: true, management: false },
+  ]
+}
+
+test('Activate on the Ready page needs no internet, leaves the wizard for the Devices page, and the wizard is gone for good', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await toReady(page)
+  await expect(page.getByText('No internet yet')).toBeVisible()
+  await expect(page.getByText('Admin password')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Activate', exact: true }).click()
+
+  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Back' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Ready' })).toHaveCount(0)
+
+  // It ran once: the appliance refuses it again, and refuses to move the wizard.
+  const again = await page.evaluate(async () => (await fetch('/api/v1/setup/activate', { method: 'POST', headers: { 'Wrenway-Anti-Forgery': '1' } })).status)
+  expect(again).toBe(409)
+  const moved = await page.evaluate(async () => (await fetch('/api/v1/setup', { method: 'PATCH', headers: { 'Wrenway-Anti-Forgery': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ spec: { step: 'check' } }) })).status)
+  expect(moved).toBe(422)
+})
+
+test('a browser still on the wizard when another activates leaves it at its next move', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await toReady(page, PASSWORD)
+
+  await testbed.signIn()
+  await testbed.activate()
+  await page.getByRole('button', { name: 'Back' }).click()
+
+  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+})
+
+test('before Activate every device is black-holed; after it each is routed in its access group, new ones in Untrusted', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.savePassword()
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({ groups: routed({}), black_hole: ['02:00:00:00:00:01'] })
+
+  await testbed.activate()
+
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({ groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [] })
+  await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'laptop')
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
+    groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
+    black_hole: [],
+  })
+})
+
+test('devices placed on the Devices step are routed by their groups once Activate is pressed, and the Black hole stays black-holed', async ({ testbed }) => {
+  await testbed.start()
+  const devices = [['02:00:00:00:00:01', 'tablet'], ['02:00:00:00:00:02', 'tv'], ['02:00:00:00:00:03', 'stranger'], ['02:00:00:00:00:04', 'laptop'], ['02:00:00:00:00:05', 'phone']]
+  for (const [mac, name] of devices) {
+    await testbed.sim('lease', mac, '--hostname', name)
+  }
+  const page = await testbed.phone()
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
+
+  // One goes to each group, the phone into Untrusted by way of Home, and the laptop stays where it
+  // landed, in Untrusted.
+  const moves: [string, string[]][] = [['tablet', ['Home']], ['tv', ['Visitors']], ['stranger', ['Black hole']], ['phone', ['Home', 'Untrusted']]]
+  for (const [name, groups] of moves) {
+    await page.getByRole('button', { name: new RegExp(name) }).click()
+    const sheet = page.getByRole('dialog')
+    for (const group of groups) {
+      await sheet.getByRole('radio', { name: group }).click()
+      await expect(sheet.getByRole('radio', { name: group })).toBeChecked()
+    }
+    await sheet.getByRole('button', { name: 'Done' }).click()
+    await expect(sheet).toBeHidden()
+    await expect(page.getByRole('button', { name: new RegExp(name) })).toContainText(groups[groups.length - 1])
+  }
+  const every = devices.map(([mac]) => mac)
+  expect((await areas(testbed)).reachability).toEqual({ groups: routed({}), black_hole: every })
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Activate', exact: true }).click()
+
+  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
+    groups: routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04', '02:00:00:00:00:05'] }),
+    black_hole: ['02:00:00:00:00:03'],
+  })
+})
+
+test('after Activate a lease on another port does not move the WAN, and that port gets no DHCP', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1')
+  await expect.poll(async () => (await areas(testbed)).networks).toEqual({ wan: 1 })
+
+  await testbed.activate()
+  await testbed.sim('upstream', '2', '--internet')
+
+  // Port 2 is another router now, which the core has heard once DHCP leaves it out.
+  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual({ ports: [3, 4] })
+  expect((await areas(testbed)).networks).toEqual({ wan: 1 })
+})
+
+test('after a restart of the core the appliance is still activated, and the simulator is handed the same state', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
+  await testbed.activate()
+  const activated = { networks: { wan: 1 }, reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [] }, dhcp: { ports: [2, 3, 4] } }
+  await expect.poll(() => areas(testbed)).toEqual(activated)
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+
+  // While the core is stopped, the modem's cable is pulled and a new device asks for an address.
+  // The simulator keeps what the old core handed it, so only the new core can make it what follows.
+  await testbed.stopCore()
+  await testbed.sim('unplug', '1')
+  await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'laptop')
+  await testbed.startCore()
+
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  // Still activated: the new device is routed in Untrusted, and the WAN stays on port 1 with no
+  // lease there (a core that wasn't activated would have no WAN, and serve DHCP on port 1).
+  await expect.poll(() => areas(testbed)).toEqual({
+    networks: { wan: 1 },
+    reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }), black_hole: [] },
+    dhcp: { ports: [2, 3, 4] },
+  })
+})

@@ -2,15 +2,13 @@
 //
 // - refused with 401: the admin password exists and this browser has no session, so it shows the
 //   sign-in page, and once signed in asks again;
-// - otherwise, before Activate, the first-boot wizard (setup/) at the step the appliance kept.
-//
-// Nothing activates the appliance yet (the Activate slice), so until then the address decides
-// between the wizard and the daily view: the wizard at /, and the daily view at /#devices. A hash,
-// not a path, so that any server of the built web UI serves it unchanged.
+// - before Activate, the first-boot wizard (setup/) at the step the appliance kept;
+// - once the appliance is activated, the daily view, for good. Until it has its four tabs, that is
+//   the Devices page.
 //
 // Each page of the daily view is a folder under pages/. A page added to PAGES gets a tab; the tab
 // bar appears once there are two pages, since a bar with one tab has nothing to choose.
-import { useCallback, useEffect, useState, useSyncExternalStore, type ComponentType } from 'react'
+import { useCallback, useEffect, useState, type ComponentType } from 'react'
 import { api, type Setup } from './api/client'
 import { DevicesPage } from './pages/devices/DevicesPage'
 import { Wizard } from './setup/Wizard'
@@ -26,7 +24,6 @@ type Gate = { kind: 'asking' } | { kind: 'sign-in' } | { kind: 'in'; setup: Setu
 
 export function App() {
   const [gate, setGate] = useState<Gate>({ kind: 'asking' })
-  const hash = useSyncExternalStore(onHashChange, () => location.hash)
 
   const ask = useCallback(async () => {
     try {
@@ -44,13 +41,8 @@ export function App() {
   // Nothing until the appliance has answered, so the page never shows the wrong thing first.
   if (gate.kind === 'asking') return null
   if (gate.kind === 'sign-in') return <SignInPage onSignedIn={ask} />
-  if (hash === '#devices') return <Daily />
+  if (gate.setup.status.activated) return <Daily />
   return <Wizard setup={gate.setup} onChange={(setup) => setGate({ kind: 'in', setup })} />
-}
-
-function onHashChange(listener: () => void) {
-  window.addEventListener('hashchange', listener)
-  return () => window.removeEventListener('hashchange', listener)
 }
 
 function Daily() {

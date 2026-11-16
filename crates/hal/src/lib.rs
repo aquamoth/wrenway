@@ -25,7 +25,7 @@ pub mod varlink;
 #[cfg(feature = "mock")]
 pub mod mock;
 
-pub use areas::{Dhcp, Networks, Reachability};
+pub use areas::{AccessGroup, Dhcp, Networks, Reachability};
 pub use error::HalError;
 pub use observation::{Lease, Observation, Upstream, UpstreamLease};
 pub use time::Time;
@@ -35,7 +35,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 3;
+pub const CONTRACT_VERSION: u32 = 4;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

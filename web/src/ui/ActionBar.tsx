@@ -2,7 +2,8 @@
 // Emphasis decides the style: the one action recommended now is the primary button, every other
 // is a text button. Effect decides the position: actions that stay on the page sit above actions
 // that leave it, so the way out is always the lowest button; within each group the primary comes
-// first. A disabled primary says what it needs in its own label.
+// first. A disabled primary says what it needs in its own label. The primary is filled blue, or
+// filled green (`tone: 'go'`) only for the final Activate.
 import { cx } from './cx'
 
 export type Action = {
@@ -14,6 +15,8 @@ export type Action = {
   disabled?: boolean
   /** Submits the form with this id, so that a password manager sees the form sent. */
   form?: string
+  /** `go`: filled green, which only the final Activate is. */
+  tone?: 'go'
 }
 
 export function ActionBar({ actions }: { actions: Action[] }) {
@@ -33,7 +36,9 @@ export function ActionBar({ actions }: { actions: Action[] }) {
           }}
           className={cx(
             'w-full font-semibold',
-            a.primary ? 'min-h-14 rounded-2xl bg-blue-600 text-lg font-bold text-white active:bg-blue-700 disabled:bg-slate-300' : 'min-h-11 rounded-xl text-blue-600 active:bg-blue-50 disabled:opacity-40',
+            a.primary
+              ? cx('min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300', a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : 'bg-blue-600 active:bg-blue-700')
+              : 'min-h-11 rounded-xl text-blue-600 active:bg-blue-50 disabled:opacity-40',
           )}
         >
           {a.label}

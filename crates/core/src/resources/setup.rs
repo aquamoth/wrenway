@@ -25,4 +25,7 @@ pub struct SetupStatus {
     pub password_saved: bool,
     /// The furthest step the wizard has been on. Forward goes up to it.
     pub furthest_step: Step,
+    /// Whether the appliance is activated: first boot is over, for good. Devices are routed as their
+    /// access groups say, the WAN no longer moves by itself, and the wizard is gone.
+    pub activated: bool,
 }
