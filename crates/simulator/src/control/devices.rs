@@ -18,16 +18,11 @@ pub struct Leased {
 #[zlink::interface("org.wrenway.simulator.Devices", types = [Lease])]
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
-    /// reports to the core. Without an IP address, it gets the next free one.
-    async fn lease(
-        &self,
-        hardware_address: String,
-        hostname: Option<String>,
-        ip_address: Option<String>,
-    ) -> Result<Leased, DevicesError> {
+    /// reports to the core.
+    async fn lease(&self, hardware_address: String, hostname: Option<String>) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
-        let lease = self.0.lease(hardware_address, hostname, ip_address);
+        let lease = self.0.lease(hardware_address, hostname);
         println!("reported lease: {}", serde_json::to_string(&lease).unwrap_or_default());
         Ok(Leased { lease })
     }
@@ -39,13 +34,12 @@ pub trait DevicesProxy {
         &mut self,
         hardware_address: &str,
         hostname: Option<&str>,
-        ip_address: Option<&str>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
 }
 
-/// `02-00-00-00-00-0A` or `02:00:00:00:00:0a` becomes `02:00:00:00:00:0a`.
+/// `02:00:00:00:00:0A` becomes `02:00:00:00:00:0a`, the form the contract uses.
 fn normalise(address: &str) -> Option<String> {
-    let parts: Vec<&str> = address.split([':', '-']).collect();
+    let parts: Vec<&str> = address.split(':').collect();
     let valid = parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()));
     valid.then(|| parts.join(":").to_ascii_lowercase())
 }

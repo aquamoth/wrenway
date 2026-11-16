@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct State {
     /// The devices someone set something for. A device that the HAL reported and nobody touched
-    /// has no entry here, and has the default spec ([`DeviceSpec::default_for`]).
+    /// has no entry here, and has the default spec (see [`crate::derive::device`]).
     #[serde(default)]
     pub devices: BTreeMap<DeviceId, DeviceSpec>,
 }

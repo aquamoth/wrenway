@@ -16,6 +16,9 @@ impl ObservationsInterface {
         &self,
         more: bool,
     ) -> impl Stream<Item = Result<Reply<Observation>, ObservationsError>> + Unpin + use<> {
+        // zlink hands every streaming method the call's `more` flag; this stream is the same either
+        // way. `use<>` above says the stream borrows nothing from `self`, so it can go on after this
+        // method returns, for as long as the core keeps listening.
         let _ = more;
         match self.0.observe().await {
             Ok(stream) => stream.map(|o| Ok(Reply::new(Some(o)).set_continues(Some(true)))).boxed(),

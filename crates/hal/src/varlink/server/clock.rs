@@ -15,7 +15,7 @@ pub(super) struct Reading {
 
 #[zlink::interface("org.wrenway.hal.Clock")]
 impl ClockInterface {
-    // The time now. The core reads the time only from here, never from its own OS.
+    /// The time now. The core reads the time only from here, never from its own OS.
     async fn now(&self) -> Result<Reading, ClockError> {
         let now = self.0.now().await?;
         Ok(Reading { now: now.to_string() })

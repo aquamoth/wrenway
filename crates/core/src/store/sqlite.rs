@@ -53,15 +53,18 @@ impl SqliteStore {
     }
 
     fn seen_device_by_rowid(&self, id: i64) -> Result<Option<SeenDevice>, StoreError> {
-        let row = self
-            .db
-            .query_row(
-                "SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices WHERE id = ?1",
-                [id],
-                |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
-            )
-            .optional()?;
-        row.map(|row| self.seen_device_from(row)).transpose()
+        Ok(self.select_seen_devices("WHERE id = ?1", [id])?.into_iter().next())
+    }
+
+    /// The seen devices whose rows match `tail`, the end of the query (`WHERE …`, `ORDER BY …`).
+    fn select_seen_devices(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
+        let sql = format!("SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices {tail}");
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let rows = statement
+            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        rows.into_iter().map(|row| self.seen_device_from(row)).collect()
     }
 
     fn seen_device_from(
@@ -108,12 +111,7 @@ impl Store for SqliteStore {
     }
 
     fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError> {
-        let mut rows =
-            self.db.prepare("SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices ORDER BY id")?;
-        let rows = rows
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter().map(|row| self.seen_device_from(row)).collect()
+        self.select_seen_devices("ORDER BY id", [])
     }
 
     fn seen_device(&self, id: &DeviceId) -> Result<Option<SeenDevice>, StoreError> {

@@ -54,7 +54,7 @@ cargo run -q -p wrenway-simulator -- show                                       
 | --- | --- |
 | `wrenway-sim` or `wrenway-sim run` | Runs the simulator. It prints each desired state the core hands it, and each observation it reports. |
 | `wrenway-sim run --contract-version N` | Answers the handshake with contract version N, to see a core refuse a HAL it doesn't support. |
-| `wrenway-sim lease HARDWARE_ADDRESS [--hostname NAME] [--ip ADDRESS]` | A device asks for an address (DHCPv4) and gets a lease, which the simulator reports to the core. It prints the lease as JSON. Without `--ip` it gets the next free address from `192.0.2.100` up. |
+| `wrenway-sim lease HARDWARE_ADDRESS [--hostname NAME]` | A device asks for an address (DHCPv4) and gets a lease, which the simulator reports to the core. It prints the lease as JSON. Each device gets an address of its own, from `192.0.2.100` up. |
 | `wrenway-sim show` | Prints, as JSON, the desired state the core last handed each area (`null` when it hasn't yet). Until Activate, every device is in `reachability.black_hole`. |
 
 After a `cargo build`, `target/debug/wrenway-sim` is the same program without cargo in front. Every subcommand exits with 0 when it worked, 1 when it didn't (the reason is on stderr), and 2 when its command line is wrong. A core that connects to the simulator later still hears every lease handed out so far.
@@ -91,7 +91,7 @@ Every test command exits with 0 only when everything passed, and leaves its resu
 
 Several suites at once: `cargo xtask test lint rust`.
 
-While working, run single tests directly. These print to the terminal only, except Playwright, which still writes `test-results/e2e/`:
+While working, run single tests directly. These print to the terminal only (Playwright still writes `test-results/e2e/`); use the `cargo xtask test` commands above when you need the results on disk:
 
 ```sh
 cargo test -p wrenway-core engine                    # tests whose name contains "engine"
@@ -116,8 +116,8 @@ Later slices follow these, so the parts keep fitting together.
 
 **Rules**
 
-- The core never reads the time from its OS: it asks the HAL (`Hal::now`). Clippy refuses `SystemTime::now`, `jiff::Timestamp::now` and `jiff::Zoned::now` in the core (`crates/core/clippy.toml`), and SQL never uses SQLite's own clock.
-- A resource is `{ "id", "spec", "status" }`; a collection is `{ "items": [...] }`. JSON fields are `snake_case`. A `PATCH` takes the fields of `spec` to change and refuses any other field. A refusal is `{ "code", "message" }`, with 404 when the thing doesn't exist and 422 when the change can't be made.
+- The core never reads the time from its OS: it asks the HAL (`Hal::now`). Clippy refuses `SystemTime::now`, `jiff::Timestamp::now` and `jiff::Zoned::now` in the core (`crates/core/clippy.toml`), and SQL never uses SQLite's own clock. For the same reason the core's log lines carry no time; a service manager such as journald stamps them.
+- A resource is `{ "id", "spec", "status" }`; a collection is `{ "items": [...] }`. JSON fields are `snake_case`. A `PATCH` takes the fields of `spec` that clients may change so far, and refuses any other field. A refusal is `{ "code", "message" }`, with 404 when the thing doesn't exist and 422 when the change can't be made.
 - The store's schema changes only by a new file in `crates/core/src/store/migrations/`, added at the end of `MIGRATIONS`. A new field of the state document needs `#[serde(default)]`.
 - Each HAL call takes the whole desired state of one area. An observation is a struct with one optional field per kind. On types that cross the HAL's socket, comment fields with `//`, not `///` (zlink 0.9 puts field doc comments where `varlinkctl` can't parse the description).
 - Tests check external behaviour only: what a module returns, what the API answers, what the HAL was handed, what the page shows. Store tests run on SQLite, never a hand-written mock of it.

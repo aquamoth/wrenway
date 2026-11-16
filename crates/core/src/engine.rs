@@ -6,7 +6,7 @@
 //! those join here in later slices.
 //!
 //! Two locks, for two jobs:
-//! - `hal` (an async lock) is held for a whole change, HAL calls included, so changes happen one
+//! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
 //!   at a time and areas reach the HAL in the order they were decided;
 //! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
 //!   call, so reads such as `GET /api/v1/devices` never wait on a slow HAL.
@@ -42,11 +42,12 @@ pub enum Changed {
 
 pub struct Engine {
     store: Mutex<Box<dyn Store>>,
-    hal: tokio::sync::Mutex<HalSide>,
+    connection: tokio::sync::Mutex<HalConnection>,
     live: broadcast::Sender<Changed>,
 }
 
-struct HalSide {
+/// The engine's side of the link to the HAL.
+struct HalConnection {
     /// The HAL, while one is connected.
     hal: Option<Arc<dyn Hal>>,
     /// What the HAL was last handed, so that only the areas that changed are handed again. Empty
@@ -58,7 +59,7 @@ impl Engine {
     pub fn new(store: impl Store + 'static) -> Arc<Self> {
         Arc::new(Engine {
             store: Mutex::new(Box::new(store)),
-            hal: tokio::sync::Mutex::new(HalSide { hal: None, handed: None }),
+            connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None }),
             live: broadcast::channel(256).0,
         })
     }
@@ -82,14 +83,17 @@ impl Engine {
 
     /// Changes what people set for a device. The change is saved before this returns.
     pub async fn update_device(&self, id: &DeviceId, patch: &DeviceSpecPatch) -> Result<Device, Error> {
-        let mut side = self.hal.lock().await;
+        let mut conn = self.connection.lock().await;
         let (device, desired) = {
             let mut store = self.store();
             let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
             let mut state = store.state()?;
             let current = derive::device(&state, &seen);
             let spec = patch.apply_to(&current.spec)?;
-            if spec == current.spec {
+            // Nothing to save when the patch sets nothing, or it is already what people set. A device
+            // still on its default spec gets it saved, so a name given to it stays when its hostname
+            // changes.
+            if *patch == DeviceSpecPatch::default() || state.devices.get(id) == Some(&spec) {
                 return Ok(current);
             }
             state.devices.insert(id.clone(), spec);
@@ -98,7 +102,7 @@ impl Engine {
         };
         // The change is saved, which is what the client asked for. If the HAL can't take it now,
         // it gets every area again when it reconnects.
-        if let Err(e) = hand_over(&mut side, desired).await {
+        if let Err(e) = hand_over(&mut conn, desired).await {
             tracing::warn!("the HAL didn't take the change yet: {e}");
         }
         self.announce(Changed::Device(device.clone()));
@@ -107,19 +111,19 @@ impl Engine {
 
     /// A HAL connected: from now on it gets every change. It is handed every area right away.
     pub async fn connected(&self, hal: Arc<dyn Hal>) -> Result<(), Error> {
-        let mut side = self.hal.lock().await;
-        side.hal = Some(hal);
-        side.handed = None;
+        let mut conn = self.connection.lock().await;
+        conn.hal = Some(hal);
+        conn.handed = None;
         let desired = self.desired()?;
-        hand_over(&mut side, desired).await?;
+        hand_over(&mut conn, desired).await?;
         Ok(())
     }
 
     /// The HAL went away. Changes are still saved, and handed over when one connects again.
     pub async fn disconnected(&self) {
-        let mut side = self.hal.lock().await;
-        side.hal = None;
-        side.handed = None;
+        let mut conn = self.connection.lock().await;
+        conn.hal = None;
+        conn.handed = None;
     }
 
     /// Something the HAL saw. Its time is the HAL's clock.
@@ -127,8 +131,8 @@ impl Engine {
         let Some(lease) = observation.lease else {
             return Ok(());
         };
-        let mut side = self.hal.lock().await;
-        let hal = side.hal.clone().ok_or_else(|| HalError::Unreachable("no HAL is connected".into()))?;
+        let mut conn = self.connection.lock().await;
+        let hal = conn.hal.clone().ok_or_else(|| HalError::Unreachable("no HAL is connected".into()))?;
         let now = hal.now().await?;
         let (device, desired) = {
             let mut store = self.store();
@@ -136,8 +140,10 @@ impl Engine {
             let state = store.state()?;
             (derive::device(&state, &seen), derive::desired(&state, &store.seen_devices()?))
         };
-        hand_over(&mut side, desired).await?;
+        let handed = hand_over(&mut conn, desired).await;
+        // The device is stored whatever the HAL says, so clients hear of it either way.
         self.announce(Changed::Device(device));
+        handed?;
         Ok(())
     }
 
@@ -159,15 +165,15 @@ impl Engine {
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed.
-async fn hand_over(side: &mut HalSide, desired: Desired) -> Result<(), HalError> {
-    let Some(hal) = side.hal.clone() else {
+async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), HalError> {
+    let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
-    let before = side.handed.take();
+    let before = conn.handed.take();
     if before.as_ref().map(|b| &b.reachability) != Some(&desired.reachability) {
         hal.apply_reachability(desired.reachability.clone()).await?;
     }
-    side.handed = Some(desired);
+    conn.handed = Some(desired);
     Ok(())
 }
 
@@ -226,6 +232,7 @@ mod tests {
         let hal_time: jiff::Timestamp = "2031-06-07T08:09:10Z".parse().unwrap();
         mock.set_time(hal_time);
 
+        mock.clear_calls();
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
 
         let devices = engine.devices().unwrap();
@@ -234,6 +241,7 @@ mod tests {
         assert_eq!(devices[0].spec.group, GroupId::untrusted());
         assert_eq!(devices[0].status.first_seen, hal_time);
         assert_eq!(devices[0].status.last_seen, hal_time);
+        assert_eq!(mock.calls()[0], Call::Now, "the core asked the HAL for the time");
     }
 
     #[tokio::test]
@@ -266,9 +274,34 @@ mod tests {
 
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
 
-        assert_eq!(mock.calls(), vec![]);
+        assert_eq!(mock.calls(), vec![Call::Now], "the core asked the time, and handed over nothing");
         let Changed::Device(device) = live.try_recv().unwrap();
         assert_eq!(device.status.last_seen, "2031-01-01T00:00:00Z".parse().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_new_device_is_announced_even_when_the_hal_fails_to_take_the_area() {
+        let (engine, mock) = connected_engine().await;
+        mock.set_failing(true);
+        let mut live = engine.subscribe();
+
+        let result = engine.observed(lease("02:00:00:00:00:01", "tablet")).await;
+
+        assert!(matches!(result, Err(Error::Hal(HalError::Failed(_)))), "{result:?}");
+        let Changed::Device(device) = live.try_recv().unwrap();
+        assert_eq!(device.spec.name, "tablet");
+    }
+
+    #[tokio::test]
+    async fn a_device_renamed_to_the_name_it_shows_keeps_it_when_its_hostname_changes() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+
+        engine.update_device(&id, &rename("tablet")).await.unwrap();
+        engine.observed(lease("02:00:00:00:00:01", "android-7f3a")).await.unwrap();
+
+        assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
     }
 
     #[tokio::test]

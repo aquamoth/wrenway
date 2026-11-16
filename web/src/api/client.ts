@@ -8,4 +8,3 @@ export const api = createClient<paths>()
 
 export type Schemas = components['schemas']
 export type Device = Schemas['Device']
-export type ApiError = Schemas['ApiError']

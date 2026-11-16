@@ -2,8 +2,8 @@
 //! records it, so a test can check what the core handed the HAL.
 //!
 //! A test drives it: [`MockHal::set_time`] moves its clock, [`MockHal::report`] puts an
-//! observation on its stream, and [`MockHal::set_contract_version`] makes it a HAL of another
-//! contract version.
+//! observation on its stream, [`MockHal::set_contract_version`] makes it a HAL of another
+//! contract version, and [`MockHal::set_failing`] makes it fail every area it is handed.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,10 +14,12 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{CONTRACT_VERSION, Hal, HalError, Handshake, Observation, Reachability};
 
-/// One call the core made, as the mock recorded it. Handshakes, clock readings and the start of
-/// the observation stream are not recorded: they hand the HAL nothing.
+/// One call the core made, as the mock recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
+    Handshake,
+    Now,
+    Observe,
     ApplyReachability(Reachability),
 }
 
@@ -32,6 +34,8 @@ struct Inner {
     contract_version: u32,
     now: jiff::Timestamp,
     calls: Vec<Call>,
+    /// Whether every `apply_*` call fails.
+    failing: bool,
     /// Everything reported so far: a new observer gets these first, as from a real HAL.
     reported: Vec<Observation>,
 }
@@ -45,6 +49,7 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 calls: Vec::new(),
+                failing: false,
                 reported: Vec::new(),
             }),
             live: broadcast::channel(64).0,
@@ -57,6 +62,11 @@ impl MockHal {
 
     pub fn set_time(&self, now: jiff::Timestamp) {
         self.lock().now = now;
+    }
+
+    /// Makes every `apply_*` call fail, as on a HAL whose OS tools said no.
+    pub fn set_failing(&self, failing: bool) {
+        self.lock().failing = failing;
     }
 
     /// Puts an observation on the stream of every current observer, and of every later one.
@@ -83,11 +93,10 @@ impl MockHal {
     }
 
     /// The last reachability area the core handed over, if any.
-    // `find_map` is for the calls of the other areas, which are added as the areas are.
-    #[allow(clippy::unnecessary_find_map)]
     pub fn reachability(&self) -> Option<Reachability> {
         self.lock().calls.iter().rev().find_map(|c| match c {
             Call::ApplyReachability(r) => Some(r.clone()),
+            _ => None,
         })
     }
 
@@ -99,22 +108,31 @@ impl MockHal {
 #[async_trait]
 impl Hal for MockHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
-        Ok(Handshake { contract_version: self.lock().contract_version, product: "mock HAL".into() })
+        let mut inner = self.lock();
+        inner.calls.push(Call::Handshake);
+        Ok(Handshake { contract_version: inner.contract_version, product: "mock HAL".into() })
     }
 
     async fn now(&self) -> Result<jiff::Timestamp, HalError> {
-        Ok(self.lock().now)
+        let mut inner = self.lock();
+        inner.calls.push(Call::Now);
+        Ok(inner.now)
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        inner.calls.push(Call::Observe);
         let known = futures_util::stream::iter(inner.reported.clone());
         let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
         Ok(known.chain(live).boxed())
     }
 
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
-        self.lock().calls.push(Call::ApplyReachability(desired));
+        let mut inner = self.lock();
+        inner.calls.push(Call::ApplyReachability(desired));
+        if inner.failing {
+            return Err(HalError::Failed("the mock HAL was told to fail".into()));
+        }
         Ok(())
     }
 }

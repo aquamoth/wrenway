@@ -85,6 +85,19 @@ async fn the_clock_is_the_hals() {
 }
 
 #[tokio::test]
+async fn the_mock_records_every_call_that_reaches_it() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+
+    client.handshake().await.unwrap();
+    client.now().await.unwrap();
+    client.apply_reachability(Reachability::default()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::Handshake, Call::Now, Call::ApplyReachability(Reachability::default())]);
+}
+
+#[tokio::test]
 async fn the_hal_gets_the_whole_reachability_area() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());

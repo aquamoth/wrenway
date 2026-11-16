@@ -10,7 +10,7 @@ use crate::engine::{Engine, Error};
 
 /// Why the core won't work with a HAL. The core stops: a person has to install a matching HAL.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Refused {
+pub enum HalRefused {
     #[error("the HAL ({product}) speaks contract version {theirs}, and this core speaks only version {ours}")]
     ContractVersion { product: String, theirs: u32, ours: u32 },
 }
@@ -20,7 +20,7 @@ pub enum Refused {
 ///
 /// While no HAL answers, it tries again every `retry`. That wait is the one timer the core takes
 /// from its OS: with no HAL there is no HAL clock to ask, and it never tells the time of day.
-pub async fn run(engine: Arc<Engine>, hal: Arc<dyn Hal>, retry: Duration) -> Refused {
+pub async fn run(engine: Arc<Engine>, hal: Arc<dyn Hal>, retry: Duration) -> HalRefused {
     let mut said_waiting = false;
     loop {
         match connect(&engine, hal.clone()).await {
@@ -30,8 +30,8 @@ pub async fn run(engine: Arc<Engine>, hal: Arc<dyn Hal>, retry: Duration) -> Ref
                 engine.disconnected().await;
                 tracing::warn!("lost the HAL; waiting for it to come back");
             }
-            Err(Connect::Refused(refused)) => return refused,
-            Err(Connect::Failed(e)) => {
+            Err(ConnectError::Refused(refused)) => return refused,
+            Err(ConnectError::Failed(e)) => {
                 if !said_waiting {
                     tracing::info!("waiting for the HAL: {e}");
                     said_waiting = true;
@@ -42,24 +42,24 @@ pub async fn run(engine: Arc<Engine>, hal: Arc<dyn Hal>, retry: Duration) -> Ref
     }
 }
 
-enum Connect {
-    Refused(Refused),
+enum ConnectError {
+    Refused(HalRefused),
     Failed(Error),
 }
 
 /// The handshake and its version check, then the observation stream, then every area handed
 /// over. The stream is opened before the hand-over, so nothing the HAL sees in between is lost.
-async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static, Observation>, Connect> {
-    let handshake = hal.handshake().await.map_err(|e| Connect::Failed(e.into()))?;
+async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static, Observation>, ConnectError> {
+    let handshake = hal.handshake().await.map_err(|e| ConnectError::Failed(e.into()))?;
     if handshake.contract_version != CONTRACT_VERSION {
-        return Err(Connect::Refused(Refused::ContractVersion {
+        return Err(ConnectError::Refused(HalRefused::ContractVersion {
             product: handshake.product,
             theirs: handshake.contract_version,
             ours: CONTRACT_VERSION,
         }));
     }
-    let observations = hal.observe().await.map_err(|e| Connect::Failed(e.into()))?;
-    engine.connected(hal).await.map_err(Connect::Failed)?;
+    let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
+    engine.connected(hal).await.map_err(ConnectError::Failed)?;
     tracing::info!("connected to the HAL ({}, contract version {})", handshake.product, handshake.contract_version);
     Ok(observations)
 }
@@ -80,7 +80,10 @@ async fn follow(engine: &Engine, mut observations: BoxStream<'static, Observatio
 
 #[cfg(test)]
 mod tests {
-    use wrenway_hal::{Lease, mock::MockHal};
+    use wrenway_hal::{
+        Lease,
+        mock::{Call, MockHal},
+    };
 
     use super::*;
     use crate::store::SqliteStore;
@@ -95,13 +98,13 @@ mod tests {
 
         assert_eq!(
             refused,
-            Refused::ContractVersion {
+            HalRefused::ContractVersion {
                 product: "mock HAL".into(),
                 theirs: CONTRACT_VERSION + 1,
                 ours: CONTRACT_VERSION
             }
         );
-        assert_eq!(mock.calls(), vec![]);
+        assert_eq!(mock.calls(), vec![Call::Handshake], "handed nothing after the handshake");
     }
 
     #[tokio::test]

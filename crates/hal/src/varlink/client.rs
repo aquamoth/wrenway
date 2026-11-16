@@ -25,10 +25,6 @@ impl VarlinkHal {
         VarlinkHal { endpoint, conn: Mutex::new(None) }
     }
 
-    pub fn endpoint(&self) -> &Endpoint {
-        &self.endpoint
-    }
-
     /// Calls `method` with `parameters` and reads its one reply as `R`.
     async fn call<R: DeserializeOwned>(&self, method: &str, parameters: Value) -> Result<R, HalError> {
         let mut guard = self.conn.lock().await;

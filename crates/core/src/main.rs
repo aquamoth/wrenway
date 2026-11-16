@@ -61,6 +61,9 @@ fn main() -> ExitCode {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zlink=warn".into()),
         )
+        // No timestamps: the core reads no time from its OS, not even for its log. A service manager
+        // such as journald stamps each line as it arrives.
+        .without_time()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();

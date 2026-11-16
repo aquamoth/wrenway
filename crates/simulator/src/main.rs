@@ -51,9 +51,6 @@ enum Command {
         /// The name the device gives for itself.
         #[arg(long)]
         hostname: Option<String>,
-        /// The address it gets; the next free one when left out.
-        #[arg(long, value_name = "ADDRESS")]
-        ip: Option<String>,
     },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet).
     Show,
@@ -79,10 +76,10 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<(), String> {
     match cli.command.unwrap_or(Command::Run { contract_version: CONTRACT_VERSION }) {
         Command::Run { contract_version } => serve(cli.socket, cli.control, contract_version).await,
-        Command::Lease { hardware_address, hostname, ip } => {
+        Command::Lease { hardware_address, hostname } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
-                .lease(&hardware_address, hostname.as_deref(), ip.as_deref())
+                .lease(&hardware_address, hostname.as_deref())
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;

@@ -32,17 +32,17 @@ impl World {
         World { inner: Mutex::new(Inner::default()), live: broadcast::channel(256).0 }
     }
 
-    /// A device asked for an address. A device that already has a lease keeps its address.
-    pub fn lease(&self, hardware_address: String, hostname: Option<String>, ip_address: Option<String>) -> Lease {
+    /// A device asked for an address and got a lease: a documentation address (RFC 5737), one per
+    /// device, from 192.0.2.100 up. A device asking again gets its lease again, with its new hostname.
+    pub fn lease(&self, hardware_address: String, hostname: Option<String>) -> Lease {
         let mut inner = self.lock();
-        let known = inner.leases.iter().find(|l| l.hardware_address == hardware_address).map(|l| l.ip_address.clone());
-        let ip_address = ip_address.or(known).unwrap_or_else(|| {
-            // Documentation addresses (RFC 5737), one per device, from 192.0.2.100 up.
-            format!("192.0.2.{}", 100 + inner.leases.len() % 150)
-        });
-        let lease = Lease { hardware_address, ip_address, hostname };
-        inner.leases.retain(|l| l.hardware_address != lease.hardware_address);
-        inner.leases.push(lease.clone());
+        let known = inner.leases.iter().position(|l| l.hardware_address == hardware_address);
+        let n = known.unwrap_or(inner.leases.len());
+        let lease = Lease { hardware_address, ip_address: format!("192.0.2.{}", 100 + n), hostname };
+        match known {
+            Some(n) => inner.leases[n] = lease.clone(),
+            None => inner.leases.push(lease.clone()),
+        }
         let _ = self.live.send(Observation::lease(lease.clone()));
         lease
     }

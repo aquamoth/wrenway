@@ -3,7 +3,7 @@
 resolver = "3"
 members = ["crates/hal", "crates/core", "crates/simulator", "xtask"]
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner.
-default-members = ["crates/hal", "crates/core", "crates/simulator", "xtask"]
+default-members = ["crates/hal", "crates/core", "crates/simulator"]
 
 [workspace.package]
 version = "0.1.0"
