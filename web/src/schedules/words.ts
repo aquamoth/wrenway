@@ -44,11 +44,14 @@ export function days(chosen: Day[]): string {
   return set.map((d) => DAY[d].short).join(', ')
 }
 
-/** What a schedule is doing, in a few words: "Running until Tue 07:00", "Next Mon 21:00" or "Deactivated". */
+/**
+ * What a schedule is doing, in a few words: "Running until Tue 07:00", "Next Mon 21:00" or "Deactivated".
+ * A next block that an override delayed says so: "Next Mon 21:30 (delayed)".
+ */
 export function doing(schedule: Schedule): string {
   const { running, next } = schedule.status
   if (!schedule.spec.active) return 'Deactivated'
   if (running) return `Running until ${when(running.end)}`
-  if (next) return `Next ${when(next.start)}`
+  if (next) return `Next ${when(next.start)}${next.start !== next.scheduled_start ? ' (delayed)' : ''}`
   return ''
 }

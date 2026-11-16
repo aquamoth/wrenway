@@ -1,7 +1,8 @@
 // One schedule in a bottom sheet, grown from the schedule page of prototype/daily-phone-ui (variant
-// A): its name, renamed in place; what it is doing now, as the appliance worked it out; its access
-// groups and its blocks, each change saved as it is made (no Edit, no Save); and in its action bar,
-// Deactivate or Activate, and Delete, which asks again in place before it deletes.
+// A): its name, renamed in place; what it is doing now, as the appliance worked it out, with the
+// overrides it offers now under it (skip, delay, end); its access groups and its blocks, each change
+// saved as it is made (no Edit, no Save); and in its action bar, Deactivate or Activate, and Delete,
+// which asks again in place before it deletes.
 import { useState } from 'react'
 import { api, MAX_NAME, type Schedule, type ScheduleSpec } from '../api/client'
 import type { SheetProps } from '../daily/sheets'
@@ -11,6 +12,7 @@ import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import { BlockFields, GroupChips, toggled } from './fields'
 import { useSchedule } from './live'
+import { OverrideButtons } from './OverrideButtons'
 import { doing } from './words'
 
 /** Saves a change to a schedule's spec; resolves `false` when the appliance refused it. */
@@ -43,9 +45,14 @@ export function ScheduleSheet({ id, open, onClose }: SheetProps & { id: string }
   )
 }
 
-/** What the schedule is doing now: running until, next, or deactivated. */
+/** What the schedule is doing now (running until, next, or deactivated), and the overrides it offers now. */
 function ScheduleDoing({ schedule }: { schedule: Schedule }) {
-  return <p className="mt-4 rounded-2xl bg-white p-4 font-medium shadow-sm">{doing(schedule) || 'Nothing coming up'}</p>
+  return (
+    <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
+      <p className="font-medium">{doing(schedule) || 'Nothing coming up'}</p>
+      <OverrideButtons schedule={schedule} />
+    </div>
+  )
 }
 
 /** The access groups it covers. The last one stays: a schedule covers at least one. */
