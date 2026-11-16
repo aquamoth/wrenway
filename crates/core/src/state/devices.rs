@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{GroupId, checked_name};
+use super::{Done, GroupId, checked_name};
 use crate::refusal::Refusal;
 
 /// A device's id: the appliance's own, never a hardware address. It never changes.
@@ -56,20 +56,20 @@ impl DeviceSpec {
     /// What changed from `before` to this spec, as a revision's summary says it. `group` is the
     /// name of the access group it is in now.
     pub fn summary_since(&self, before: &DeviceSpec, group: &str) -> String {
-        let whose = format!("device \"{}\"", before.name);
-        let mut did = Vec::new();
+        let item = format!("device \"{}\"", before.name);
+        let mut done = Vec::new();
         if self.name != before.name {
-            did.push((format!("Renamed {whose} to \"{}\"", self.name), format!("renamed it \"{}\"", self.name)));
+            done.push(Done::renamed(&item, &self.name));
         }
         if self.group != before.group {
-            did.push((format!("Moved {whose} to {group}"), format!("moved it to {group}")));
+            done.push(Done { first: format!("Moved {item} to {group}"), then: format!("moved it to {group}") });
         }
         if self.paused != before.paused {
-            did.push(super::paused_or_resumed(self.paused, &whose));
+            done.push(Done::paused(&item, self.paused));
         }
         // With nothing else: the name it showed, given to it for good, so it stays when its
         // hostname changes.
-        super::summary(&did).unwrap_or_else(|| format!("Named device \"{}\"", self.name))
+        Done::summary(&done).unwrap_or_else(|| format!("Named device \"{}\"", self.name))
     }
 }
 

@@ -16,11 +16,11 @@ pub struct Reachability {
     // every device until Activate.
     pub black_hole: Vec<String>,
     // The hardware addresses of the devices that are paused, each one also in its group above: they
-    // reach nothing (no other device, not the management, not the internet) until they are
-    // resumed, whatever their group's rules say. Like every device that isn't black-holed, they
-    // still reach the appliance's DHCP and DNS, so they are back at once when resumed. The core
-    // lists each device of a paused group here, as well as a device paused on its own; never a
-    // black-holed one.
+    // reach nothing (no other device, not the management, not the internet, not the appliance's
+    // DNS) until they are resumed, whatever their group's rules say. Only the appliance's DHCP
+    // still answers them, so they keep their addresses and are back at once when resumed. The
+    // core lists each device of a paused group here, as well as a device paused on its own; never
+    // a black-holed one.
     pub paused: Vec<String>,
 }
 
@@ -37,6 +37,7 @@ pub struct AccessGroup {
     // Whether its devices may reach the internet.
     pub internet: bool,
     // Whether its devices may reach the appliance's management: its web UI and its REST API.
-    // Every device that isn't black-holed reaches the appliance's DHCP and DNS whatever this says.
+    // Every device that isn't black-holed or paused reaches the appliance's DHCP and DNS whatever
+    // this says.
     pub management: bool,
 }

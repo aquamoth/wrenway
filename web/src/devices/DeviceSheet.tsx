@@ -19,20 +19,25 @@ export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) 
   const device = useLive('devices')?.find((d) => d.id === id)
   const group = useGroup(device?.spec.group ?? '')
   if (!device) return null
+  // A device in the Black hole reaches nothing, for good: a pause would change nothing, and its
+  // group's access would say nothing true, so neither shows.
+  const offNetwork = device.spec.group === 'black_hole'
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name}>
-      <DeviceHead device={device} group={group} />
-      <div className="mt-4">
-        <DevicePause device={device} />
-      </div>
+      <DeviceHead device={device} group={group} showAccess={!offNetwork} />
+      {!offNetwork && (
+        <div className="mt-4">
+          <DevicePause device={device} />
+        </div>
+      )}
       <DeviceNotice group={device.spec.group} />
       <DeviceDetails device={device} />
     </BottomSheet>
   )
 }
 
-/** The device's icon and name, renamed in place, and under it the access group it is in. */
-function DeviceHead({ device, group }: { device: Device; group: Group | undefined }) {
+/** The device's icon and name, renamed in place, and under it the access group it is in, with that group's access as a dot. */
+function DeviceHead({ device, group, showAccess }: { device: Device; group: Group | undefined; showAccess: boolean }) {
   const rename = async (name: string) => {
     const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } })
     return !error
@@ -46,7 +51,7 @@ function DeviceHead({ device, group }: { device: Device; group: Group | undefine
       <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-600">
         <span aria-hidden="true">{lookOf(device.spec.group).icon}</span>
         {group?.spec.name ?? device.spec.group}
-        {group && <AccessDot group={group} />}
+        {group && showAccess && <AccessDot group={group} />}
       </p>
     </div>
   )

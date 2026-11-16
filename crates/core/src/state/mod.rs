@@ -74,25 +74,39 @@ fn checked_name(name: &str, whose: &str) -> Result<String, Refusal> {
     Ok(name.to_string())
 }
 
-/// A revision's summary of a change to one device or access group, from what it did, in order:
-/// `None` when it did nothing. Each thing done comes as two wordings, `(first, then)`: in full when
-/// it comes first, naming the item ("Paused device \"tablet\""), and after that as what was done to
-/// "it" ("paused it"). So a change that did three things reads: `Renamed device "tablet" to "Kitchen
-/// tablet", moved it to Home and paused it`.
-fn summary(did: &[(String, String)]) -> Option<String> {
-    let ((first, _), rest) = did.split_first()?;
-    let mut text = first.clone();
-    for (n, (_, then)) in rest.iter().enumerate() {
-        text += if n + 1 == rest.len() { " and " } else { ", " };
-        text += then;
-    }
-    Some(text)
+/// One thing a change did to a device or an access group, as a revision's summary says it. One
+/// change can do several things at once (a client may send a new name and a pause together), so
+/// each has two wordings: `first`, in full, naming the item, for when it comes first ("Paused
+/// device \"tablet\""), and `then`, about "it", for when it follows another ("paused it").
+struct Done {
+    first: String,
+    then: String,
 }
 
-/// What a pause or a resume did, as [`summary`] takes it: `whose` is the item, as in `device "tablet"`.
-fn paused_or_resumed(paused: bool, whose: &str) -> (String, String) {
-    match paused {
-        true => (format!("Paused {whose}"), "paused it".into()),
-        false => (format!("Resumed {whose}"), "resumed it".into()),
+impl Done {
+    /// `item` got a new name. `item` is the item as a summary names it: `device "tablet"`.
+    fn renamed(item: &str, name: &str) -> Done {
+        Done { first: format!("Renamed {item} to \"{name}\""), then: format!("renamed it \"{name}\"") }
+    }
+
+    /// `item` was paused, or resumed.
+    fn paused(item: &str, paused: bool) -> Done {
+        match paused {
+            true => Done { first: format!("Paused {item}"), then: "paused it".into() },
+            false => Done { first: format!("Resumed {item}"), then: "resumed it".into() },
+        }
+    }
+
+    /// The summary of everything one change did, in order, or `None` when it did nothing. A change
+    /// that did three things reads: `Renamed device "tablet" to "Kitchen tablet", moved it to Home
+    /// and paused it`.
+    fn summary(done: &[Done]) -> Option<String> {
+        let (first, rest) = done.split_first()?;
+        let mut text = first.first.clone();
+        for (n, next) in rest.iter().enumerate() {
+            text += if n + 1 == rest.len() { " and " } else { ", " };
+            text += &next.then;
+        }
+        Some(text)
     }
 }

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::checked_name;
+use super::{Done, checked_name};
 use crate::refusal::Refusal;
 
 /// An access group's id: a short, stable string of the appliance's own. The built-in groups are
@@ -130,15 +130,16 @@ pub struct GroupSpecPatch {
 impl GroupSpec {
     /// What changed from `before` to this spec, as a revision's summary says it.
     pub fn summary_since(&self, before: &GroupSpec) -> String {
-        let whose = format!("access group \"{}\"", before.name);
-        let mut did = Vec::new();
+        let item = format!("access group \"{}\"", before.name);
+        let mut done = Vec::new();
         if self.name != before.name {
-            did.push((format!("Renamed {whose} to \"{}\"", self.name), format!("renamed it \"{}\"", self.name)));
+            done.push(Done::renamed(&item, &self.name));
         }
         if self.paused != before.paused {
-            did.push(super::paused_or_resumed(self.paused, &whose));
+            done.push(Done::paused(&item, self.paused));
         }
-        super::summary(&did).unwrap_or_else(|| format!("Changed {whose}"))
+        // The engine saves no change that changes nothing, so this fallback is never a revision's.
+        Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
     }
 }
 

@@ -20,8 +20,9 @@ async function onTab(testbed: Testbed, tab: string, heading: string): Promise<Pa
 
 const onFamily = (testbed: Testbed) => onTab(testbed, 'Family', 'Family Wi-Fi')
 
-/** A group's card on the Family tab: the button that opens its sheet (its pause button is "Pause Home"). */
-const card = (page: Page, group: string) => page.getByRole('main').getByRole('button', { name: new RegExp(`^${group}`) })
+/** A group's card on the Family tab: the button that opens its sheet, named after the group. Its pause button ("⏸ Pause") is not it. */
+const card = (page: Page, name: string | RegExp) =>
+  page.getByRole('main').getByRole('button', { name }).filter({ hasNotText: /^\W*(Pause|Resume)$/ })
 
 /** The hardware addresses the simulator was last handed as paused. */
 async function paused(testbed: Testbed): Promise<string[]> {
@@ -75,14 +76,18 @@ test('a device paused from its sheet stops only that device, and pauses survive 
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
   await testbed.device('02:00:00:00:00:02', 'laptop', 'home')
   await testbed.device('02:00:00:00:00:03', 'tv', 'visitors')
-  const page = await onTab(testbed, 'Devices', 'Devices')
+  const [page, other] = [await onTab(testbed, 'Devices', 'Devices'), await onTab(testbed, 'Devices', 'Devices')]
+  for (const p of [page, other]) await p.getByRole('main').getByRole('button', { name: /tablet/ }).click()
   const device = page.getByRole('dialog', { name: 'tablet' })
-
-  await page.getByRole('main').getByRole('button', { name: /tablet/ }).click()
   await expect(device.getByRole('button', { name: 'Pause tablet' })).toHaveCSS('background-color', GREEN)
+  // Its group's access shows as a dot after the group's name.
+  await expect(device.getByRole('img', { name: 'Online' })).toBeVisible()
+
   await device.getByRole('button', { name: 'Pause tablet' }).click()
 
   await expect(device.getByRole('button', { name: 'Resume tablet' })).toHaveCSS('background-color', RED)
+  await expect(other.getByRole('dialog', { name: 'tablet' }).getByRole('button', { name: 'Resume tablet' })).toHaveCSS('background-color', RED, { timeout: 1_000 })
+  await expect(device.getByRole('img', { name: 'Online' }), 'its group still runs').toBeVisible()
   await expect.poll(() => paused(testbed)).toEqual(['02:00:00:00:00:01'])
   expect((await testbed.get('/api/v1/groups/home')).body).toMatchObject({ status: { access: 'free' } })
 
@@ -101,4 +106,18 @@ test('a device paused from its sheet stops only that device, and pauses survive 
   await page.keyboard.press('Escape')
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Family' }).click()
   await expect(page.getByRole('main').getByRole('button', { name: 'Resume Visitors' })).toHaveCSS('background-color', RED)
+})
+
+test('a device in the Black hole offers no pause, since it reaches nothing anyway', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  await testbed.device('02:00:00:00:00:01', 'stranger', 'black_hole')
+  const page = await onTab(testbed, 'Devices', 'Devices')
+
+  await page.getByRole('main').getByRole('button', { name: /stranger/ }).click()
+
+  const device = page.getByRole('dialog', { name: 'stranger' })
+  await expect(device.getByText('Every packet is logged and dropped.')).toBeVisible()
+  await expect(device.getByRole('button', { name: /Pause|Resume/ })).toHaveCount(0)
+  await expect(device.getByRole('img')).toHaveCount(0)
 })
