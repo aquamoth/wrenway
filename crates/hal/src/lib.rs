@@ -27,7 +27,7 @@ pub mod mock;
 
 pub use areas::{AccessGroup, Dhcp, Networks, Reachability};
 pub use error::HalError;
-pub use observation::{Lease, Observation, Upstream, UpstreamLease};
+pub use observation::{Lease, Observation, Presence, Upstream, UpstreamLease};
 pub use time::Time;
 
 use async_trait::async_trait;
@@ -35,7 +35,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 4;
+pub const CONTRACT_VERSION: u32 = 5;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

@@ -324,6 +324,167 @@
         }
       }
     },
+    "/api/v1/groups": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "List the access groups, in the order they are offered: the built-in ones are Home, Visitors,\nUntrusted and the Black hole.",
+        "operationId": "list_groups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{id}": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Read one access group.",
+        "operationId": "get_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The access group's id, such as `home`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every\ngroup is built in, so this is always refused: groups of an owner's own come in a later build.",
+        "operationId": "delete_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The access group's id, such as `home`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A built-in group can't be deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Change what people set for an access group, such as its name. It applies at once, and every\nlive subscriber hears the group as it is now. Visitors, Untrusted and the Black hole keep their\nnames (`status.fixed`).",
+        "operationId": "update_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The access group's id, such as `home`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The access group, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The change can't be made, such as an empty name, or a new name for a group that keeps its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/setup": {
       "get": {
         "tags": [
@@ -546,6 +707,13 @@
   },
   "components": {
     "schemas": {
+      "Access": {
+        "type": "string",
+        "description": "Whether anything stops an access group's network access right now, as the appliance works it\nout, so that every client shows the same.",
+        "enum": [
+          "free"
+        ]
+      },
       "Account": {
         "type": "object",
         "description": "Someone who signs in to the appliance. This build has only the root account, the owner's.",
@@ -767,6 +935,86 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_Group": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "An access group: a named set of devices that share the same network rules. Every device is in\nexactly one.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/GroupId"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/GroupSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/GroupStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "An access group: a named set of devices that share the same network rules. Every device is in\nexactly one.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/GroupId"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/GroupSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/GroupStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Wan": {
         "oneOf": [
           {
@@ -932,6 +1180,7 @@
         "type": "object",
         "description": "What the appliance observes about a device. Only the appliance writes it.",
         "required": [
+          "online",
           "hardware_addresses",
           "first_seen",
           "last_seen"
@@ -971,6 +1220,10 @@
             "type": "string",
             "format": "date-time",
             "description": "When the appliance last saw it."
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Whether it is on the network now, as the appliance sees it. False while the appliance can't\nreach its hardware, since then it sees nothing."
           }
         }
       },
@@ -987,10 +1240,109 @@
         },
         "additionalProperties": false
       },
+      "Group": {
+        "type": "object",
+        "description": "An access group: a named set of devices that share the same network rules. Every device is in\nexactly one.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/GroupId"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/GroupSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GroupStatus"
+          }
+        }
+      },
       "GroupId": {
         "type": "string",
         "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`.",
         "example": "untrusted"
+      },
+      "GroupList": {
+        "type": "object",
+        "description": "Every access group.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          }
+        }
+      },
+      "GroupSpec": {
+        "type": "object",
+        "description": "What people set for an access group.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name people know it by.",
+            "example": "Home"
+          }
+        }
+      },
+      "GroupSpecPatch": {
+        "type": "object",
+        "description": "A change to an access group's spec, as a client writes it. A field left out stays as it is.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name: 1 to 64 characters, without leading or trailing spaces. Visitors, Untrusted and\nthe Black hole keep their names."
+          }
+        },
+        "additionalProperties": false
+      },
+      "GroupStatus": {
+        "type": "object",
+        "description": "What the appliance works out about an access group. Only the appliance writes it.",
+        "required": [
+          "built_in",
+          "fixed",
+          "access"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access",
+            "description": "Whether anything stops its devices' network access right now."
+          },
+          "built_in": {
+            "type": "boolean",
+            "description": "Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it\ncan't be deleted."
+          },
+          "fixed": {
+            "type": "boolean",
+            "description": "Its name and its rules are the appliance's own (Visitors, Untrusted and the Black hole): it\ncan't be renamed or given other rules."
+          }
+        }
+      },
+      "GroupUpdate": {
+        "type": "object",
+        "description": "A change to an access group: the fields of its `spec` to change. Fields left out stay as they\nare.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/GroupSpecPatch"
+          }
+        },
+        "additionalProperties": false
       },
       "NewAccount": {
         "type": "object",
@@ -1088,6 +1440,27 @@
                     "type": "string",
                     "enum": [
                       "devices"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Group"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "groups"
                     ]
                   }
                 }
@@ -1230,6 +1603,7 @@
         "description": "What can be subscribed to.",
         "enum": [
           "devices",
+          "groups",
           "wans"
         ]
       },

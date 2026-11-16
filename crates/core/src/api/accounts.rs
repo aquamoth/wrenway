@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::{
+    Extension,
     extract::State,
     http::{StatusCode, header::SET_COOKIE},
 };
@@ -14,7 +15,11 @@ use super::{
     error::{ApiError, Json, Path, Rejection},
     session,
 };
-use crate::{engine::Engine, resources::Account, state::AccountId};
+use crate::{
+    engine::Engine,
+    resources::{Account, Author},
+    state::AccountId,
+};
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new()
@@ -134,11 +139,12 @@ pub struct AccountSpecPatch {
 async fn update_account(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
+    by: Option<Extension<Author>>,
     Json(update): Json<AccountUpdate>,
 ) -> Result<Json<Account>, Rejection> {
     let id = AccountId(id);
     match &update.spec.password {
-        Some(password) => Ok(Json(engine.change_password(&id, password).await?)),
+        Some(password) => Ok(Json(engine.change_password(&id, password, by.map(|Extension(author)| author)).await?)),
         None => Ok(Json(engine.account(&id)?)),
     }
 }

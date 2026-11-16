@@ -25,7 +25,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::session;
 use crate::{
     engine::{Changed, Engine},
-    resources::{Device, Wan},
+    resources::{Device, Group, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -38,6 +38,8 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 pub enum Topic {
     /// Every device.
     Devices,
+    /// Every access group.
+    Groups,
     /// Every WAN.
     Wans,
 }
@@ -55,6 +57,7 @@ pub enum ClientMessage {
 #[serde(tag = "topic", rename_all = "snake_case")]
 pub enum ServerMessage {
     Devices(CollectionEvent<Device>),
+    Groups(CollectionEvent<Group>),
     Wans(CollectionEvent<Wan>),
 }
 
@@ -130,34 +133,25 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
     }
 }
 
+/// A topic's every item as it is now; `None` when the store can't be read, which is logged.
 fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
-    match topic {
-        Topic::Devices => match engine.devices() {
-            Ok(items) => Some(ServerMessage::Devices(CollectionEvent::Snapshot { items })),
-            Err(e) => {
-                tracing::error!("no snapshot of the devices: {e}");
-                None
-            }
-        },
-        Topic::Wans => match engine.wans() {
-            Ok(items) => Some(ServerMessage::Wans(CollectionEvent::Snapshot { items })),
-            Err(e) => {
-                tracing::error!("no snapshot of the WANs: {e}");
-                None
-            }
-        },
-    }
+    use CollectionEvent::Snapshot;
+    let message = match topic {
+        Topic::Devices => engine.devices().map(|items| ServerMessage::Devices(Snapshot { items })),
+        Topic::Groups => engine.groups().map(|items| ServerMessage::Groups(Snapshot { items })),
+        Topic::Wans => engine.wans().map(|items| ServerMessage::Wans(Snapshot { items })),
+    };
+    message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
 
+/// What a client subscribed to `topics` hears of a change: the item as it is now, or nothing when
+/// it isn't subscribed to the item's topic.
 fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> {
-    match change {
-        Changed::Device(item) if topics.contains(&Topic::Devices) => {
-            Some(ServerMessage::Devices(CollectionEvent::Changed { item }))
-        }
-        Changed::Device(_) => None,
-        Changed::Wan(item) if topics.contains(&Topic::Wans) => {
-            Some(ServerMessage::Wans(CollectionEvent::Changed { item }))
-        }
-        Changed::Wan(_) => None,
-    }
+    use CollectionEvent::Changed as Item;
+    let (topic, message) = match change {
+        Changed::Device(item) => (Topic::Devices, ServerMessage::Devices(Item { item })),
+        Changed::Group(item) => (Topic::Groups, ServerMessage::Groups(Item { item })),
+        Changed::Wan(item) => (Topic::Wans, ServerMessage::Wans(Item { item })),
+    };
+    topics.contains(&topic).then_some(message)
 }

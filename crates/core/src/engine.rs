@@ -3,17 +3,18 @@
 //! every live subscriber what changed.
 //!
 //! History starts at Activate ([`Engine::activate`]), which saves revision 1. The wizard's saves
-//! before it are not revisions. Making every later change a revision, and the confirm window, join
-//! here in later slices, the way [`Engine::activate`] describes.
+//! before it are not revisions; from Activate on, every change people make is one, the way
+//! [`Engine::stamp`] says. The confirm window joins here in a later slice.
 //!
-//! Three locks, for three jobs:
+//! Four locks, for four jobs:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
 //!   at a time and areas reach the HAL in the order they were decided;
 //! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
 //!   call, so reads such as `GET /api/v1/devices` never wait on a slow HAL;
-//! - `ports` (a plain lock) guards the box's ports as the HAL sees them, which is live state kept in
-//!   memory, never in the store (see [`Ports`]). When both plain locks are needed, `store` is taken
-//!   first.
+//! - `ports` and `online` (plain locks) guard the box's ports and the devices on the network as the
+//!   HAL sees them, which is live state kept in memory, never in the store (see [`Ports`] and
+//!   [`Online`]). When `store` is needed too, it is taken first; `ports` and `online` are never
+//!   held together.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -23,10 +24,10 @@ use wrenway_hal::{Hal, HalError, Observation};
 use crate::{
     credentials,
     derive::{self, Desired},
-    observations::{PortLeases, Ports},
+    observations::{Online, PortLeases, Ports, SeenDevice},
     refusal::Refusal,
-    resources::{Account, Author, Device, Revision, RevisionStatus, Setup, Wan, WanId},
-    state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, Role, SetupSpecPatch, WanSpecPatch},
+    resources::{Account, Author, Device, Group, Revision, RevisionStatus, Setup, Wan, WanId},
+    state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
     store::{Store, StoreError},
 };
 
@@ -44,6 +45,7 @@ pub enum Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed {
     Device(Device),
+    Group(Group),
     Wan(Wan),
 }
 
@@ -55,6 +57,9 @@ pub struct Engine {
     /// connects, so the WAN check runs again with each HAL connection: after a restart of the core
     /// or the HAL, a cable that moved meanwhile is noticed.
     ports: Mutex<Option<Ports>>,
+    /// The hardware addresses the connected HAL sees on the network now. Emptied whenever a HAL
+    /// connects or goes away, so a device is online only while a HAL says so.
+    online: Mutex<Online>,
     live: broadcast::Sender<Changed>,
     /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
     hashing: tokio::sync::Semaphore,
@@ -81,6 +86,7 @@ impl Engine {
             store: Mutex::new(Box::new(store)),
             connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None }),
             ports: Mutex::new(None),
+            online: Mutex::new(Online::new()),
             live: broadcast::channel(256).0,
             hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
         })
@@ -94,13 +100,13 @@ impl Engine {
 
     pub fn devices(&self) -> Result<Vec<Device>, Error> {
         let store = self.store();
-        Ok(derive::devices(&store.state()?, &store.seen_devices()?))
+        Ok(derive::devices(&store.state()?, &store.seen_devices()?, &self.online()))
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<Device, Error> {
         let store = self.store();
         let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
-        Ok(derive::device(&store.state()?, &seen))
+        Ok(derive::device(&store.state()?, &seen, &self.online()))
     }
 
     /// The WANs: one, on the port set by hand, or else the one the WAN pick chose from what the
@@ -117,8 +123,9 @@ impl Engine {
     /// Changes what people set for a WAN: the owner makes a port the WAN by hand. From then on the
     /// WAN stays on that port whatever the ports see, and the HAL is handed the new WAN at once. The
     /// change is saved before this returns, so it survives a restart.
-    pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch) -> Result<Wan, Error> {
+    pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch, by: Option<Author>) -> Result<Wan, Error> {
         let mut conn = self.connection.lock().await;
+        let stamp = self.stamp(&conn, by).await?;
         let (wan, desired) = {
             let mut store = self.store();
             let mut state = store.state()?;
@@ -131,8 +138,11 @@ impl Engine {
                 return Ok(current);
             }
             state.wan_port = by_hand;
-            store.save_state(&state)?;
             let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
+            save_change(&mut **store, &state, stamp, || match wan.spec.port {
+                Some(port) => format!("Set the WAN to port {port}"),
+                None => "Set no WAN".into(),
+            })?;
             (wan, derive::desired(&state, &store.seen_devices()?, &ports.unwrap_or_default()))
         };
         self.saved(&mut conn, desired, Changed::Wan(wan.clone())).await;
@@ -140,27 +150,74 @@ impl Engine {
     }
 
     /// Changes what people set for a device. The change is saved before this returns.
-    pub async fn update_device(&self, id: &DeviceId, patch: &DeviceSpecPatch) -> Result<Device, Error> {
+    pub async fn update_device(
+        &self,
+        id: &DeviceId,
+        patch: &DeviceSpecPatch,
+        by: Option<Author>,
+    ) -> Result<Device, Error> {
         let mut conn = self.connection.lock().await;
+        let stamp = self.stamp(&conn, by).await?;
         let (device, desired) = {
             let mut store = self.store();
             let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
             let mut state = store.state()?;
-            let current = derive::device(&state, &seen);
+            let current = derive::device(&state, &seen, &self.online());
             let spec = patch.apply_to(&current.spec, &GroupId::built_in())?;
-            // Nothing to save when the patch sets nothing, or it is already what people set. A device
-            // still on its default spec gets it saved, so a name given to it stays when its hostname
-            // changes.
-            if *patch == DeviceSpecPatch::default() || state.devices.get(id) == Some(&spec) {
+            // Nothing to save when it is what the device has already. Except that a name given to a
+            // device still on its default spec is saved, even when it is the name it shows, so that
+            // it stays when the device's hostname changes.
+            let named = patch.name.is_some() && !state.devices.contains_key(id);
+            if spec == current.spec && !named {
                 return Ok(current);
             }
-            state.devices.insert(id.clone(), spec);
-            store.save_state(&state)?;
+            state.devices.insert(id.clone(), spec.clone());
+            let group = derive::group(&state, &spec.group).map_or_else(|| spec.group.to_string(), |g| g.spec.name);
+            save_change(&mut **store, &state, stamp, || spec.summary_since(&current.spec, &group))?;
             let ports = self.ports().clone().unwrap_or_default();
-            (derive::device(&state, &seen), derive::desired(&state, &store.seen_devices()?, &ports))
+            (derive::device(&state, &seen, &self.online()), derive::desired(&state, &store.seen_devices()?, &ports))
         };
         self.saved(&mut conn, desired, Changed::Device(device.clone())).await;
         Ok(device)
+    }
+
+    /// Every access group, in the order they are offered.
+    pub fn groups(&self) -> Result<Vec<Group>, Error> {
+        Ok(derive::groups(&self.store().state()?))
+    }
+
+    pub fn group(&self, id: &GroupId) -> Result<Group, Error> {
+        Ok(derive::group(&self.store().state()?, id).ok_or_else(|| no_group(id))?)
+    }
+
+    /// Changes what people set for an access group, such as its name. The change is saved before
+    /// this returns.
+    pub async fn update_group(&self, id: &GroupId, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
+        let mut conn = self.connection.lock().await;
+        let stamp = self.stamp(&conn, by).await?;
+        let (group, desired) = {
+            let mut store = self.store();
+            let mut state = store.state()?;
+            let current = derive::group(&state, id).ok_or_else(|| no_group(id))?;
+            let spec = patch.apply_to(id, &current.spec)?;
+            if spec == current.spec {
+                return Ok(current);
+            }
+            state.groups.insert(id.clone(), spec.clone());
+            save_change(&mut **store, &state, stamp, || spec.summary_since(&current.spec))?;
+            let group = derive::group(&state, id).ok_or_else(|| no_group(id))?;
+            (group, derive::desired(&state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
+        };
+        self.saved(&mut conn, desired, Changed::Group(group.clone())).await;
+        Ok(group)
+    }
+
+    /// Deletes an access group, or says why it can't be. A built-in group can't be deleted, and so
+    /// far every group is built in: owners create groups of their own, and delete them, in a later
+    /// build. Until then this only ever refuses.
+    pub fn delete_group(&self, id: &GroupId) -> Result<(), Error> {
+        let group = self.group(id)?;
+        Err(Refusal::invalid("built_in", format!("{} is built in: it can't be deleted.", group.spec.name)).into())
     }
 
     // ---- first boot: the wizard's place, the root account and sessions ----
@@ -195,30 +252,20 @@ impl Engine {
     /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
     /// that connects later gets it.
     ///
-    /// **How a change becomes a revision** (so far only Activate makes one; every applied change will,
-    /// once a later slice makes it so): under the connection lock, take the time from the HAL, change
-    /// the state, and save it with [`Store::save_revision`], which keeps the current state and its
-    /// revision in one transaction.
+    /// From then on every change people make is a revision too (see [`Engine::stamp`]).
     pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
         let mut conn = self.connection.lock().await;
         state::check_activate(&self.store().state()?)?;
-        let by = by.ok_or_else(Refusal::not_signed_in)?;
-        // While no HAL is connected there is no clock to stamp the revision with, and nobody knows
-        // what the ports see, so the WAN couldn't be fixed.
-        let hal = conn.hal.clone().ok_or_else(|| {
-            Refusal::invalid(
-                "no_hal",
-                "The appliance can't reach its hardware right now, so it can't be activated. Try again in a moment.",
-            )
-        })?;
-        let made_at = hal.now().await?;
+        // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
+        // fixed.
+        let Stamp { made_at, made_by } = stamp(&conn, by, "it can't be activated").await?;
         let (revision, desired) = {
             let mut store = self.store();
             let mut state = store.state()?;
             let ports = self.ports().clone().unwrap_or_default();
             state.wan_port = derive::wan_port(&state, Some(&ports.leases));
             state.activated = true;
-            let made = RevisionStatus { made_at, made_by: by, summary: "Activated".into() };
+            let made = RevisionStatus { made_at, made_by, summary: "Activated".into() };
             let revision = store.save_revision(&state, &made)?;
             (revision, derive::desired(&state, &store.seen_devices()?, &ports))
         };
@@ -252,20 +299,21 @@ impl Engine {
     }
 
     /// Gives an account a new password. Every session stays signed in.
-    pub async fn change_password(&self, id: &AccountId, password: &str) -> Result<Account, Error> {
+    pub async fn change_password(&self, id: &AccountId, password: &str, by: Option<Author>) -> Result<Account, Error> {
         state::check_password(password)?;
         if !self.store().state()?.accounts.contains_key(id) {
             return Err(no_account(id).into());
         }
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
+        let stamp = self.stamp(&conn, by).await?;
         let (account, desired) = {
             let mut store = self.store();
             let mut state = store.state()?;
             let saved = state.accounts.get_mut(id).ok_or_else(|| no_account(id))?;
             saved.password_hash = hash;
             let account = derive::account(id, saved);
-            store.save_state(&state)?;
+            save_change(&mut **store, &state, stamp, || format!("Changed the password of {id}"))?;
             (account, derive::desired(&state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
         };
         hand_over_saved(&mut conn, desired).await;
@@ -336,6 +384,23 @@ impl Engine {
             .expect("checking never panics")
     }
 
+    /// How a change people make is kept: the one rule for every change, from a rename to a new
+    /// password. Asked under the connection lock, before the store is locked, since the time comes
+    /// from the HAL.
+    ///
+    /// - Before Activate: `None`. The change is saved as the current state, and is no revision:
+    ///   history starts at Activate.
+    /// - From Activate on: when, by the HAL's clock, and who makes it (`by`). The change is saved as
+    ///   a revision too, with a summary of what changed ([`save_change`]). A change from nobody
+    ///   signed in is refused then, and so is one while no HAL is connected, since there is no clock
+    ///   to stamp it with.
+    async fn stamp(&self, conn: &HalConnection, by: Option<Author>) -> Result<Option<Stamp>, Error> {
+        if !self.store().state()?.activated {
+            return Ok(None);
+        }
+        Ok(Some(stamp(conn, by, "nothing can be changed").await?))
+    }
+
     /// The end of every change people make, once it is saved: hands the HAL the areas that changed
     /// (see [`hand_over_saved`]) and tells every live subscriber.
     async fn saved(&self, conn: &mut HalConnection, desired: Desired, changed: Changed) {
@@ -345,7 +410,7 @@ impl Engine {
 
     /// A HAL connected, on a box with these ports, as its handshake named them: from now on it gets
     /// every change. It is handed every area right away, and the WAN check starts afresh: the ports
-    /// have what this HAL reports, and nothing until it does.
+    /// have what this HAL reports, and nothing until it does. So does who is on the network.
     pub async fn connected(&self, hal: Arc<dyn Hal>, mut ports: Vec<u32>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         conn.hal = Some(hal);
@@ -354,7 +419,8 @@ impl Engine {
         // derives from them (the WAN's, the DHCP area's) reads the same however a HAL wrote them.
         ports.sort_unstable();
         ports.dedup();
-        let changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;
+        let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;
+        changed.extend(self.change_online(Online::clear)?);
         self.announce_all(changed);
         let desired = self.desired()?;
         hand_over(&mut conn, desired).await?;
@@ -362,21 +428,27 @@ impl Engine {
     }
 
     /// The HAL went away. Changes are still saved, and handed over when one connects again. What
-    /// it saw upstream is forgotten, and the WAN is being checked until a HAL reports again.
+    /// it saw is forgotten: the WAN is being checked, and no device is seen on the network, until a
+    /// HAL reports again.
     pub async fn disconnected(&self) {
         let mut conn = self.connection.lock().await;
         conn.hal = None;
         conn.handed = None;
-        match self.change_ports(|known| *known = None) {
+        let changed = self.change_ports(|known| *known = None).and_then(|mut changed| {
+            changed.extend(self.change_online(Online::clear)?);
+            Ok(changed)
+        });
+        match changed {
             Ok(changed) => self.announce_all(changed),
             Err(e) => tracing::error!("clients didn't hear that the HAL went away: {e}"),
         }
     }
 
     /// Something the HAL saw. A device's lease is stamped with the HAL's clock as it arrives; what a
-    /// port sees upstream carries the HAL's own times.
+    /// port sees upstream carries the HAL's own times; a device coming or going changes only whether
+    /// it is online.
     pub async fn observed(&self, observation: Observation) -> Result<(), Error> {
-        if observation.lease.is_none() && observation.upstream.is_none() {
+        if observation == Observation::default() {
             return Ok(());
         }
         let mut conn = self.connection.lock().await;
@@ -386,7 +458,18 @@ impl Engine {
             let now = hal.now().await?;
             let mut store = self.store();
             let seen = store.record_lease(lease, now)?;
-            changed.push(Changed::Device(derive::device(&store.state()?, &seen)));
+            changed.push(Changed::Device(derive::device(&store.state()?, &seen, &self.online())));
+        }
+        if let Some(presence) = observation.presence {
+            // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
+            let address = presence.hardware_address.to_ascii_lowercase();
+            changed.extend(self.change_online(|online| {
+                if presence.online {
+                    online.insert(address);
+                } else {
+                    online.remove(&address);
+                }
+            })?);
         }
         if let Some(upstream) = observation.upstream {
             changed.extend(self.change_ports(|known| {
@@ -419,6 +502,24 @@ impl Engine {
         Ok(after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect())
     }
 
+    /// Changes which devices the HAL sees on the network with `change`, and gives the announcements
+    /// for every device that came or went with it. As with the ports, the change is made even when
+    /// the store can't be read.
+    fn change_online(&self, change: impl FnOnce(&mut Online)) -> Result<Vec<Changed>, Error> {
+        let store = self.store();
+        let (state, seen) = (store.state(), store.seen_devices());
+        let mut online = self.online();
+        let before = online.clone();
+        change(&mut online);
+        let (state, seen) = (state?, seen?);
+        let on = |set: &Online, device: &SeenDevice| device.hardware_addresses.iter().any(|a| set.contains(a));
+        Ok(seen
+            .iter()
+            .filter(|device| on(&before, device) != on(&online, device))
+            .map(|device| Changed::Device(derive::device(&state, device, &online)))
+            .collect())
+    }
+
     fn desired(&self) -> Result<Desired, Error> {
         let store = self.store();
         let ports = self.ports().clone().unwrap_or_default();
@@ -442,9 +543,51 @@ impl Engine {
         self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn online(&self) -> MutexGuard<'_, Online> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.online.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn ports(&self) -> MutexGuard<'_, Option<Ports>> {
         // Every change to it is one whole call, so a poisoned lock is still safe to use.
         self.ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// When a change is made, by the HAL's clock, and who makes it: what its revision records.
+struct Stamp {
+    made_at: jiff::Timestamp,
+    made_by: Author,
+}
+
+/// Stamps a change that becomes a revision: now, by the HAL's clock, and `by`. Refused when nobody
+/// is signed in (`by` is `None`), and while no HAL is connected, since then there is no clock. `what`
+/// ends that refusal's message, after "so": "it can't be activated".
+async fn stamp(conn: &HalConnection, by: Option<Author>, what: &str) -> Result<Stamp, Error> {
+    let made_by = by.ok_or_else(Refusal::not_signed_in)?;
+    let hal = conn.hal.clone().ok_or_else(|| {
+        Refusal::invalid(
+            "no_hal",
+            format!("The appliance can't reach its hardware right now, so {what}. Try again in a moment."),
+        )
+    })?;
+    Ok(Stamp { made_at: hal.now().await?, made_by })
+}
+
+/// Saves a change people made to the state, as [`Engine::stamp`] decided: as the current state
+/// alone when it has no stamp, before Activate; from Activate on as a revision too, with the summary
+/// `summary` gives. Either way it is saved in one go.
+fn save_change(
+    store: &mut dyn Store,
+    state: &state::State,
+    stamp: Option<Stamp>,
+    summary: impl FnOnce() -> String,
+) -> Result<(), StoreError> {
+    match stamp {
+        None => store.save_state(state),
+        Some(Stamp { made_at, made_by }) => {
+            store.save_revision(state, &RevisionStatus { made_at, made_by, summary: summary() }).map(drop)
+        }
     }
 }
 
@@ -491,10 +634,14 @@ fn no_device(id: &DeviceId) -> Refusal {
     Refusal::not_found("no_such_device", format!("There is no device {id}."))
 }
 
+fn no_group(id: &GroupId) -> Refusal {
+    Refusal::not_found("no_such_group", format!("There is no access group {id}."))
+}
+
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
-        AccessGroup, Dhcp, Lease, Networks, Reachability, Time, Upstream, UpstreamLease,
+        AccessGroup, Dhcp, Lease, Networks, Presence, Reachability, Time, Upstream, UpstreamLease,
         mock::{Call, MockHal},
     };
 
@@ -651,7 +798,7 @@ mod tests {
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
         let id = engine.devices().unwrap()[0].id.clone();
 
-        engine.update_device(&id, &rename("tablet")).await.unwrap();
+        engine.update_device(&id, &rename("tablet"), None).await.unwrap();
         engine.observed(lease("02:00:00:00:00:01", "android-7f3a")).await.unwrap();
 
         assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
@@ -664,7 +811,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let renamed = engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
+        let renamed = engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
 
         assert_eq!(renamed.spec.name, "Kitchen tablet");
         assert_eq!(engine.device(&id).unwrap(), renamed);
@@ -678,7 +825,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         mock.clear_calls();
 
-        engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
+        engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
 
         assert_eq!(mock.calls(), vec![]);
     }
@@ -690,7 +837,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         engine.disconnected().await;
 
-        engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
+        engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
         let later = MockHal::new();
         engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
 
@@ -702,7 +849,7 @@ mod tests {
     async fn renaming_a_device_that_does_not_exist_is_refused() {
         let (engine, _mock) = connected_engine().await;
 
-        let err = engine.update_device(&DeviceId("7".into()), &rename("Kitchen tablet")).await.unwrap_err();
+        let err = engine.update_device(&DeviceId("7".into()), &rename("Kitchen tablet"), None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!(refusal.kind, RefusalKind::NotFound);
@@ -716,12 +863,85 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let err = engine.update_device(&id, &rename(" ")).await.unwrap_err();
+        let err = engine.update_device(&id, &rename(" "), None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!(refusal.kind, RefusalKind::Invalid);
         assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
         assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    // ---- a device on the network, or not ----
+
+    fn presence(mac: &str, online: bool) -> Observation {
+        Observation::presence(Presence { hardware_address: mac.into(), online })
+    }
+
+    fn online(engine: &Engine) -> Vec<bool> {
+        engine.devices().unwrap().into_iter().map(|d| d.status.online).collect()
+    }
+
+    #[tokio::test]
+    async fn a_device_is_offline_until_the_hal_sees_it_and_each_change_is_announced() {
+        let (engine, mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        assert_eq!(online(&engine), [false], "a lease alone says nothing about it");
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+
+        engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+        let Ok(Changed::Device(device)) = live.try_recv() else { panic!("the device was announced") };
+        assert!(device.status.online);
+        assert_eq!(engine.devices().unwrap(), [device]);
+
+        engine.observed(presence("02:00:00:00:00:01", false)).await.unwrap();
+        let Ok(Changed::Device(device)) = live.try_recv() else { panic!("the device was announced") };
+        assert!(!device.status.online);
+        assert_eq!(online(&engine), [false]);
+        assert_eq!(mock.calls(), vec![], "nothing the HAL is handed depends on it");
+    }
+
+    #[tokio::test]
+    async fn a_report_that_changes_nothing_is_not_announced() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+        let mut live = engine.subscribe();
+
+        engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+        engine.observed(presence("02:00:00:00:00:09", false)).await.unwrap();
+
+        assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    #[tokio::test]
+    async fn a_device_the_hal_sees_before_its_lease_is_online_once_it_appears() {
+        let (engine, _mock) = connected_engine().await;
+
+        engine.observed(presence("02:00:00:00:00:0A", true)).await.unwrap();
+        engine.observed(lease("02:00:00:00:00:0a", "tablet")).await.unwrap();
+
+        assert_eq!(online(&engine), [true]);
+    }
+
+    #[tokio::test]
+    async fn when_the_hal_goes_away_every_device_is_offline_until_a_hal_sees_it_again() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+        let mut live = engine.subscribe();
+
+        engine.disconnected().await;
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        let devices: Vec<_> =
+            announced.iter().filter_map(|c| if let Changed::Device(d) = c { Some(d) } else { None }).collect();
+        assert_eq!(devices.len(), 1, "the device was announced: {announced:?}");
+        assert!(!devices[0].status.online, "nobody sees it now");
+
+        engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+        assert_eq!(online(&engine), [false], "what the last HAL saw is forgotten");
+        engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+        assert_eq!(online(&engine), [true]);
     }
 
     // ---- a device's access group ----
@@ -737,7 +957,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let moved = engine.update_device(&id, &move_to(GroupId::visitors())).await.unwrap();
+        let moved = engine.update_device(&id, &move_to(GroupId::visitors()), None).await.unwrap();
 
         assert_eq!(moved.spec.group, GroupId::visitors());
         assert_eq!(moved.spec.name, "tablet");
@@ -753,8 +973,8 @@ mod tests {
         let [tablet, laptop] = [0, 1].map(|i| engine.devices().unwrap()[i].id.clone());
         let handed = mock.calls();
 
-        engine.update_device(&tablet, &move_to(GroupId::home())).await.unwrap();
-        engine.update_device(&laptop, &move_to(GroupId::visitors())).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::home()), None).await.unwrap();
+        engine.update_device(&laptop, &move_to(GroupId::visitors()), None).await.unwrap();
 
         assert_eq!(mock.calls(), handed, "nothing is routed until Activate, so the HAL is handed nothing new");
         assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:01", "02:00:00:00:00:02"]);
@@ -769,8 +989,8 @@ mod tests {
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
             let id = engine.devices().unwrap()[0].id.clone();
-            engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
-            engine.update_device(&id, &move_to(GroupId::black_hole())).await.unwrap();
+            engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
+            engine.update_device(&id, &move_to(GroupId::black_hole()), None).await.unwrap();
             id
         };
 
@@ -787,11 +1007,101 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let err = engine.update_device(&id, &move_to(GroupId("garage".into()))).await.unwrap_err();
+        let err = engine.update_device(&id, &move_to(GroupId("garage".into())), None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_group"));
         assert_eq!(engine.device(&id).unwrap().spec.group, GroupId::untrusted());
+        assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    // ---- access groups ----
+
+    fn rename_group(name: &str) -> GroupSpecPatch {
+        GroupSpecPatch { name: Some(name.into()) }
+    }
+
+    #[tokio::test]
+    async fn the_built_in_groups_are_listed_and_each_is_read_by_its_id() {
+        let (engine, _mock) = connected_engine().await;
+
+        let names: Vec<_> = engine.groups().unwrap().into_iter().map(|g| g.spec.name).collect();
+
+        assert_eq!(names, ["Home", "Visitors", "Untrusted", "Black hole"]);
+        assert_eq!(engine.group(&GroupId::untrusted()).unwrap().spec.name, "Untrusted");
+        let Err(Error::Refused(refusal)) = engine.group(&GroupId("garage".into())) else { panic!("garage was found") };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotFound, "no_such_group"));
+        assert_eq!(refusal.message(), "There is no access group garage.");
+    }
+
+    #[tokio::test]
+    async fn home_renamed_keeps_its_new_name_and_it_is_announced() {
+        let (engine, mock) = connected_engine().await;
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+
+        let renamed = engine.update_group(&GroupId::home(), &rename_group("Family"), None).await.unwrap();
+
+        assert_eq!(renamed.spec.name, "Family");
+        assert_eq!(engine.group(&GroupId::home()).unwrap(), renamed);
+        assert_eq!(live.try_recv().unwrap(), Changed::Group(renamed));
+        assert_eq!(mock.calls(), vec![], "a name changes nothing at the HAL");
+    }
+
+    #[tokio::test]
+    async fn a_fixed_group_keeps_its_name_and_nothing_is_announced() {
+        let (engine, _mock) = connected_engine().await;
+        let mut live = engine.subscribe();
+
+        let err = engine.update_group(&GroupId::visitors(), &rename_group("Guests"), None).await.unwrap_err();
+
+        let Error::Refused(refusal) = err else { panic!("{err:?}") };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "fixed_group"));
+        assert_eq!(engine.group(&GroupId::visitors()).unwrap().spec.name, "Visitors");
+        assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    #[tokio::test]
+    async fn renaming_a_group_that_does_not_exist_is_refused() {
+        let (engine, _mock) = connected_engine().await;
+
+        let err = engine.update_group(&GroupId("garage".into()), &rename_group("Garage"), None).await.unwrap_err();
+
+        let Error::Refused(refusal) = err else { panic!("{err:?}") };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotFound, "no_such_group"));
+    }
+
+    #[tokio::test]
+    async fn a_group_name_survives_a_restart_of_the_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+            engine.update_group(&GroupId::home(), &rename_group("Family"), None).await.unwrap();
+        }
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+
+        assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
+    }
+
+    #[tokio::test]
+    async fn a_built_in_group_can_not_be_deleted() {
+        let (engine, _mock) = connected_engine().await;
+        let mut live = engine.subscribe();
+
+        for id in GroupId::built_in() {
+            let name = engine.group(&id).unwrap().spec.name;
+            let Err(Error::Refused(refusal)) = engine.delete_group(&id) else { panic!("{id} was deleted") };
+            assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "built_in"), "for {id}");
+            assert_eq!(refusal.message(), format!("{name} is built in: it can't be deleted."));
+        }
+        let Err(Error::Refused(refusal)) = engine.delete_group(&GroupId("garage".into())) else {
+            panic!("garage was deleted")
+        };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotFound, "no_such_group"));
+        assert_eq!(engine.groups().unwrap().len(), 4);
         assert!(live.try_recv().is_err(), "nothing was announced");
     }
 
@@ -957,7 +1267,7 @@ mod tests {
         engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
         let mut live = engine.subscribe();
 
-        let wan = engine.update_wan(&WanId::first(), &by_hand(4)).await.unwrap();
+        let wan = engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
 
         assert_eq!(wan_port(&mock), Some(4));
         assert_eq!(wan.spec.port, Some(4));
@@ -969,7 +1279,7 @@ mod tests {
     #[tokio::test]
     async fn a_hand_choice_is_not_overridden_by_a_later_lease_on_another_port() {
         let (engine, mock) = connected_engine().await;
-        engine.update_wan(&WanId::first(), &by_hand(4)).await.unwrap();
+        engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
 
         engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
 
@@ -981,7 +1291,7 @@ mod tests {
     async fn choosing_the_port_the_appliance_picked_keeps_it_when_another_port_reaches_the_internet() {
         let (engine, mock) = connected_engine().await;
         engine.observed(upstream(1, 0, None, false)).await.unwrap();
-        engine.update_wan(&WanId::first(), &by_hand(1)).await.unwrap();
+        engine.update_wan(&WanId::first(), &by_hand(1), None).await.unwrap();
 
         engine.observed(upstream(2, 5, Some(6), true)).await.unwrap();
 
@@ -995,7 +1305,7 @@ mod tests {
         {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
-            engine.update_wan(&WanId::first(), &by_hand(4)).await.unwrap();
+            engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
         }
 
         let engine = Engine::new(SqliteStore::open(&path).unwrap());
@@ -1013,7 +1323,7 @@ mod tests {
         mock.clear_calls();
         let mut live = engine.subscribe();
 
-        let err = engine.update_wan(&WanId::first(), &by_hand(9)).await.unwrap_err();
+        let err = engine.update_wan(&WanId::first(), &by_hand(9), None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_port"));
@@ -1026,7 +1336,7 @@ mod tests {
     async fn while_no_hal_is_connected_the_wan_is_not_set_by_hand() {
         let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
 
-        let err = engine.update_wan(&WanId::first(), &by_hand(2)).await.unwrap_err();
+        let err = engine.update_wan(&WanId::first(), &by_hand(2), None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "ports_unknown"));
@@ -1036,7 +1346,7 @@ mod tests {
     async fn setting_a_wan_that_does_not_exist_is_refused() {
         let (engine, _mock) = connected_engine().await;
 
-        let err = engine.update_wan(&WanId("2".into()), &by_hand(2)).await.unwrap_err();
+        let err = engine.update_wan(&WanId("2".into()), &by_hand(2), None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotFound, "no_such_wan"));
@@ -1081,7 +1391,7 @@ mod tests {
         let (engine, mock) = connected_engine().await;
         engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
 
-        engine.update_wan(&WanId::first(), &by_hand(4)).await.unwrap();
+        engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
 
         assert_eq!(dhcp_ports(&mock), vec![1, 3]);
         assert_eq!(engine.wans().unwrap()[0].status.other_routers, vec![2]);
@@ -1169,11 +1479,11 @@ mod tests {
 
         // On the Devices step: one in each group, one moved away and back to Untrusted, and the last
         // left where it landed.
-        engine.update_device(&ids[0], &move_to(GroupId::home())).await.unwrap();
-        engine.update_device(&ids[1], &move_to(GroupId::visitors())).await.unwrap();
-        engine.update_device(&ids[2], &move_to(GroupId::home())).await.unwrap();
-        engine.update_device(&ids[2], &move_to(GroupId::untrusted())).await.unwrap();
-        engine.update_device(&ids[3], &move_to(GroupId::black_hole())).await.unwrap();
+        engine.update_device(&ids[0], &move_to(GroupId::home()), None).await.unwrap();
+        engine.update_device(&ids[1], &move_to(GroupId::visitors()), None).await.unwrap();
+        engine.update_device(&ids[2], &move_to(GroupId::home()), None).await.unwrap();
+        engine.update_device(&ids[2], &move_to(GroupId::untrusted()), None).await.unwrap();
+        engine.update_device(&ids[3], &move_to(GroupId::black_hole()), None).await.unwrap();
         assert_eq!(mock.reachability(), Some(nothing_routed(&macs)), "before Activate");
 
         engine.activate(root_on_the_web()).await.unwrap();
@@ -1194,13 +1504,13 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         engine.activate(root_on_the_web()).await.unwrap();
 
-        engine.update_device(&id, &move_to(GroupId::home())).await.unwrap();
+        engine.update_device(&id, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
         assert_eq!(
             mock.reachability(),
             Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![] })
         );
 
-        engine.update_device(&id, &move_to(GroupId::black_hole())).await.unwrap();
+        engine.update_device(&id, &move_to(GroupId::black_hole()), root_on_the_web()).await.unwrap();
         assert_eq!(mock.reachability(), Some(nothing_routed(&["02:00:00:00:00:01"])));
     }
 
@@ -1227,9 +1537,9 @@ mod tests {
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Password) }).unwrap();
         engine.save_password(PASSWORD).await.unwrap();
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Ready) }).unwrap();
-        engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
-        engine.update_wan(&WanId::first(), &by_hand(3)).await.unwrap();
-        engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208").await.unwrap();
+        engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
+        engine.update_wan(&WanId::first(), &by_hand(3), None).await.unwrap();
+        engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", None).await.unwrap();
         assert_eq!(engine.revisions().unwrap(), vec![]);
 
         engine.activate(root_on_the_web()).await.unwrap();
@@ -1238,6 +1548,130 @@ mod tests {
         assert_eq!(ids, vec![RevisionId(1)], "history starts at Activate");
         assert_eq!(engine.device(&id).unwrap().spec.name, "Kitchen tablet", "what was saved before stays");
         assert_eq!(engine.wans().unwrap()[0].spec.port, Some(3));
+    }
+
+    // ---- every change after Activate is a revision ----
+
+    fn summaries(engine: &Engine) -> Vec<String> {
+        engine.revisions().unwrap().into_iter().map(|r| r.status.summary).collect()
+    }
+
+    /// An activated appliance with one device, `tablet`, in Untrusted, and that device's id.
+    async fn activated_with_a_tablet() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
+        let (engine, mock) = engine_with_password().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+        engine.activate(root_on_the_web()).await.unwrap();
+        (engine, mock, id)
+    }
+
+    #[tokio::test]
+    async fn after_activate_each_rename_is_a_revision_by_the_hals_clock_with_who_made_it_and_what_changed() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        mock.set_time("2031-06-07T08:09:10Z".parse().unwrap());
+
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+
+        let revisions = engine.revisions().unwrap();
+        assert_eq!(
+            summaries(&engine),
+            [
+                "Activated",
+                "Renamed device \"tablet\" to \"Kitchen tablet\"",
+                "Renamed access group \"Home\" to \"Family\""
+            ]
+        );
+        let renamed = &revisions[1];
+        assert_eq!(renamed.id, RevisionId(2));
+        assert_eq!(renamed.status.made_at, "2031-06-07T08:09:10Z".parse().unwrap());
+        assert_eq!(renamed.status.made_by, Author { account: AccountId::root(), via: Via::Web });
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_move_the_wan_and_a_new_password_are_revisions_too() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+        let both = DeviceSpecPatch { name: Some("Kitchen tablet".into()), group: Some(GroupId::visitors()) };
+        engine.update_device(&tablet, &both, root_on_the_web()).await.unwrap();
+        engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
+        engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
+
+        assert_eq!(
+            summaries(&engine),
+            [
+                "Activated",
+                "Moved device \"tablet\" to Home",
+                "Renamed device \"tablet\" to \"Kitchen tablet\" and moved it to Visitors",
+                "Set the WAN to port 4",
+                "Changed the password of root",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_change_that_changes_nothing_makes_no_revision() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+
+        engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web()).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Home"), root_on_the_web()).await.unwrap();
+
+        assert_eq!(summaries(&engine), ["Activated"]);
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_change_from_nobody_signed_in_is_refused_and_nothing_changes() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+        let mut live = engine.subscribe();
+
+        let Err(Error::Refused(refusal)) = engine.update_device(&tablet, &rename("Kitchen tablet"), None).await else {
+            panic!("a change from nobody was made")
+        };
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotSignedIn, "not_signed_in"));
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
+        assert_eq!(summaries(&engine), ["Activated"]);
+        assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_change_while_no_hal_is_connected_is_refused_since_nothing_can_stamp_it() {
+        let (engine, _mock, _tablet) = activated_with_a_tablet().await;
+        engine.disconnected().await;
+
+        let Err(Error::Refused(refusal)) =
+            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await
+        else {
+            panic!("the change was made")
+        };
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_hal"));
+        assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Home");
+        assert_eq!(summaries(&engine), ["Activated"]);
+    }
+
+    #[tokio::test]
+    async fn after_activate_renames_survive_a_restart_of_the_core_as_the_current_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let tablet = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            let tablet = engine.devices().unwrap()[0].id.clone();
+            engine.activate(root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+            tablet
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "Kitchen tablet");
+        assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
+        assert_eq!(engine.revisions().unwrap().len(), 3);
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ mod wans;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
-pub use groups::{GroupId, Reach};
+pub use groups::{GroupId, GroupSpec, GroupSpecPatch, Reach};
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open};
 pub use wans::WanSpecPatch;
 
@@ -25,12 +25,18 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::refusal::Refusal;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct State {
     /// The devices someone set something for. A device that the HAL reported and nobody touched
     /// has no entry here, and has the default spec (see [`crate::derive::device`]).
     #[serde(default)]
     pub devices: BTreeMap<DeviceId, DeviceSpec>,
+    /// The access groups someone set something for, such as a new name. A built-in group nobody
+    /// changed has no entry here, and has its default spec (see [`GroupId::default_spec`]).
+    #[serde(default)]
+    pub groups: BTreeMap<GroupId, GroupSpec>,
     /// The accounts that can sign in. Empty until the admin password is saved, which creates the
     /// root account; from then on the API needs a session.
     #[serde(default)]
@@ -53,4 +59,17 @@ impl State {
     pub fn password_saved(&self) -> bool {
         !self.accounts.is_empty()
     }
+}
+
+/// The longest name a device or an access group can have, in characters.
+pub const MAX_NAME: usize = 64;
+
+/// A name as someone typed it, trimmed, or why it can't be one: it needs 1 to [`MAX_NAME`]
+/// characters. `whose` says whose name it is, as the refusal begins: "A device's".
+fn checked_name(name: &str, whose: &str) -> Result<String, Refusal> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME {
+        return Err(Refusal::invalid("invalid_name", format!("{whose} name needs 1 to {MAX_NAME} characters.")));
+    }
+    Ok(name.to_string())
 }

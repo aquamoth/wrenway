@@ -2,12 +2,12 @@
 //! knows what some test has needed so far.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Mutex, MutexGuard},
 };
 
 use tokio::sync::broadcast;
-use wrenway_hal::{Dhcp, Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease};
+use wrenway_hal::{Dhcp, Lease, Networks, Observation, Presence, Reachability, Time, Upstream, UpstreamLease};
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
 /// old router and two more. The handshake names them, and a cable goes into one of these only.
@@ -24,6 +24,9 @@ pub struct World {
 struct Inner {
     /// Every lease handed out so far. A core that connects hears them first.
     leases: Vec<Lease>,
+    /// The hardware addresses of the devices on the network now. A core that connects hears them
+    /// after the leases.
+    online: BTreeSet<String>,
     /// The lease on each port with an upstream. A core that connects hears them first, with the
     /// times they were obtained and first reached the internet, so it picks the same WAN again.
     upstreams: BTreeMap<u32, UpstreamLease>,
@@ -46,17 +49,38 @@ impl World {
 
     /// A device asked for an address and got a lease: a documentation address (RFC 5737), one per
     /// device, from 192.0.2.100 up. A device asking again gets its lease again, with its new hostname.
+    /// A device that asks is on the network, so it is online from then on, and the core hears that
+    /// too, after the lease.
     pub fn lease(&self, hardware_address: String, hostname: Option<String>) -> Lease {
         let mut inner = self.lock();
         let known = inner.leases.iter().position(|l| l.hardware_address == hardware_address);
         let n = known.unwrap_or(inner.leases.len());
-        let lease = Lease { hardware_address, ip_address: format!("192.0.2.{}", 100 + n), hostname };
+        let lease =
+            Lease { hardware_address: hardware_address.clone(), ip_address: format!("192.0.2.{}", 100 + n), hostname };
         match known {
             Some(n) => inner.leases[n] = lease.clone(),
             None => inner.leases.push(lease.clone()),
         }
         let _ = self.live.send(Observation::lease(lease.clone()));
+        if inner.online.insert(hardware_address.clone()) {
+            let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
+        }
         lease
+    }
+
+    /// The device with this hardware address left the network: it is offline. It keeps its lease, as
+    /// a real device does for hours, and comes back by asking for an address again. `None` when no
+    /// device with that address ever asked for one.
+    pub fn leave(&self, hardware_address: String) -> Option<Presence> {
+        let mut inner = self.lock();
+        if !inner.leases.iter().any(|l| l.hardware_address == hardware_address) {
+            return None;
+        }
+        let presence = Presence { hardware_address, online: false };
+        if inner.online.remove(&presence.hardware_address) {
+            let _ = self.live.send(Observation::presence(presence.clone()));
+        }
+        Some(presence)
     }
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,
@@ -98,11 +122,15 @@ impl World {
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();
         let leases = inner.leases.iter().cloned().map(Observation::lease);
+        let online = inner
+            .online
+            .iter()
+            .map(|address| Observation::presence(Presence { hardware_address: address.clone(), online: true }));
         let upstreams = inner
             .upstreams
             .iter()
             .map(|(port, lease)| Observation::upstream(Upstream { port: *port, lease: Some(lease.clone()) }));
-        (leases.chain(upstreams).collect(), self.live.subscribe())
+        (leases.chain(online).chain(upstreams).collect(), self.live.subscribe())
     }
 
     pub fn handed_networks(&self, desired: Networks) {

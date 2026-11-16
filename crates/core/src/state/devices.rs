@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::GroupId;
+use super::{GroupId, checked_name};
 use crate::refusal::Refusal;
 
 /// A device's id: the appliance's own, never a hardware address. It never changes.
@@ -41,22 +41,27 @@ pub struct DeviceSpecPatch {
     pub group: Option<GroupId>,
 }
 
-/// The longest name a device can have, in characters.
-pub const MAX_NAME: usize = 64;
+impl DeviceSpec {
+    /// What changed from `before` to this spec, as a revision's summary says it. `group` is the
+    /// name of the access group it is in now.
+    pub fn summary_since(&self, before: &DeviceSpec, group: &str) -> String {
+        let renamed = format!("Renamed device \"{}\" to \"{}\"", before.name, self.name);
+        match (self.name != before.name, self.group != before.group) {
+            (true, true) => format!("{renamed} and moved it to {group}"),
+            (true, false) => renamed,
+            (false, true) => format!("Moved device \"{}\" to {group}", before.name),
+            // The name it showed, given to it for good: it stays when its hostname changes.
+            (false, false) => format!("Named device \"{}\"", self.name),
+        }
+    }
+}
 
 impl DeviceSpecPatch {
     /// `spec` with this change made, or why it can't be. `groups` are the access groups there are.
     pub fn apply_to(&self, spec: &DeviceSpec, groups: &[GroupId]) -> Result<DeviceSpec, Refusal> {
         let mut spec = spec.clone();
         if let Some(name) = &self.name {
-            let name = name.trim();
-            if name.is_empty() || name.chars().count() > MAX_NAME {
-                return Err(Refusal::invalid(
-                    "invalid_name",
-                    format!("A device's name needs 1 to {MAX_NAME} characters."),
-                ));
-            }
-            spec.name = name.to_string();
+            spec.name = checked_name(name, "A device's")?;
         }
         if let Some(group) = &self.group {
             if !groups.contains(group) {
@@ -71,6 +76,7 @@ impl DeviceSpecPatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::MAX_NAME;
 
     fn spec() -> DeviceSpec {
         DeviceSpec { name: "tablet".into(), group: GroupId::untrusted() }

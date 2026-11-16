@@ -52,6 +52,11 @@ enum Command {
         #[arg(long)]
         hostname: Option<String>,
     },
+    /// A device leaves the network: it is offline until it asks for an address again (`lease`).
+    Leave {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+    },
     /// A cable to a router that hands out addresses goes into a port, and its DHCP server gives the
     /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
     /// upstream, or an old router left on the LAN side.
@@ -111,6 +116,13 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&leased.lease).expect("JSON"));
+            Ok(())
+        }
+        Command::Leave { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let present =
+                conn.leave(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
             Ok(())
         }
         Command::Upstream { port, internet } => {
