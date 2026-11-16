@@ -287,7 +287,7 @@ export interface components {
         };
         /** @description What people set for a device. */
         DeviceSpec: {
-            /** @description The access group it is in. */
+            /** @description The access group it is in, by its id: `untrusted` until someone moves it. */
             group: components["schemas"]["GroupId"];
             /**
              * @description The name people know it by.
@@ -297,6 +297,7 @@ export interface components {
         };
         /** @description A change to a device's spec, as a client writes it. A field left out stays as it is. */
         DeviceSpecPatch: {
+            group?: components["schemas"]["GroupId"] | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
         };
@@ -333,6 +334,10 @@ export interface components {
         };
         /**
          * @description An access group's id: a short, stable string of the appliance's own, such as `untrusted`.
+         *
+         *     It is a string, not a fixed list, because owners will create access groups of their own. The
+         *     four built in have the ids below. A device points at its access group by this id
+         *     ([`super::DeviceSpec::group`]), so renaming a group never touches its devices.
          * @example untrusted
          */
         GroupId: string;
@@ -404,7 +409,7 @@ export interface components {
          *     fresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.
          * @enum {string}
          */
-        Step: "check" | "password" | "ready";
+        Step: "check" | "password" | "devices" | "ready";
         /**
          * @description What can be subscribed to.
          * @enum {string}

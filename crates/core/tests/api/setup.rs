@@ -74,3 +74,17 @@ async fn after_a_restart_the_wizard_resumes_at_its_step_with_the_password_and_th
     assert_eq!(restarted.anonymous().get("/api/v1/setup").await.0, 401, "still needs a session");
     assert_eq!(restarted.anonymous().sign_in(PASSWORD).await.0, 204, "the password still signs in");
 }
+
+#[tokio::test]
+async fn the_devices_step_comes_between_the_password_and_ready_and_needs_the_password() {
+    let mut core = TestCore::start().await;
+    let refused = core.patch("/api/v1/setup", json!({ "spec": { "step": "devices" } })).await;
+    assert_eq!((refused.0, &refused.1["code"]), (422, &json!("needs_password")));
+
+    core.client.save_password(PASSWORD).await;
+    let on = core.patch("/api/v1/setup", json!({ "spec": { "step": "devices" } })).await;
+
+    assert_eq!(on, (200, setup("devices", true, "devices")));
+    let back = core.patch("/api/v1/setup", json!({ "spec": { "step": "password" } })).await;
+    assert_eq!(back, (200, setup("password", true, "devices")), "Forward goes back up to the devices step");
+}
