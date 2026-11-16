@@ -24,11 +24,12 @@ test('the Vite dev server serves the web UI over HTTPS and forwards the API and 
     // comes through the proxy.
     await page.getByRole('button', { name: 'Continue without internet' }).click()
     await page.getByRole('button', { name: 'Next', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
     expect((await testbed.get('/api/v1/devices')).status).toBe(401)
 
-    // The cookie goes back through it too, with requests and with the live updates' WebSocket.
-    await page.goto(`https://localhost:${port}/#devices`)
+    // The cookie goes back through it too, with requests and with the live updates' WebSocket: a
+    // reload, signed in, opens the wizard's Devices step, which follows the devices live.
+    await page.reload()
     await expect(page.getByText('No devices yet.')).toBeVisible()
     await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
     await expect(page.getByRole('button', { name: /tablet/ })).toBeVisible()

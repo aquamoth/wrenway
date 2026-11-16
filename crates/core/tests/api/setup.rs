@@ -169,3 +169,17 @@ async fn after_a_restart_the_appliance_is_still_activated() {
     assert_eq!(restarted.mock.reachability(), handed, "the same reachability, handed again");
     assert_eq!(restarted.post("/api/v1/setup/activate", json!({})).await.0, 409);
 }
+
+#[tokio::test]
+async fn the_devices_step_comes_between_the_password_and_ready_and_needs_the_password() {
+    let mut core = TestCore::start().await;
+    let refused = core.patch("/api/v1/setup", json!({ "spec": { "step": "devices" } })).await;
+    assert_eq!((refused.0, &refused.1["code"]), (422, &json!("needs_password")));
+
+    core.client.save_password(PASSWORD).await;
+    let on = core.patch("/api/v1/setup", json!({ "spec": { "step": "devices" } })).await;
+
+    assert_eq!(on, (200, setup("devices", true, "devices")));
+    let back = core.patch("/api/v1/setup", json!({ "spec": { "step": "password" } })).await;
+    assert_eq!(back, (200, setup("password", true, "devices")), "Forward goes back up to the devices step");
+}

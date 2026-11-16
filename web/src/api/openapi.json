@@ -897,7 +897,7 @@
         "properties": {
           "group": {
             "$ref": "#/components/schemas/GroupId",
-            "description": "The access group it is in."
+            "description": "The access group it is in, by its id: `untrusted` until someone moves it."
           },
           "name": {
             "type": "string",
@@ -910,6 +910,14 @@
         "type": "object",
         "description": "A change to a device's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The access group to move it to, by its id. The built-in groups are `home`, `visitors`,\n`untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes\nonly where the device will be once the appliance is activated.",
+            "example": "home"
+          },
           "name": {
             "type": [
               "string",
@@ -981,7 +989,7 @@
       },
       "GroupId": {
         "type": "string",
-        "description": "An access group's id: a short, stable string of the appliance's own, such as `untrusted`.",
+        "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`.",
         "example": "untrusted"
       },
       "NewAccount": {
@@ -1213,6 +1221,7 @@
         "enum": [
           "check",
           "password",
+          "devices",
           "ready"
         ]
       },

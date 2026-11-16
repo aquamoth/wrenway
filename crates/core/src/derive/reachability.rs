@@ -3,18 +3,18 @@ use wrenway_hal::{AccessGroup, Reachability};
 use super::device;
 use crate::{
     observations::SeenDevice,
-    state::{State, routed_groups},
+    state::{GroupId, State},
 };
 
-/// The reachability area: every built-in group that routes, with its rules (see
-/// [`crate::state::GroupId::reach`]), and who is in it.
+/// The reachability area: every built-in group that routes (all but the Black hole), with its rules
+/// (see [`GroupId::reach`]), and who is in it.
 ///
 /// Until Activate nothing is routed, so every device the appliance has seen is black-holed: its
 /// traffic is logged and dropped. From Activate on, each device is in its access group: the one
 /// someone placed it in, or Untrusted. A device in the Black hole, or in a group that doesn't
 /// exist, stays black-holed.
 pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
-    let mut groups: Vec<AccessGroup> = routed_groups()
+    let mut groups: Vec<AccessGroup> = GroupId::built_in()
         .into_iter()
         .filter_map(|id| {
             let reach = id.reach()?;

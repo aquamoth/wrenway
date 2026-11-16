@@ -19,6 +19,8 @@ pub enum Step {
     Check,
     /// The admin password: the root account.
     Password,
+    /// Every device the appliance knows, each renamed and placed in its access group.
+    Devices,
     /// What was set, before Activate.
     Ready,
 }
@@ -130,6 +132,15 @@ mod tests {
 
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "activated"));
         assert_eq!(refusal.message(), "The appliance is activated: first boot is over.");
+    }
+
+    #[test]
+    fn the_devices_step_comes_after_the_password_and_before_ready_and_needs_the_password() {
+        assert!(Step::Password < Step::Devices && Step::Devices < Step::Ready);
+
+        let refusal = WizardPlace::default().moved_to(Step::Devices, false).unwrap_err();
+        assert_eq!(refusal.code(), "needs_password");
+        assert!(WizardPlace::default().moved_to(Step::Devices, true).is_ok());
     }
 
     #[test]

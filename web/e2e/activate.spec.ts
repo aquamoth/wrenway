@@ -4,11 +4,14 @@
 import type { Page } from '@playwright/test'
 import { PASSWORD, expect, test, type Testbed } from './testbed'
 
-/** Walks a fresh appliance's wizard to the Ready page with no internet, saving the suggested password or `password`. */
+/** Walks a fresh appliance's wizard to the Ready page with no internet, saving the suggested password or
+ *  `password`, and leaving every device in Untrusted. */
 async function toReady(page: Page, password?: string) {
   await page.goto('/')
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   if (password) await page.getByLabel('Admin password').fill(password)
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
 }
@@ -74,6 +77,40 @@ test('before Activate every device is black-holed; after it each is routed in it
   await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
     groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     black_hole: [],
+  })
+})
+
+test('devices placed on the Devices step are routed by their groups once Activate is pressed, and the Black hole stays black-holed', async ({ testbed }) => {
+  await testbed.start()
+  for (const [mac, name] of [['02:00:00:00:00:01', 'tablet'], ['02:00:00:00:00:02', 'tv'], ['02:00:00:00:00:03', 'stranger'], ['02:00:00:00:00:04', 'laptop']]) {
+    await testbed.sim('lease', mac, '--hostname', name)
+  }
+  const page = await testbed.phone()
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
+
+  // The laptop stays where it landed, in Untrusted; each other one goes to a group of its own.
+  for (const [name, group] of [['tablet', 'Home'], ['tv', 'Visitors'], ['stranger', 'Black hole']]) {
+    await page.getByRole('button', { name: new RegExp(name) }).click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByRole('radio', { name: group }).click()
+    await expect(sheet.getByRole('radio', { name: group })).toBeChecked()
+    await sheet.getByRole('button', { name: 'Done' }).click()
+    await expect(sheet).toBeHidden()
+    await expect(page.getByRole('button', { name: new RegExp(name) })).toContainText(group)
+  }
+  const every = ['02:00:00:00:00:01', '02:00:00:00:00:02', '02:00:00:00:00:03', '02:00:00:00:00:04']
+  expect((await areas(testbed)).reachability).toEqual({ groups: routed({}), black_hole: every })
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Activate', exact: true }).click()
+
+  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
+    groups: routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04'] }),
+    black_hole: ['02:00:00:00:00:03'],
   })
 })
 

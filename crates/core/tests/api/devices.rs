@@ -89,3 +89,46 @@ async fn a_field_that_clients_do_not_write_is_refused() {
     assert_eq!(status, 422);
     assert_eq!(error["code"], "invalid_request");
 }
+
+#[tokio::test]
+async fn a_device_can_be_moved_to_each_built_in_access_group_and_stays_there() {
+    let core = TestCore::start().await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+
+    for group in ["home", "visitors", "black_hole", "untrusted"] {
+        let (status, moved) = core.patch(&path, json!({ "spec": { "group": group } })).await;
+
+        assert_eq!(status, 200, "moving to {group}");
+        assert_eq!(moved["spec"], json!({ "name": "tablet", "group": group }));
+        assert_eq!(core.get(&path).await, (200, moved));
+    }
+}
+
+#[tokio::test]
+async fn a_group_that_does_not_exist_is_refused_with_a_clear_message() {
+    let core = TestCore::start().await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+
+    let answer = core.patch(&path, json!({ "spec": { "group": "garage" } })).await;
+
+    let expected = json!({ "code": "no_such_group", "message": "There is no access group garage." });
+    assert_eq!(answer, (422, expected));
+    assert_eq!(core.get(&path).await.1["spec"]["group"], "untrusted");
+}
+
+#[tokio::test]
+async fn names_and_groups_survive_a_restart_of_the_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let core = TestCore::start_on(&db).await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+    let (_, moved) = core.patch(&path, json!({ "spec": { "name": "Hall speaker", "group": "visitors" } })).await;
+    drop(core);
+
+    let restarted = TestCore::start_on(&db).await;
+
+    assert_eq!(restarted.get(&path).await, (200, moved));
+}

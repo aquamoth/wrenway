@@ -18,6 +18,7 @@ import { useState, type ComponentType } from 'react'
 import { api, type Setup, type Step } from '../api/client'
 import { cx } from '../ui/cx'
 import { CheckStep } from './check/CheckStep'
+import { DevicesStep } from './devices/DevicesStep'
 import { PasswordStep } from './password/PasswordStep'
 import { ReadyStep } from './ready/ReadyStep'
 import { ActionSlot, type StepProps } from './step'
@@ -27,6 +28,7 @@ type StepPage = { id: Step; title: string; Page: ComponentType<StepProps> }
 const STEPS = [
   { id: 'check', title: 'Checking your router', Page: CheckStep },
   { id: 'password', title: 'Admin password', Page: PasswordStep },
+  { id: 'devices', title: 'Your devices', Page: DevicesStep },
   { id: 'ready', title: 'Ready', Page: ReadyStep },
 ] as const satisfies readonly StepPage[]
 

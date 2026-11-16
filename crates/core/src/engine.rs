@@ -26,7 +26,7 @@ use crate::{
     observations::{PortLeases, Ports},
     refusal::Refusal,
     resources::{Account, Author, Device, Revision, Setup, Wan, WanId},
-    state::{self, AccountId, DeviceId, DeviceSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
+    state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, Role, SetupSpecPatch, WanSpecPatch},
     store::{Store, StoreError},
 };
 
@@ -147,7 +147,7 @@ impl Engine {
             let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
             let mut state = store.state()?;
             let current = derive::device(&state, &seen);
-            let spec = patch.apply_to(&current.spec)?;
+            let spec = patch.apply_to(&current.spec, &GroupId::built_in())?;
             // Nothing to save when the patch sets nothing, or it is already what people set. A device
             // still on its default spec gets it saved, so a name given to it stays when its hostname
             // changes.
@@ -500,7 +500,7 @@ mod tests {
     use crate::{
         refusal::RefusalKind,
         resources::{RevisionId, RevisionStatus, Via, WanLease},
-        state::{DeviceSpec, GroupId, State, Step},
+        state::{GroupId, Step},
         store::SqliteStore,
     };
 
@@ -523,7 +523,7 @@ mod tests {
     }
 
     fn rename(name: &str) -> DeviceSpecPatch {
-        DeviceSpecPatch { name: Some(name.into()) }
+        DeviceSpecPatch { name: Some(name.into()), ..Default::default() }
     }
 
     /// The built-in groups that route, each with these hardware addresses in it, as the HAL gets
@@ -719,6 +719,77 @@ mod tests {
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!(refusal.kind, RefusalKind::Invalid);
         assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
+        assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    // ---- a device's access group ----
+
+    fn move_to(group: GroupId) -> DeviceSpecPatch {
+        DeviceSpecPatch { group: Some(group), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_device_moved_to_another_group_is_there_and_it_is_announced() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        let moved = engine.update_device(&id, &move_to(GroupId::visitors())).await.unwrap();
+
+        assert_eq!(moved.spec.group, GroupId::visitors());
+        assert_eq!(moved.spec.name, "tablet");
+        assert_eq!(engine.device(&id).unwrap(), moved);
+        assert_eq!(live.try_recv().unwrap(), Changed::Device(moved));
+    }
+
+    #[tokio::test]
+    async fn before_activate_a_device_moved_out_of_untrusted_stays_black_holed() {
+        let (engine, mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+        let [tablet, laptop] = [0, 1].map(|i| engine.devices().unwrap()[i].id.clone());
+        let handed = mock.calls();
+
+        engine.update_device(&tablet, &move_to(GroupId::home())).await.unwrap();
+        engine.update_device(&laptop, &move_to(GroupId::visitors())).await.unwrap();
+
+        assert_eq!(mock.calls(), handed, "nothing is routed until Activate, so the HAL is handed nothing new");
+        assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:01", "02:00:00:00:00:02"]);
+    }
+
+    #[tokio::test]
+    async fn names_and_groups_survive_a_restart_of_the_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let id = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            let id = engine.devices().unwrap()[0].id.clone();
+            engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
+            engine.update_device(&id, &move_to(GroupId::black_hole())).await.unwrap();
+            id
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+
+        let spec = engine.device(&id).unwrap().spec;
+        assert_eq!((spec.name.as_str(), spec.group), ("Kitchen tablet", GroupId::black_hole()));
+    }
+
+    #[tokio::test]
+    async fn a_group_that_does_not_exist_is_refused_and_nothing_changes() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        let err = engine.update_device(&id, &move_to(GroupId("garage".into()))).await.unwrap_err();
+
+        let Error::Refused(refusal) = err else { panic!("{err:?}") };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_group"));
+        assert_eq!(engine.device(&id).unwrap().spec.group, GroupId::untrusted());
         assert!(live.try_recv().is_err(), "nothing was announced");
     }
 
@@ -1083,40 +1154,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn after_activate_the_hal_routes_each_device_as_its_access_group_says_and_the_black_hole_stays_black_holed() {
-        // Four devices, placed in each built-in group; the last nobody touched, so it is in Untrusted.
-        let mut store = SqliteStore::open_in_memory().unwrap();
-        let mut state = State::default();
-        let at = "2030-01-01T00:00:00Z".parse().unwrap();
-        for (mac, group) in [
-            ("02:00:00:00:00:01", Some(GroupId::home())),
-            ("02:00:00:00:00:02", Some(GroupId::visitors())),
-            ("02:00:00:00:00:03", Some(GroupId::black_hole())),
-            ("02:00:00:00:00:04", None),
-        ] {
-            let lease = Lease { hardware_address: mac.into(), ip_address: "192.0.2.10".into(), hostname: None };
-            let seen = store.record_lease(&lease, at).unwrap();
-            if let Some(group) = group {
-                state.devices.insert(seen.id, DeviceSpec { name: mac.into(), group });
-            }
+    async fn devices_placed_on_the_devices_step_are_routed_by_their_groups_from_activate_and_the_black_hole_stays_black_holed()
+     {
+        let (engine, mock) = engine_with_password().await;
+        let macs =
+            ["02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03", "02:00:00:00:00:04", "02:00:00:00:00:05"];
+        for (n, mac) in macs.iter().enumerate() {
+            engine.observed(lease(mac, &format!("device-{n}"))).await.unwrap();
         }
-        store.save_state(&state).unwrap();
-        let engine = Engine::new(store);
-        let mock = MockHal::new();
-        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-        engine.save_password(PASSWORD).await.unwrap();
-        let every_device = ["02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03", "02:00:00:00:00:04"];
-        assert_eq!(mock.reachability(), Some(nothing_routed(&every_device)), "before Activate");
+        let ids: Vec<_> = engine.devices().unwrap().into_iter().map(|d| d.id).collect();
+        engine.update_setup(&SetupSpecPatch { step: Some(Step::Devices) }).unwrap();
+
+        // On the Devices step: one in each group, one moved away and back to Untrusted, and the last
+        // left where it landed.
+        engine.update_device(&ids[0], &move_to(GroupId::home())).await.unwrap();
+        engine.update_device(&ids[1], &move_to(GroupId::visitors())).await.unwrap();
+        engine.update_device(&ids[2], &move_to(GroupId::home())).await.unwrap();
+        engine.update_device(&ids[2], &move_to(GroupId::untrusted())).await.unwrap();
+        engine.update_device(&ids[3], &move_to(GroupId::black_hole())).await.unwrap();
+        assert_eq!(mock.reachability(), Some(nothing_routed(&macs)), "before Activate");
 
         engine.activate(root_on_the_web()).await.unwrap();
 
         assert_eq!(
             mock.reachability(),
             Some(Reachability {
-                groups: routed(&["02:00:00:00:00:01"], &["02:00:00:00:00:02"], &["02:00:00:00:00:04"]),
-                black_hole: vec!["02:00:00:00:00:03".into()],
+                groups: routed(&[macs[0]], &[macs[1]], &[macs[2], macs[4]]),
+                black_hole: vec![macs[3].into()],
             })
         );
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_device_moved_to_another_group_is_routed_there_at_once() {
+        let (engine, mock) = engine_with_password().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        engine.update_device(&id, &move_to(GroupId::home())).await.unwrap();
+        assert_eq!(
+            mock.reachability(),
+            Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![] })
+        );
+
+        engine.update_device(&id, &move_to(GroupId::black_hole())).await.unwrap();
+        assert_eq!(mock.reachability(), Some(nothing_routed(&["02:00:00:00:00:01"])));
     }
 
     #[tokio::test]
