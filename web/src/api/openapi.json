@@ -138,6 +138,66 @@
           }
         }
       }
+    },
+    "/api/v1/wans": {
+      "get": {
+        "tags": [
+          "wans"
+        ],
+        "summary": "List the WANs.",
+        "operationId": "list_wans",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WanList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wans/{id}": {
+      "get": {
+        "tags": [
+          "wans"
+        ],
+        "summary": "Read one WAN.",
+        "operationId": "get_wan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The WAN's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wan"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -250,6 +310,86 @@
                   },
                   "status": {
                     "$ref": "#/components/schemas/DeviceStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_Wan": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`\nis a collection so that a second isn't ruled out.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/WanId"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/WanSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/WanStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`\nis a collection so that a second isn't ruled out.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/WanId"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/WanSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/WanStatus"
                   }
                 }
               },
@@ -423,6 +563,27 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Wan"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "wans"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "What the server sends on the socket, by topic."
@@ -431,8 +592,111 @@
         "type": "string",
         "description": "What can be subscribed to.",
         "enum": [
-          "devices"
+          "devices",
+          "wans"
         ]
+      },
+      "Wan": {
+        "type": "object",
+        "description": "A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`\nis a collection so that a second isn't ruled out.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WanId"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/WanSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WanStatus"
+          }
+        }
+      },
+      "WanId": {
+        "type": "string",
+        "description": "A WAN's id. There is one WAN, `1`, for now.",
+        "example": "1"
+      },
+      "WanLease": {
+        "type": "object",
+        "description": "A DHCPv4 lease from the upstream.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address leased to the appliance.",
+            "example": "198.51.100.102"
+          },
+          "gateway": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The upstream gateway, when the lease names one.",
+            "example": "198.51.100.1"
+          }
+        }
+      },
+      "WanList": {
+        "type": "object",
+        "description": "The WANs. There is one for now.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Wan"
+            }
+          }
+        }
+      },
+      "WanSpec": {
+        "type": "object",
+        "description": "Which port the WAN is on. Until Activate the appliance picks it by itself: the first port whose\nlease reaches the internet, or, with no internet anywhere, the first port that got a lease.",
+        "properties": {
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The port, by the number printed on the box, from 1. Null while no port has a lease.",
+            "example": 2,
+            "minimum": 0
+          }
+        }
+      },
+      "WanStatus": {
+        "type": "object",
+        "description": "What the appliance observes on its WAN. Only the appliance writes it.",
+        "required": [
+          "internet"
+        ],
+        "properties": {
+          "internet": {
+            "type": "boolean",
+            "description": "Whether the internet check passes over the WAN: DNS resolves and HTTPS opens."
+          },
+          "lease": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WanLease",
+                "description": "The lease an upstream DHCP server (a modem, or another router) gave the appliance on the WAN\nport. Null while there is none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       }
     }
   }

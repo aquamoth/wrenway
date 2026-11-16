@@ -5,11 +5,14 @@
 //! Before Activate there are no revisions (history starts at Activate) and no confirm window;
 //! those join here in later slices.
 //!
-//! Two locks, for two jobs:
+//! Three locks, for three jobs:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
 //!   at a time and areas reach the HAL in the order they were decided;
 //! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
-//!   call, so reads such as `GET /api/v1/devices` never wait on a slow HAL.
+//!   call, so reads such as `GET /api/v1/devices` never wait on a slow HAL;
+//! - `upstreams` (a plain lock) guards what the ports see upstream, which is live state kept in
+//!   memory, never in the store (see [`Upstreams`]). When both plain locks are needed, `store` is
+//!   taken first.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -18,8 +21,9 @@ use wrenway_hal::{Hal, HalError, Observation};
 
 use crate::{
     derive::{self, Desired},
+    observations::Upstreams,
     refusal::Refusal,
-    resources::Device,
+    resources::{Device, Wan, WanId},
     state::{DeviceId, DeviceSpecPatch},
     store::{Store, StoreError},
 };
@@ -38,11 +42,16 @@ pub enum Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed {
     Device(Device),
+    Wan(Wan),
 }
 
 pub struct Engine {
     store: Mutex<Box<dyn Store>>,
     connection: tokio::sync::Mutex<HalConnection>,
+    /// What each port sees upstream, as the connected HAL reported it. Forgotten whenever a HAL
+    /// connects or goes away, so the WAN check runs again with each HAL connection: after a restart
+    /// of the core or the HAL, a cable that moved meanwhile is noticed.
+    upstreams: Mutex<Upstreams>,
     live: broadcast::Sender<Changed>,
 }
 
@@ -60,6 +69,7 @@ impl Engine {
         Arc::new(Engine {
             store: Mutex::new(Box::new(store)),
             connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None }),
+            upstreams: Mutex::new(Upstreams::default()),
             live: broadcast::channel(256).0,
         })
     }
@@ -81,6 +91,18 @@ impl Engine {
         Ok(derive::device(&store.state()?, &seen))
     }
 
+    /// The WANs: one, on the port the WAN pick chose from what the ports see upstream.
+    pub fn wans(&self) -> Result<Vec<Wan>, Error> {
+        Ok(derive::wans(&self.upstreams().seen()))
+    }
+
+    pub fn wan(&self, id: &WanId) -> Result<Wan, Error> {
+        self.wans()?
+            .into_iter()
+            .find(|w| w.id == *id)
+            .ok_or_else(|| Refusal::not_found("no_such_wan", format!("There is no WAN {}.", id.0)).into())
+    }
+
     /// Changes what people set for a device. The change is saved before this returns.
     pub async fn update_device(&self, id: &DeviceId, patch: &DeviceSpecPatch) -> Result<Device, Error> {
         let mut conn = self.connection.lock().await;
@@ -98,7 +120,8 @@ impl Engine {
             }
             state.devices.insert(id.clone(), spec);
             store.save_state(&state)?;
-            (derive::device(&state, &seen), derive::desired(&state, &store.seen_devices()?))
+            let upstreams = self.upstreams().seen();
+            (derive::device(&state, &seen), derive::desired(&state, &store.seen_devices()?, &upstreams))
         };
         // The change is saved, which is what the client asked for. If the HAL can't take it now,
         // it gets every area again when it reconnects.
@@ -109,47 +132,72 @@ impl Engine {
         Ok(device)
     }
 
-    /// A HAL connected: from now on it gets every change. It is handed every area right away.
+    /// A HAL connected: from now on it gets every change. It is handed every area right away, and
+    /// the WAN check starts afresh with what this HAL reports.
     pub async fn connected(&self, hal: Arc<dyn Hal>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         conn.hal = Some(hal);
         conn.handed = None;
+        self.forget_upstreams();
         let desired = self.desired()?;
         hand_over(&mut conn, desired).await?;
         Ok(())
     }
 
-    /// The HAL went away. Changes are still saved, and handed over when one connects again.
+    /// The HAL went away. Changes are still saved, and handed over when one connects again. What
+    /// it saw upstream is forgotten: nobody knows what the ports see until a HAL reports it again.
     pub async fn disconnected(&self) {
         let mut conn = self.connection.lock().await;
         conn.hal = None;
         conn.handed = None;
+        self.forget_upstreams();
     }
 
     /// Something the HAL saw. Its time is the HAL's clock.
     pub async fn observed(&self, observation: Observation) -> Result<(), Error> {
-        let Some(lease) = observation.lease else {
+        if observation.lease.is_none() && observation.upstream.is_none() {
             return Ok(());
-        };
+        }
         let mut conn = self.connection.lock().await;
         let hal = conn.hal.clone().ok_or_else(|| HalError::Unreachable("no HAL is connected".into()))?;
         let now = hal.now().await?;
-        let (device, desired) = {
+        let mut changed = Vec::new();
+        if let Some(lease) = &observation.lease {
             let mut store = self.store();
-            let seen = store.record_lease(&lease, now)?;
-            let state = store.state()?;
-            (derive::device(&state, &seen), derive::desired(&state, &store.seen_devices()?))
-        };
-        let handed = hand_over(&mut conn, desired).await;
-        // The device is stored whatever the HAL says, so clients hear of it either way.
-        self.announce(Changed::Device(device));
+            let seen = store.record_lease(lease, now)?;
+            changed.push(Changed::Device(derive::device(&store.state()?, &seen)));
+        }
+        if let Some(upstream) = &observation.upstream {
+            let mut upstreams = self.upstreams();
+            let before = derive::wans(&upstreams.seen());
+            upstreams.record(upstream, now);
+            changed.extend(wans_changed(before, derive::wans(&upstreams.seen())));
+        }
+        let handed = hand_over(&mut conn, self.desired()?).await;
+        // What was observed is kept whatever the HAL says, so clients hear of it either way.
+        for change in changed {
+            self.announce(change);
+        }
         handed?;
         Ok(())
     }
 
+    /// Forgets what the ports see upstream, and tells live subscribers if that changes the WAN.
+    fn forget_upstreams(&self) {
+        let mut upstreams = self.upstreams();
+        let before = derive::wans(&upstreams.seen());
+        upstreams.clear();
+        let after = derive::wans(&upstreams.seen());
+        drop(upstreams);
+        for change in wans_changed(before, after) {
+            self.announce(change);
+        }
+    }
+
     fn desired(&self) -> Result<Desired, Error> {
         let store = self.store();
-        Ok(derive::desired(&store.state()?, &store.seen_devices()?))
+        let upstreams = self.upstreams().seen();
+        Ok(derive::desired(&store.state()?, &store.seen_devices()?, &upstreams))
     }
 
     fn announce(&self, changed: Changed) {
@@ -162,14 +210,28 @@ impl Engine {
         // statement or one transaction), so a poisoned lock is still safe to use.
         self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn upstreams(&self) -> MutexGuard<'_, Upstreams> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.upstreams.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
-/// Hands the HAL each area whose desired state differs from what it was last handed.
+/// The WANs that differ between `before` and `after`, as announcements.
+fn wans_changed(before: Vec<Wan>, after: Vec<Wan>) -> impl Iterator<Item = Changed> {
+    after.into_iter().filter(move |wan| !before.contains(wan)).map(Changed::Wan)
+}
+
+/// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
+/// first, since the other areas are about the networks they name.
 async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), HalError> {
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
     let before = conn.handed.take();
+    if before.as_ref().map(|b| &b.networks) != Some(&desired.networks) {
+        hal.apply_networks(desired.networks.clone()).await?;
+    }
     if before.as_ref().map(|b| &b.reachability) != Some(&desired.reachability) {
         hal.apply_reachability(desired.reachability.clone()).await?;
     }
@@ -184,12 +246,12 @@ fn no_device(id: &DeviceId) -> Refusal {
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
-        Lease, Reachability,
+        Lease, Networks, Reachability, Upstream, UpstreamLease,
         mock::{Call, MockHal},
     };
 
     use super::*;
-    use crate::{refusal::RefusalKind, state::GroupId, store::SqliteStore};
+    use crate::{refusal::RefusalKind, resources::WanLease, state::GroupId, store::SqliteStore};
 
     async fn connected_engine() -> (Arc<Engine>, Arc<MockHal>) {
         let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
@@ -213,7 +275,10 @@ mod tests {
     #[tokio::test]
     async fn a_hal_that_connects_is_handed_every_area() {
         let (engine, first) = connected_engine().await;
-        assert_eq!(first.calls(), vec![Call::ApplyReachability(Reachability::default())]);
+        assert_eq!(
+            first.calls(),
+            vec![Call::ApplyNetworks(Networks::default()), Call::ApplyReachability(Reachability::default())]
+        );
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
         engine.disconnected().await;
 
@@ -222,7 +287,10 @@ mod tests {
 
         assert_eq!(
             second.calls(),
-            vec![Call::ApplyReachability(Reachability { black_hole: vec!["02:00:00:00:00:01".into()] })]
+            vec![
+                Call::ApplyNetworks(Networks::default()),
+                Call::ApplyReachability(Reachability { black_hole: vec!["02:00:00:00:00:01".into()] })
+            ]
         );
     }
 
@@ -260,7 +328,7 @@ mod tests {
 
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
 
-        let Changed::Device(device) = live.try_recv().unwrap();
+        let Ok(Changed::Device(device)) = live.try_recv() else { panic!("a device was announced") };
         assert_eq!(device, engine.devices().unwrap()[0]);
     }
 
@@ -275,7 +343,7 @@ mod tests {
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
 
         assert_eq!(mock.calls(), vec![Call::Now], "the core asked the time, and handed over nothing");
-        let Changed::Device(device) = live.try_recv().unwrap();
+        let Ok(Changed::Device(device)) = live.try_recv() else { panic!("a device was announced") };
         assert_eq!(device.status.last_seen, "2031-01-01T00:00:00Z".parse().unwrap());
     }
 
@@ -288,7 +356,7 @@ mod tests {
         let result = engine.observed(lease("02:00:00:00:00:01", "tablet")).await;
 
         assert!(matches!(result, Err(Error::Hal(HalError::Failed(_)))), "{result:?}");
-        let Changed::Device(device) = live.try_recv().unwrap();
+        let Ok(Changed::Device(device)) = live.try_recv() else { panic!("a device was announced") };
         assert_eq!(device.spec.name, "tablet");
     }
 
@@ -369,5 +437,134 @@ mod tests {
         assert_eq!(refusal.kind, RefusalKind::Invalid);
         assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
         assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    // ---- the WAN ----
+
+    /// Port `port` sees an upstream that gave the appliance a lease, with the internet or not.
+    fn upstream(port: u32, internet: bool) -> Observation {
+        Observation::upstream(Upstream {
+            port,
+            lease: Some(UpstreamLease {
+                address: format!("198.51.100.{}", 100 + port),
+                gateway: Some("198.51.100.1".into()),
+            }),
+            internet,
+        })
+    }
+
+    /// The cable on `port` was pulled.
+    fn unplugged(port: u32) -> Observation {
+        Observation::upstream(Upstream { port, lease: None, internet: false })
+    }
+
+    fn at(minute: u32) -> jiff::Timestamp {
+        format!("2030-01-01T10:{minute:02}:00Z").parse().unwrap()
+    }
+
+    fn wan_port(mock: &MockHal) -> Option<u32> {
+        mock.networks().expect("the HAL was handed the networks").wan
+    }
+
+    #[tokio::test]
+    async fn with_no_lease_on_any_port_the_hal_is_handed_no_wan() {
+        let (engine, mock) = connected_engine().await;
+
+        assert_eq!(wan_port(&mock), None);
+        let wans = engine.wans().unwrap();
+        assert_eq!(wans.len(), 1, "wans is a collection with one item");
+        assert_eq!(wans[0].spec.port, None);
+        assert_eq!(wans[0].status.lease, None);
+        assert!(!wans[0].status.internet);
+    }
+
+    #[tokio::test]
+    async fn a_port_with_a_lease_but_no_internet_is_the_wan() {
+        let (engine, mock) = connected_engine().await;
+
+        engine.observed(upstream(2, false)).await.unwrap();
+
+        assert_eq!(wan_port(&mock), Some(2));
+        let wan = &engine.wans().unwrap()[0];
+        assert_eq!(wan.spec.port, Some(2));
+        assert_eq!(
+            wan.status.lease,
+            Some(WanLease { address: "198.51.100.102".into(), gateway: Some("198.51.100.1".into()) })
+        );
+        assert!(!wan.status.internet);
+    }
+
+    #[tokio::test]
+    async fn the_wan_follows_which_port_reached_the_internet_first_by_the_hals_clock() {
+        let (engine, mock) = connected_engine().await;
+
+        mock.set_time(at(1));
+        engine.observed(upstream(1, false)).await.unwrap();
+        mock.set_time(at(2));
+        engine.observed(upstream(2, false)).await.unwrap();
+        assert_eq!(wan_port(&mock), Some(1), "the first port that got a lease");
+
+        mock.set_time(at(3));
+        engine.observed(upstream(2, true)).await.unwrap();
+        assert_eq!(wan_port(&mock), Some(2), "the first to reach the internet, at once");
+        assert!(engine.wans().unwrap()[0].status.internet);
+
+        mock.set_time(at(4));
+        engine.observed(upstream(1, true)).await.unwrap();
+        assert_eq!(wan_port(&mock), Some(2), "port 1 reached the internet later");
+
+        mock.set_time(at(5));
+        engine.observed(upstream(2, false)).await.unwrap();
+        assert_eq!(wan_port(&mock), Some(1), "port 2 lost the internet");
+
+        mock.set_time(at(6));
+        engine.observed(upstream(2, true)).await.unwrap();
+        assert_eq!(wan_port(&mock), Some(1), "port 1 has had the internet since minute 4");
+    }
+
+    #[tokio::test]
+    async fn moving_the_cable_to_another_port_moves_the_wan() {
+        let (engine, mock) = connected_engine().await;
+        engine.observed(upstream(1, true)).await.unwrap();
+
+        engine.observed(unplugged(1)).await.unwrap();
+        assert_eq!(wan_port(&mock), None);
+        assert_eq!(engine.wans().unwrap()[0].status.lease, None);
+
+        engine.observed(upstream(2, true)).await.unwrap();
+        assert_eq!(wan_port(&mock), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_change_to_the_wan_is_announced_and_a_report_that_changes_nothing_is_not() {
+        let (engine, _mock) = connected_engine().await;
+        let mut live = engine.subscribe();
+
+        engine.observed(upstream(2, false)).await.unwrap();
+        let Ok(Changed::Wan(wan)) = live.try_recv() else { panic!("the WAN was announced") };
+        assert_eq!(wan, engine.wans().unwrap()[0]);
+
+        engine.observed(upstream(2, false)).await.unwrap();
+        assert!(live.try_recv().is_err(), "nothing was announced");
+
+        engine.observed(upstream(2, true)).await.unwrap();
+        let Ok(Changed::Wan(wan)) = live.try_recv() else { panic!("the WAN was announced") };
+        assert!(wan.status.internet);
+    }
+
+    #[tokio::test]
+    async fn a_hal_that_connects_again_runs_the_check_again() {
+        let (engine, _first) = connected_engine().await;
+        engine.observed(upstream(1, true)).await.unwrap();
+        engine.disconnected().await;
+
+        // While the cable moves, no HAL is there to see it; the next HAL reports what is there now.
+        let second = MockHal::new();
+        engine.connected(second.clone()).await.unwrap();
+        assert_eq!(wan_port(&second), None, "what the first HAL saw is forgotten");
+        engine.observed(upstream(2, true)).await.unwrap();
+
+        assert_eq!(wan_port(&second), Some(2));
+        assert_eq!(engine.wans().unwrap()[0].spec.port, Some(2));
     }
 }

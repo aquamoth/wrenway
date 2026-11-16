@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 use wrenway_core::{api, engine::Engine, hal_link, store::SqliteStore};
-use wrenway_hal::{Lease, Observation, mock::MockHal};
+use wrenway_hal::{Lease, Observation, Upstream, UpstreamLease, mock::MockHal};
 
 pub struct TestCore {
     pub mock: Arc<MockHal>,
@@ -63,6 +63,26 @@ impl TestCore {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("the core never listed {mac}");
+    }
+
+    /// The HAL reports that `port` sees an upstream that gave the appliance a lease, with the
+    /// internet coming through it or not.
+    pub fn report_upstream(&self, port: u32, internet: bool) {
+        let lease =
+            UpstreamLease { address: format!("198.51.100.{}", 100 + port), gateway: Some("198.51.100.1".into()) };
+        self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease), internet }));
+    }
+
+    /// `GET path`, again and again until its answer passes `check`, and that answer.
+    pub async fn get_until(&self, path: &str, check: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..500 {
+            let (_, answer) = self.get(path).await;
+            if check(&answer) {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{path} never answered as expected");
     }
 
     /// A live-updates socket.

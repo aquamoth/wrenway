@@ -59,6 +59,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the WANs. */
+        get: operations["list_wans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wans/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one WAN. */
+        get: operations["get_wan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -91,6 +125,28 @@ export interface components {
                 id: components["schemas"]["DeviceId"];
                 spec: components["schemas"]["DeviceSpec"];
                 status: components["schemas"]["DeviceStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Wan: {
+            items: {
+                id: components["schemas"]["WanId"];
+                spec: components["schemas"]["WanSpec"];
+                status: components["schemas"]["WanStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
+             *     is a collection so that a second isn't ruled out.
+             */
+            item: {
+                id: components["schemas"]["WanId"];
+                spec: components["schemas"]["WanSpec"];
+                status: components["schemas"]["WanStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -162,15 +218,67 @@ export interface components {
          */
         GroupId: string;
         /** @description What the server sends on the socket, by topic. */
-        ServerMessage: components["schemas"]["CollectionEvent_Device"] & {
+        ServerMessage: (components["schemas"]["CollectionEvent_Device"] & {
             /** @enum {string} */
             topic: "devices";
-        };
+        }) | (components["schemas"]["CollectionEvent_Wan"] & {
+            /** @enum {string} */
+            topic: "wans";
+        });
         /**
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices";
+        Topic: "devices" | "wans";
+        /**
+         * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
+         *     is a collection so that a second isn't ruled out.
+         */
+        Wan: {
+            id: components["schemas"]["WanId"];
+            spec: components["schemas"]["WanSpec"];
+            status: components["schemas"]["WanStatus"];
+        };
+        /**
+         * @description A WAN's id. There is one WAN, `1`, for now.
+         * @example 1
+         */
+        WanId: string;
+        /** @description A DHCPv4 lease from the upstream. */
+        WanLease: {
+            /**
+             * @description The address leased to the appliance.
+             * @example 198.51.100.102
+             */
+            address: string;
+            /**
+             * @description The upstream gateway, when the lease names one.
+             * @example 198.51.100.1
+             */
+            gateway?: string | null;
+        };
+        /** @description The WANs. There is one for now. */
+        WanList: {
+            items: components["schemas"]["Wan"][];
+        };
+        /**
+         * @description Which port the WAN is on. Until Activate the appliance picks it by itself: the first port whose
+         *     lease reaches the internet, or, with no internet anywhere, the first port that got a lease.
+         */
+        WanSpec: {
+            /**
+             * Format: int32
+             * @description The port, by the number printed on the box, from 1. Null while no port has a lease.
+             * @example 2
+             */
+            port?: number | null;
+        };
+        /** @description What the appliance observes on its WAN. Only the appliance writes it. */
+        WanStatus: {
+            /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
+            internet: boolean;
+            lease?: components["schemas"]["WanLease"] | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -288,6 +396,55 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_wans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WanList"];
+                };
+            };
+        };
+    };
+    get_wan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The WAN's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wan"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };
