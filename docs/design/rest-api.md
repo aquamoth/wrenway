@@ -23,8 +23,8 @@ Everything sits under `/api/v1`:
 | --- | --- | --- |
 | `accounts` | role, password | sessions (list, sign out) |
 | `agents` | linked agents and their grants | revoke |
-| `devices` | name, icon, type, access group, paused | addresses, attachment point, signal, rate, first and last seen, separation; usage metrics; DNS lookups while in Untrusted |
-| `groups` (access groups) | name, icon, which groups it may reach, management access, filtering, speed, paused; VLAN and subnet (allocated automatically, technical) | paused, limited or free, and its next block; time online |
+| `devices` | name, icon, type, access group, paused | online, addresses, attachment point, signal, rate, first and last seen, separation; usage metrics; DNS lookups while in Untrusted |
+| `groups` (access groups) | name, icon, which groups it may reach, management access, filtering, speed, paused; VLAN and subnet (allocated automatically, technical) | built in (can't be deleted), fixed (keeps its name and rules); paused, limited or free, and its next block; time online |
 | `schedules` | name, access groups, blocks (days, start, end), active | running and next block; `overrides` beneath it: skip the next block, delay by 30 minutes, end the running one |
 | `infrastructure` | kind (appliance, switch, access point), name, adopted or not; access group when not adopted, so the Black hole works for it too | online, model, firmware, separation; `ports` and `radios` beneath it, which are the attachment points; scan and adopt as jobs |
 | `wans` | which port (picked automatically until Activate, unless the owner sets it by hand) | DHCPv4 lease, internet reachable; the box's ports, and the other ports where another router hands out addresses |
