@@ -1,0 +1,160 @@
+//! `cargo xtask`: the project's own task runner, in Rust so that it runs wherever cargo does.
+//!
+//! `cargo xtask test [SUITE ...]` runs the test suites (all of them when none is named), in the
+//! order lint, rust, web, e2e. Each suite's output goes to the terminal and to
+//! `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It exits 0 only
+//! when every suite passed.
+
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
+    sync::{Arc, Mutex},
+    thread,
+    time::Instant,
+};
+
+struct Suite {
+    name: &'static str,
+    about: &'static str,
+    commands: &'static [&'static [&'static str]],
+}
+
+const PNPM: &str = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
+
+const SUITES: &[Suite] = &[
+    Suite {
+        name: "lint",
+        about: "rustfmt and clippy, warnings as errors (the core may not read the OS clock)",
+        commands: &[
+            &["cargo", "fmt", "--all", "--", "--check"],
+            &["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+        ],
+    },
+    Suite {
+        name: "rust",
+        about: "every Rust test: unit tests with the mock HAL, store tests on SQLite, API tests",
+        commands: &[&["cargo", "test", "--workspace"]],
+    },
+    Suite {
+        name: "web",
+        about: "the web UI: generated types up to date, type check, production build",
+        commands: &[
+            &[PNPM, "--dir", "web", "install", "--frozen-lockfile", "--prefer-offline"],
+            &[PNPM, "--dir", "web", "check:api"],
+            &[PNPM, "--dir", "web", "typecheck"],
+            &[PNPM, "--dir", "web", "build"],
+        ],
+    },
+    Suite {
+        name: "e2e",
+        about: "Playwright at phone width against the real core on the hardware simulator",
+        commands: &[&[PNPM, "--dir", "web", "test:e2e"]],
+    },
+];
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("test") => test(&args[1..]),
+        _ => {
+            eprintln!("usage: cargo xtask test [SUITE ...]\n\nsuites, run in this order (all when none is named):");
+            for s in SUITES {
+                eprintln!("  {:<5} {}", s.name, s.about);
+            }
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn test(names: &[String]) -> ExitCode {
+    let unknown: Vec<&String> = names.iter().filter(|n| !SUITES.iter().any(|s| s.name == n.as_str())).collect();
+    if !unknown.is_empty() {
+        eprintln!("xtask: no such suite: {unknown:?}; the suites are lint, rust, web and e2e");
+        return ExitCode::from(2);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
+    let results = root.join("test-results");
+    std::fs::create_dir_all(&results).expect("test-results/ can be made");
+
+    let chosen: Vec<&Suite> = SUITES.iter().filter(|s| names.is_empty() || names.iter().any(|n| n == s.name)).collect();
+    let mut summary = Vec::new();
+    let mut all_passed = true;
+    for suite in chosen {
+        let log_path = results.join(format!("{}.log", suite.name));
+        let started = Instant::now();
+        let failed_command = run_suite(&root, suite, &log_path);
+        let passed = failed_command.is_none();
+        all_passed &= passed;
+        println!("xtask: {} {}", suite.name, if passed { "passed" } else { "FAILED" });
+        summary.push(serde_json::json!({
+            "suite": suite.name,
+            "passed": passed,
+            "failed_command": failed_command,
+            "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            "log": format!("test-results/{}.log", suite.name),
+        }));
+    }
+    let summary = serde_json::json!({ "passed": all_passed, "suites": summary });
+    let text = serde_json::to_string_pretty(&summary).expect("JSON") + "\n";
+    std::fs::write(results.join("summary.json"), &text).expect("test-results/summary.json can be written");
+    println!("xtask: results in test-results/ (summary.json, <suite>.log, e2e/)");
+    if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Runs a suite's commands, every one even after a failure. Gives the first failing command.
+fn run_suite(root: &Path, suite: &Suite, log_path: &PathBuf) -> Option<String> {
+    let log = Arc::new(Mutex::new(File::create(log_path).expect("the log can be created")));
+    let mut first_failure = None;
+    for command in suite.commands {
+        let line = command.join(" ");
+        println!("xtask: {}: {line}", suite.name);
+        writeln!(log.lock().unwrap(), "$ {line}").unwrap();
+        let ok = tee(root, command, &log);
+        if !ok && first_failure.is_none() {
+            first_failure = Some(line);
+        }
+    }
+    first_failure
+}
+
+/// Runs one command in `root`, copying its output to the terminal and to the log as it comes.
+fn tee(root: &Path, command: &[&str], log: &Arc<Mutex<File>>) -> bool {
+    let child = Command::new(command[0])
+        .args(&command[1..])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            let message = format!("xtask: can't run {}: {e}", command[0]);
+            eprintln!("{message}");
+            writeln!(log.lock().unwrap(), "{message}").unwrap();
+            return false;
+        }
+    };
+    let out = copy(child.stdout.take().unwrap(), log.clone(), false);
+    let err = copy(child.stderr.take().unwrap(), log.clone(), true);
+    let status = child.wait().expect("the command ran");
+    out.join().unwrap();
+    err.join().unwrap();
+    writeln!(log.lock().unwrap(), "# exit code {}", status.code().map_or("none".into(), |c| c.to_string())).unwrap();
+    status.success()
+}
+
+fn copy(from: impl Read + Send + 'static, log: Arc<Mutex<File>>, to_stderr: bool) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        for line in BufReader::new(from).lines().map_while(Result::ok) {
+            if to_stderr {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+            let _ = writeln!(log.lock().unwrap(), "{line}");
+        }
+    })
+}
