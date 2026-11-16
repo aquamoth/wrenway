@@ -26,7 +26,8 @@ pub struct Confirm {
 }
 
 /// Read the confirm window, while one is open: a risky change was applied, and reverts at its
-/// `deadline` unless the client that made it confirms. The live topic `confirm_window` follows it.
+/// `deadline` unless the client that made it confirms. Every change made while it is open joins it
+/// and moves the deadline, and they revert together. The live topic `confirm_window` follows it.
 #[utoipa::path(
     get,
     path = "/changesets/pending",

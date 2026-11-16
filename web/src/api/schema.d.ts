@@ -71,7 +71,8 @@ export interface paths {
         };
         /**
          * Read the confirm window, while one is open: a risky change was applied, and reverts at its
-         *     `deadline` unless the client that made it confirms. The live topic `confirm_window` follows it.
+         *     `deadline` unless the client that made it confirms. Every change made while it is open joins it
+         *     and moves the deadline, and they revert together. The live topic `confirm_window` follows it.
          */
         get: operations["get_pending"];
         put?: never;
@@ -243,9 +244,10 @@ export interface paths {
          *     revision, so that it can be undone the same way. Everything anyone set returns to what it was
          *     then, the accounts' passwords included; who is signed in, and what the appliance only observes,
          *     stays as it is.
-         * @description It is a risky change: it is applied at once and answers the confirm window it opens. Unless the
-         *     client confirms it (`POST /changesets/pending/confirm`) before the window's deadline, 90 seconds
-         *     by the appliance's clock, it reverts, and the revert is a revision of its own.
+         * @description It is a risky change: it is applied at once and answers the confirm window it opens, or joins
+         *     when one is open already. Unless the client confirms the window (`POST
+         *     /changesets/pending/confirm`) before its deadline, 90 seconds after the window's latest change by
+         *     the appliance's clock, every change in it reverts, and the revert is a revision of its own.
          */
         post: operations["roll_back"];
         delete?: never;
@@ -526,8 +528,9 @@ export interface components {
         } | {
             /**
              * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
-             *     made it confirms before the deadline. While it is open, every client shows a warning. There is
-             *     at most one at a time.
+             *     made it confirms before the deadline. Every change made while it is open joins it, risky or not,
+             *     and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
+             *     client shows a warning. There is at most one at a time.
              *
              *     It has no `spec`: nobody sets it, a risky change opens it.
              */
@@ -653,8 +656,9 @@ export interface components {
         };
         /**
          * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
-         *     made it confirms before the deadline. While it is open, every client shows a warning. There is
-         *     at most one at a time.
+         *     made it confirms before the deadline. Every change made while it is open joins it, risky or not,
+         *     and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
+         *     client shows a warning. There is at most one at a time.
          *
          *     It has no `spec`: nobody sets it, a risky change opens it.
          */
@@ -668,8 +672,8 @@ export interface components {
         };
         ConfirmWindowStatus: {
             /**
-             * @description When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change
-             *     was made.
+             * @description When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds
+             *     after the latest of them was made.
              */
             deadline: components["schemas"]["Moment"];
             /** @description The revision a revert returns to: the last one confirmed. */
@@ -1708,7 +1712,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Rolled back: the new revision, pending in the confirm window */
+            /** @description Rolled back: the new revision, pending in the confirm window it opened or joined */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -1735,7 +1739,16 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It can't be rolled back now: the appliance is as it was then already, a change is pending, or the appliance can't reach its hardware */
+            /** @description It came just after a confirm window ran out, before the appliance had reverted it: the window reverts now, and nothing else changes */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware */
             422: {
                 headers: {
                     [name: string]: unknown;

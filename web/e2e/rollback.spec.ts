@@ -187,7 +187,7 @@ async function rollBackAndGetCutOff(page: Page, link: { through: boolean }) {
   await page.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back to revision 1' }).click()
 }
 
-test('a page the change cuts off confirms nothing, other pages can only wait, and the rollback reverts', async ({ testbed }) => {
+test('a page the change cuts off confirms nothing, and the rollback reverts', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
@@ -201,10 +201,6 @@ test('a page the change cuts off confirms nothing, other pages can only wait, an
   const { status, body } = await testbed.get('/api/v1/changesets/pending')
   expect(status).toBe(200)
   expect(await groupOf(testbed, TABLET)).toBe('untrusted')
-  // Another page shows no way to roll back while the change is pending.
-  const other = await onHome(testbed)
-  await (await openHistory(other)).last().getByRole('button').click()
-  await expect(other.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back · waits for the pending change' })).toBeDisabled()
 
   await testbed.sim('clock', (body as Window).status.deadline)
 
@@ -230,4 +226,97 @@ test('a page that comes back while the change it made is pending confirms it as 
   await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
   expect(await newest(testbed)).toBe('Rolled back to revision 1')
   await expect(page.getByRole('alert')).toBeHidden()
+})
+
+/** The open confirm window, through the API. */
+async function pending(testbed: Testbed): Promise<Window> {
+  const { status, body } = await testbed.get('/api/v1/changesets/pending')
+  expect(status).toBe(200)
+  return body as Window
+}
+
+/** The name and the access group of the device `id`, through the API. */
+async function device(testbed: Testbed, id: string) {
+  const { body } = await testbed.get(`/api/v1/devices/${id}`)
+  const { spec } = body as { spec: { name: string; group: string } }
+  return [spec.name, spec.group]
+}
+
+test('a change made on a page while one is pending joins it: every page\'s banner names both and the later deadline until the window closes, and with no confirm both revert together', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  const tablet = await testbed.device(TABLET, 'tablet', 'home')
+  const [page, other] = [await onHome(testbed), await onHome(testbed)]
+  const first = await rollBackByScript(testbed, '1')
+  await expect(other.getByRole('alert')).toHaveText(`⚠️ Reverts at ${first.status.deadline.slice(11, 19)} unless confirmed: Rolled back to revision 1`)
+  await testbed.sim('clock', '2030-01-07T12:01:00Z')
+
+  // A rename, which isn't risky by itself, on one page's Devices tab.
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Devices' }).click()
+  await expect(page.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible()
+  await page.getByRole('main').getByRole('button', { name: /tablet/ }).click()
+  const name = page.getByRole('dialog').getByRole('textbox', { name: 'Name' })
+  await expect(name).toHaveValue('tablet')
+  await name.fill('Kitchen tablet')
+  await name.press('Enter')
+
+  // The rename landed once the banner names it; then its deadline is what the API says.
+  await expect(page.getByRole('alert')).toContainText('Renamed device "tablet" to "Kitchen tablet"')
+  const window = await pending(testbed)
+  const joined = `⚠️ 2 changes revert at ${window.status.deadline.slice(11, 19)} unless confirmed: Rolled back to revision 1, Renamed device "tablet" to "Kitchen tablet"`
+  expect(window.id, 'the same window').toBe(first.id)
+  expect(new Date(window.status.deadline).getTime(), '90 seconds from the rename').toBeGreaterThanOrEqual(new Date('2030-01-07T12:02:30Z').getTime())
+  for (const p of [page, other]) {
+    await expect(p.getByRole('alert')).toHaveText(joined)
+  }
+  expect(await device(testbed, tablet)).toEqual(['Kitchen tablet', 'untrusted'])
+
+  // The rollback's own deadline passes, and the banner stays. (The core handles the simulator's
+  // reports in order, so once it lists the laptop it has handled the clock's too.)
+  await testbed.sim('clock', first.status.deadline)
+  await testbed.device('02:00:00:00:00:02', 'laptop')
+  for (const p of [page, other]) {
+    await expect(p.getByRole('alert')).toHaveText(joined)
+  }
+
+  // Nobody confirms: the simulator's clock reaches the later deadline.
+  await testbed.sim('clock', window.status.deadline)
+
+  await expect(other.getByRole('alert')).toBeHidden()
+  await expect(page.getByRole('alert')).toBeHidden()
+  const rows = await openHistory(other)
+  await expect(rows.first()).toHaveText(/^Reverted revisions 3 and 4: nobody confirmed them.* · the appliance$/)
+  expect(await device(testbed, tablet)).toEqual(['tablet', 'home'])
+  await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
+})
+
+test('a rollback from a page while a change is pending joins the window, and that page confirms every change in it', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  await testbed.request('PATCH', '/api/v1/groups/home', { spec: { name: 'Family' } })
+  const page = await onHome(testbed)
+  // A script rolls back to revision 1, and nobody confirms it.
+  await rollBackByScript(testbed, '1')
+  await expect(page.getByRole('alert')).toContainText('Rolled back to revision 1')
+
+  // On the page, roll back to revision 2: the tablet in Home, and Home named Home.
+  const rows = await openHistory(page)
+  await expect(rows).toHaveText([/^Rolled back to revision 1/, /^Renamed access group/, /^Moved device "tablet" to Home/, /^Activated/])
+  await rows.nth(2).getByRole('button').click()
+  await page.getByRole('dialog', { name: 'Revision 2' }).getByRole('button', { name: 'Roll back to revision 2' }).click()
+
+  // The page confirms the window its rollback joined: the script's rollback and its own stay.
+  await expect(rows.first()).toHaveText(/^Rolled back to revision 2/)
+  await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
+  await expect(page.getByRole('alert')).toBeHidden()
+  await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
+
+  // Long past both deadlines by the simulator's clock, nothing reverts.
+  await testbed.sim('clock', '2030-01-07T12:10:00Z')
+  await testbed.device('02:00:00:00:00:02', 'laptop')
+  expect(await newest(testbed)).toBe('Rolled back to revision 2')
+  expect(await groupOf(testbed, TABLET)).toBe('home')
 })

@@ -3,9 +3,9 @@
 //
 // A rollback returns the appliance to how it was right after this revision, as a new revision of its
 // own. It is a risky change: it reverts in 90 seconds unless this page confirms it, which it does by
-// itself once it reaches the appliance again under the new state (confirm/confirm.ts). Rolling back
-// leaves the sheet, and the history under it shows the rollback at its top. While another change is
-// pending, the appliance takes none, so the button waits, and says so.
+// itself once it reaches the appliance again under the new state (confirm/confirm.ts). While another
+// change is pending, the rollback joins its confirm window, and the page confirms that whole window.
+// Rolling back leaves the sheet, and the history under it shows the rollback at its top.
 import { api } from '../api/client'
 import { useLive } from '../api/live'
 import { confirmWhenReconnected } from '../confirm/confirm'
@@ -21,11 +21,8 @@ async function rollBack(id: string) {
 
 export function RevisionSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const revision = useLive('revisions')?.find((r) => r.id === id)
-  const pending = (useLive('confirm_window')?.length ?? 0) > 0
   if (!revision) return null
-  const action: Action = pending
-    ? { label: 'Roll back · waits for the pending change', primary: true, disabled: true }
-    : { label: `Roll back to revision ${id}`, primary: true, leaves: true, onClick: () => void rollBack(id) }
+  const action: Action = { label: `Roll back to revision ${id}`, primary: true, leaves: true, onClick: () => void rollBack(id) }
   return (
     <BottomSheet open={open} onClose={onClose} label={`Revision ${id}`} actions={[action]}>
       <div className="flex items-center gap-3">

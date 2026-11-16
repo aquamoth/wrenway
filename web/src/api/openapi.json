@@ -196,7 +196,7 @@
         "tags": [
           "changesets"
         ],
-        "summary": "Read the confirm window, while one is open: a risky change was applied, and reverts at its\n`deadline` unless the client that made it confirms. The live topic `confirm_window` follows it.",
+        "summary": "Read the confirm window, while one is open: a risky change was applied, and reverts at its\n`deadline` unless the client that made it confirms. Every change made while it is open joins it\nand moves the deadline, and they revert together. The live topic `confirm_window` follows it.",
         "operationId": "get_pending",
         "responses": {
           "200": {
@@ -608,7 +608,7 @@
           "revisions"
         ],
         "summary": "Roll back to this revision: the appliance returns to it, exactly as it was then, as a new\nrevision, so that it can be undone the same way. Everything anyone set returns to what it was\nthen, the accounts' passwords included; who is signed in, and what the appliance only observes,\nstays as it is.",
-        "description": "It is a risky change: it is applied at once and answers the confirm window it opens. Unless the\nclient confirms it (`POST /changesets/pending/confirm`) before the window's deadline, 90 seconds\nby the appliance's clock, it reverts, and the revert is a revision of its own.",
+        "description": "It is a risky change: it is applied at once and answers the confirm window it opens, or joins\nwhen one is open already. Unless the client confirms the window (`POST\n/changesets/pending/confirm`) before its deadline, 90 seconds after the window's latest change by\nthe appliance's clock, every change in it reverts, and the revert is a revision of its own.",
         "operationId": "roll_back",
         "parameters": [
           {
@@ -623,7 +623,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Rolled back: the new revision, pending in the confirm window",
+            "description": "Rolled back: the new revision, pending in the confirm window it opened or joined",
             "content": {
               "application/json": {
                 "schema": {
@@ -652,8 +652,18 @@
               }
             }
           },
+          "409": {
+            "description": "It came just after a confirm window ran out, before the appliance had reverted it: the window reverts now, and nothing else changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "It can't be rolled back now: the appliance is as it was then already, a change is pending, or the appliance can't reach its hardware",
+            "description": "It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware",
             "content": {
               "application/json": {
                 "schema": {
@@ -1361,7 +1371,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. While it is open, every client shows a warning. There is\nat most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
+                  "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. Every change made while it is open joins it, risky or not,\nand restarts the 90 seconds: they are confirmed or reverted together. While it is open, every\nclient shows a warning. There is at most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
                   "required": [
                     "id",
                     "status"
@@ -1395,7 +1405,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. While it is open, every client shows a warning. There is\nat most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
+                "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. Every change made while it is open joins it, risky or not,\nand restarts the 90 seconds: they are confirmed or reverted together. While it is open, every\nclient shows a warning. There is at most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
                 "required": [
                   "id",
                   "status"
@@ -1828,7 +1838,7 @@
       },
       "ConfirmWindow": {
         "type": "object",
-        "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. While it is open, every client shows a warning. There is\nat most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
+        "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. Every change made while it is open joins it, risky or not,\nand restarts the 90 seconds: they are confirmed or reverted together. While it is open, every\nclient shows a warning. There is at most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
         "required": [
           "id",
           "status"
@@ -1853,7 +1863,7 @@
         "properties": {
           "deadline": {
             "$ref": "#/components/schemas/Moment",
-            "description": "When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change\nwas made."
+            "description": "When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds\nafter the latest of them was made."
           },
           "reverts_to": {
             "$ref": "#/components/schemas/RevisionId",

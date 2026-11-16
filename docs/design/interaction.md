@@ -79,11 +79,11 @@ Every action has two separate properties, and each decides one thing:
 
 ## Banner
 
-**Banner**: a slim strip across the very top of the screen that warns about something the appliance is doing to every client at once. So far there is one: while a confirm window is open, every signed-in page says when the risky change reverts unless confirmed, and which change, cut short to one line ("Reverts at 21:31:30 unless confirmed: Rolled back to revision 3").
+**Banner**: a slim strip across the very top of the screen that warns about something the appliance is doing to every client at once. So far there is one: while a confirm window is open, every signed-in page says when the risky change reverts unless confirmed, and which change, cut short to one line ("Reverts at 21:31:30 unless confirmed: Rolled back to revision 3"). A change made meanwhile joins the window and restarts its 90 seconds, and the banner follows: it says how many changes revert together, at the new time, and names them oldest first, so the one that opened the window leads ("2 changes revert at 21:32:40 unless confirmed: Rolled back to revision 3, Renamed device …").
 
 - It lies over the page and over an open sheet's backdrop, and takes no room: nothing under it moves when it comes or goes. Every page's heading starts below it, so it covers no control.
 - It has nothing to tap, and taps go through it. The page that made the change confirms it by itself; no other page can vouch that the change left that client a way in, so none offers to confirm.
-- It is orange (needs attention), and gone the moment the window closes, confirmed or reverted. A revert shows in the history.
+- It is orange (needs attention), and stays, on every page, until the window closes, confirmed or reverted, however many changes join it: then it is gone at once. A revert shows in the history.
 
 ## Fields
 

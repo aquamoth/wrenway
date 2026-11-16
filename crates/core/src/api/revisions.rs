@@ -62,19 +62,21 @@ async fn list_revisions(
 /// then, the accounts' passwords included; who is signed in, and what the appliance only observes,
 /// stays as it is.
 ///
-/// It is a risky change: it is applied at once and answers the confirm window it opens. Unless the
-/// client confirms it (`POST /changesets/pending/confirm`) before the window's deadline, 90 seconds
-/// by the appliance's clock, it reverts, and the revert is a revision of its own.
+/// It is a risky change: it is applied at once and answers the confirm window it opens, or joins
+/// when one is open already. Unless the client confirms the window (`POST
+/// /changesets/pending/confirm`) before its deadline, 90 seconds after the window's latest change by
+/// the appliance's clock, every change in it reverts, and the revert is a revision of its own.
 #[utoipa::path(
     post,
     path = "/revisions/{id}/rollback",
     tag = "revisions",
     params(("id" = String, Path, description = "The revision to return to")),
     responses(
-        (status = 201, description = "Rolled back: the new revision, pending in the confirm window", body = ConfirmWindow),
+        (status = 201, description = "Rolled back: the new revision, pending in the confirm window it opened or joined", body = ConfirmWindow),
         (status = 400, description = "The id isn't a revision's id", body = ApiError),
         (status = 404, description = "There is no such revision", body = ApiError),
-        (status = 422, description = "It can't be rolled back now: the appliance is as it was then already, a change is pending, or the appliance can't reach its hardware", body = ApiError)
+        (status = 409, description = "It came just after a confirm window ran out, before the appliance had reverted it: the window reverts now, and nothing else changes", body = ApiError),
+        (status = 422, description = "It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware", body = ApiError)
     )
 )]
 async fn roll_back(
