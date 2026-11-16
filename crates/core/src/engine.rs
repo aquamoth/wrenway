@@ -610,6 +610,9 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     if before.as_ref().map(|b| &b.reachability) != Some(&desired.reachability) {
         hal.apply_reachability(desired.reachability.clone()).await?;
     }
+    if before.as_ref().map(|b| &b.rate_limits) != Some(&desired.rate_limits) {
+        hal.apply_rate_limits(desired.rate_limits.clone()).await?;
+    }
     if before.as_ref().map(|b| &b.dhcp) != Some(&desired.dhcp) {
         hal.apply_dhcp(desired.dhcp.clone()).await?;
     }
@@ -647,7 +650,8 @@ fn no_group(id: &GroupId) -> Refusal {
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
-        AccessGroup, Dhcp, Lease, Networks, Presence, Reachability, Time, Upstream, UpstreamLease,
+        AccessGroup, Dhcp, GroupRateLimit, Lease, Networks, Presence, RateLimits, Reachability, Time, Upstream,
+        UpstreamLease,
         mock::{Call, MockHal},
     };
 
@@ -713,6 +717,7 @@ mod tests {
             vec![
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&[])),
+                Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyDhcp(every_port.clone())
             ]
         );
@@ -727,6 +732,7 @@ mod tests {
             vec![
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&["02:00:00:00:00:01"])),
+                Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyDhcp(every_port)
             ]
         );
@@ -1868,5 +1874,90 @@ mod tests {
 
         assert!(engine.setup().unwrap().status.activated);
         assert_eq!(later.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:01"]));
+    }
+
+    // ---- promoting a device out of Untrusted ----
+
+    /// The rate limits area as the HAL gets it: Untrusted throttled to a megabit each way, with these
+    /// hardware addresses in it.
+    fn throttled(untrusted: &[&str]) -> RateLimits {
+        RateLimits {
+            groups: vec![GroupRateLimit {
+                id: "untrusted".into(),
+                devices: untrusted.iter().map(|d| d.to_string()).collect(),
+                download_kbps: 1000,
+                upload_kbps: 1000,
+            }],
+        }
+    }
+
+    /// The areas the HAL was handed since the calls were last cleared, without the clock's readings.
+    fn handed(mock: &MockHal) -> Vec<Call> {
+        mock.calls().into_iter().filter(|call| *call != Call::Now).collect()
+    }
+
+    #[tokio::test]
+    async fn a_device_in_untrusted_is_throttled_and_once_promoted_the_hal_routes_it_in_its_new_group_unthrottled() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        assert_eq!(mock.rate_limits(), Some(throttled(&["02:00:00:00:00:01"])));
+        mock.clear_calls();
+
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+
+        // Every access group shares the one network so far, so the networks and DHCP areas stay as
+        // they are: only who is in which group changes.
+        assert_eq!(
+            handed(&mock),
+            vec![
+                Call::ApplyReachability(Reachability {
+                    groups: routed(&["02:00:00:00:00:01"], &[], &[]),
+                    black_hole: vec![]
+                }),
+                Call::ApplyRateLimits(throttled(&[])),
+            ]
+        );
+        assert_eq!(summaries(&engine), ["Activated", "Moved device \"tablet\" to Home"]);
+    }
+
+    #[tokio::test]
+    async fn the_same_move_takes_a_device_between_any_two_groups_and_back_into_untrusteds_throttle() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        let mac = "02:00:00:00:00:01";
+
+        engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web()).await.unwrap();
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[mac], &[]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+
+        engine.update_device(&tablet, &move_to(GroupId::black_hole()), root_on_the_web()).await.unwrap();
+        assert_eq!(mock.reachability(), Some(nothing_routed(&[mac])));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+
+        engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web()).await.unwrap();
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[], &[mac]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[mac])));
+    }
+
+    #[tokio::test]
+    async fn a_promotion_survives_a_restart_of_the_core_and_the_hal_that_connects_gets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let tablet = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.activate(root_on_the_web()).await.unwrap();
+            let tablet = engine.devices().unwrap()[0].id.clone();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+            tablet
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
+        assert_eq!(mock.reachability().unwrap().groups, routed(&["02:00:00:00:00:01"], &[], &[]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
     }
 }

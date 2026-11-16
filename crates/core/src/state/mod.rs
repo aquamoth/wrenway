@@ -17,7 +17,7 @@ mod wans;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
-pub use groups::{GroupId, GroupSpec, GroupSpecPatch, Reach};
+pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open};
 pub use wans::WanSpecPatch;
 

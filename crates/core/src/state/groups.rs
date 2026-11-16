@@ -83,8 +83,8 @@ impl GroupId {
     /// - **Visitors** reach the internet only: isolated from each other and from the home's own
     ///   networks, and no management.
     /// - **Untrusted** reaches the internet only: isolated from every other device, itself
-    ///   included, and from the management. (Its throttle and the logging of its DNS lookups are the
-    ///   rate limits and DNS areas, which come later.)
+    ///   included, and from the management. (Its throttle is [`GroupId::rate_limit`]; the logging of
+    ///   its DNS lookups is the DNS area, which comes later.)
     ///
     /// Visitors, Untrusted and the Black hole can never be given other rules. Home's are its
     /// defaults, which the owner's configuration may change once it exists.
@@ -93,6 +93,19 @@ impl GroupId {
         match self.0.as_str() {
             "home" => Some(reach(vec![GroupId::home()], true)),
             "visitors" | "untrusted" => Some(reach(vec![], false)),
+            _ => None,
+        }
+    }
+
+    /// How fast each of this group's devices may use the internet once the appliance is activated;
+    /// `None` when they aren't limited.
+    ///
+    /// Only Untrusted is: a device the appliance doesn't recognise keeps a throttled internet
+    /// connection (`CONTEXT.md`), slow enough that nobody leaves a device there for long, and fast
+    /// enough for it to show what it does. Moving the device to another group lifts the throttle.
+    pub fn rate_limit(&self) -> Option<RateLimit> {
+        match self.0.as_str() {
+            "untrusted" => Some(RateLimit { download_kbps: 1000, upload_kbps: 1000 }),
             _ => None,
         }
     }
@@ -152,6 +165,15 @@ pub struct Reach {
     pub management: bool,
 }
 
+/// How fast each device of an access group may use the internet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimit {
+    /// The most it may receive from the internet, in kilobits per second.
+    pub download_kbps: u32,
+    /// The most it may send to the internet, in kilobits per second.
+    pub upload_kbps: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +196,16 @@ mod tests {
         assert_eq!(GroupId::untrusted().reach(), Some(internet_only));
         assert_eq!(GroupId::black_hole().reach(), None);
         assert_eq!(GroupId("garage".into()).reach(), None, "a group that doesn't exist routes nothing");
+    }
+
+    #[test]
+    fn only_untrusted_is_throttled_to_a_megabit_each_way() {
+        let throttle = RateLimit { download_kbps: 1000, upload_kbps: 1000 };
+
+        assert_eq!(GroupId::untrusted().rate_limit(), Some(throttle));
+        for id in [GroupId::home(), GroupId::visitors(), GroupId::black_hole(), GroupId("garage".into())] {
+            assert_eq!(id.rate_limit(), None, "for {id}");
+        }
     }
 
     fn rename(name: &str) -> GroupSpecPatch {

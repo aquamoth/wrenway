@@ -21,6 +21,7 @@ test('a device reported from the command line is in Untrusted, and the simulator
       ],
       black_hole: ['02:00:00:00:00:0a'],
     },
+    rate_limits: { groups: [{ id: 'untrusted', devices: [], download_kbps: 1000, upload_kbps: 1000 }] },
     dhcp: { ports: [1, 2, 3, 4] },
   })
 })

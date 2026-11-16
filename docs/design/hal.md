@@ -28,7 +28,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | Networks | interfaces, VLANs and subnets per access group, the WAN port |
 | Reachability | which groups reach which other groups and the appliance's management; pauses of groups and devices; the black hole |
 | Internet off | the groups and devices whose internet is off, each with an optional end time the HAL keeps by itself |
-| Rate limits | speed per access group, including Untrusted's throttle |
+| Rate limits | speed per access group, for each of its devices on its own, including Untrusted's throttle |
 | DNS | filtering per access group, and logging the lookups of devices in Untrusted |
 | DHCP | leases and reservations per subnet |
 | RADIUS | the VLAN for each hardware address, answered to switches and access points |

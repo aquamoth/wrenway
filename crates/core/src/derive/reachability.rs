@@ -1,6 +1,6 @@
 use wrenway_hal::{AccessGroup, Reachability};
 
-use super::devices::spec;
+use super::devices::placed_in;
 use crate::{
     observations::SeenDevice,
     state::{GroupId, State},
@@ -29,7 +29,7 @@ pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
         .collect();
     let mut black_hole = Vec::new();
     for seen in seen {
-        let group = state.activated.then(|| spec(state, seen).group);
+        let group = placed_in(state, seen);
         let members = match group.and_then(|g| groups.iter_mut().find(|routed| routed.id == g.0)) {
             Some(routed) => &mut routed.devices,
             None => &mut black_hole,
