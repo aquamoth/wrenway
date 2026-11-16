@@ -66,5 +66,6 @@ mod names {
     pub const CONTRACT: &str = "org.wrenway.hal.Contract";
     pub const CLOCK: &str = "org.wrenway.hal.Clock";
     pub const OBSERVATIONS: &str = "org.wrenway.hal.Observations";
+    pub const NETWORKS: &str = "org.wrenway.hal.Networks";
     pub const REACHABILITY: &str = "org.wrenway.hal.Reachability";
 }

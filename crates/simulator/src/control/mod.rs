@@ -7,6 +7,7 @@
 
 pub mod areas;
 pub mod devices;
+pub mod ports;
 
 use std::{path::Path, sync::Arc};
 
@@ -16,12 +17,17 @@ use crate::world::World;
 #[zlink(vendor = "Wrenway", product = "wrenway-simulator control", version = env!("CARGO_PKG_VERSION"))]
 pub struct Control {
     devices: devices::DevicesInterface,
+    ports: ports::PortsInterface,
     areas: areas::AreasInterface,
 }
 
 impl Control {
     pub fn new(world: Arc<World>) -> Self {
-        Control { devices: devices::DevicesInterface(world.clone()), areas: areas::AreasInterface(world) }
+        Control {
+            devices: devices::DevicesInterface(world.clone()),
+            ports: ports::PortsInterface(world.clone()),
+            areas: areas::AreasInterface(world),
+        }
     }
 }
 

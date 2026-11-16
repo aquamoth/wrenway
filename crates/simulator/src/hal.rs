@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio_stream::wrappers::BroadcastStream;
-use wrenway_hal::{Hal, HalError, Handshake, Observation, Reachability};
+use wrenway_hal::{Hal, HalError, Handshake, Networks, Observation, Reachability};
 
 use crate::world::World;
 
@@ -31,6 +31,12 @@ impl Hal for SimHal {
         let (known, live) = self.world.observe();
         let live = BroadcastStream::new(live).filter_map(|o| async { o.ok() });
         Ok(futures_util::stream::iter(known).chain(live).boxed())
+    }
+
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        println!("core handed networks: {}", serde_json::to_string(&desired).unwrap_or_default());
+        self.world.handed_networks(desired);
+        Ok(())
     }
 
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {

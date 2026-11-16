@@ -23,7 +23,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     engine::{Changed, Engine},
-    resources::Device,
+    resources::{Device, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -36,6 +36,8 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 pub enum Topic {
     /// Every device.
     Devices,
+    /// Every WAN.
+    Wans,
 }
 
 /// What a client sends on the socket.
@@ -51,6 +53,7 @@ pub enum ClientMessage {
 #[serde(tag = "topic", rename_all = "snake_case")]
 pub enum ServerMessage {
     Devices(CollectionEvent<Device>),
+    Wans(CollectionEvent<Wan>),
 }
 
 /// The kinds of message every topic sends.
@@ -123,6 +126,13 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
                 None
             }
         },
+        Topic::Wans => match engine.wans() {
+            Ok(items) => Some(ServerMessage::Wans(CollectionEvent::Snapshot { items })),
+            Err(e) => {
+                tracing::error!("no snapshot of the WANs: {e}");
+                None
+            }
+        },
     }
 }
 
@@ -132,5 +142,9 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
             Some(ServerMessage::Devices(CollectionEvent::Changed { item }))
         }
         Changed::Device(_) => None,
+        Changed::Wan(item) if topics.contains(&Topic::Wans) => {
+            Some(ServerMessage::Wans(CollectionEvent::Changed { item }))
+        }
+        Changed::Wan(_) => None,
     }
 }

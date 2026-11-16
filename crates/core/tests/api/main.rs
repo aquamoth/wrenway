@@ -6,3 +6,4 @@ mod support;
 mod devices;
 mod events;
 mod openapi;
+mod wans;

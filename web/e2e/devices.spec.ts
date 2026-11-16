@@ -6,7 +6,7 @@ test('a reported device shows up live, and a rename reaches every client and sur
   await testbed.start()
   const [page, other] = [await testbed.phone(), await testbed.phone()]
   for (const p of [page, other]) {
-    await p.goto('/')
+    await p.goto('/#devices')
     await expect(p.getByText('No devices yet.')).toBeVisible()
   }
 

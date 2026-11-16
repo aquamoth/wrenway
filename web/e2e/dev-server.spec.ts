@@ -18,7 +18,7 @@ test('the Vite dev server serves the web UI over HTTPS and forwards the API and 
   try {
     // The browser pins the core's certificate, and Vite serves that same one.
     const page = await testbed.phone()
-    await until('Vite to serve the web UI', async () => (await page.goto(`https://localhost:${port}/`))?.ok() ?? false)
+    await until('Vite to serve the web UI', async () => (await page.goto(`https://localhost:${port}/#devices`))?.ok() ?? false)
     await expect(page.getByText('No devices yet.')).toBeVisible()
 
     await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')

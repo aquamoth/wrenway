@@ -14,7 +14,7 @@ test('any plain-HTTP address lands on the doorway, which warns about the certifi
   await page.getByRole('link', { name: 'Continue' }).click()
 
   await expect(page).toHaveURL(`${testbed.url}/`)
-  await expect(page.getByText('No devices yet.')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
 })
 
 test('a browser that arrives over HTTPS goes straight to the web UI, never the doorway', async ({ testbed }) => {
@@ -23,6 +23,6 @@ test('a browser that arrives over HTTPS goes straight to the web UI, never the d
 
   await page.goto('/')
 
-  await expect(page.getByText('No devices yet.')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Set up your router' })).toHaveCount(0)
 })

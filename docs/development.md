@@ -9,7 +9,7 @@ How to build, run and test Wrenway on your own computer, with no hardware and no
 | `crates/hal` | `wrenway-hal`: the HAL contract. The area types, the `Hal` trait, the Varlink socket between the core and a HAL (`VarlinkHal` for the core, `HalServer` for a HAL program), and the mock HAL (feature `mock`). |
 | `crates/core` | `wrenway-core`: the core, a library and the `wrenway-core` program. One module per part: `state`, `derive`, `store`, `engine`, `hal_link`, `api`, and `web` (HTTPS with the appliance's certificate, the doorway, the built web UI). |
 | `crates/simulator` | `wrenway-simulator`: the hardware simulator, the `wrenway-sim` program. Development only, never in an image. |
-| `web` | The web UI: React, Vite, Tailwind and pnpm. `src/api/` holds the generated client and the live hook, `src/pages/` one folder per page, `src/ui/` the shared controls, `e2e/` the Playwright tests. |
+| `web` | The web UI: React, Vite, Tailwind and pnpm. `src/api/` holds the generated client and the live hook, `src/setup/` the first-boot wizard with one folder per step, `src/pages/` one folder per page of the daily view, `src/ui/` the shared controls, `e2e/` the Playwright tests. |
 | `xtask` | The test runner: `cargo xtask test`. |
 
 ## Once, on a new computer
@@ -38,6 +38,7 @@ pnpm --dir web dev                 # 3. or the web UI with hot reload: https://l
 - **The certificate** is made on the core's first start and kept next to the store, as `certificate.pem` and `private-key.pem`. Your browser warns about it the first time, as it will on the appliance: accept it. It stays the same across restarts, so you accept it once per browser. To see its fingerprint: `openssl x509 -in ~/.local/state/wrenway/certificate.pem -noout -fingerprint -sha256`.
 - **The Vite dev server** serves HTTPS with the core's own certificate and key, read from next to the core's store, so the browser sees the same certificate. It forwards `/api`, the WebSocket included, to the core at `https://127.0.0.1:8443`, trusting only that certificate. For a core elsewhere, name it and its store: `WRENWAY_CORE=https://127.0.0.1:9443 WRENWAY_DB=/path/to/its/store.sqlite pnpm --dir web dev`.
 - Open the web UI at phone width (the browser's device mode). `pnpm --dir web dev --host` lets a phone on your network open it too; it warns about the certificate, which doesn't name your computer's address.
+- Nothing activates the appliance yet, so the web UI opens on the first-boot wizard, whose first page is the check page. The daily view's Devices page is at `/#devices` until Activate exists.
 - The store is `~/.local/state/wrenway/store.sqlite` (`$XDG_STATE_HOME/wrenway/` if that is set). Stop the core and delete the directory's files to start over, the certificate with them; a new certificate means accepting it again.
 - The sockets are `$XDG_RUNTIME_DIR/wrenway/hal.sock` (the HAL's) and `$XDG_RUNTIME_DIR/wrenway/simulator.sock` (the simulator's control socket). A socket path must be shorter than 108 bytes.
 - To run a second set side by side, give each program its own paths and ports: `wrenway-core --db FILE --hal SOCKET --https ADDRESS --http ADDRESS`, `wrenway-sim --socket SOCKET --control SOCKET`. A `--db` in another directory gives that core a certificate of its own. `--help` on each lists the options.
@@ -50,6 +51,8 @@ With the simulator running, from another terminal:
 
 ```sh
 cargo run -q -p wrenway-simulator -- lease 02:00:00:00:00:01 --hostname tablet   # a device asks for an address
+cargo run -q -p wrenway-simulator -- upstream 2                                  # a cable to the modem in port 2
+cargo run -q -p wrenway-simulator -- internet 2 up                               # the modem's line comes up
 cargo run -q -p wrenway-simulator -- show                                        # what the core handed each area
 ```
 
@@ -58,14 +61,18 @@ cargo run -q -p wrenway-simulator -- show                                       
 | `wrenway-sim` or `wrenway-sim run` | Runs the simulator. It prints each desired state the core hands it, and each observation it reports. |
 | `wrenway-sim run --contract-version N` | Answers the handshake with contract version N, to see a core refuse a HAL it doesn't support. |
 | `wrenway-sim lease HARDWARE_ADDRESS [--hostname NAME]` | A device asks for an address (DHCPv4) and gets a lease, which the simulator reports to the core. It prints the lease as JSON. Each device gets an address of its own, from `192.0.2.100` up. |
-| `wrenway-sim show` | Prints, as JSON, the desired state the core last handed each area (`null` when it hasn't yet). Until Activate, every device is in `reachability.black_hole`. |
+| `wrenway-sim upstream PORT [--internet]` | A cable to an upstream (a modem, or another router) goes into port PORT (1 to 154), and its DHCP server gives the appliance a lease: port N gets `198.51.100.(100 + N)` with the gateway `198.51.100.1`. With `--internet`, the internet comes through it at once. It prints what the port sees upstream as JSON, as the next two do, with the simulator's times: when the lease was `obtained`, and when it first `reached_internet`. |
+| `wrenway-sim unplug PORT` | The cable on port PORT is pulled: its upstream and its lease are gone. |
+| `wrenway-sim internet PORT up\|down` | The internet beyond port PORT's upstream comes up or goes down. Refused (`NoUpstream`) when nothing is upstream on that port. |
+| `wrenway-sim show` | Prints, as JSON, the desired state the core last handed each area (`null` when it hasn't yet). `networks.wan` is the WAN port the core picked. Until Activate, every device is in `reachability.black_hole`. |
 
-After a `cargo build`, `target/debug/wrenway-sim` is the same program without cargo in front. Every subcommand exits with 0 when it worked, 1 when it didn't (the reason is on stderr), and 2 when its command line is wrong. A core that connects to the simulator later still hears every lease handed out so far.
+After a `cargo build`, `target/debug/wrenway-sim` is the same program without cargo in front. Every subcommand exits with 0 when it worked, 1 when it didn't (the reason is on stderr), and 2 when its command line is wrong. A core that connects to the simulator later still hears every lease handed out so far, and what each port sees upstream now, with those times, so it picks the same WAN again.
 
 The subcommands are thin clients of the control socket, so an agent can call it directly with any Varlink client:
 
 ```sh
 varlinkctl call "unix:$XDG_RUNTIME_DIR/wrenway/simulator.sock" org.wrenway.simulator.Devices.Lease '{"hardware_address":"02:00:00:00:00:01","hostname":"tablet"}'
+varlinkctl call "unix:$XDG_RUNTIME_DIR/wrenway/simulator.sock" org.wrenway.simulator.Ports.Upstream '{"port":2,"internet":true}'
 varlinkctl introspect "unix:$XDG_RUNTIME_DIR/wrenway/simulator.sock" org.wrenway.simulator.Devices
 varlinkctl introspect "unix:$XDG_RUNTIME_DIR/wrenway/hal.sock" org.wrenway.hal.Reachability
 ```
@@ -116,13 +123,17 @@ Later slices follow these, so the parts keep fitting together.
 - A live topic is a variant of `Topic` and `ServerMessage` in `api/events.rs`. Every topic sends `snapshot` (all items) first and then `changed` (one item as it is now), so the web UI's one hook, `useLive(topic)`, serves them all.
 - A HAL area is a file in `crates/hal/src/areas/`, a method `apply_<area>` on `Hal`, an interface in `crates/hal/src/varlink/server/`, a call in `varlink/client.rs`, and a `Call` in the mock. Its desired state is worked out in `crates/core/src/derive/<area>.rs` and added to `Desired`. The simulator records it in `world.rs` and shows it in `Areas`.
 - A simulator command is a method on an interface in `crates/simulator/src/control/` (one file per group of commands) and a subcommand in its `main.rs`. It gains a command only when a test needs it.
-- A page of the web UI is a folder in `web/src/pages/` and an entry in `PAGES` in `App.tsx`. The tab bar appears once there are two pages.
+- A page of the daily view is a folder in `web/src/pages/` and an entry in `PAGES` in `App.tsx`. The tab bar appears once there are two pages.
+- A step of the first-boot wizard is a folder in `web/src/setup/` and an entry in `STEPS` in `setup/Wizard.tsx`. The progress bars, Back, Forward and the action bar's Next join with the second step.
 - The web server is `crates/core/src/web/`: what HTTPS serves (the API's router, then the built web UI's files), the doorway, and the certificate. Its tests are a module in `crates/core/tests/web/`.
 
 **Rules**
 
 - The core never reads the time from its OS: it asks the HAL (`Hal::now`). Clippy refuses `SystemTime::now`, `jiff::Timestamp::now` and `jiff::Zoned::now` in the core (`crates/core/clippy.toml`), and SQL never uses SQLite's own clock. For the same reason the core's log lines carry no time; a service manager such as journald stamps them.
 - A resource is `{ "id", "spec", "status" }`; a collection is `{ "items": [...] }`. JSON fields are `snake_case`. A `PATCH` takes the fields of `spec` that clients may change so far, and refuses any other field. A refusal is `{ "code", "message" }`, with 404 when the thing doesn't exist and 422 when the change can't be made.
+- What the HAL reports as it is *now*, such as what each port sees upstream, is live state: the engine keeps it in memory for one HAL connection and forgets it when a HAL connects or goes away, so a check runs again after a restart of the core or the HAL. While no HAL is connected, nobody knows it, and the resource says so (`wans` has `status.checking`) rather than showing it empty. Only what needs history, such as when a device was first seen, goes in the store.
+- Times come from the HAL's clock either way. A report of a lasting fact carries the HAL's own times (an upstream lease says when it was obtained and when it first reached the internet), so a core that hears it again after a restart decides the same. A device's lease is stamped with `Hal::now` as it arrives.
+- Adding a HAL area or a call breaks a HAL built against the old contract: raise `CONTRACT_VERSION` in `crates/hal/src/lib.rs`, so the core refuses it at the handshake instead of failing on the first call.
 - The store's schema changes only by a new file in `crates/core/src/store/migrations/`, added at the end of `MIGRATIONS`. A new field of the state document needs `#[serde(default)]`.
 - Each HAL call takes the whole desired state of one area. An observation is a struct with one optional field per kind. On types that cross the HAL's socket, comment fields with `//`, not `///` (zlink 0.9 puts field doc comments where `varlinkctl` can't parse the description).
 - Clients reach the appliance over HTTPS only. Plain HTTP answers every request with the doorway, so nothing else ever goes there. The certificate stays the one the core made on its first start: the core refuses to start rather than replace a certificate whose private key is missing or doesn't match. Only a private key without its certificate is replaced, since it is left over from a first start that was cut off.

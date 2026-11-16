@@ -12,7 +12,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::{CONTRACT_VERSION, Hal, HalError, Handshake, Observation, Reachability};
+use crate::{CONTRACT_VERSION, Hal, HalError, Handshake, Networks, Observation, Reachability};
 
 /// One call the core made, as the mock recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum Call {
     Handshake,
     Now,
     Observe,
+    ApplyNetworks(Networks),
     ApplyReachability(Reachability),
 }
 
@@ -92,12 +93,30 @@ impl MockHal {
         self.lock().calls.clear();
     }
 
+    /// The last networks area the core handed over, if any.
+    pub fn networks(&self) -> Option<Networks> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyNetworks(n) => Some(n.clone()),
+            _ => None,
+        })
+    }
+
     /// The last reachability area the core handed over, if any.
     pub fn reachability(&self) -> Option<Reachability> {
         self.lock().calls.iter().rev().find_map(|c| match c {
             Call::ApplyReachability(r) => Some(r.clone()),
             _ => None,
         })
+    }
+
+    /// Records an `apply_*` call, which fails when the mock was told to fail.
+    fn applied(&self, call: Call) -> Result<(), HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(call);
+        if inner.failing {
+            return Err(HalError::Failed("the mock HAL was told to fail".into()));
+        }
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -127,13 +146,12 @@ impl Hal for MockHal {
         Ok(known.chain(live).boxed())
     }
 
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        self.applied(Call::ApplyNetworks(desired))
+    }
+
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
-        let mut inner = self.lock();
-        inner.calls.push(Call::ApplyReachability(desired));
-        if inner.failing {
-            return Err(HalError::Failed("the mock HAL was told to fail".into()));
-        }
-        Ok(())
+        self.applied(Call::ApplyReachability(desired))
     }
 }
 

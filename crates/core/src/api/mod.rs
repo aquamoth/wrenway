@@ -14,6 +14,7 @@
 mod devices;
 mod error;
 pub mod events;
+mod wans;
 
 use std::sync::Arc;
 
@@ -40,7 +41,7 @@ struct ApiDoc;
 
 /// Every route under `/api/v1`, with its part of the OpenAPI document.
 fn v1() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().merge(devices::routes()).merge(events::routes())
+    OpenApiRouter::new().merge(devices::routes()).merge(wans::routes()).merge(events::routes())
 }
 
 fn routes() -> OpenApiRouter<Arc<Engine>> {
