@@ -1,0 +1,70 @@
+//! The HAL contract: what the core and every HAL agree on. See `docs/design/hal.md`.
+//!
+//! - [`Hal`] is the contract as a Rust trait. The core calls it, and every HAL implements it.
+//! - [`varlink`] carries it over the HAL's socket. [`varlink::VarlinkHal`] is the core's side: it
+//!   implements [`Hal`] by calling the socket. [`varlink::HalServer`] is the HAL's side: it puts
+//!   any [`Hal`] on the socket, which is how a HAL program such as the hardware simulator works.
+//! - [`mock::MockHal`] (feature `mock`) implements [`Hal`] in-process for the core's unit tests,
+//!   and records each call.
+//!
+//! **Adding an area** (networks, DHCP, …): a file of its own under `areas/` with the area's whole
+//! desired state, one `apply_<area>` method on [`Hal`], its interface in `varlink/server/` and its
+//! call in `varlink/client.rs`, and the mock's record of it. The core and the HAL ship together, so
+//! the contract has one version, [`CONTRACT_VERSION`], checked once at the handshake; raise it when
+//! a change would break a HAL built against the old contract.
+//!
+//! The fields of the types that cross the socket are commented with `//`, not `///`: zlink 0.9 puts
+//! field doc comments where `varlinkctl introspect` can't parse the interface description.
+
+pub mod areas;
+mod error;
+mod observation;
+pub mod varlink;
+
+#[cfg(feature = "mock")]
+pub mod mock;
+
+pub use areas::Reachability;
+pub use error::HalError;
+pub use observation::{Lease, Observation};
+
+use async_trait::async_trait;
+use futures_util::stream::BoxStream;
+use serde::{Deserialize, Serialize};
+
+/// The one version of the contract. A core refuses a HAL whose handshake names another.
+pub const CONTRACT_VERSION: u32 = 1;
+
+/// What a HAL says about itself when the core connects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Handshake {
+    // The version of this contract that the HAL was built against.
+    pub contract_version: u32,
+    // What the HAL is, for logs ("wrenway-simulator", a hardware model's HAL, …).
+    pub product: String,
+}
+
+/// The HAL, as the core sees it and as every HAL implements it.
+///
+/// Every call is asynchronous and can fail on its own. Each `apply_*` call takes the *whole*
+/// desired state of one area, never a list of changes, so a HAL converges to it and a rollback is
+/// just an older state handed over again.
+///
+/// It is a trait with `async fn`s through the `async_trait` macro, so that the core can hold "some
+/// HAL" (`Arc<dyn Hal>`) without knowing whether it is the mock in a test or a socket in a real run.
+#[async_trait]
+pub trait Hal: Send + Sync {
+    /// The first call when the core connects: the contract version and what the HAL is.
+    async fn handshake(&self) -> Result<Handshake, HalError>;
+
+    /// The clock: the time now. The core never reads the time from its own OS, only from here, so
+    /// that tests can drive time.
+    async fn now(&self) -> Result<jiff::Timestamp, HalError>;
+
+    /// The observation stream: first what the HAL knows now (the current leases), then each new
+    /// thing it sees, as it happens. It ends only when the HAL goes away.
+    async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError>;
+
+    /// Area: reachability. Converge to this whole desired state.
+    async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError>;
+}

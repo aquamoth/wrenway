@@ -1,0 +1,132 @@
+//! The Varlink socket between the core and a HAL program: the core's side ([`VarlinkHal`]) against
+//! a HAL served on a real Unix socket ([`MockHal::serve`]). The mock HAL stands in for the HAL
+//! program.
+
+use std::{sync::Arc, time::Duration};
+
+use futures_util::StreamExt;
+use wrenway_hal::{
+    CONTRACT_VERSION, Hal, Lease, Observation, Reachability,
+    mock::{self, Call, MockHal},
+    varlink::{Endpoint, VarlinkHal},
+};
+
+/// `mock` served on a socket in a fresh directory.
+struct Served {
+    _dir: tempfile::TempDir,
+    endpoint: Endpoint,
+    server: mock::Served,
+}
+
+impl Served {
+    fn start(mock: Arc<MockHal>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::Unix(dir.path().join("hal.sock"));
+        let server = mock.serve(endpoint.clone()).unwrap();
+        Served { _dir: dir, endpoint, server }
+    }
+
+    fn client(&self) -> VarlinkHal {
+        VarlinkHal::new(self.endpoint.clone())
+    }
+
+    fn stop(&mut self) {
+        self.server.stop();
+    }
+}
+
+fn lease(mac: &str, hostname: Option<&str>) -> Observation {
+    Observation::lease(Lease {
+        hardware_address: mac.into(),
+        ip_address: "192.0.2.10".into(),
+        hostname: hostname.map(Into::into),
+    })
+}
+
+async fn eventually<F: Fn() -> bool>(what: &str, f: F) {
+    for _ in 0..200 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn the_handshake_tells_the_contract_version_and_the_product() {
+    let served = Served::start(MockHal::new());
+
+    let handshake = served.client().handshake().await.unwrap();
+
+    assert_eq!(handshake.contract_version, CONTRACT_VERSION);
+    assert_eq!(handshake.product, "mock HAL");
+}
+
+#[tokio::test]
+async fn a_hal_of_another_contract_version_says_so_in_the_handshake() {
+    let mock = MockHal::new();
+    mock.set_contract_version(CONTRACT_VERSION + 1);
+    let served = Served::start(mock);
+
+    let handshake = served.client().handshake().await.unwrap();
+
+    assert_eq!(handshake.contract_version, CONTRACT_VERSION + 1);
+}
+
+#[tokio::test]
+async fn the_clock_is_the_hals() {
+    let mock = MockHal::new();
+    let then: jiff::Timestamp = "2031-02-03T04:05:06Z".parse().unwrap();
+    mock.set_time(then);
+    let served = Served::start(mock);
+
+    assert_eq!(served.client().now().await.unwrap(), then);
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_reachability_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = Reachability { black_hole: vec!["02:00:00:00:00:01".into()] };
+
+    served.client().apply_reachability(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyReachability(desired)]);
+}
+
+#[tokio::test]
+async fn the_observation_stream_starts_with_what_the_hal_knows_then_follows_it() {
+    let mock = MockHal::new();
+    mock.report(lease("02:00:00:00:00:01", Some("tablet")));
+    let served = Served::start(mock.clone());
+
+    let mut stream = served.client().observe().await.unwrap();
+    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", Some("tablet"))));
+
+    // Wait until the mock has a live observer, then report something new.
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+    mock.report(lease("02:00:00:00:00:02", None));
+    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:02", None)));
+}
+
+#[tokio::test]
+async fn the_observation_stream_ends_when_the_hal_goes_away() {
+    let mut served = Served::start(MockHal::new());
+    let mut stream = served.client().observe().await.unwrap();
+
+    served.stop();
+
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
+    assert_eq!(ended, Ok(None));
+}
+
+#[tokio::test]
+async fn no_hal_on_the_socket_is_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = VarlinkHal::new(Endpoint::Unix(dir.path().join("nobody.sock")));
+
+    let err = client.handshake().await.unwrap_err();
+
+    assert!(matches!(err, wrenway_hal::HalError::Unreachable(_)), "{err:?}");
+}

@@ -1,0 +1,38 @@
+# The Rust side of Wrenway. See docs/development.md for the commands.
+[workspace]
+resolver = "3"
+members = ["crates/hal"]
+# `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner.
+default-members = ["crates/hal"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+wrenway-hal = { path = "crates/hal" }
+wrenway-core = { path = "crates/core" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+jiff = { version = "0.2", features = ["serde"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util", "fs"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+utoipa = { version = "6", features = ["jiff_0_2"] }
+utoipa-axum = "0.3"
+zlink = { version = "0.9", default-features = false, features = ["tokio", "service", "proxy", "tracing"] }
+
+# Test-only
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3"
+tokio-tungstenite = "0.30"
