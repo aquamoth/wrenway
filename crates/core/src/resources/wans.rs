@@ -22,11 +22,13 @@ pub struct Wan {
     pub status: WanStatus,
 }
 
-/// Which port the WAN is on. Until Activate the appliance picks it by itself: the first port whose
-/// lease reaches the internet, or, with no internet anywhere, the first port that got a lease.
+/// Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner
+/// does, the appliance picks it by itself: the first port whose lease reaches the internet, or, with
+/// no internet anywhere, the first port that got a lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct WanSpec {
-    /// The port, by the number printed on the box, from 1. Null while no port has a lease.
+    /// The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set
+    /// one by hand, and no port has a lease.
     #[schema(example = 2)]
     pub port: Option<u32>,
 }
@@ -42,6 +44,14 @@ pub struct WanStatus {
     pub lease: Option<WanLease>,
     /// Whether the internet check passes over the WAN: DNS resolves and HTTPS opens.
     pub internet: bool,
+    /// Every port of the box, by the number printed on it: any of them can be made the WAN by hand.
+    /// Empty while checking.
+    #[schema(example = json!([1, 2, 3, 4]))]
+    pub ports: Vec<u32>,
+    /// The ports, other than the WAN's, where another router hands out addresses, such as an old
+    /// router left on the LAN side. The appliance's own DHCP server serves nothing there.
+    #[schema(example = json!([3]))]
+    pub other_routers: Vec<u32>,
 }
 
 /// A DHCPv4 lease from the upstream.

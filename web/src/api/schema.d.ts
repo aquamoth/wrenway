@@ -90,7 +90,12 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the
+         *     appliance no longer picks the WAN by itself, so no lease on another port moves it. It applies
+         *     at once, and every live subscriber hears the WAN as it is now.
+         */
+        patch: operations["update_wan"];
         trace?: never;
     };
 }
@@ -262,14 +267,26 @@ export interface components {
             items: components["schemas"]["Wan"][];
         };
         /**
-         * @description Which port the WAN is on. Until Activate the appliance picks it by itself: the first port whose
-         *     lease reaches the internet, or, with no internet anywhere, the first port that got a lease.
+         * @description Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner
+         *     does, the appliance picks it by itself: the first port whose lease reaches the internet, or, with
+         *     no internet anywhere, the first port that got a lease.
          */
         WanSpec: {
             /**
              * Format: int32
-             * @description The port, by the number printed on the box, from 1. Null while no port has a lease.
+             * @description The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set
+             *     one by hand, and no port has a lease.
              * @example 2
+             */
+            port?: number | null;
+        };
+        /** @description A change to the WAN's spec, as a client writes it. A field left out stays as it is. */
+        WanSpecPatch: {
+            /**
+             * Format: int32
+             * @description Makes this port the WAN by hand, by the number printed on the box: any port the box has,
+             *     with a lease or not. From then on the appliance no longer picks the WAN by itself.
+             * @example 4
              */
             port?: number | null;
         };
@@ -283,6 +300,29 @@ export interface components {
             /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
             internet: boolean;
             lease?: components["schemas"]["WanLease"] | null;
+            /**
+             * @description The ports, other than the WAN's, where another router hands out addresses, such as an old
+             *     router left on the LAN side. The appliance's own DHCP server serves nothing there.
+             * @example [
+             *       3
+             *     ]
+             */
+            other_routers: number[];
+            /**
+             * @description Every port of the box, by the number printed on it: any of them can be made the WAN by hand.
+             *     Empty while checking.
+             * @example [
+             *       1,
+             *       2,
+             *       3,
+             *       4
+             *     ]
+             */
+            ports: number[];
+        };
+        /** @description A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are. */
+        WanUpdate: {
+            spec: components["schemas"]["WanSpecPatch"];
         };
     };
     responses: never;
@@ -444,6 +484,50 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_wan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The WAN's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WanUpdate"];
+            };
+        };
+        responses: {
+            /** @description The WAN, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wan"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The change can't be made, such as a port the box doesn't have */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

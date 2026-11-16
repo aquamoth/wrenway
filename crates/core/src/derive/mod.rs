@@ -3,20 +3,23 @@
 //! needs it, so everything here is a plain unit test.
 
 mod devices;
+mod dhcp;
 mod networks;
 mod reachability;
 mod wans;
 
 pub use devices::{device, devices};
+pub use dhcp::dhcp;
 pub use networks::networks;
 pub use reachability::reachability;
 pub use wans::wans;
 
-use wrenway_hal::{Networks, Reachability};
+use wrenway_hal::{Dhcp, Networks, Reachability};
 
 use crate::{
-    observations::{PortLeases, SeenDevice},
+    observations::{PortLeases, Ports, SeenDevice},
     state::State,
+    wan_pick,
 };
 
 /// The desired state of every HAL area: what the core hands the HAL. One field per area.
@@ -24,8 +27,15 @@ use crate::{
 pub struct Desired {
     pub networks: Networks,
     pub reachability: Reachability,
+    pub dhcp: Dhcp,
 }
 
-pub fn desired(_state: &State, seen: &[SeenDevice], leases: &PortLeases) -> Desired {
-    Desired { networks: networks(leases), reachability: reachability(seen) }
+pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports) -> Desired {
+    Desired { networks: networks(state, &ports.leases), reachability: reachability(seen), dhcp: dhcp(state, ports) }
+}
+
+/// The WAN port: the one the owner set by hand, whatever the ports see; until then, the one the WAN
+/// pick chose from the leases (`None` while nobody can tell what the ports see). `None`: no WAN.
+pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
+    state.wan_port.or_else(|| leases.and_then(wan_pick::pick))
 }
