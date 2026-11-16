@@ -36,14 +36,15 @@ async fn a_hal_that_comes_back_is_handed_every_area_again() {
         ip_address: "192.0.2.10".into(),
         hostname: Some("tablet".into()),
     }));
-    let black_holed = Reachability { black_hole: vec!["02:00:00:00:00:01".into()] };
-    eventually("the first HAL to get the device", || first.reachability() == Some(black_holed.clone())).await;
+    let black_holed =
+        |reachability: Option<Reachability>| reachability.is_some_and(|r| r.black_hole == ["02:00:00:00:00:01"]);
+    eventually("the first HAL to get the device", || black_holed(first.reachability())).await;
 
     // The HAL program stops, and another starts on the same socket, knowing nothing.
     served.stop();
     let second = MockHal::new();
     let _served = second.serve(endpoint).unwrap();
 
-    eventually("the second HAL to get every area", || second.reachability() == Some(black_holed.clone())).await;
+    eventually("the second HAL to get every area", || black_holed(second.reachability())).await;
     link.abort();
 }

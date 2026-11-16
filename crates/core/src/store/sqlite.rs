@@ -6,13 +6,17 @@ use wrenway_hal::Lease;
 use super::{Store, StoreError};
 use crate::{
     observations::SeenDevice,
+    resources::{Author, Revision, RevisionId, RevisionStatus, Via},
     state::{AccountId, DeviceId, State, WizardPlace},
 };
 
 /// The schema, one migration per file, applied in order. `PRAGMA user_version` says how many a
 /// database has had. Add a file and a line at the end; never edit one that has shipped.
-const MIGRATIONS: &[&str] =
-    &[include_str!("migrations/0001_state_and_devices.sql"), include_str!("migrations/0002_setup_and_sessions.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_state_and_devices.sql"),
+    include_str!("migrations/0002_setup_and_sessions.sql"),
+    include_str!("migrations/0003_revisions.sql"),
+];
 
 /// The store on SQLite. One connection; the engine serialises the calls.
 pub struct SqliteStore {
@@ -87,6 +91,21 @@ impl SqliteStore {
     }
 }
 
+/// Makes `document` the current state.
+fn write_state(db: &Connection, document: &str) -> Result<(), StoreError> {
+    db.execute(
+        "INSERT INTO state (id, document) VALUES (1, ?1)
+         ON CONFLICT (id) DO UPDATE SET document = excluded.document",
+        [document],
+    )?;
+    Ok(())
+}
+
+/// A revision's number as SQLite gave it: 1 and up.
+fn revision_id(rowid: i64) -> Result<RevisionId, StoreError> {
+    u64::try_from(rowid).map(RevisionId).map_err(|_| StoreError(format!("a revision numbered {rowid}")))
+}
+
 fn timestamp(text: &str) -> Result<jiff::Timestamp, StoreError> {
     text.parse().map_err(|e| StoreError(format!("a saved time {text:?} doesn't read: {e}")))
 }
@@ -102,13 +121,50 @@ impl Store for SqliteStore {
     }
 
     fn save_state(&mut self, state: &State) -> Result<(), StoreError> {
+        write_state(&self.db, &serde_json::to_string(state)?)
+    }
+
+    fn save_revision(
+        &mut self,
+        state: &State,
+        made_at: jiff::Timestamp,
+        made_by: &Author,
+        summary: &str,
+    ) -> Result<Revision, StoreError> {
         let document = serde_json::to_string(state)?;
-        self.db.execute(
-            "INSERT INTO state (id, document) VALUES (1, ?1)
-             ON CONFLICT (id) DO UPDATE SET document = excluded.document",
-            [document],
+        let tx = self.db.transaction()?;
+        write_state(&tx, &document)?;
+        tx.execute(
+            "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![made_at.to_string(), made_by.account.0, made_by.via.as_str(), summary, document],
         )?;
-        Ok(())
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        let status = RevisionStatus { made_at, made_by: made_by.clone(), summary: summary.to_owned() };
+        Ok(Revision { id: revision_id(id)?, status })
+    }
+
+    fn revisions(&self) -> Result<Vec<Revision>, StoreError> {
+        let mut statement =
+            self.db.prepare_cached("SELECT id, made_at, account, via, summary FROM revisions ORDER BY id")?;
+        let rows = statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<Vec<(i64, String, String, String, String)>, _>>()?;
+        rows.into_iter()
+            .map(|(id, made_at, account, via, summary)| {
+                let via = Via::parse(&via).ok_or_else(|| StoreError(format!("revision {id} came via {via:?}")))?;
+                let made_by = Author { account: AccountId(account), via };
+                let status = RevisionStatus { made_at: timestamp(&made_at)?, made_by, summary };
+                Ok(Revision { id: revision_id(id)?, status })
+            })
+            .collect()
+    }
+
+    fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError> {
+        let Ok(id) = i64::try_from(id.0) else { return Ok(None) };
+        let document: Option<String> =
+            self.db.query_row("SELECT document FROM revisions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(document.map(|d| serde_json::from_str(&d)).transpose()?)
     }
 
     fn wizard_place(&self) -> Result<WizardPlace, StoreError> {
@@ -196,7 +252,10 @@ impl Store for SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{DeviceSpec, GroupId, Step};
+    use crate::{
+        resources::{RevisionStatus, Via},
+        state::{DeviceSpec, GroupId, Step},
+    };
 
     fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
         Lease { hardware_address: mac.into(), ip_address: ip.into(), hostname: hostname.map(Into::into) }
@@ -305,6 +364,80 @@ mod tests {
         store.save_wizard_place(&place).unwrap();
 
         assert_eq!(store.wizard_place().unwrap(), place);
+    }
+
+    fn root_on_the_web() -> Author {
+        Author { account: AccountId::root(), via: Via::Web }
+    }
+
+    fn activated() -> State {
+        let mut state = State { activated: true, wan_port: Some(2), ..State::default() };
+        state
+            .devices
+            .insert(DeviceId("1".into()), DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home() });
+        state
+    }
+
+    #[test]
+    fn a_fresh_store_has_no_revisions() {
+        let store = SqliteStore::open_in_memory().unwrap();
+
+        assert_eq!(store.revisions().unwrap(), vec![]);
+        assert_eq!(store.revision_state(RevisionId(1)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_saved_revision_is_numbered_from_1_and_its_state_becomes_the_current_state() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let first = activated();
+        let mut second = first.clone();
+        second.wan_port = Some(4);
+
+        let one = store.save_revision(&first, at("2030-01-01T10:00:00Z"), &root_on_the_web(), "Activated").unwrap();
+        assert_eq!(store.state().unwrap(), first);
+        let two =
+            store.save_revision(&second, at("2030-01-01T11:00:00Z"), &root_on_the_web(), "WAN on port 4").unwrap();
+
+        assert_eq!(
+            one,
+            Revision {
+                id: RevisionId(1),
+                status: RevisionStatus {
+                    made_at: at("2030-01-01T10:00:00Z"),
+                    made_by: root_on_the_web(),
+                    summary: "Activated".into()
+                },
+            }
+        );
+        assert_eq!(two.id, RevisionId(2));
+        assert_eq!(store.revisions().unwrap(), vec![one, two]);
+        assert_eq!(store.state().unwrap(), second);
+        assert_eq!(store.revision_state(RevisionId(1)).unwrap(), Some(first), "each revision holds the whole state");
+        assert_eq!(store.revision_state(RevisionId(2)).unwrap(), Some(second));
+    }
+
+    #[test]
+    fn saving_the_state_alone_is_no_revision() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+
+        store.save_state(&activated()).unwrap();
+
+        assert_eq!(store.revisions().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn revisions_are_still_there_when_the_file_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let saved = {
+            let mut store = SqliteStore::open(&path).unwrap();
+            store.save_revision(&activated(), at("2030-01-01T10:00:00Z"), &root_on_the_web(), "Activated").unwrap()
+        };
+
+        let store = SqliteStore::open(&path).unwrap();
+
+        assert_eq!(store.revisions().unwrap(), vec![saved]);
+        assert_eq!(store.state().unwrap(), activated());
     }
 
     #[test]

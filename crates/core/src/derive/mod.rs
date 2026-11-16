@@ -35,12 +35,22 @@ pub struct Desired {
 }
 
 pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports) -> Desired {
-    Desired { networks: networks(state, &ports.leases), reachability: reachability(seen), dhcp: dhcp(state, ports) }
+    Desired {
+        networks: networks(state, &ports.leases),
+        reachability: reachability(state, seen),
+        dhcp: dhcp(state, ports),
+    }
 }
 
 /// The WAN port: the one the owner set by hand, whatever the ports see; until then, the one the WAN
 /// pick chose from the leases (`None` while nobody can tell what the ports see). `None`: no WAN.
+///
+/// Once the appliance is activated the WAN never moves by itself: it is the port fixed at Activate
+/// (or set by hand since), and with none, there is no WAN until someone sets one.
 pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
+    if state.activated {
+        return state.wan_port;
+    }
     state.wan_port.or_else(|| leases.and_then(wan_pick::pick))
 }
 

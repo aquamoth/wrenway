@@ -19,6 +19,8 @@ pub enum RefusalKind {
     Conflict,
     /// The password given isn't the account's (401).
     WrongPassword,
+    /// The request needs a signed-in account, and it comes from none (401).
+    NotSignedIn,
 }
 
 impl Refusal {
@@ -36,6 +38,14 @@ impl Refusal {
 
     pub fn wrong_password() -> Self {
         Refusal { kind: RefusalKind::WrongPassword, code: "wrong_password", message: "That isn't the password.".into() }
+    }
+
+    pub fn not_signed_in() -> Self {
+        Refusal {
+            kind: RefusalKind::NotSignedIn,
+            code: "not_signed_in",
+            message: "Sign in with the admin password first.".into(),
+        }
     }
 
     /// A stable, machine-readable code, such as `invalid_name`.

@@ -41,7 +41,7 @@ impl From<Refusal> for Rejection {
             RefusalKind::NotFound => StatusCode::NOT_FOUND,
             RefusalKind::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
             RefusalKind::Conflict => StatusCode::CONFLICT,
-            RefusalKind::WrongPassword => StatusCode::UNAUTHORIZED,
+            RefusalKind::WrongPassword | RefusalKind::NotSignedIn => StatusCode::UNAUTHORIZED,
         };
         Rejection::new(status, r.code(), r.message())
     }

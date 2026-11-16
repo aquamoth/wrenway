@@ -39,4 +39,13 @@ mod tests {
 
         assert_eq!(networks(&state, &modem_on(2)).wan, Some(4));
     }
+
+    #[test]
+    fn after_activate_the_wan_stays_where_it_was_fixed_and_a_lease_elsewhere_does_not_move_it() {
+        let fixed = State { activated: true, wan_port: Some(1), ..State::default() };
+        let none = State { activated: true, wan_port: None, ..State::default() };
+
+        assert_eq!(networks(&fixed, &modem_on(2)).wan, Some(1));
+        assert_eq!(networks(&none, &modem_on(2)).wan, None, "no WAN at Activate: none appears by itself");
+    }
 }

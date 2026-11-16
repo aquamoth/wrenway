@@ -4,10 +4,12 @@
 
 mod accounts;
 mod devices;
+mod revisions;
 mod setup;
 mod wans;
 
 pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use devices::{Device, DeviceStatus};
+pub use revisions::{Author, Revision, RevisionId, RevisionStatus, Via};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};

@@ -17,8 +17,8 @@ mod wans;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
-pub use groups::GroupId;
-pub use setup::{SetupSpecPatch, Step, WizardPlace};
+pub use groups::{GroupId, Reach, routed_groups};
+pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open};
 pub use wans::WanSpecPatch;
 
 use std::collections::BTreeMap;
@@ -40,6 +40,12 @@ pub struct State {
     /// restart, and no lease on another port moves it.
     #[serde(default)]
     pub wan_port: Option<u32>,
+    /// Whether the appliance is activated: first boot is over, devices are routed as their access
+    /// groups say, and the WAN no longer moves by itself (`wan_port` is where it stays, or `None`
+    /// for no WAN). Activate sets it once, together with revision 1, so every revision holds it set
+    /// and no rollback can undo it; only a factory reset goes back to first boot.
+    #[serde(default)]
+    pub activated: bool,
 }
 
 impl State {

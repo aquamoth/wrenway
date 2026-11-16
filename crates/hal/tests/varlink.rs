@@ -6,7 +6,8 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    CONTRACT_VERSION, Dhcp, Hal, Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, CONTRACT_VERSION, Dhcp, Hal, Lease, Networks, Observation, Reachability, Time, Upstream,
+    UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -101,7 +102,16 @@ async fn the_mock_records_every_call_that_reaches_it() {
 async fn the_hal_gets_the_whole_reachability_area() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
-    let desired = Reachability { black_hole: vec!["02:00:00:00:00:01".into()] };
+    let desired = Reachability {
+        groups: vec![AccessGroup {
+            id: "home".into(),
+            devices: vec!["02:00:00:00:00:02".into()],
+            reaches: vec!["home".into()],
+            internet: true,
+            management: true,
+        }],
+        black_hole: vec!["02:00:00:00:00:01".into()],
+    };
 
     served.client().apply_reachability(desired.clone()).await.unwrap();
 

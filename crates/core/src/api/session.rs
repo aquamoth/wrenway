@@ -28,7 +28,11 @@ use axum::{
 };
 
 use super::error::Rejection;
-use crate::engine::Engine;
+use crate::{
+    engine::Engine,
+    refusal::Refusal,
+    resources::{Author, Via},
+};
 
 /// The session cookie's name.
 pub const COOKIE: &str = "__Host-wrenway-session";
@@ -59,9 +63,12 @@ const BEFORE_SIGN_IN: &[(Method, &str)] = &[(Method::POST, "/api/v1/accounts/{id
 /// - Until the admin password exists, anyone may call the API: anyone who reaches the appliance
 ///   may take over setup until then. Once it exists, a request needs a session, except for
 ///   [`BEFORE_SIGN_IN`], and one without is refused with 401 `not_signed_in`.
+/// - A signed-in request carries its [`Author`] to the handler, as an extension of the request:
+///   the account, through the web UI (a session cookie is only ever a browser's). A change that
+///   becomes a revision records it as who made it.
 pub(super) async fn guard(
     State(engine): State<Arc<Engine>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, Rejection> {
     let write = !matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -72,20 +79,19 @@ pub(super) async fn guard(
             format!("A write needs the {ANTI_FORGERY} header."),
         ));
     }
-    let session = match token(request.headers()) {
-        Some(token) if engine.session_account(token)?.is_some() => Some(token.to_owned()),
-        _ => None,
-    };
+    let mut session = None;
+    if let Some(token) = token(request.headers())
+        && let Some(account) = engine.session_account(token)?
+    {
+        session = Some(token.to_owned());
+        request.extensions_mut().insert(Author { account, via: Via::Web });
+    }
     let signed_in = session.is_some();
     let before_sign_in = request.extensions().get::<MatchedPath>().is_some_and(|route| {
         BEFORE_SIGN_IN.iter().any(|(method, path)| method == request.method() && *path == route.as_str())
     });
     if !signed_in && !before_sign_in && engine.password_saved()? {
-        return Err(Rejection::new(
-            StatusCode::UNAUTHORIZED,
-            "not_signed_in",
-            "Sign in with the admin password first.",
-        ));
+        return Err(Refusal::not_signed_in().into());
     }
     let mut response = next.run(request).await;
     // A browser keeps a cookie at most 400 days from when it was last set. Setting it again with

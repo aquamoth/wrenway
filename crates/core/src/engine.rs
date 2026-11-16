@@ -2,8 +2,9 @@
 //! change it derives the HAL's desired state, hands the HAL every area that changed, and tells
 //! every live subscriber what changed.
 //!
-//! Before Activate there are no revisions (history starts at Activate) and no confirm window;
-//! those join here in later slices.
+//! History starts at Activate ([`Engine::activate`]), which saves revision 1. The wizard's saves
+//! before it are not revisions. Making every later change a revision, and the confirm window, join
+//! here in later slices, the way [`Engine::activate`] describes.
 //!
 //! Three locks, for three jobs:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
@@ -24,7 +25,7 @@ use crate::{
     derive::{self, Desired},
     observations::{PortLeases, Ports},
     refusal::Refusal,
-    resources::{Account, Device, Setup, Wan, WanId},
+    resources::{Account, Author, Device, Revision, Setup, Wan, WanId},
     state::{self, AccountId, DeviceId, DeviceSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
     store::{Store, StoreError},
 };
@@ -170,16 +171,62 @@ impl Engine {
     }
 
     /// Moves the wizard. Its place is saved before this returns, so it resumes there after a
-    /// restart. Nothing reaches the HAL: the place is the wizard's alone.
+    /// restart. Nothing reaches the HAL: the place is the wizard's alone. Once the appliance is
+    /// activated the wizard is gone, and it doesn't move.
     pub fn update_setup(&self, patch: &SetupSpecPatch) -> Result<Setup, Error> {
+        // The store stays locked from the check to the save, so an Activate can't fall in between.
         let mut store = self.store();
         let state = store.state()?;
+        state::check_wizard_open(&state)?;
         let mut place = store.wizard_place()?;
         if let Some(step) = patch.step {
             place = place.moved_to(step, state.password_saved())?;
             store.save_wizard_place(&place)?;
         }
         Ok(derive::setup(&state, &place))
+    }
+
+    /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
+    /// once. `by` is who asks; `None` when nobody is signed in, which is refused.
+    ///
+    /// In one step it fixes the WAN where it is now (the port set by hand or picked, or none), marks
+    /// the state activated, and saves that state as revision 1, stamped by the HAL's clock: history
+    /// starts here, with a working network. Then the HAL is handed what follows: every device routed
+    /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
+    /// that connects later gets it.
+    ///
+    /// **How a change becomes a revision** (every applied change does, from here on): under the
+    /// connection lock, take the time from the HAL, change the state, and save it with
+    /// [`Store::save_revision`], which keeps the current state and its revision in one transaction.
+    pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
+        let mut conn = self.connection.lock().await;
+        state::check_activate(&self.store().state()?)?;
+        let by = by.ok_or_else(Refusal::not_signed_in)?;
+        // While no HAL is connected there is no clock to stamp the revision with, and nobody knows
+        // what the ports see, so the WAN couldn't be fixed.
+        let hal = conn.hal.clone().ok_or_else(|| {
+            Refusal::invalid(
+                "no_hal",
+                "The appliance can't reach its hardware right now, so it can't be activated. Try again in a moment.",
+            )
+        })?;
+        let made_at = hal.now().await?;
+        let (revision, desired) = {
+            let mut store = self.store();
+            let mut state = store.state()?;
+            let ports = self.ports().clone().unwrap_or_default();
+            state.wan_port = derive::wan_port(&state, Some(&ports.leases));
+            state.activated = true;
+            let revision = store.save_revision(&state, made_at, &by, "Activated")?;
+            (revision, derive::desired(&state, &store.seen_devices()?, &ports))
+        };
+        hand_over_saved(&mut conn, desired).await;
+        Ok(revision)
+    }
+
+    /// Every revision, oldest first. Empty until Activate.
+    pub fn revisions(&self) -> Result<Vec<Revision>, Error> {
+        Ok(self.store().revisions()?)
     }
 
     /// Whether the admin password is saved. From then on every request needs a session.
@@ -445,12 +492,17 @@ fn no_device(id: &DeviceId) -> Refusal {
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
-        Dhcp, Lease, Networks, Reachability, Time, Upstream, UpstreamLease,
+        AccessGroup, Dhcp, Lease, Networks, Reachability, Time, Upstream, UpstreamLease,
         mock::{Call, MockHal},
     };
 
     use super::*;
-    use crate::{refusal::RefusalKind, resources::WanLease, state::GroupId, store::SqliteStore};
+    use crate::{
+        refusal::RefusalKind,
+        resources::{RevisionId, RevisionStatus, Via, WanLease},
+        state::{DeviceSpec, GroupId, State, Step},
+        store::SqliteStore,
+    };
 
     /// The box's ports, as a HAL names them when it connects.
     const BOX: &[u32] = &[1, 2, 3, 4];
@@ -474,6 +526,29 @@ mod tests {
         DeviceSpecPatch { name: Some(name.into()) }
     }
 
+    /// The built-in groups that route, each with these hardware addresses in it, as the HAL gets
+    /// them: Home reaches itself, the management and the internet; Visitors and Untrusted only the
+    /// internet.
+    fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
+        let group = |id: &str, devices: &[&str], reaches: &[&str], management| AccessGroup {
+            id: id.into(),
+            devices: devices.iter().map(|d| d.to_string()).collect(),
+            reaches: reaches.iter().map(|r| r.to_string()).collect(),
+            internet: true,
+            management,
+        };
+        vec![
+            group("home", home, &["home"], true),
+            group("visitors", visitors, &[], false),
+            group("untrusted", untrusted, &[], false),
+        ]
+    }
+
+    /// The reachability area before Activate: nobody routed, these addresses black-holed.
+    fn nothing_routed(black_hole: &[&str]) -> Reachability {
+        Reachability { groups: routed(&[], &[], &[]), black_hole: black_hole.iter().map(|a| a.to_string()).collect() }
+    }
+
     #[tokio::test]
     async fn a_hal_that_connects_is_handed_every_area() {
         let (engine, first) = connected_engine().await;
@@ -482,7 +557,7 @@ mod tests {
             first.calls(),
             vec![
                 Call::ApplyNetworks(Networks::default()),
-                Call::ApplyReachability(Reachability::default()),
+                Call::ApplyReachability(nothing_routed(&[])),
                 Call::ApplyDhcp(every_port.clone())
             ]
         );
@@ -496,7 +571,7 @@ mod tests {
             second.calls(),
             vec![
                 Call::ApplyNetworks(Networks::default()),
-                Call::ApplyReachability(Reachability { black_hole: vec!["02:00:00:00:00:01".into()] }),
+                Call::ApplyReachability(nothing_routed(&["02:00:00:00:00:01"])),
                 Call::ApplyDhcp(every_port)
             ]
         );
@@ -937,5 +1012,240 @@ mod tests {
 
         assert_eq!(dhcp_ports(&mock), vec![1, 3]);
         assert_eq!(engine.wans().unwrap()[0].status.other_routers, vec![2]);
+    }
+
+    // ---- Activate ----
+
+    const PASSWORD: &str = "otter-maple-canyon-ember-417";
+
+    fn root_on_the_web() -> Option<Author> {
+        Some(Author { account: AccountId::root(), via: Via::Web })
+    }
+
+    async fn engine_with_password() -> (Arc<Engine>, Arc<MockHal>) {
+        let (engine, mock) = connected_engine().await;
+        engine.save_password(PASSWORD).await.unwrap();
+        (engine, mock)
+    }
+
+    fn refusal(result: Result<Revision, Error>) -> Refusal {
+        match result {
+            Err(Error::Refused(refusal)) => refusal,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn activate_is_refused_before_the_admin_password_exists_and_nothing_changes() {
+        let (engine, mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        mock.clear_calls();
+
+        let refused = refusal(engine.activate(root_on_the_web()).await);
+
+        assert_eq!((refused.kind, refused.code()), (RefusalKind::Invalid, "needs_password"));
+        assert_eq!(refused.message(), "Activate needs the admin password: save it first.");
+        assert!(!engine.setup().unwrap().status.activated);
+        assert_eq!(engine.revisions().unwrap(), vec![]);
+        assert_eq!(mock.calls(), vec![], "the HAL was handed nothing");
+    }
+
+    #[tokio::test]
+    async fn activate_with_no_wan_and_no_internet_makes_revision_1_by_the_hals_clock() {
+        let (engine, mock) = engine_with_password().await;
+        mock.set_time("2031-06-07T08:09:10Z".parse().unwrap());
+
+        let revision = engine.activate(root_on_the_web()).await.unwrap();
+
+        let expected = Revision {
+            id: RevisionId(1),
+            status: RevisionStatus {
+                made_at: "2031-06-07T08:09:10Z".parse().unwrap(),
+                made_by: Author { account: AccountId::root(), via: Via::Web },
+                summary: "Activated".into(),
+            },
+        };
+        assert_eq!(revision, expected);
+        assert_eq!(engine.revisions().unwrap(), vec![expected]);
+        assert!(engine.setup().unwrap().status.activated);
+        assert_eq!(engine.wans().unwrap()[0].spec.port, None, "no WAN");
+        assert_eq!(wan_port(&mock), None);
+    }
+
+    #[tokio::test]
+    async fn activate_is_refused_to_a_request_from_nobody_signed_in() {
+        let (engine, _mock) = engine_with_password().await;
+
+        let refused = refusal(engine.activate(None).await);
+
+        assert_eq!((refused.kind, refused.code()), (RefusalKind::NotSignedIn, "not_signed_in"));
+        assert!(!engine.setup().unwrap().status.activated);
+    }
+
+    #[tokio::test]
+    async fn after_activate_the_hal_routes_each_device_as_its_access_group_says_and_the_black_hole_stays_black_holed() {
+        // Four devices, placed in each built-in group; the last nobody touched, so it is in Untrusted.
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let mut state = State::default();
+        let at = "2030-01-01T00:00:00Z".parse().unwrap();
+        for (mac, group) in [
+            ("02:00:00:00:00:01", Some(GroupId::home())),
+            ("02:00:00:00:00:02", Some(GroupId::visitors())),
+            ("02:00:00:00:00:03", Some(GroupId::black_hole())),
+            ("02:00:00:00:00:04", None),
+        ] {
+            let lease = Lease { hardware_address: mac.into(), ip_address: "192.0.2.10".into(), hostname: None };
+            let seen = store.record_lease(&lease, at).unwrap();
+            if let Some(group) = group {
+                state.devices.insert(seen.id, DeviceSpec { name: mac.into(), group });
+            }
+        }
+        store.save_state(&state).unwrap();
+        let engine = Engine::new(store);
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+        engine.save_password(PASSWORD).await.unwrap();
+        let every_device = ["02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03", "02:00:00:00:00:04"];
+        assert_eq!(mock.reachability(), Some(nothing_routed(&every_device)), "before Activate");
+
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        assert_eq!(
+            mock.reachability(),
+            Some(Reachability {
+                groups: routed(&["02:00:00:00:00:01"], &["02:00:00:00:00:02"], &["02:00:00:00:00:04"]),
+                black_hole: vec!["02:00:00:00:00:03".into()],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_new_device_lands_in_untrusted_and_is_routed_as_untrusted() {
+        let (engine, mock) = engine_with_password().await;
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+
+        assert_eq!(engine.devices().unwrap()[0].spec.group, GroupId::untrusted());
+        assert_eq!(
+            mock.reachability(),
+            Some(Reachability { groups: routed(&[], &[], &["02:00:00:00:00:01"]), black_hole: vec![] })
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_saved_before_activate_is_a_revision() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+
+        engine.update_setup(&SetupSpecPatch { step: Some(Step::Password) }).unwrap();
+        engine.save_password(PASSWORD).await.unwrap();
+        engine.update_setup(&SetupSpecPatch { step: Some(Step::Ready) }).unwrap();
+        engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
+        engine.update_wan(&WanId::first(), &by_hand(3)).await.unwrap();
+        engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208").await.unwrap();
+        assert_eq!(engine.revisions().unwrap(), vec![]);
+
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        let ids: Vec<_> = engine.revisions().unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![RevisionId(1)], "history starts at Activate");
+        assert_eq!(engine.device(&id).unwrap().spec.name, "Kitchen tablet", "what was saved before stays");
+        assert_eq!(engine.wans().unwrap()[0].spec.port, Some(3));
+    }
+
+    #[tokio::test]
+    async fn activate_runs_once_and_the_wizard_is_gone_after_it() {
+        let (engine, _mock) = engine_with_password().await;
+        engine.update_setup(&SetupSpecPatch { step: Some(Step::Ready) }).unwrap();
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        let again = refusal(engine.activate(root_on_the_web()).await);
+        let Err(Error::Refused(moved)) = engine.update_setup(&SetupSpecPatch { step: Some(Step::Check) }) else {
+            panic!("the wizard moved after Activate")
+        };
+
+        assert_eq!((again.kind, again.code()), (RefusalKind::Conflict, "activated"));
+        assert_eq!(engine.revisions().unwrap().len(), 1);
+        assert_eq!((moved.kind, moved.code()), (RefusalKind::Invalid, "activated"));
+        assert_eq!(engine.setup().unwrap().spec.step, Step::Ready);
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_lease_on_another_port_does_not_move_the_wan() {
+        let (engine, mock) = engine_with_password().await;
+        engine.observed(upstream(1, 0, None, false)).await.unwrap();
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        // Before Activate this would make port 2 the WAN at once.
+        engine.observed(upstream(2, 5, Some(6), true)).await.unwrap();
+
+        assert_eq!(wan_port(&mock), Some(1));
+        assert_eq!(engine.wans().unwrap()[0].spec.port, Some(1));
+        assert_eq!(engine.wans().unwrap()[0].status.other_routers, vec![2]);
+        assert_eq!(dhcp_ports(&mock), vec![3, 4], "another router on port 2 gets no DHCP");
+    }
+
+    #[tokio::test]
+    async fn activated_with_no_wan_a_lease_later_makes_no_wan_by_itself() {
+        let (engine, mock) = engine_with_password().await;
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        engine.observed(upstream(2, 5, Some(6), true)).await.unwrap();
+
+        assert_eq!(wan_port(&mock), None, "a travel router on a LAN port never becomes the WAN");
+        assert_eq!(engine.wans().unwrap()[0].spec.port, None);
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_the_appliance_is_still_activated_and_the_hal_is_handed_the_same_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let first = MockHal::new();
+        {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(first.clone(), BOX.to_vec()).await.unwrap();
+            engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.activate(root_on_the_web()).await.unwrap();
+        }
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        assert!(engine.setup().unwrap().status.activated, "known before any HAL connects");
+        let second = MockHal::new();
+        engine.connected(second.clone(), BOX.to_vec()).await.unwrap();
+
+        let areas = |mock: &MockHal| (mock.networks(), mock.reachability(), mock.dhcp());
+        assert_eq!(areas(&second), areas(&first));
+        assert_eq!(second.networks(), Some(Networks { wan: Some(1) }), "the WAN, before any port reports");
+        assert_eq!(engine.revisions().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn while_no_hal_is_connected_activate_is_refused() {
+        let (engine, _mock) = engine_with_password().await;
+        engine.disconnected().await;
+
+        let refused = refusal(engine.activate(root_on_the_web()).await);
+
+        assert_eq!((refused.kind, refused.code()), (RefusalKind::Invalid, "no_hal"));
+        assert!(!engine.setup().unwrap().status.activated);
+    }
+
+    #[tokio::test]
+    async fn activate_holds_even_when_the_hal_fails_to_take_it_and_a_hal_that_connects_gets_it() {
+        let (engine, mock) = engine_with_password().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        mock.set_failing(true);
+
+        engine.activate(root_on_the_web()).await.unwrap();
+        engine.disconnected().await;
+        let later = MockHal::new();
+        engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
+
+        assert!(engine.setup().unwrap().status.activated);
+        assert_eq!(later.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:01"]));
     }
 }

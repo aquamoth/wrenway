@@ -124,7 +124,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read where first boot is: the wizard's step, and whether the admin password is saved. */
+        /**
+         * Read where first boot is: the wizard's step, whether the admin password is saved, and whether
+         *     the appliance is activated.
+         */
         get: operations["get_setup"];
         put?: never;
         post?: never;
@@ -133,6 +136,28 @@ export interface paths {
         head?: never;
         /** Move the wizard to another step. It resumes there, after a restart too. */
         patch: operations["update_setup"];
+        trace?: never;
+    };
+    "/api/v1/setup/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate the appliance: the end of first boot, once. It needs only the admin password: no
+         *     internet, no WAN. From then on every device is routed as its access group says, the WAN stays
+         *     where it is now and no longer moves by itself, and the wizard is gone. It makes revision 1, so
+         *     history starts with a working network; nothing saved before it is a revision.
+         */
+        post: operations["activate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/wans": {
@@ -222,6 +247,11 @@ export interface components {
             code: string;
             /** @example A device's name needs 1 to 64 characters. */
             message: string;
+        };
+        /** @description Who made a change: the account, and the kind of client it came through. */
+        Author: {
+            account: components["schemas"]["AccountId"];
+            via: components["schemas"]["Via"];
         };
         /** @description What a client sends on the socket. */
         ClientMessage: {
@@ -348,6 +378,37 @@ export interface components {
             password: string;
         };
         /**
+         * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
+         *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
+         *     stays in the store (a rollback returns to it); clients see what happened.
+         *
+         *     It has no `spec`: nobody sets a revision, the appliance records it.
+         */
+        Revision: {
+            id: components["schemas"]["RevisionId"];
+            status: components["schemas"]["RevisionStatus"];
+        };
+        /**
+         * @description A revision's number: 1 for the one Activate made, then one more for each revision after it.
+         *     Numbers are never used again. Clients see it as a string, as every resource's id.
+         * @example 1
+         */
+        RevisionId: string;
+        RevisionStatus: {
+            /**
+             * Format: date-time
+             * @description When the change was applied, by the appliance's clock.
+             */
+            made_at: string;
+            /** @description Who made it. */
+            made_by: components["schemas"]["Author"];
+            /**
+             * @description What changed, in a few words, as the list of revisions shows it.
+             * @example Activated
+             */
+            summary: string;
+        };
+        /**
          * @description What an account may do. This build has only the owner; the manager comes with identity (map 4).
          * @enum {string}
          */
@@ -379,6 +440,11 @@ export interface components {
         };
         /** @description What the appliance knows about setup. Only the appliance writes it. */
         SetupStatus: {
+            /**
+             * @description Whether the appliance is activated: first boot is over, for good. Devices are routed as their
+             *     access groups say, the WAN no longer moves by itself, and the wizard is gone.
+             */
+            activated: boolean;
             /** @description The furthest step the wizard has been on. Forward goes up to it. */
             furthest_step: components["schemas"]["Step"];
             /**
@@ -410,6 +476,11 @@ export interface components {
          * @enum {string}
          */
         Topic: "devices" | "wans";
+        /**
+         * @description The kind of client a change came through.
+         * @enum {string}
+         */
+        Via: "web" | "agent" | "cli";
         /**
          * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
          *     is a collection so that a second isn't ruled out.
@@ -808,7 +879,45 @@ export interface operations {
                     "application/json": components["schemas"]["Setup"];
                 };
             };
-            /** @description The wizard can't go there, such as past the admin password before it is saved */
+            /** @description The wizard can't go there, such as past the admin password before it is saved, or anywhere once the appliance is activated */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    activate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Activated: revision 1 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Revision"];
+                };
+            };
+            /** @description The appliance is activated already */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be activated now: the admin password isn't saved yet, or the appliance can't reach its hardware */
             422: {
                 headers: {
                     [name: string]: unknown;

@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::{Hal, HalError, Reachability};
+use crate::{AccessGroup, Hal, HalError, Reachability};
 
 pub(super) struct ReachabilityInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Reachability", types = [Reachability])]
+#[zlink::interface("org.wrenway.hal.Reachability", types = [Reachability, AccessGroup])]
 impl ReachabilityInterface {
     /// Converge reachability to this whole desired state.
     async fn apply(&self, desired: Reachability) -> Result<(), ReachabilityError> {

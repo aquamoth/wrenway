@@ -329,7 +329,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Read where first boot is: the wizard's step, and whether the admin password is saved.",
+        "summary": "Read where first boot is: the wizard's step, whether the admin password is saved, and whether\nthe appliance is activated.",
         "operationId": "get_setup",
         "responses": {
           "200": {
@@ -371,7 +371,48 @@
             }
           },
           "422": {
-            "description": "The wizard can't go there, such as past the admin password before it is saved",
+            "description": "The wizard can't go there, such as past the admin password before it is saved, or anywhere once the appliance is activated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup/activate": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Activate the appliance: the end of first boot, once. It needs only the admin password: no\ninternet, no WAN. From then on every device is routed as its access group says, the WAN stays\nwhere it is now and no longer moves by itself, and the wizard is gone. It makes revision 1, so\nhistory starts with a working network; nothing saved before it is a revision.",
+        "operationId": "activate",
+        "responses": {
+          "201": {
+            "description": "Activated: revision 1",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revision"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The appliance is activated already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It can't be activated now: the admin password isn't saved yet, or the appliance can't reach its hardware",
             "content": {
               "application/json": {
                 "schema": {
@@ -603,6 +644,22 @@
           "message": {
             "type": "string",
             "example": "A device's name needs 1 to 64 characters."
+          }
+        }
+      },
+      "Author": {
+        "type": "object",
+        "description": "Who made a change: the account, and the kind of client it came through.",
+        "required": [
+          "account",
+          "via"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AccountId"
+          },
+          "via": {
+            "$ref": "#/components/schemas/Via"
           }
         }
       },
@@ -954,6 +1011,51 @@
         },
         "additionalProperties": false
       },
+      "Revision": {
+        "type": "object",
+        "description": "A revision: the appliance's whole state as anyone set it, saved when a change was applied, with\nwhen, who and a summary. History starts at Activate, which makes revision 1. The state it holds\nstays in the store (a rollback returns to it); clients see what happened.\n\nIt has no `spec`: nobody sets a revision, the appliance records it.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RevisionId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RevisionStatus"
+          }
+        }
+      },
+      "RevisionId": {
+        "type": "string",
+        "description": "A revision's number: 1 for the one Activate made, then one more for each revision after it.\nNumbers are never used again. Clients see it as a string, as every resource's id.",
+        "example": "1"
+      },
+      "RevisionStatus": {
+        "type": "object",
+        "required": [
+          "made_at",
+          "made_by",
+          "summary"
+        ],
+        "properties": {
+          "made_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the change was applied, by the appliance's clock."
+          },
+          "made_by": {
+            "$ref": "#/components/schemas/Author",
+            "description": "Who made it."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What changed, in a few words, as the list of revisions shows it.",
+            "example": "Activated"
+          }
+        }
+      },
       "Role": {
         "type": "string",
         "description": "What an account may do. This build has only the owner; the manager comes with identity (map 4).",
@@ -1060,9 +1162,14 @@
         "description": "What the appliance knows about setup. Only the appliance writes it.",
         "required": [
           "password_saved",
-          "furthest_step"
+          "furthest_step",
+          "activated"
         ],
         "properties": {
+          "activated": {
+            "type": "boolean",
+            "description": "Whether the appliance is activated: first boot is over, for good. Devices are routed as their\naccess groups say, the WAN no longer moves by itself, and the wizard is gone."
+          },
           "furthest_step": {
             "$ref": "#/components/schemas/Step",
             "description": "The furthest step the wizard has been on. Forward goes up to it."
@@ -1115,6 +1222,15 @@
         "enum": [
           "devices",
           "wans"
+        ]
+      },
+      "Via": {
+        "type": "string",
+        "description": "The kind of client a change came through.",
+        "enum": [
+          "web",
+          "agent",
+          "cli"
         ]
       },
       "Wan": {

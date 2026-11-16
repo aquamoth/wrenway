@@ -53,6 +53,16 @@ impl TestCore {
         core
     }
 
+    /// A fresh appliance that is activated: its admin password is saved, its client signed in by
+    /// that, and Activate has run, so first boot is over and history has revision 1. This is how a
+    /// test starts from an appliance in daily use.
+    pub async fn activated() -> Self {
+        let core = Self::signed_in().await;
+        let (status, revision) = core.post("/api/v1/setup/activate", json!({})).await;
+        assert_eq!(status, 201, "activating: {revision}");
+        core
+    }
+
     async fn with_store(store: SqliteStore) -> Self {
         let engine = Engine::new(store);
         let mock = MockHal::new();
@@ -86,6 +96,10 @@ impl TestCore {
 
     pub async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
         self.client.patch(path, body).await
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.client.post(path, body).await
     }
 
     pub async fn live(&self) -> Live {
@@ -162,6 +176,10 @@ impl Client {
 
     pub async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
         answer(self.write(Method::PATCH, path).json(&body).send().await.unwrap()).await
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        answer(self.write(Method::POST, path).json(&body).send().await.unwrap()).await
     }
 
     /// A request with this browser's session cookie, if it has one, and nothing else.
