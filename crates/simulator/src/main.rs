@@ -1,0 +1,131 @@
+//! `wrenway-sim`: the hardware simulator. See `docs/development.md`.
+//!
+//! It stands in for the HAL on the HAL's socket, so the real core, REST API and web UI run with
+//! no hardware and no VM. With no subcommand it runs; the other subcommands talk to a running one
+//! through its control socket. Every subcommand exits 0 when it worked and 1 when it didn't.
+
+mod control;
+mod hal;
+mod world;
+
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
+
+use clap::{Parser, Subcommand};
+use wrenway_hal::{
+    CONTRACT_VERSION,
+    varlink::{Endpoint, HalServer, runtime_dir},
+};
+
+use control::{areas::AreasProxy, devices::DevicesProxy};
+
+/// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
+/// then drive it with the subcommands from another terminal.
+#[derive(Debug, Parser)]
+#[command(name = "wrenway-sim", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// The HAL's socket, which the core connects to.
+    #[arg(long, global = true, value_name = "SOCKET", default_value_os_t = default_hal())]
+    socket: PathBuf,
+
+    /// The simulator's control socket, which its subcommands (or `varlinkctl`) talk to.
+    #[arg(long, global = true, value_name = "SOCKET", default_value_os_t = runtime_dir().join("simulator.sock"))]
+    control: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the simulator (the same as no subcommand). It prints each desired state the core hands it.
+    Run {
+        /// Answer the handshake with this contract version, to see a core refuse a HAL it
+        /// doesn't support.
+        #[arg(long, value_name = "VERSION", default_value_t = CONTRACT_VERSION)]
+        contract_version: u32,
+    },
+    /// A device asks for an address and gets a lease, which the simulator reports to the core.
+    Lease {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// The name the device gives for itself.
+        #[arg(long)]
+        hostname: Option<String>,
+        /// The address it gets; the next free one when left out.
+        #[arg(long, value_name = "ADDRESS")]
+        ip: Option<String>,
+    },
+    /// Print, as JSON, the desired state the core last handed each area (null: not yet).
+    Show,
+}
+
+fn default_hal() -> PathBuf {
+    let Endpoint::Unix(path) = Endpoint::development_default();
+    path
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
+    match runtime.block_on(run(cli)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wrenway-sim: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), String> {
+    match cli.command.unwrap_or(Command::Run { contract_version: CONTRACT_VERSION }) {
+        Command::Run { contract_version } => serve(cli.socket, cli.control, contract_version).await,
+        Command::Lease { hardware_address, hostname, ip } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let leased = conn
+                .lease(&hardware_address, hostname.as_deref(), ip.as_deref())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&leased.lease).expect("JSON"));
+            Ok(())
+        }
+        Command::Show => {
+            let mut conn = control::connect(&cli.control).await?;
+            let shown = conn.show().await.map_err(|e| e.to_string())?.map_err(|()| "show failed".to_string())?;
+            println!("{}", serde_json::to_string_pretty(&shown.areas).expect("JSON"));
+            Ok(())
+        }
+    }
+}
+
+/// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM.
+async fn serve(socket: PathBuf, control: PathBuf, contract_version: u32) -> Result<(), String> {
+    let world = Arc::new(world::World::new());
+    let hal = Arc::new(hal::SimHal { world: world.clone(), contract_version });
+    let hal_server =
+        HalServer::bind(hal, &Endpoint::Unix(socket.clone())).map_err(|e| format!("{}: {e}", socket.display()))?;
+    wrenway_hal::varlink::prepare_socket_path(&control).map_err(|e| format!("{}: {e}", control.display()))?;
+    let control_listener = zlink::tokio::unix::bind(&control).map_err(|e| format!("{}: {e}", control.display()))?;
+    let control_server = zlink::Server::new(control_listener, control::Control::new(world));
+    println!("HAL socket: {}", socket.display());
+    println!("control socket: {}", control.display());
+
+    // Both servers run on this one thread: a zlink server can't move between threads.
+    let result = tokio::select! {
+        r = hal_server.run_until(std::future::pending()) => r.map_err(|e| e.to_string()),
+        r = control_server.run() => r.map_err(|e| e.to_string()),
+        () = stopped() => Ok(()),
+    };
+    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_file(&control);
+    result
+}
+
+async fn stopped() {
+    let mut terminate =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
+}
