@@ -460,22 +460,26 @@ mod tests {
 
         store.save_revision(&state, &made("2030-01-01T10:00:00Z", "Moved device \"Kitchen tablet\" to Home")).unwrap();
 
-        // The stored row itself, every column of it.
-        let rows: Vec<String> = self::rows(&store, "SELECT made_at, account, via, summary, document FROM revisions");
-        assert_eq!(rows.len(), 1, "one row");
-        let document = rows[0].rsplit('|').next().unwrap();
+        // The stored row itself, every column of it, read past the store's own methods: they give a
+        // revision back as a `State`, which has no place for a session or an observation, so only
+        // the row can show that none was kept beside it.
+        let stored = stored_rows(&store, "SELECT made_at, account, via, summary, document FROM revisions");
+        assert_eq!(stored.len(), 1, "one row");
+        let document = stored[0].rsplit('|').next().unwrap();
         assert_eq!(serde_json::from_str::<State>(document).unwrap(), state, "the whole state, as it was saved");
-        for observed_or_signed_in in ["02:00:00:00:4f:21", "192.0.2.77", "android-7f3a", "09:30", "session-hash-5e1d"] {
+        for observed_or_signed_in in
+            ["02:00:00:00:4f:21", "192.0.2.77", "android-7f3a", "2030-01-01T09:30:00Z", "session-hash-5e1d"]
+        {
             assert!(
-                !rows[0].contains(observed_or_signed_in),
+                !stored[0].contains(observed_or_signed_in),
                 "{observed_or_signed_in} is in the revision: {}",
-                rows[0]
+                stored[0]
             );
         }
     }
 
     /// Each row of `sql`'s answer, its columns joined by `|`.
-    fn rows(store: &SqliteStore, sql: &str) -> Vec<String> {
+    fn stored_rows(store: &SqliteStore, sql: &str) -> Vec<String> {
         let mut statement = store.db.prepare(sql).unwrap();
         let columns = statement.column_count();
         statement

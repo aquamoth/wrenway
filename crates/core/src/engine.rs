@@ -261,10 +261,11 @@ impl Engine {
             state.activated = true;
             let made = RevisionStatus { made_at, made_by, summary: "Activated".into() };
             let revision = store.save_revision(&state, &made)?;
+            // Announced once saved, as `commit` does with every revision after it.
+            self.announce(Changed::Revision(revision.clone()));
             (revision, derive::desired(&state, &store.seen_devices()?, &ports))
         };
         hand_over_saved(&mut conn, desired).await;
-        self.announce(Changed::Revision(revision.clone()));
         Ok(revision)
     }
 

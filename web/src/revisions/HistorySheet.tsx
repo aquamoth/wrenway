@@ -1,7 +1,7 @@
 // The history in a bottom sheet: every change applied since Activate, newest first, live. Each one is
 // a revision; the list of them is the appliance's activity log, and there is no other.
 //
-// It shows what the `revisions` topic sends: the newest hundred, and each new one as it is made.
+// It shows what the `revisions` topic sends: the newest page of them, and each new one as it is made.
 import { useLive } from '../api/live'
 import type { SheetProps } from '../daily/sheets'
 import { BottomSheet } from '../ui/BottomSheet'
@@ -12,7 +12,7 @@ export function HistorySheet({ open, onClose }: SheetProps) {
     <BottomSheet open={open} onClose={onClose} label="History">
       <div className="flex items-center gap-3">
         <span className="text-4xl" aria-hidden="true">🕘</span>
-        <h2 className="min-w-0 flex-1 truncate px-3 text-xl font-semibold">History</h2>
+        <h2 className="text-xl font-semibold">History</h2>
       </div>
       <Revisions />
     </BottomSheet>
