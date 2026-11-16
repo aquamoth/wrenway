@@ -6,6 +6,7 @@ import { useLive } from '../../api/live'
 import type { TabProps } from '../../daily/tab'
 import { Tile } from './Card'
 import { DevicesCard } from './DevicesCard'
+import { HistoryTile } from './HistoryTile'
 import { UntrustedCard } from './UntrustedCard'
 
 export function HomeTab({ go }: TabProps) {
@@ -17,6 +18,7 @@ export function HomeTab({ go }: TabProps) {
       {devices && <UntrustedCard devices={devices} />}
       <div className="mt-6 grid grid-cols-2 gap-3">
         <Tile icon="👪" label="Family Wi-Fi" onClick={() => go('family')} />
+        <HistoryTile />
       </div>
     </div>
   )
