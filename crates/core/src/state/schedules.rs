@@ -257,16 +257,15 @@ pub enum BlockChange {
     End { at: jiff::Timestamp },
 }
 
-/// What a client asks an override to do to a block.
+/// What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
+/// run. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now
+/// and starts again in 30 minutes; each delay adds 30 minutes more. `end`: the block that runs now
+/// ends, and the internet is back on at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OverrideKind {
-    /// Skip a block that hasn't started: it doesn't run.
     Skip,
-    /// Delay a block by 30 minutes: one that hasn't started starts 30 minutes later, and one that
-    /// runs stops now and starts again in 30 minutes. Each delay adds 30 minutes more.
     Delay,
-    /// End the block that runs now: the internet is back on at once.
     End,
 }
 

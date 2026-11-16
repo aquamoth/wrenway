@@ -10,15 +10,14 @@ use super::error::{ApiError, Json, Path, Rejection};
 use crate::{
     engine::Engine,
     resources::{Author, Schedule},
-    state::{ScheduleId, ScheduleSpec, ScheduleSpecPatch},
+    state::{OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(list_schedules, create_schedule)).routes(routes!(
-        get_schedule,
-        update_schedule,
-        delete_schedule
-    ))
+    OpenApiRouter::new()
+        .routes(routes!(list_schedules, create_schedule))
+        .routes(routes!(get_schedule, update_schedule, delete_schedule))
+        .routes(routes!(override_block))
 }
 
 /// Every schedule.
@@ -39,6 +38,16 @@ pub struct NewSchedule {
 #[serde(deny_unknown_fields)]
 pub struct ScheduleUpdate {
     pub spec: ScheduleSpecPatch,
+}
+
+/// An override of one block of a schedule: what to do to which block.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewOverride {
+    pub kind: OverrideKind,
+    /// The block, by its `scheduled_start`: RFC 3339, with any offset.
+    #[schema(value_type = String, format = DateTime, example = "2030-01-07T21:00:00-05:00")]
+    pub block: jiff::Timestamp,
 }
 
 /// List the schedules, oldest first, each with its running and next block.
@@ -120,4 +129,34 @@ async fn delete_schedule(
 ) -> Result<StatusCode, Rejection> {
     engine.delete_schedule(&ScheduleId(id), by.map(|Extension(author)| author)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Make an exception for one block of a schedule, without changing the schedule: skip a block that
+/// hasn't started, delay one by 30 minutes, or end the one that runs. The block is named by its
+/// `scheduled_start`, as the schedule's `status` gives it. The override applies at once, to every
+/// access group the schedule covers, and once its block has passed it is simply over. Skipping a
+/// block that is skipped already changes nothing. Every live subscriber hears the schedule, and the
+/// access groups it changes.
+#[utoipa::path(
+    post,
+    path = "/schedules/{id}/overrides",
+    tag = "schedules",
+    params(("id" = String, Path, description = "The schedule's id")),
+    request_body = NewOverride,
+    responses(
+        (status = 200, description = "The schedule, with the override made", body = Schedule),
+        (status = 404, body = ApiError),
+        (status = 422, description = "It can't be made: the schedule has no such block running or to come \
+            (`no_such_block`), a skip names a block that has started (`block_running`), or an end one that \
+            hasn't (`block_not_running`)", body = ApiError)
+    )
+)]
+async fn override_block(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    by: Option<Extension<Author>>,
+    Json(new): Json<NewOverride>,
+) -> Result<Json<Schedule>, Rejection> {
+    let by = by.map(|Extension(author)| author);
+    Ok(Json(engine.override_block(&ScheduleId(id), new.kind, new.block, by).await?))
 }
