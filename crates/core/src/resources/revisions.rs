@@ -14,6 +14,10 @@ impl Serialize for RevisionId {
     }
 }
 
+/// How many revisions a list of them holds at most: the newest, and the page before a given one
+/// after that. History grows with every change, and a phone needs only the latest of it at once.
+pub const REVISIONS_PER_PAGE: usize = 100;
+
 /// A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
 /// when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
 /// stays in the store (a rollback returns to it); clients see what happened.
