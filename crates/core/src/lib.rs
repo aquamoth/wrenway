@@ -7,6 +7,8 @@
 //! - [`observations`]: what the HAL reported, as the store keeps it.
 //! - [`derive`]: state and observations in, resources and the HAL's desired state out (pure).
 //! - [`store`]: the store, behind a trait, with SQLite underneath.
+//! - [`changeset`]: every change people make as an operation, defined once, and several of them
+//!   applied together, with their preview's diff (pure).
 //! - [`rules`]: whether a change may be made, and whether it is risky (pure).
 //! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
 //!   what changed, announces it live.
