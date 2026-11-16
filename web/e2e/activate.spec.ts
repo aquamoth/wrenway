@@ -16,6 +16,9 @@ async function toReady(page: Page, password?: string) {
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
 }
 
+/** The daily view, which the web UI opens on once the appliance is activated: its four tabs. */
+const daily = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
+
 /** What the simulator says the core last handed each area. */
 async function areas(testbed: Testbed) {
   return JSON.parse(await testbed.sim('show'))
@@ -30,7 +33,7 @@ function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[];
   ]
 }
 
-test('Activate on the Ready page needs no internet, leaves the wizard for the Devices page, and the wizard is gone for good', async ({ testbed }) => {
+test('Activate on the Ready page needs no internet, leaves the wizard for the daily view, and the wizard is gone for good', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
   await toReady(page)
@@ -39,10 +42,10 @@ test('Activate on the Ready page needs no internet, leaves the wizard for the De
 
   await page.getByRole('button', { name: 'Activate', exact: true }).click()
 
-  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(daily(page)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Back' })).toHaveCount(0)
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(daily(page)).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Ready' })).toHaveCount(0)
 
   // It ran once: the appliance refuses it again, and refuses to move the wizard.
@@ -61,7 +64,7 @@ test('a browser still on the wizard when another activates leaves it at its next
   await testbed.activate()
   await page.getByRole('button', { name: 'Back' }).click()
 
-  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(daily(page)).toBeVisible()
 })
 
 test('before Activate every device is black-holed; after it each is routed in its access group, new ones in Untrusted', async ({ testbed }) => {
@@ -112,7 +115,7 @@ test('devices placed on the Devices step are routed by their groups once Activat
 
   await page.getByRole('button', { name: 'Activate', exact: true }).click()
 
-  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(daily(page)).toBeVisible()
   await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
     groups: routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04', '02:00:00:00:00:05'] }),
     black_hole: ['02:00:00:00:00:03'],
@@ -141,7 +144,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   await expect.poll(() => areas(testbed)).toEqual(activated)
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(daily(page)).toBeVisible()
 
   // While the core is stopped, the modem's cable is pulled and a new device asks for an address.
   // The simulator keeps what the old core handed it, so only the new core can make it what follows.
@@ -151,7 +154,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   await testbed.startCore()
 
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
+  await expect(daily(page)).toBeVisible()
   // Still activated: the new device is routed in Untrusted, and the WAN stays on port 1 with no
   // lease there (a core that wasn't activated would have no WAN, and serve DHCP on port 1).
   await expect.poll(() => areas(testbed)).toEqual({

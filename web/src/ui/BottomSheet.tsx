@@ -6,16 +6,19 @@
 // Its actions, if it has any, are in an action bar pinned under its content. An action that leaves
 // dismisses the sheet, and takes effect once the sheet has slid away, so nothing changes under the
 // slide.
-import { useEffect, useState, type ReactNode } from 'react'
+//
+// Sheets can stack, such as a device opened from its group's sheet: Esc dismisses only the top one.
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActionBar, type Action } from './ActionBar'
 import { cx } from './cx'
 
 /** How long the sheet takes to slide away, in milliseconds. */
-const SLIDE_AWAY = 200
+export const SLIDE_AWAY = 200
 
 export function BottomSheet({ open, onClose, label, actions, children }: { open: boolean; onClose: () => void; label: string; actions?: Action[]; children: ReactNode }) {
   const [mounted, setMounted] = useState(open)
   const [shown, setShown] = useState(false)
+  const dialog = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (open) {
@@ -35,7 +38,11 @@ export function BottomSheet({ open, onClose, label, actions, children }: { open:
 
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const onKey = (e: KeyboardEvent) => {
+      // Only the top sheet: the last open one in the page.
+      const top = [...document.querySelectorAll('[role="dialog"][data-open]')].at(-1)
+      if (e.key === 'Escape' && top === dialog.current) onClose()
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
@@ -47,7 +54,7 @@ export function BottomSheet({ open, onClose, label, actions, children }: { open:
 
   if (!mounted) return null
   return (
-    <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={label}>
+    <div ref={dialog} className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={label} data-open={open || undefined}>
       <div onClick={onClose} className={cx('absolute inset-0 bg-black/40 transition-opacity', shown ? 'opacity-100 duration-300' : 'opacity-0 duration-200')} />
       <div className={cx('pb-safe absolute inset-x-0 bottom-0 mx-auto flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl bg-slate-50 transition-transform', shown ? 'translate-y-0 duration-300 ease-out' : 'translate-y-full duration-200 ease-in')}>
         <button type="button" aria-label="Dismiss" onClick={onClose} className="mx-auto flex h-7 w-20 shrink-0 items-center justify-center">

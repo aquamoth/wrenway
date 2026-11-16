@@ -1,24 +1,27 @@
 // One device in a bottom sheet, on the Devices step, grown from the device sheet on
 // prototype/first-boot-journey: its name as an inline field in the head, and the access group it
-// belongs in, as four choices. Picking a group is the decision, and applies at once, as every edit
-// in a sheet does. The chosen group is the one the appliance has, outlined blue as the chosen port
-// is on the WAN sheet (filled blue is only for the primary button, here Done), and a choice the
-// appliance refused is outlined red. Done dismisses the sheet.
+// belongs in, as four choices, by the names the appliance has for them. Picking a group is the
+// decision, and applies at once, as every edit in a sheet does. The chosen group is the one the
+// appliance has, outlined blue as the chosen port is on the WAN sheet (filled blue is only for the
+// primary button, here Done), and a choice the appliance refused is outlined red. Done dismisses the
+// sheet.
 import { useState } from 'react'
 import { api, type Device } from '../../api/client'
-import { GROUPS, type Group } from '../../pages/devices/groups'
+import { useGroups } from '../../groups/live'
+import { lookOf } from '../../groups/look'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { cx } from '../../ui/cx'
 import { InlineField } from '../../ui/InlineField'
 
 export function DeviceSheet({ device, open, onClose }: { device: Device; open: boolean; onClose: () => void }) {
-  const [refused, setRefused] = useState<Group['id'] | null>(null)
+  const groups = useGroups()
+  const [refused, setRefused] = useState<string | null>(null)
   const path = { id: device.id }
   const rename = async (name: string) => {
     const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path }, body: { spec: { name } } })
     return !error
   }
-  const moveTo = async (group: Group['id']) => {
+  const moveTo = async (group: string) => {
     setRefused(null)
     const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path }, body: { spec: { group } } }).catch(() => ({ error: true }))
     if (error) setRefused(group)
@@ -30,7 +33,7 @@ export function DeviceSheet({ device, open, onClose }: { device: Device; open: b
         <InlineField label="Name" value={device.spec.name} save={rename} maxLength={64} className="min-w-0 flex-1" />
       </div>
       <div role="radiogroup" aria-label="Access group" className="mt-4 grid grid-cols-2 gap-2">
-        {GROUPS.map((g) => {
+        {groups?.map((g) => {
           const chosen = g.id === device.spec.group
           return (
             <button
@@ -47,8 +50,8 @@ export function DeviceSheet({ device, open, onClose }: { device: Device; open: b
                 chosen ? 'text-blue-700 ring-blue-600' : g.id === refused ? 'ring-red-500' : 'ring-transparent',
               )}
             >
-              <span className="text-xl" aria-hidden="true">{g.icon}</span>
-              {g.name}
+              <span className="text-xl" aria-hidden="true">{lookOf(g.id).icon}</span>
+              {g.spec.name}
             </button>
           )
         })}

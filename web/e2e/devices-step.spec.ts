@@ -114,3 +114,19 @@ test('nothing is routed before Activate: a device moved to Home stays black-hole
   const shown = JSON.parse(await testbed.sim('show'))
   expect(shown.reachability.black_hole).toEqual(['02:00:00:00:00:01', '02:00:00:00:00:02'])
 })
+
+test('the access groups offered are the appliance\'s, by the names it has for them, live', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
+  const page = await onDevicesStep(testbed)
+  await row(page, /tablet/).click()
+  const groups = page.getByRole('dialog').getByRole('radiogroup', { name: 'Access group' })
+  await expect(groups.getByRole('radio').first()).toHaveAccessibleName('Home')
+
+  await testbed.request('PATCH', '/api/v1/groups/home', { spec: { name: 'Family' } })
+
+  await expect(groups.getByRole('radio').first()).toHaveAccessibleName('Family')
+  await groups.getByRole('radio', { name: 'Family' }).click()
+  await expect(groups.getByRole('radio', { name: 'Family' })).toBeChecked()
+  await expect(row(page, /tablet/)).toContainText('Family')
+})
