@@ -23,14 +23,19 @@ pub struct ScheduleStatus {
 }
 
 /// One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the
-/// schedule's access groups is off. Blocks are worked out from the schedules and the time whenever
-/// they are needed, never kept.
+/// schedule's access groups is off. Blocks are worked out from the schedules, their overrides and
+/// the time whenever they are needed, never kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Block {
     /// The schedule it is a block of.
     pub schedule: ScheduleId,
+    /// When it starts, after any override: a delayed block starts later than scheduled.
     pub start: Moment,
+    /// When it ends.
     pub end: Moment,
+    /// When it starts as scheduled: the same as `start` unless it was delayed. With the schedule,
+    /// it names the block in an override (`POST /schedules/{id}/overrides`).
+    pub scheduled_start: Moment,
 }
 
 /// A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone

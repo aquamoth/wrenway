@@ -24,7 +24,7 @@ pub use internet_off::internet_off;
 pub use networks::networks;
 pub use rate_limits::rate_limits;
 pub use reachability::reachability;
-pub use schedules::{blocks, schedule, schedules};
+pub use schedules::{blocks, lasting_overrides, schedule, schedules, with_override};
 pub use setup::setup;
 pub use wans::wans;
 

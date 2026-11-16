@@ -378,13 +378,20 @@ export interface components {
         };
         /**
          * @description One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the
-         *     schedule's access groups is off. Blocks are worked out from the schedules and the time whenever
-         *     they are needed, never kept.
+         *     schedule's access groups is off. Blocks are worked out from the schedules, their overrides and
+         *     the time whenever they are needed, never kept.
          */
         Block: {
+            /** @description When it ends. */
             end: components["schemas"]["Moment"];
             /** @description The schedule it is a block of. */
             schedule: components["schemas"]["ScheduleId"];
+            /**
+             * @description When it starts as scheduled: the same as `start` unless it was delayed. With the schedule,
+             *     it names the block in an override (`POST /schedules/{id}/overrides`).
+             */
+            scheduled_start: components["schemas"]["Moment"];
+            /** @description When it starts, after any override: a delayed block starts later than scheduled. */
             start: components["schemas"]["Moment"];
         };
         /**

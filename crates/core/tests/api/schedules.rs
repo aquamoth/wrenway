@@ -10,8 +10,9 @@ fn every_day(name: &str, groups: &[&str], start: &str, end: &str) -> Value {
     json!({ "name": name, "groups": groups, "blocks": [{ "days": days, "start": start, "end": end }] })
 }
 
+/// A block of schedule 1 as clients get it, starting as scheduled.
 fn block(start: &str, end: &str) -> Value {
-    json!({ "schedule": "1", "start": start, "end": end })
+    json!({ "schedule": "1", "start": start, "end": end, "scheduled_start": start })
 }
 
 fn off(groups: &[(&str, &str)]) -> Option<InternetOff> {

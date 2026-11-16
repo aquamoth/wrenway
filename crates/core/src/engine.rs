@@ -40,8 +40,8 @@ use crate::{
         WanId,
     },
     state::{
-        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, ScheduleId, ScheduleSpec,
-        ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
+        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, OverrideKind, Role, ScheduleId,
+        ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
     },
     store::{Store, StoreError},
 };
@@ -281,6 +281,8 @@ impl Engine {
         let summary = spec.summary_since(current, name);
         let mut state = before.clone();
         state.schedules.insert(id.clone(), spec);
+        // An override of a block the schedule no longer has is over.
+        state.overrides = derive::lasting_overrides(&state, self.now().as_ref());
         self.commit(&conn, by, &state, summary).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(derive::schedule(&state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
@@ -292,9 +294,33 @@ impl Engine {
         let before = self.store().state()?;
         let mut state = before.clone();
         let spec = state.schedules.remove(id).ok_or_else(|| no_schedule(id))?;
+        // Its overrides go with it, so a schedule made later under its id has none of them.
+        state.overrides = derive::lasting_overrides(&state, self.now().as_ref());
         self.commit(&conn, by, &state, format!("Deleted schedule \"{}\"", spec.name)).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(())
+    }
+
+    /// Makes an override on one block of a schedule, named by when it starts as scheduled: skips it,
+    /// delays it by 30 minutes, or ends it. It is a revision like any change, and takes effect at
+    /// once, as a change to the schedule would. Whether the block runs is decided by the HAL's clock
+    /// read now (the last reading, should it not answer).
+    pub async fn override_block(
+        &self,
+        id: &ScheduleId,
+        kind: OverrideKind,
+        block: jiff::Timestamp,
+        by: Option<Author>,
+    ) -> Result<Schedule, Error> {
+        let mut conn = self.connection.lock().await;
+        let before = self.store().state()?;
+        let now = read_clock(&conn).await.or_else(|| self.now());
+        let Some((state, summary)) = derive::with_override(&before, id, kind, block, now.as_ref())? else {
+            return self.schedule(id);
+        };
+        self.commit(&conn, by, &state, summary).await?;
+        self.schedule_saved(&mut conn, &before, &state).await;
+        Ok(derive::schedule(&state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
     }
 
     /// The end of every change to the schedules, once it is saved: the HAL's clock is read afresh,
@@ -2516,6 +2542,151 @@ mod tests {
         engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
         assert_eq!(later.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
         assert!(later.networks().is_some() && later.dhcp().is_some());
+    }
+
+    // ---- overrides: skip, delay, end ----
+
+    /// Makes an override of `kind` on the block of schedule 1 that starts at `block` as scheduled.
+    async fn override_one(engine: &Engine, kind: state::OverrideKind, block: &str) -> Result<Schedule, Error> {
+        engine.override_block(&one(), kind, utc(block), root_on_the_web()).await
+    }
+
+    /// An activated appliance whose HAL's clock stands at `at`, with Bedtime on Home every night from
+    /// 21:00 to 07:00.
+    async fn bedtime_at(at: &str) -> (Arc<Engine>, Arc<MockHal>) {
+        let (engine, mock) = activated_at(at).await;
+        let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
+        engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
+        (engine, mock)
+    }
+
+    #[tokio::test]
+    async fn skipping_the_next_block_is_a_revision_and_the_internet_stays_on_through_it_until_the_block_after_it() {
+        let (engine, mock) = bedtime_at("2030-01-07T20:00:00Z").await;
+        let mut live = engine.subscribe();
+
+        let schedule = override_one(&engine, state::OverrideKind::Skip, "2030-01-07T21:00:00Z").await.unwrap();
+
+        assert_eq!(times(&schedule.status.next), from_to("2030-01-08T21:00:00Z", "2030-01-09T07:00:00Z"));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T21:00:00Z"));
+        assert_eq!(summaries(&engine).last().unwrap(), "Skipped schedule \"Bedtime\" on Mon 7 Jan at 21:00");
+        let home = engine.group(&GroupId::home()).unwrap();
+        assert_eq!(times(&home.status.next_block), times(&schedule.status.next));
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(announced.contains(&Changed::Schedule(schedule)), "{announced:?}");
+        assert!(announced.contains(&Changed::Group(home)), "{announced:?}");
+
+        clock_at(&engine, &mock, "2030-01-07T22:00:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[]), "on through the skipped block");
+        clock_at(&engine, &mock, "2030-01-08T21:00:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-09T07:00:00Z")]), "the block after it runs");
+    }
+
+    #[tokio::test]
+    async fn ending_the_running_block_turns_the_internet_back_on_at_once() {
+        let (engine, mock) = bedtime_at("2030-01-07T22:10:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
+
+        let schedule = override_one(&engine, state::OverrideKind::End, "2030-01-07T21:00:00Z").await.unwrap();
+
+        assert_eq!(mock.internet_off(), off(&[]));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T21:00:00Z"));
+        assert_eq!(times(&schedule.status.running), None);
+        assert_eq!(engine.group(&GroupId::home()).unwrap().status.access, crate::resources::Access::Free);
+        assert_eq!(summaries(&engine).last().unwrap(), "Ended schedule \"Bedtime\" early, on Mon 7 Jan at 22:10");
+    }
+
+    #[tokio::test]
+    async fn a_delayed_block_turns_the_internet_off_30_minutes_later_when_the_hals_alarm_goes_off() {
+        let (engine, mock) = bedtime_at("2030-01-07T20:00:00Z").await;
+
+        let schedule = override_one(&engine, state::OverrideKind::Delay, "2030-01-07T21:00:00Z").await.unwrap();
+
+        assert_eq!(times(&schedule.status.next), from_to("2030-01-07T21:30:00Z", "2030-01-08T07:00:00Z"));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-07T21:30:00Z"));
+        clock_at(&engine, &mock, "2030-01-07T21:00:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[]), "not at 21:00");
+        clock_at(&engine, &mock, "2030-01-07T21:30:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
+    }
+
+    #[tokio::test]
+    async fn an_override_that_can_not_be_made_is_refused_and_nothing_changes() {
+        let (engine, mock) = bedtime_at("2030-01-07T20:00:00Z").await;
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+
+        let Err(Error::Refused(refusal)) =
+            override_one(&engine, state::OverrideKind::End, "2030-01-07T21:00:00Z").await
+        else {
+            panic!("a block that hasn't started was ended")
+        };
+        let Err(Error::Refused(nobody)) =
+            engine.override_block(&one(), state::OverrideKind::Skip, utc("2030-01-07T21:00:00Z"), None).await
+        else {
+            panic!("nobody signed in skipped a block")
+        };
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "block_not_running"));
+        assert_eq!(nobody.code(), "not_signed_in");
+        assert_eq!(summaries(&engine), ["Activated", "Created schedule \"Bedtime\""]);
+        assert_eq!(handed(&mock), vec![], "the HAL was handed nothing");
+        assert!(live.try_recv().is_err(), "nothing was announced");
+        let next = engine.schedule(&one()).unwrap().status.next;
+        assert_eq!(times(&next), from_to("2030-01-07T21:00:00Z", "2030-01-08T07:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn overrides_survive_a_restart_of_the_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            let mock = MockHal::new();
+            mock.set_time(utc("2030-01-07T20:00:00Z"));
+            engine.connected(mock, BOX.to_vec()).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.activate(root_on_the_web()).await.unwrap();
+            let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
+            engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
+            override_one(&engine, state::OverrideKind::Skip, "2030-01-07T21:00:00Z").await.unwrap();
+        }
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let later = MockHal::new();
+        later.set_time(utc("2030-01-07T22:00:00Z"));
+        engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
+
+        assert_eq!(later.internet_off(), off(&[]), "still skipped");
+        assert_eq!(later.alarm(), wakes_at("2030-01-08T21:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn a_schedule_deleted_and_made_again_under_its_id_has_none_of_its_overrides() {
+        let (engine, _mock) = bedtime_at("2030-01-07T20:00:00Z").await;
+        override_one(&engine, state::OverrideKind::Skip, "2030-01-07T21:00:00Z").await.unwrap();
+
+        engine.delete_schedule(&one(), root_on_the_web()).await.unwrap();
+        let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
+        let again = engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
+
+        assert_eq!(again.id, one());
+        assert_eq!(times(&again.status.next), from_to("2030-01-07T21:00:00Z", "2030-01-08T07:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn a_block_moved_to_another_start_and_back_has_none_of_its_overrides() {
+        let (engine, _mock) = bedtime_at("2030-01-07T20:00:00Z").await;
+        override_one(&engine, state::OverrideKind::Skip, "2030-01-07T21:00:00Z").await.unwrap();
+        let starting = |start: &str| ScheduleSpecPatch {
+            blocks: Some(every_day("", &[], start, "07:00").blocks),
+            ..Default::default()
+        };
+
+        engine.update_schedule(&one(), &starting("22:00"), root_on_the_web()).await.unwrap();
+        let back = engine.update_schedule(&one(), &starting("21:00"), root_on_the_web()).await.unwrap();
+
+        assert_eq!(times(&back.status.next), from_to("2030-01-07T21:00:00Z", "2030-01-08T07:00:00Z"));
     }
 
     // ---- promoting a device out of Untrusted ----

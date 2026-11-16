@@ -1068,22 +1068,29 @@
       },
       "Block": {
         "type": "object",
-        "description": "One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the\nschedule's access groups is off. Blocks are worked out from the schedules and the time whenever\nthey are needed, never kept.",
+        "description": "One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the\nschedule's access groups is off. Blocks are worked out from the schedules, their overrides and\nthe time whenever they are needed, never kept.",
         "required": [
           "schedule",
           "start",
-          "end"
+          "end",
+          "scheduled_start"
         ],
         "properties": {
           "end": {
-            "$ref": "#/components/schemas/Moment"
+            "$ref": "#/components/schemas/Moment",
+            "description": "When it ends."
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleId",
             "description": "The schedule it is a block of."
           },
+          "scheduled_start": {
+            "$ref": "#/components/schemas/Moment",
+            "description": "When it starts as scheduled: the same as `start` unless it was delayed. With the schedule,\nit names the block in an override (`POST /schedules/{id}/overrides`)."
+          },
           "start": {
-            "$ref": "#/components/schemas/Moment"
+            "$ref": "#/components/schemas/Moment",
+            "description": "When it starts, after any override: a delayed block starts later than scheduled."
           }
         }
       },

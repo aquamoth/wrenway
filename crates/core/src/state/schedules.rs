@@ -229,6 +229,47 @@ fn and_list(mut words: Vec<String>) -> String {
     if words.is_empty() { last } else { format!("{} and {last}", words.join(", ")) }
 }
 
+/// An override: a change to one block of a schedule that ends by itself and leaves the schedule
+/// untouched. It applies to every access group the schedule covers. Overrides are part of the state,
+/// so they survive a restart and each one is a revision; the blocks are worked out with them
+/// ([`crate::derive::blocks`]), so everything that reads the blocks follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Override {
+    /// The schedule whose block it changes.
+    pub schedule: ScheduleId,
+    /// The block it changes, by when that block starts as scheduled. A schedule and that start name
+    /// one block, and they stay the same whatever an override does to it.
+    pub block: jiff::Timestamp,
+    /// What it does to the block.
+    pub change: BlockChange,
+}
+
+/// What an override does to its block. Its times are moments by the HAL's clock, worked out when
+/// the override was made, so once its block has passed the override is simply over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlockChange {
+    /// The block doesn't run.
+    Skip,
+    /// It starts at `start` instead, later than scheduled.
+    Delay { start: jiff::Timestamp },
+    /// It ends at `at` instead: it was ended early.
+    End { at: jiff::Timestamp },
+}
+
+/// What a client asks an override to do to a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverrideKind {
+    /// Skip a block that hasn't started: it doesn't run.
+    Skip,
+    /// Delay a block by 30 minutes: one that hasn't started starts 30 minutes later, and one that
+    /// runs stops now and starts again in 30 minutes. Each delay adds 30 minutes more.
+    Delay,
+    /// End the block that runs now: the internet is back on at once.
+    End,
+}
+
 /// A change to a schedule's spec, as a client writes it. A field left out stays as it is; a field
 /// given replaces the one before it whole.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
