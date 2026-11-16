@@ -35,7 +35,10 @@ use crate::{
     derive::{self, Desired},
     observations::{Online, PortLeases, Ports},
     refusal::Refusal,
-    resources::{Account, Author, Device, Group, Revision, RevisionStatus, Schedule, Setup, Wan, WanId},
+    resources::{
+        Account, Author, Device, Group, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Schedule, Setup, Wan,
+        WanId,
+    },
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, ScheduleId, ScheduleSpec,
         ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
@@ -59,6 +62,8 @@ pub enum Changed {
     Device(Device),
     Group(Group),
     Wan(Wan),
+    /// A new revision: every change people make from Activate on is one (see [`Engine::commit`]).
+    Revision(Revision),
     Schedule(Schedule),
     /// Every schedule, as they are now: after one is deleted, so that clients drop it.
     Schedules(Vec<Schedule>),
@@ -361,6 +366,8 @@ impl Engine {
             state.activated = true;
             let made = RevisionStatus { made_at, made_by, summary: "Activated".into() };
             let revision = store.save_revision(&state, &made)?;
+            // Announced once saved, as `commit` does with every revision after it.
+            self.announce(Changed::Revision(revision.clone()));
             (revision, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref()))
         };
         hand_over_saved(&mut conn, desired).await;
@@ -370,6 +377,13 @@ impl Engine {
     /// Every revision, oldest first. Empty until Activate.
     pub fn revisions(&self) -> Result<Vec<Revision>, Error> {
         Ok(self.store().revisions()?)
+    }
+
+    /// The latest revisions, newest first: the activity log as clients list it. A page of
+    /// [`REVISIONS_PER_PAGE`] at most, from the newest, or with `before`, from the one before that.
+    /// Each has when, who and what changed; the whole state it holds stays in the store.
+    pub fn latest_revisions(&self, before: Option<RevisionId>) -> Result<Vec<Revision>, Error> {
+        Ok(self.store().latest_revisions(before, REVISIONS_PER_PAGE)?)
     }
 
     /// Whether the admin password is saved. From then on every request needs a session.
@@ -487,8 +501,9 @@ impl Engine {
     /// - Before Activate, the state is saved as it is, and is no revision: history starts at
     ///   Activate.
     /// - From Activate on, it is saved as a revision too, stamped with the time by the HAL's clock
-    ///   and who made it (`by`). A change from nobody signed in is refused then, and so is one while
-    ///   no HAL is connected, since there is no clock to stamp it with.
+    ///   and who made it (`by`), and every live subscriber hears of the new revision. A change from
+    ///   nobody signed in is refused then, and so is one while no HAL is connected, since there is no
+    ///   clock to stamp it with.
     async fn commit(
         &self,
         conn: &HalConnection,
@@ -508,7 +523,8 @@ impl Engine {
         match stamp {
             None => store.save_state(state)?,
             Some(Stamp { made_at, made_by }) => {
-                store.save_revision(state, &RevisionStatus { made_at, made_by, summary })?;
+                let revision = store.save_revision(state, &RevisionStatus { made_at, made_by, summary })?;
+                self.announce(Changed::Revision(revision));
             }
         }
         let ports = self.ports().clone().unwrap_or_default();
@@ -728,6 +744,9 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     if before.as_ref().map(|b| &b.reachability) != Some(&desired.reachability) {
         hal.apply_reachability(desired.reachability.clone()).await?;
     }
+    if before.as_ref().map(|b| &b.rate_limits) != Some(&desired.rate_limits) {
+        hal.apply_rate_limits(desired.rate_limits.clone()).await?;
+    }
     if before.as_ref().map(|b| &b.internet_off) != Some(&desired.internet_off) {
         hal.apply_internet_off(desired.internet_off.clone()).await?;
     }
@@ -795,15 +814,15 @@ fn no_schedule(id: &ScheduleId) -> Refusal {
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
-        AccessGroup, ClockReading, Dhcp, InternetOff, InternetOffGroup, Lease, Networks, Presence, Reachability, Time,
-        Upstream, UpstreamLease,
+        AccessGroup, ClockReading, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Lease, Networks, Presence,
+        RateLimits, Reachability, Time, Upstream, UpstreamLease,
         mock::{Call, MockHal},
     };
 
     use super::*;
     use crate::{
         refusal::RefusalKind,
-        resources::{RevisionId, RevisionStatus, Via, WanLease},
+        resources::{Access, RevisionId, RevisionStatus, Via, WanLease},
         state::{GroupId, Step},
         store::SqliteStore,
     };
@@ -850,7 +869,11 @@ mod tests {
 
     /// The reachability area before Activate: nobody routed, these addresses black-holed.
     fn nothing_routed(black_hole: &[&str]) -> Reachability {
-        Reachability { groups: routed(&[], &[], &[]), black_hole: black_hole.iter().map(|a| a.to_string()).collect() }
+        Reachability {
+            groups: routed(&[], &[], &[]),
+            black_hole: black_hole.iter().map(|a| a.to_string()).collect(),
+            paused: vec![],
+        }
     }
 
     #[tokio::test]
@@ -863,6 +886,7 @@ mod tests {
                 Call::Now,
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&[])),
+                Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
                 Call::ApplyDhcp(every_port.clone()),
                 Call::ApplyAlarm(Alarm::default()),
@@ -880,6 +904,7 @@ mod tests {
                 Call::Now,
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&["02:00:00:00:00:01"])),
+                Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
                 Call::ApplyDhcp(every_port),
                 Call::ApplyAlarm(Alarm::default()),
@@ -1179,7 +1204,7 @@ mod tests {
     // ---- access groups ----
 
     fn rename_group(name: &str) -> GroupSpecPatch {
-        GroupSpecPatch { name: Some(name.into()) }
+        GroupSpecPatch { name: Some(name.into()), ..Default::default() }
     }
 
     #[tokio::test]
@@ -1655,6 +1680,7 @@ mod tests {
             Some(Reachability {
                 groups: routed(&[macs[0]], &[macs[1]], &[macs[2], macs[4]]),
                 black_hole: vec![macs[3].into()],
+                paused: vec![],
             })
         );
     }
@@ -1669,7 +1695,7 @@ mod tests {
         engine.update_device(&id, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
         assert_eq!(
             mock.reachability(),
-            Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![] })
+            Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![], paused: vec![] })
         );
 
         engine.update_device(&id, &move_to(GroupId::black_hole()), root_on_the_web()).await.unwrap();
@@ -1686,7 +1712,7 @@ mod tests {
         assert_eq!(engine.devices().unwrap()[0].spec.group, GroupId::untrusted());
         assert_eq!(
             mock.reachability(),
-            Some(Reachability { groups: routed(&[], &[], &["02:00:00:00:00:01"]), black_hole: vec![] })
+            Some(Reachability { groups: routed(&[], &[], &["02:00:00:00:00:01"]), black_hole: vec![], paused: vec![] })
         );
     }
 
@@ -1755,7 +1781,11 @@ mod tests {
         let (engine, _mock, tablet) = activated_with_a_tablet().await;
 
         engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
-        let both = DeviceSpecPatch { name: Some("Kitchen tablet".into()), group: Some(GroupId::visitors()) };
+        let both = DeviceSpecPatch {
+            name: Some("Kitchen tablet".into()),
+            group: Some(GroupId::visitors()),
+            ..Default::default()
+        };
         engine.update_device(&tablet, &both, root_on_the_web()).await.unwrap();
         engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
         engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
@@ -1770,6 +1800,79 @@ mod tests {
                 "Changed the password of root",
             ]
         );
+    }
+
+    /// The revisions announced to `live` so far, by their summaries.
+    fn announced_revisions(live: &mut broadcast::Receiver<Changed>) -> Vec<(RevisionId, String)> {
+        std::iter::from_fn(|| live.try_recv().ok())
+            .filter_map(|changed| match changed {
+                Changed::Revision(revision) => Some((revision.id, revision.status.summary)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn activate_and_each_change_after_it_announce_their_revision_to_live_subscribers() {
+        let (engine, _mock) = engine_with_password().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let tablet = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        engine.activate(root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+
+        assert_eq!(
+            announced_revisions(&mut live),
+            [
+                (RevisionId(1), "Activated".into()),
+                (RevisionId(2), "Renamed device \"tablet\" to \"Kitchen tablet\"".into()),
+                (RevisionId(3), "Renamed access group \"Home\" to \"Family\"".into()),
+            ],
+            "a change that changes nothing makes no revision to announce"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_latest_revisions_come_newest_first_a_hundred_at_a_time() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+        for n in 2..=101 {
+            engine.update_device(&tablet, &rename(&format!("tablet {n}")), root_on_the_web()).await.unwrap();
+        }
+        let ids = |page: Vec<Revision>| page.into_iter().map(|r| r.id.0).collect::<Vec<_>>();
+
+        let newest = engine.latest_revisions(None).unwrap();
+        assert_eq!(ids(newest.clone()), (2..=101).rev().collect::<Vec<_>>());
+        assert_eq!(newest[0].status.summary, "Renamed device \"tablet 100\" to \"tablet 101\"");
+        assert_eq!(ids(engine.latest_revisions(Some(RevisionId(2))).unwrap()), [1], "the page before");
+    }
+
+    #[tokio::test]
+    async fn before_activate_a_change_announces_no_revision() {
+        let (engine, _mock) = engine_with_password().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let tablet = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+
+        assert_eq!(announced_revisions(&mut live), []);
+    }
+
+    #[tokio::test]
+    async fn after_activate_signing_in_and_what_the_appliance_observes_make_no_revision() {
+        let (engine, _mock, _tablet) = activated_with_a_tablet().await;
+        let mut live = engine.subscribe();
+
+        engine.sign_in(&AccountId::root(), PASSWORD).await.unwrap();
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+        engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+        engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
+
+        assert_eq!(summaries(&engine), ["Activated"]);
+        assert_eq!(announced_revisions(&mut live), []);
     }
 
     #[tokio::test]
@@ -1857,6 +1960,98 @@ mod tests {
         assert_eq!(engine.device(&tablet).unwrap().spec.name, "Kitchen tablet");
         assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
         assert_eq!(engine.revisions().unwrap().len(), 3);
+    }
+
+    // ---- pauses ----
+
+    fn pause_group(paused: bool) -> GroupSpecPatch {
+        GroupSpecPatch { paused: Some(paused), ..Default::default() }
+    }
+
+    fn pause_device(paused: bool) -> DeviceSpecPatch {
+        DeviceSpecPatch { paused: Some(paused), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn pausing_a_group_pauses_its_devices_at_the_hal_is_announced_and_is_a_revision_and_so_is_a_resume() {
+        let (engine, mock, _tablet) = activated_with_a_tablet().await;
+        let before = mock.reachability();
+        let mut live = engine.subscribe();
+
+        let paused = engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web()).await.unwrap();
+
+        assert_eq!(paused.status.access, Access::Paused);
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(announced.contains(&Changed::Group(paused)), "the group was announced: {announced:?}");
+        assert_eq!(
+            mock.reachability(),
+            Some(Reachability {
+                groups: routed(&[], &[], &["02:00:00:00:00:01"]),
+                black_hole: vec![],
+                paused: vec!["02:00:00:00:00:01".into()],
+            })
+        );
+
+        let resumed = engine.update_group(&GroupId::untrusted(), &pause_group(false), root_on_the_web()).await.unwrap();
+
+        assert_eq!(resumed.status.access, Access::Free);
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(announced.contains(&Changed::Group(resumed)), "the group was announced: {announced:?}");
+        assert_eq!(mock.reachability(), before, "the earlier reachability, back");
+        assert_eq!(
+            summaries(&engine),
+            ["Activated", "Paused access group \"Untrusted\"", "Resumed access group \"Untrusted\""]
+        );
+    }
+
+    #[tokio::test]
+    async fn pausing_a_device_pauses_only_that_device_at_the_hal_and_is_a_revision() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+
+        let paused = engine.update_device(&tablet, &pause_device(true), root_on_the_web()).await.unwrap();
+
+        assert!(paused.spec.paused);
+        assert_eq!(paused.spec.group, GroupId::untrusted(), "it stays in its group");
+        assert_eq!(
+            mock.reachability(),
+            Some(Reachability {
+                groups: routed(&[], &[], &["02:00:00:00:00:01", "02:00:00:00:00:02"]),
+                black_hole: vec![],
+                paused: vec!["02:00:00:00:00:01".into()],
+            })
+        );
+        assert_eq!(engine.group(&GroupId::untrusted()).unwrap().status.access, Access::Free, "its group is untouched");
+        assert_eq!(summaries(&engine), ["Activated", "Paused device \"tablet\""]);
+    }
+
+    #[tokio::test]
+    async fn pauses_survive_a_restart_of_the_core_and_a_hal_that_connects_is_handed_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let (tablet, before) = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            let mock = MockHal::new();
+            engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+            let tablet = engine.devices().unwrap()[0].id.clone();
+            engine.activate(root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &pause_device(true), root_on_the_web()).await.unwrap();
+            engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web()).await.unwrap();
+            (tablet, mock.reachability())
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+
+        assert!(engine.device(&tablet).unwrap().spec.paused);
+        assert_eq!(engine.group(&GroupId::untrusted()).unwrap().status.access, Access::Paused);
+        assert_eq!(mock.reachability(), before);
+        assert_eq!(before.unwrap().paused, ["02:00:00:00:00:01", "02:00:00:00:00:02"]);
     }
 
     #[tokio::test]
@@ -2264,5 +2459,91 @@ mod tests {
         assert_eq!(mock.alarm(), wakes_at("2030-01-08T02:00:00Z"));
         let next = engine.schedule(&one()).unwrap().status.next.unwrap();
         assert_eq!(next.start.0.to_string(), "2030-01-07T21:00:00-05:00[America/New_York]");
+    }
+
+    // ---- promoting a device out of Untrusted ----
+
+    /// The rate limits area as the HAL gets it: Untrusted throttled to a megabit each way, with these
+    /// hardware addresses in it.
+    fn throttled(untrusted: &[&str]) -> RateLimits {
+        RateLimits {
+            groups: vec![GroupRateLimit {
+                id: "untrusted".into(),
+                devices: untrusted.iter().map(|d| d.to_string()).collect(),
+                download_kbps: 1000,
+                upload_kbps: 1000,
+            }],
+        }
+    }
+
+    /// The areas the HAL was handed since the calls were last cleared, without the clock's readings.
+    fn handed(mock: &MockHal) -> Vec<Call> {
+        mock.calls().into_iter().filter(|call| *call != Call::Now).collect()
+    }
+
+    #[tokio::test]
+    async fn a_device_in_untrusted_is_throttled_and_once_promoted_the_hal_routes_it_in_its_new_group_unthrottled() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        assert_eq!(mock.rate_limits(), Some(throttled(&["02:00:00:00:00:01"])));
+        mock.clear_calls();
+
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+
+        // Every access group shares the one network so far, so the networks and DHCP areas stay as
+        // they are: only who is in which group changes.
+        assert_eq!(
+            handed(&mock),
+            vec![
+                Call::ApplyReachability(Reachability {
+                    groups: routed(&["02:00:00:00:00:01"], &[], &[]),
+                    black_hole: vec![],
+                    paused: vec![]
+                }),
+                Call::ApplyRateLimits(throttled(&[])),
+            ]
+        );
+        assert_eq!(summaries(&engine), ["Activated", "Moved device \"tablet\" to Home"]);
+    }
+
+    #[tokio::test]
+    async fn the_same_move_takes_a_device_between_any_two_groups_and_back_into_untrusteds_throttle() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        let mac = "02:00:00:00:00:01";
+
+        engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web()).await.unwrap();
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[mac], &[]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+
+        engine.update_device(&tablet, &move_to(GroupId::black_hole()), root_on_the_web()).await.unwrap();
+        assert_eq!(mock.reachability(), Some(nothing_routed(&[mac])));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+
+        engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web()).await.unwrap();
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[], &[mac]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[mac])));
+    }
+
+    #[tokio::test]
+    async fn a_promotion_survives_a_restart_of_the_core_and_the_hal_that_connects_gets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let tablet = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.activate(root_on_the_web()).await.unwrap();
+            let tablet = engine.devices().unwrap()[0].id.clone();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+            tablet
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
+        assert_eq!(mock.reachability().unwrap().groups, routed(&["02:00:00:00:00:01"], &[], &[]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
     }
 }

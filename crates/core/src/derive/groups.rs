@@ -10,8 +10,9 @@ use crate::{
 /// and what the appliance works out about it at `now` (a reading of the HAL's clock; `None` while
 /// nobody can tell the time). `None` for an id that names no group.
 ///
-/// Its access is limited while a block of one of its schedules runs, and free otherwise. Its next
-/// block is the first to start of all its schedules' blocks.
+/// Its access is paused while it is paused, whatever its schedules say; otherwise limited while a
+/// block of one of its schedules runs, and free when nothing stops it. Its next block is the first
+/// to start of all its schedules' blocks.
 pub fn group(state: &State, id: &GroupId, now: Option<&Zoned>) -> Option<Group> {
     if !id.is_built_in() {
         return None;
@@ -24,10 +25,13 @@ pub fn group(state: &State, id: &GroupId, now: Option<&Zoned>) -> Option<Group> 
         // Of several blocks that run at once, the one that ends last: until then its internet is off.
         status.limited_by = mine.iter().filter(|b| runs_at(b, now)).max_by_key(|b| b.end.0.timestamp()).cloned();
         status.next_block = mine.into_iter().find(|b| starts_after(b, now));
-        if status.limited_by.is_some() {
-            status.access = Access::Limited;
-        }
     }
+    // A pause stops everything, whatever its schedules say, so it outranks a running block.
+    status.access = match (spec.paused, &status.limited_by) {
+        (true, _) => Access::Paused,
+        (false, Some(_)) => Access::Limited,
+        (false, None) => Access::Free,
+    };
     Some(Group { id: id.clone(), spec, status })
 }
 
@@ -44,7 +48,7 @@ mod tests {
     fn named(id: &str, name: &str, fixed: bool) -> Group {
         Group {
             id: GroupId(id.into()),
-            spec: GroupSpec { name: name.into() },
+            spec: GroupSpec { name: name.into(), paused: false },
             status: GroupStatus { built_in: true, fixed, access: Access::Free, limited_by: None, next_block: None },
         }
     }
@@ -65,10 +69,22 @@ mod tests {
     #[test]
     fn a_group_someone_renamed_has_its_new_name_and_keeps_its_place() {
         let mut state = State::default();
-        state.groups.insert(GroupId::home(), GroupSpec { name: "Family".into() });
+        state.groups.insert(GroupId::home(), GroupSpec { name: "Family".into(), paused: false });
 
         assert_eq!(group(&state, &GroupId::home(), None), Some(named("home", "Family", false)));
         assert_eq!(groups(&state, None)[0], named("home", "Family", false));
+    }
+
+    #[test]
+    fn a_paused_group_says_so_in_its_status_and_is_free_again_once_resumed() {
+        let mut state = State::default();
+        state.groups.insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: true });
+
+        assert_eq!(group(&state, &GroupId::untrusted(), None).unwrap().status.access, Access::Paused);
+        assert_eq!(group(&state, &GroupId::home(), None).unwrap().status.access, Access::Free, "only that group");
+
+        state.groups.insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: false });
+        assert_eq!(group(&state, &GroupId::untrusted(), None).unwrap().status.access, Access::Free);
     }
 
     #[test]
@@ -131,5 +147,17 @@ mod tests {
         assert_eq!((morning.access, morning.limited_by), (Access::Free, None));
         assert_eq!(block(morning.next_block), at("1", "2030-01-07T16:00:00Z", "2030-01-07T18:00:00Z"));
         assert_eq!(block(during.next_block), at("2", "2030-01-07T20:00:00Z", "2030-01-07T21:00:00Z"));
+    }
+
+    #[test]
+    fn a_paused_group_is_paused_whatever_its_schedules_say_and_still_names_the_block_that_runs() {
+        let mut state = State::default();
+        schedule(&mut state, "1", &[GroupId::home()], "16:00", "18:00");
+        state.groups.insert(GroupId::home(), GroupSpec { name: "Home".into(), paused: true });
+
+        let home = group(&state, &GroupId::home(), Some(&utc("2030-01-07 17:00"))).unwrap().status;
+
+        assert_eq!(home.access, Access::Paused);
+        assert_eq!(block(home.limited_by), at("1", "2030-01-07T16:00:00Z", "2030-01-07T18:00:00Z"));
     }
 }

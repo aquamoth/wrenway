@@ -17,7 +17,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
-    Reachability, Time,
+    RateLimits, Reachability, Time,
 };
 
 /// One call the core made, as the mock recorded it.
@@ -28,6 +28,7 @@ pub enum Call {
     Observe,
     ApplyNetworks(Networks),
     ApplyReachability(Reachability),
+    ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
     ApplyInternetOff(InternetOff),
     ApplyAlarm(Alarm),
@@ -145,6 +146,14 @@ impl MockHal {
         })
     }
 
+    /// The last rate limits area the core handed over, if any.
+    pub fn rate_limits(&self) -> Option<RateLimits> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyRateLimits(r) => Some(r.clone()),
+            _ => None,
+        })
+    }
+
     /// The last DHCP area the core handed over, if any.
     pub fn dhcp(&self) -> Option<Dhcp> {
         self.lock().calls.iter().rev().find_map(|c| match c {
@@ -216,6 +225,10 @@ impl Hal for MockHal {
 
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         self.applied(Call::ApplyReachability(desired))
+    }
+
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        self.applied(Call::ApplyRateLimits(desired))
     }
 
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {

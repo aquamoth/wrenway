@@ -9,8 +9,8 @@ use std::{
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use tokio::sync::{Notify, broadcast};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, InternetOff, Lease, Networks, Observation, Presence, Reachability, Time, Upstream,
-    UpstreamLease,
+    Alarm, ClockReading, Dhcp, InternetOff, Lease, Networks, Observation, Presence, RateLimits, Reachability, Time,
+    Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -49,6 +49,7 @@ struct Inner {
 pub struct Areas {
     pub networks: Option<Networks>,
     pub reachability: Option<Reachability>,
+    pub rate_limits: Option<RateLimits>,
     pub dhcp: Option<Dhcp>,
     pub internet_off: Option<InternetOff>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
@@ -224,6 +225,10 @@ impl World {
 
     pub fn handed_reachability(&self, desired: Reachability) {
         self.lock().areas.reachability = Some(desired);
+    }
+
+    pub fn handed_rate_limits(&self, desired: RateLimits) {
+        self.lock().areas.rate_limits = Some(desired);
     }
 
     pub fn handed_dhcp(&self, desired: Dhcp) {

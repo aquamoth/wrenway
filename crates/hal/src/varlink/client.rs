@@ -9,7 +9,8 @@ use zlink::Call;
 
 use super::{Connection, Endpoint, names};
 use crate::{
-    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, Reachability, Time,
+    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+    Time,
 };
 
 /// A HAL on the far end of a socket, seen through the same [`Hal`] trait as the mock.
@@ -110,6 +111,11 @@ impl Hal for VarlinkHal {
 
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::REACHABILITY), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::RATE_LIMITS), json!({ "desired": desired })).await?;
         Ok(())
     }
 

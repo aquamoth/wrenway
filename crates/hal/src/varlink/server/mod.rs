@@ -10,6 +10,7 @@ mod dhcp;
 mod internet_off;
 mod networks;
 mod observations;
+mod rate_limits;
 mod reachability;
 
 use std::{future::Future, path::Path, sync::Arc};
@@ -26,6 +27,7 @@ struct HalService {
     observations: observations::ObservationsInterface,
     networks: networks::NetworksInterface,
     reachability: reachability::ReachabilityInterface,
+    rate_limits: rate_limits::RateLimitsInterface,
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
 }
@@ -53,6 +55,7 @@ impl HalServer {
             observations: observations::ObservationsInterface(hal.clone()),
             networks: networks::NetworksInterface(hal.clone()),
             reachability: reachability::ReachabilityInterface(hal.clone()),
+            rate_limits: rate_limits::RateLimitsInterface(hal.clone()),
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal),
         };

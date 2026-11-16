@@ -163,6 +163,30 @@ export interface paths {
         patch: operations["update_group"];
         trace?: never;
     };
+    "/api/v1/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the revisions, newest first: every change applied since Activate, which made revision 1,
+         *     each with when, who and a summary of what changed. This is the activity log. A revision holds the
+         *     appliance's whole state as anyone set it then, which stays in the appliance; the list doesn't
+         *     carry it.
+         * @description It answers at most 100, the newest. When it answers a full page, `before` with the id of the
+         *     last one lists the 100 before that, and so on, until a page has fewer.
+         */
+        get: operations["list_revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules": {
         parameters: {
             query?: never;
@@ -301,7 +325,7 @@ export interface components {
          *     out, so that every client shows the same.
          * @enum {string}
          */
-        Access: "free" | "limited";
+        Access: "free" | "limited" | "paused";
         /** @description Someone who signs in to the appliance. This build has only the root account, the owner's. */
         Account: {
             id: components["schemas"]["AccountId"];
@@ -431,6 +455,29 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_Revision: {
+            items: {
+                id: components["schemas"]["RevisionId"];
+                status: components["schemas"]["RevisionStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
+             *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
+             *     stays in the store (a rollback returns to it); clients see what happened.
+             *
+             *     It has no `spec`: nobody sets a revision, the appliance records it.
+             */
+            item: {
+                id: components["schemas"]["RevisionId"];
+                status: components["schemas"]["RevisionStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_Schedule: {
             items: {
                 id: components["schemas"]["ScheduleId"];
@@ -500,6 +547,13 @@ export interface components {
              * @example Kitchen tablet
              */
             name: string;
+            /**
+             * @description Whether it is paused: all its network access is stopped, the appliance's management
+             *     included, until someone resumes it. Only this device: its access group is untouched, and it
+             *     stays in it. A device is also stopped while its group is paused (the group's
+             *     `status.access`), whatever this says.
+             */
+            paused: boolean;
         };
         /** @description A change to a device's spec, as a client writes it. A field left out stays as it is. */
         DeviceSpecPatch: {
@@ -512,6 +566,8 @@ export interface components {
             group?: string | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
+            /** @description `true` pauses the device, `false` resumes it. Its access group is untouched. */
+            paused?: boolean | null;
         };
         /** @description What the appliance observes about a device. Only the appliance writes it. */
         DeviceStatus: {
@@ -575,6 +631,12 @@ export interface components {
              * @example Home
              */
             name: string;
+            /**
+             * @description Whether it is paused: all network access of its devices is stopped, the appliance's
+             *     management included, whatever its schedules say, until someone resumes it. Its devices stay
+             *     in it.
+             */
+            paused: boolean;
         };
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
@@ -583,6 +645,11 @@ export interface components {
              *     keep their names: for them only the name they have is taken.
              */
             name?: string | null;
+            /**
+             * @description `true` pauses the group, `false` resumes it. Every group can be paused, Visitors and
+             *     Untrusted included.
+             */
+            paused?: boolean | null;
         };
         /** @description What the appliance works out about an access group. Only the appliance writes it. */
         GroupStatus: {
@@ -648,6 +715,10 @@ export interface components {
          * @example 1
          */
         RevisionId: string;
+        /** @description Revisions, newest first. */
+        RevisionList: {
+            items: components["schemas"]["Revision"][];
+        };
         RevisionStatus: {
             /**
              * Format: date-time
@@ -752,6 +823,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Wan"] & {
             /** @enum {string} */
             topic: "wans";
+        }) | (components["schemas"]["CollectionEvent_Revision"] & {
+            /** @enum {string} */
+            topic: "revisions";
         }) | (components["schemas"]["CollectionEvent_Schedule"] & {
             /** @enum {string} */
             topic: "schedules";
@@ -810,7 +884,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "schedules";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -1295,6 +1369,41 @@ export interface operations {
             };
             /** @description The change can't be made, such as an empty name, or a new name for a group that keeps its own */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_revisions: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Only the revisions older than this one, by its id: to go further back, the id of the last
+                 *     revision of the page before.
+                 * @example 101
+                 */
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionList"];
+                };
+            };
+            /** @description `before` isn't a revision's id */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -8,7 +8,7 @@ test('a device reported from the command line is in Untrusted, and the simulator
   expect(lease).toEqual({ hardware_address: '02:00:00:00:00:0a', ip_address: expect.any(String), hostname: 'tv' })
 
   await expect.poll(async () => ((await testbed.get('/api/v1/devices')).body as { items: unknown[] }).items).toEqual([
-    expect.objectContaining({ spec: { name: 'tv', group: 'untrusted' } }),
+    expect.objectContaining({ spec: { name: 'tv', group: 'untrusted', paused: false } }),
   ])
   // Before Activate the access groups are there with their rules, but nobody is routed.
   await expect.poll(async () => JSON.parse(await testbed.sim('show'))).toEqual({
@@ -20,7 +20,9 @@ test('a device reported from the command line is in Untrusted, and the simulator
         { id: 'untrusted', devices: [], reaches: [], internet: true, management: false },
       ],
       black_hole: ['02:00:00:00:00:0a'],
+      paused: [],
     },
+    rate_limits: { groups: [{ id: 'untrusted', devices: [], download_kbps: 1000, upload_kbps: 1000 }] },
     dhcp: { ports: [1, 2, 3, 4] },
     internet_off: { groups: [] },
     alarm: { wake_at: null },

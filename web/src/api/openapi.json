@@ -485,6 +485,49 @@
         }
       }
     },
+    "/api/v1/revisions": {
+      "get": {
+        "tags": [
+          "revisions"
+        ],
+        "summary": "List the revisions, newest first: every change applied since Activate, which made revision 1,\neach with when, who and a summary of what changed. This is the activity log. A revision holds the\nappliance's whole state as anyone set it then, which stays in the appliance; the list doesn't\ncarry it.",
+        "description": "It answers at most 100, the newest. When it answers a full page, `before` with the id of the\nlast one lists the 100 before that, and so on, until a page has fewer.",
+        "operationId": "list_revisions",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only the revisions older than this one, by its id: to go further back, the id of the last\nrevision of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "101"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`before` isn't a revision's id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/schedules": {
       "get": {
         "tags": [
@@ -902,7 +945,8 @@
         "description": "Whether anything stops an access group's network access right now, as the appliance works it\nout, so that every client shows the same.",
         "enum": [
           "free",
-          "limited"
+          "limited",
+          "paused"
         ]
       },
       "Account": {
@@ -1258,6 +1302,78 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_Revision": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A revision: the appliance's whole state as anyone set it, saved when a change was applied, with\nwhen, who and a summary. History starts at Activate, which makes revision 1. The state it holds\nstays in the store (a rollback returns to it); clients see what happened.\n\nIt has no `spec`: nobody sets a revision, the appliance records it.",
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/RevisionId"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/RevisionStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A revision: the appliance's whole state as anyone set it, saved when a change was applied, with\nwhen, who and a summary. History starts at Activate, which makes revision 1. The state it holds\nstays in the store (a rollback returns to it); clients see what happened.\n\nIt has no `spec`: nobody sets a revision, the appliance records it.",
+                "required": [
+                  "id",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/RevisionId"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/RevisionStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Schedule": {
         "oneOf": [
           {
@@ -1476,7 +1592,8 @@
         "description": "What people set for a device.",
         "required": [
           "name",
-          "group"
+          "group",
+          "paused"
         ],
         "properties": {
           "group": {
@@ -1487,6 +1604,10 @@
             "type": "string",
             "description": "The name people know it by.",
             "example": "Kitchen tablet"
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Whether it is paused: all its network access is stopped, the appliance's management\nincluded, until someone resumes it. Only this device: its access group is untouched, and it\nstays in it. A device is also stopped while its group is paused (the group's\n`status.access`), whatever this says."
           }
         }
       },
@@ -1508,6 +1629,13 @@
               "null"
             ],
             "description": "A new name: 1 to 64 characters, without leading or trailing spaces."
+          },
+          "paused": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` pauses the device, `false` resumes it. Its access group is untouched."
           }
         },
         "additionalProperties": false
@@ -1620,13 +1748,18 @@
         "type": "object",
         "description": "What people set for an access group.",
         "required": [
-          "name"
+          "name",
+          "paused"
         ],
         "properties": {
           "name": {
             "type": "string",
             "description": "The name people know it by.",
             "example": "Home"
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Whether it is paused: all network access of its devices is stopped, the appliance's\nmanagement included, whatever its schedules say, until someone resumes it. Its devices stay\nin it."
           }
         }
       },
@@ -1640,6 +1773,13 @@
               "null"
             ],
             "description": "A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted\nkeep their names: for them only the name they have is taken."
+          },
+          "paused": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` pauses the group, `false` resumes it. Every group can be paused, Visitors and\nUntrusted included."
           }
         },
         "additionalProperties": false
@@ -1669,7 +1809,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Block",
-                "description": "The block of one of its schedules that turns its internet off now (its access is `limited`);\nof several at once, the one that ends last. Null while none does."
+                "description": "The block of one of its schedules that turns its internet off now (its access is `limited`,\nor `paused`, which outranks it); of several at once, the one that ends last. Null while none\ndoes."
               },
               {
                 "type": "null"
@@ -1768,6 +1908,21 @@
         "type": "string",
         "description": "A revision's number: 1 for the one Activate made, then one more for each revision after it.\nNumbers are never used again. Clients see it as a string, as every resource's id.",
         "example": "1"
+      },
+      "RevisionList": {
+        "type": "object",
+        "description": "Revisions, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          }
+        }
       },
       "RevisionStatus": {
         "type": "object",
@@ -2032,6 +2187,27 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/CollectionEvent_Revision"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "revisions"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/CollectionEvent_Schedule"
               },
               {
@@ -2167,6 +2343,7 @@
           "devices",
           "groups",
           "wans",
+          "revisions",
           "schedules"
         ]
       },

@@ -6,8 +6,8 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, InternetOff, InternetOffGroup, Lease, Networks,
-    Observation, Presence, Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, GroupRateLimit, Hal, InternetOff, InternetOffGroup,
+    Lease, Networks, Observation, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -166,12 +166,13 @@ async fn the_hal_gets_the_whole_reachability_area() {
     let desired = Reachability {
         groups: vec![AccessGroup {
             id: "home".into(),
-            devices: vec!["02:00:00:00:00:02".into()],
+            devices: vec!["02:00:00:00:00:02".into(), "02:00:00:00:00:03".into()],
             reaches: vec!["home".into()],
             internet: true,
             management: true,
         }],
         black_hole: vec!["02:00:00:00:00:01".into()],
+        paused: vec!["02:00:00:00:00:02".into()],
     };
 
     served.client().apply_reachability(desired.clone()).await.unwrap();
@@ -282,4 +283,23 @@ async fn the_hal_gets_the_whole_dhcp_area() {
     served.client().apply_dhcp(desired.clone()).await.unwrap();
 
     assert_eq!(mock.calls(), vec![Call::ApplyDhcp(desired)]);
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_rate_limits_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = RateLimits {
+        groups: vec![GroupRateLimit {
+            id: "untrusted".into(),
+            devices: vec!["02:00:00:00:00:01".into()],
+            download_kbps: 1000,
+            upload_kbps: 500,
+        }],
+    };
+
+    served.client().apply_rate_limits(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyRateLimits(desired.clone())]);
+    assert_eq!(mock.rate_limits(), Some(desired));
 }

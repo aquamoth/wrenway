@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, Reachability,
+    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
 };
 
 use crate::world::{self, World};
@@ -48,6 +48,12 @@ impl Hal for SimHal {
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         println!("core handed reachability: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_reachability(desired);
+        Ok(())
+    }
+
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        println!("core handed rate limits: {}", serde_json::to_string(&desired).unwrap_or_default());
+        self.world.handed_rate_limits(desired);
         Ok(())
     }
 

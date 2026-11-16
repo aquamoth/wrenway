@@ -27,6 +27,14 @@ pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
     state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(seen))
 }
 
+/// The access group the HAL is to treat a device as in: its own (the one someone placed it in, or
+/// Untrusted) once the appliance is activated, and none before, since until Activate nothing is
+/// routed and every device is black-holed. Every area that depends on a device's group places it by
+/// this, so they all agree.
+pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> Option<GroupId> {
+    state.activated.then(|| spec(state, seen).group)
+}
+
 fn default_spec(seen: &SeenDevice) -> DeviceSpec {
     let name = match &seen.hostname {
         Some(hostname) if !hostname.trim().is_empty() => hostname.trim().to_string(),
@@ -36,7 +44,7 @@ fn default_spec(seen: &SeenDevice) -> DeviceSpec {
             format!("Device {tail}")
         }
     };
-    DeviceSpec { name, group: GroupId::untrusted() }
+    DeviceSpec { name, group: GroupId::untrusted(), paused: false }
 }
 
 /// Every device, in the order they were first seen.
@@ -65,7 +73,7 @@ mod tests {
         let d = device(&State::default(), &seen("1", "tablet"), &Online::new());
 
         assert_eq!(d.id, DeviceId("1".into()));
-        assert_eq!(d.spec, DeviceSpec { name: "tablet".into(), group: GroupId::untrusted() });
+        assert_eq!(d.spec, DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false });
         assert_eq!(d.status.hardware_addresses, vec!["02:00:00:00:4f:21".to_string()]);
         assert_eq!(d.status.ip_address.as_deref(), Some("192.0.2.11"));
         assert_eq!(d.status.first_seen, "2030-01-01T00:00:00Z".parse().unwrap());
@@ -81,7 +89,7 @@ mod tests {
     #[test]
     fn a_device_someone_set_something_for_has_that_spec() {
         let mut state = State::default();
-        let named = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted() };
+        let named = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false };
         state.devices.insert(DeviceId("1".into()), named.clone());
 
         assert_eq!(spec(&state, &seen("1", "tablet")), named);
