@@ -100,15 +100,10 @@ export class Testbed {
 
   /**
    * A new page at phone width, its base URL the web UI. Its browser trusts this core's certificate
-   * by its pinned key, never by ignoring certificate errors: `--ignore-certificate-errors-spki-list`
-   * accepts only a certificate whose public key has this SHA-256 hash, so any other certificate
-   * still fails. Every name reaches this computer, so `router.local` and any address a test opens
-   * over plain HTTP land on this core, and nothing leaves it.
+   * by its pinned fingerprint, never by ignoring certificate errors in general (see `browserArgs`).
    */
   async phone(): Promise<Page> {
-    this.browser ??= await chromium.launch({
-      args: ['--host-resolver-rules=MAP * 127.0.0.1', `--ignore-certificate-errors-spki-list=${keyPin(this.certificate())}`],
-    })
+    this.browser ??= await chromium.launch({ args: browserArgs(keyPin(this.certificate())) })
     const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: this.url })
     return context.newPage()
   }
@@ -148,6 +143,20 @@ export class Testbed {
     const log = fs.openSync(path.join(this.out, logName), 'w')
     return spawn(path.join(bin, program), args, { stdio: ['ignore', log, log] })
   }
+}
+
+/**
+ * How a test's browser is started. Every name reaches this computer, so `router.local` and any
+ * address a test opens over plain HTTP land on this testbed's core, and nothing leaves it.
+ *
+ * The certificate is trusted by a pin, the one way Chromium offers short of the OS's store:
+ * `--ignore-certificate-errors-spki-list` accepts a certificate only when the SHA-256 hash of its
+ * public key is `pin`, so any other certificate still fails (e2e/certificate.spec.ts). The pin
+ * is on the key, and Chromium checks nothing else of a certificate with that key, such as its
+ * names; the core's Rust tests check those strictly, with a client that trusts the certificate.
+ */
+export function browserArgs(pin: string): string[] {
+  return ['--host-resolver-rules=MAP * 127.0.0.1', `--ignore-certificate-errors-spki-list=${pin}`]
 }
 
 /** The base64 SHA-256 hash of a certificate's public key (its SPKI), as Chromium pins it. */

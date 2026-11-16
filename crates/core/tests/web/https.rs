@@ -64,12 +64,12 @@ async fn a_browser_that_arrives_over_https_gets_the_web_ui_and_never_the_doorway
 
 #[tokio::test]
 async fn a_restarted_core_serves_the_certificate_it_made_on_its_first_start() {
-    let state = tempfile::tempdir().unwrap();
-    let first = TestWeb::start_in(state.path()).await;
+    let store_dir = tempfile::tempdir().unwrap();
+    let first = TestWeb::start_in(store_dir.path()).await;
     let pinned = first.certificate().to_owned();
     drop(first);
 
-    let restarted = TestWeb::start_in(state.path()).await;
+    let restarted = TestWeb::start_in(store_dir.path()).await;
     let response = restarted.https_client(&pinned).get(restarted.https_url("/api/v1/devices")).send().await;
 
     assert_eq!(response.unwrap().status(), 200, "a client that pinned the first certificate still connects");

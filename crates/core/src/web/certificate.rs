@@ -22,9 +22,9 @@ use rustls::{
 };
 
 /// The file the certificate is kept in, next to the store.
-pub const CERTIFICATE_FILE: &str = "certificate.pem";
+const CERTIFICATE_FILE: &str = "certificate.pem";
 /// The file its private key is kept in, readable only by the core's own user.
-pub const PRIVATE_KEY_FILE: &str = "private-key.pem";
+const PRIVATE_KEY_FILE: &str = "private-key.pem";
 
 /// The names the certificate covers. Browsers reach the appliance as `router.local` (over mDNS),
 /// and its own DNS also answers `router.home.arpa`. `localhost` and the loopback addresses are
@@ -39,8 +39,9 @@ pub struct CertificateError {
 }
 
 /// The certificate, ready to serve HTTPS with.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Certificate {
+    path: PathBuf,
     pem: String,
     tls: Arc<ServerConfig>,
 }
@@ -50,9 +51,12 @@ impl Certificate {
     ///
     /// A certificate whose private key is missing or doesn't match is refused, never replaced:
     /// a new certificate would break the trust of every browser and CLI that accepted the old one.
+    /// A private key without its certificate is replaced: it was left by a first start that was
+    /// cut off before the certificate was written, so nobody can have trusted it.
     pub fn load_or_create(dir: &Path) -> Result<Self, CertificateError> {
         let error = |reason: String| CertificateError { dir: dir.to_path_buf(), reason };
-        let pem = match std::fs::read_to_string(dir.join(CERTIFICATE_FILE)) {
+        let path = dir.join(CERTIFICATE_FILE);
+        let pem = match std::fs::read_to_string(&path) {
             Ok(pem) => pem,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => create(dir).map_err(error)?,
             Err(e) => return Err(error(format!("{CERTIFICATE_FILE}: {e}"))),
@@ -60,7 +64,12 @@ impl Certificate {
         let private_key = std::fs::read_to_string(dir.join(PRIVATE_KEY_FILE))
             .map_err(|e| error(format!("{PRIVATE_KEY_FILE}: {e}")))?;
         let tls = tls_config(&pem, &private_key).map_err(error)?;
-        Ok(Certificate { pem, tls: Arc::new(tls) })
+        Ok(Certificate { path, pem, tls: Arc::new(tls) })
+    }
+
+    /// The file the certificate is kept in.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// The certificate as PEM text, as it is kept and served.
@@ -97,24 +106,36 @@ fn create(dir: &Path) -> Result<String, String> {
 
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // The certificate is written last: once it is there, both are.
-    write(&dir.join(PRIVATE_KEY_FILE), &key.serialize_pem(), true)?;
-    write(&dir.join(CERTIFICATE_FILE), &certificate.pem(), false)?;
+    write(&dir.join(PRIVATE_KEY_FILE), &key.serialize_pem(), Readable::ByOwnerOnly)?;
+    write(&dir.join(CERTIFICATE_FILE), &certificate.pem(), Readable::ByAnyone)?;
     Ok(certificate.pem())
 }
 
+/// Who may read a file the core writes.
+enum Readable {
+    /// The core's own user only, as for a private key.
+    ByOwnerOnly,
+    /// Whoever the OS lets by default.
+    ByAnyone,
+}
+
 /// Writes a file whole or not at all: to a new file first, then renamed over the old name.
-fn write(path: &Path, text: &str, private: bool) -> Result<(), String> {
+fn write(path: &Path, text: &str, readable: Readable) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
     let new = path.with_extension("pem.new");
+    // A new file left by a write that was cut off is thrown away; there is usually none, so a
+    // failure to remove it means nothing.
     let _ = std::fs::remove_file(&new);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
+    // On Unix the file is made with its permissions, so the key is never readable by others, not
+    // even for a moment. Windows keeps files in a user's own directories private already.
     #[cfg(unix)]
-    if private {
+    if let Readable::ByOwnerOnly = readable {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     #[cfg(not(unix))]
-    let _ = private;
+    let _ = readable;
     let mut file = options.open(&new).map_err(fail)?;
     file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(fail)?;
     std::fs::rename(&new, path).map_err(fail)
@@ -151,8 +172,10 @@ mod tests {
 
     use super::*;
 
-    /// The certificate's DER bytes, from its PEM text.
-    fn der(certificate: &Certificate) -> Vec<u8> {
+    /// A certificate made in a fresh directory, as DER bytes for `X509Certificate::from_der`.
+    fn made() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let certificate = Certificate::load_or_create(dir.path()).unwrap();
         let (_, pem) = x509_parser::pem::parse_x509_pem(certificate.pem().as_bytes()).unwrap();
         pem.contents
     }
@@ -165,7 +188,8 @@ mod tests {
         let again = Certificate::load_or_create(dir.path()).unwrap();
 
         assert_eq!(again.pem(), first.pem());
-        assert_eq!(std::fs::read_to_string(dir.path().join(CERTIFICATE_FILE)).unwrap(), first.pem());
+        assert_eq!(first.path(), dir.path().join(CERTIFICATE_FILE));
+        assert_eq!(std::fs::read_to_string(first.path()).unwrap(), first.pem());
     }
 
     #[test]
@@ -180,9 +204,7 @@ mod tests {
 
     #[test]
     fn the_certificate_covers_the_appliances_names_and_this_computer() {
-        let dir = tempfile::tempdir().unwrap();
-        let certificate = Certificate::load_or_create(dir.path()).unwrap();
-        let der = der(&certificate);
+        let der = made();
         let (_, parsed) = X509Certificate::from_der(&der).unwrap();
 
         let names = parsed.subject_alternative_name().unwrap().unwrap().value;
@@ -207,9 +229,7 @@ mod tests {
 
     #[test]
     fn the_certificate_is_a_leaf_for_a_web_server_not_an_authority() {
-        let dir = tempfile::tempdir().unwrap();
-        let certificate = Certificate::load_or_create(dir.path()).unwrap();
-        let der = der(&certificate);
+        let der = made();
         let (_, parsed) = X509Certificate::from_der(&der).unwrap();
 
         let constraints = parsed.basic_constraints().unwrap().expect("basic constraints, saying CA:FALSE");
@@ -227,9 +247,7 @@ mod tests {
 
     #[test]
     fn the_certificate_starts_long_before_it_was_made_and_never_runs_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let certificate = Certificate::load_or_create(dir.path()).unwrap();
-        let der = der(&certificate);
+        let der = made();
         let (_, parsed) = X509Certificate::from_der(&der).unwrap();
 
         // Before 1 July 2019: Apple limits certificates issued from then on to 825 days.
@@ -271,5 +289,17 @@ mod tests {
         let error = Certificate::load_or_create(dir.path()).unwrap_err();
 
         assert!(error.to_string().contains("doesn't match"), "{error}");
+    }
+
+    #[test]
+    fn a_private_key_left_without_its_certificate_is_replaced_by_a_new_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        Certificate::load_or_create(dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join(CERTIFICATE_FILE)).unwrap();
+
+        let made = Certificate::load_or_create(dir.path()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(made.path()).unwrap(), made.pem());
+        assert!(Certificate::load_or_create(dir.path()).is_ok(), "the new key and certificate match");
     }
 }

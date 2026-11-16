@@ -17,10 +17,7 @@ use wrenway_core::{
     engine::Engine,
     hal_link,
     store::SqliteStore,
-    web::{
-        self,
-        certificate::{CERTIFICATE_FILE, Certificate},
-    },
+    web::{self, Listeners, certificate::Certificate},
 };
 use wrenway_hal::varlink::{Endpoint, VarlinkHal};
 
@@ -112,9 +109,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::new(store);
 
-    let state = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let certificate = Certificate::load_or_create(state)?;
-    tracing::info!("certificate: {}", state.join(CERTIFICATE_FILE).display());
+    let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let certificate = Certificate::load_or_create(store_dir)?;
+    tracing::info!("certificate: {}", certificate.path().display());
 
     let bind = |address: SocketAddr| {
         std::net::TcpListener::bind(address).map_err(|e| anyhow::anyhow!("can't listen on {address}: {e}"))
@@ -125,7 +122,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     if !cli.ui.join("index.html").is_file() {
         tracing::warn!("no built web UI in {}: build it with `pnpm --dir web build`", cli.ui.display());
     }
-    let server = web::serve(engine.clone(), https, http, certificate, cli.ui);
+    let server = web::serve(engine.clone(), Listeners { https, http }, certificate, cli.ui);
 
     let hal = std::sync::Arc::new(VarlinkHal::new(Endpoint::Unix(cli.hal.clone())));
     tracing::info!("HAL socket: {}", cli.hal.display());

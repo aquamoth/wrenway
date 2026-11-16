@@ -17,18 +17,28 @@ use certificate::Certificate;
 
 use crate::{api, engine::Engine};
 
-/// Serves HTTPS on `https` and the doorway on `http`, until either listener fails. `ui` is the
-/// directory of the built web UI (`pnpm --dir web build` leaves it in `web/dist`).
+/// The two ports the web server answers on, already bound, so the caller knows their addresses
+/// (a test binds port 0 and reads which port it got).
+pub struct Listeners {
+    /// HTTPS: the web UI, the REST API and its live updates.
+    pub https: std::net::TcpListener,
+    /// Plain HTTP: the doorway.
+    pub http: std::net::TcpListener,
+}
+
+/// Serves HTTPS and the doorway, until either listener fails. `ui` is the directory of the
+/// built web UI (`pnpm --dir web build` leaves it in `web/dist`).
 pub async fn serve(
     engine: Arc<Engine>,
-    https: std::net::TcpListener,
-    http: std::net::TcpListener,
+    Listeners { https, http }: Listeners,
     certificate: Certificate,
     ui: PathBuf,
 ) -> std::io::Result<()> {
     let doorway = doorway::router(https.local_addr()?.port());
     let app = api::router(engine).merge(ui::router(&ui));
 
+    // Tokio waits for connections without blocking a thread, so it needs the listeners in
+    // non-blocking mode; a listener the standard library bound starts out blocking.
     https.set_nonblocking(true)?;
     http.set_nonblocking(true)?;
     // axum-server does the TLS handshakes, each in a task of its own, so a slow client can't hold

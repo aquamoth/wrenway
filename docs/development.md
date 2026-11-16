@@ -99,7 +99,7 @@ While working, run single tests directly. These print to the terminal only (Play
 ```sh
 cargo test -p wrenway-core engine                    # tests whose name contains "engine"
 cargo test -p wrenway-core --test api devices        # the API tests of one resource
-cargo test -p wrenway-core --test web doorway         # the web server's tests of one concern
+cargo test -p wrenway-core --test web doorway        # the web server's tests of one concern
 pnpm --dir web typecheck
 pnpm --dir web test:e2e e2e/devices.spec.ts          # builds the Rust programs and the web UI first
 ```
@@ -125,5 +125,5 @@ Later slices follow these, so the parts keep fitting together.
 - A resource is `{ "id", "spec", "status" }`; a collection is `{ "items": [...] }`. JSON fields are `snake_case`. A `PATCH` takes the fields of `spec` that clients may change so far, and refuses any other field. A refusal is `{ "code", "message" }`, with 404 when the thing doesn't exist and 422 when the change can't be made.
 - The store's schema changes only by a new file in `crates/core/src/store/migrations/`, added at the end of `MIGRATIONS`. A new field of the state document needs `#[serde(default)]`.
 - Each HAL call takes the whole desired state of one area. An observation is a struct with one optional field per kind. On types that cross the HAL's socket, comment fields with `//`, not `///` (zlink 0.9 puts field doc comments where `varlinkctl` can't parse the description).
-- Clients reach the appliance over HTTPS only. Plain HTTP answers every request with the doorway, so nothing else ever goes there. The certificate stays the one the core made on its first start: the core refuses to start rather than replace one whose files are there but don't fit.
+- Clients reach the appliance over HTTPS only. Plain HTTP answers every request with the doorway, so nothing else ever goes there. The certificate stays the one the core made on its first start: the core refuses to start rather than replace a certificate whose private key is missing or doesn't match. Only a private key without its certificate is replaced, since it is left over from a first start that was cut off.
 - Tests check external behaviour only: what a module returns, what the API answers, what the HAL was handed, what the page shows. Store tests run on SQLite, never a hand-written mock of it.

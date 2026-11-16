@@ -36,11 +36,19 @@ pub(super) fn router(https_port: u16) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+
     use super::*;
 
-    #[test]
-    fn on_the_standard_port_the_https_address_is_the_bare_name() {
-        assert_eq!(https_address(443), "https://router.local/");
-        assert_eq!(https_address(8443), "https://router.local:8443/");
+    async fn page(https_port: u16) -> String {
+        let response = router(https_port).oneshot(axum::http::Request::new(Body::empty())).await.unwrap();
+        String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn continue_names_the_https_port_only_when_it_is_not_the_standard_one() {
+        assert!(page(443).await.contains(r#"<a href="https://router.local/">Continue</a>"#));
+        assert!(page(8443).await.contains(r#"<a href="https://router.local:8443/">Continue</a>"#));
     }
 }

@@ -14,7 +14,7 @@ use tokio_tungstenite::WebSocketStream;
 use wrenway_core::{
     engine::Engine,
     store::SqliteStore,
-    web::{self, certificate::Certificate},
+    web::{self, Listeners, certificate::Certificate},
 };
 
 /// The stand-in for the built web UI: what `pnpm --dir web build` leaves in `web/dist`.
@@ -33,27 +33,30 @@ pub struct TestWeb {
 impl TestWeb {
     /// A web server with a fresh directory for its certificate.
     pub async fn start() -> Self {
-        let state = tempfile::tempdir().unwrap();
-        let mut web = Self::start_in(state.path()).await;
-        web._dirs.push(state);
+        let store_dir = tempfile::tempdir().unwrap();
+        let mut web = Self::start_in(store_dir.path()).await;
+        web._dirs.push(store_dir);
         web
     }
 
-    /// A web server keeping its certificate in `state`, as a core keeps it next to its store.
-    pub async fn start_in(state: &Path) -> Self {
+    /// A web server keeping its certificate in `store_dir`, as a core keeps it next to its store.
+    pub async fn start_in(store_dir: &Path) -> Self {
         let ui = tempfile::tempdir().unwrap();
         std::fs::write(ui.path().join("index.html"), INDEX_HTML).unwrap();
         std::fs::create_dir(ui.path().join("assets")).unwrap();
         std::fs::write(ui.path().join(ASSET_PATH.trim_start_matches('/')), ASSET_JS).unwrap();
 
-        let certificate = Certificate::load_or_create(state).unwrap();
+        let certificate = Certificate::load_or_create(store_dir).unwrap();
         let https = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (https_address, http_address) = (https.local_addr().unwrap(), http.local_addr().unwrap());
         let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
         let pem = certificate.pem().to_owned();
         let ui_dir = ui.path().to_path_buf();
-        let server = tokio::spawn(async move { web::serve(engine, https, http, certificate, ui_dir).await.unwrap() });
+        let server =
+            tokio::spawn(
+                async move { web::serve(engine, Listeners { https, http }, certificate, ui_dir).await.unwrap() },
+            );
         TestWeb { _dirs: vec![ui], https: https_address, http: http_address, certificate: pem, server }
     }
 
