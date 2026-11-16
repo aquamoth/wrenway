@@ -52,10 +52,11 @@ enum Command {
         #[arg(long)]
         hostname: Option<String>,
     },
-    /// A cable to an upstream (a modem, or another router) goes into a port, and its DHCP server
-    /// gives the appliance a lease, which the simulator reports to the core.
+    /// A cable to a router that hands out addresses goes into a port, and its DHCP server gives the
+    /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
+    /// upstream, or an old router left on the LAN side.
     Upstream {
-        /// The port, by its number on the box, from 1 to 154.
+        /// The port, by its number on the box, from 1 to 4.
         port: u32,
         /// The internet comes through it at once.
         #[arg(long)]
@@ -63,12 +64,12 @@ enum Command {
     },
     /// The cable on a port is pulled: its upstream and its lease are gone.
     Unplug {
-        /// The port, by its number on the box, from 1 to 154.
+        /// The port, by its number on the box, from 1 to 4.
         port: u32,
     },
     /// The internet beyond a port's upstream comes up or goes down.
     Internet {
-        /// The port, by its number on the box, from 1 to 154.
+        /// The port, by its number on the box, from 1 to 4.
         port: u32,
         state: UpOrDown,
     },
