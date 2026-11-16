@@ -7,7 +7,7 @@ How to build, run and test Wrenway on your own computer, with no hardware and no
 | Path | What it is |
 | --- | --- |
 | `crates/hal` | `wrenway-hal`: the HAL contract. The area types, the `Hal` trait, the Varlink socket between the core and a HAL (`VarlinkHal` for the core, `HalServer` for a HAL program), and the mock HAL (feature `mock`). |
-| `crates/core` | `wrenway-core`: the core, a library and the `wrenway-core` program. One module per part: `state`, `derive`, `store`, `engine`, `hal_link`, `api`. |
+| `crates/core` | `wrenway-core`: the core, a library and the `wrenway-core` program. One module per part: `state`, `derive`, `store`, `engine`, `hal_link`, `api`, and `web` (HTTPS with the appliance's certificate, the doorway, the built web UI). |
 | `crates/simulator` | `wrenway-simulator`: the hardware simulator, the `wrenway-sim` program. Development only, never in an image. |
 | `web` | The web UI: React, Vite, Tailwind and pnpm. `src/api/` holds the generated client and the live hook, `src/pages/` one folder per page, `src/ui/` the shared controls, `e2e/` the Playwright tests. |
 | `xtask` | The test runner: `cargo xtask test`. |
@@ -25,21 +25,24 @@ pnpm --dir web exec playwright install chromium
 
 ## Run it
 
-Three terminals, from the repository root. The order doesn't matter: the core waits for a HAL, and the web UI reconnects to the core.
+Two terminals, from the repository root, and a third for hot reload. The order doesn't matter, except that the core must have started once before the first `pnpm --dir web dev` (it makes the certificate the dev server uses). The core waits for a HAL, and the web UI reconnects to the core.
 
 ```sh
 cargo run -p wrenway-simulator     # 1. the hardware simulator, on the HAL's socket
-cargo run -p wrenway-core          # 2. the core: store, REST API, live updates
-pnpm --dir web dev                 # 3. the web UI with hot reload: http://localhost:5173
+cargo run -p wrenway-core          # 2. the core: https://localhost:8443, the built web UI and the REST API
+pnpm --dir web dev                 # 3. or the web UI with hot reload: https://localhost:5173
 ```
 
-- The core listens on `http://127.0.0.1:8780`. The Vite dev server forwards `/api`, the WebSocket at `/api/v1/events` included, to it. To use a core elsewhere: `WRENWAY_CORE=http://127.0.0.1:9000 pnpm --dir web dev`.
-- Open the web UI at phone width (the browser's device mode). `pnpm --dir web dev --host` lets a phone on your network open it too.
-- The store is `~/.local/state/wrenway/store.sqlite` (`$XDG_STATE_HOME/wrenway/` if that is set). Stop the core and delete the file to start over.
+- **The core serves HTTPS** on `127.0.0.1:8443`: the web UI, the REST API and the WebSocket at `/api/v1/events`, as an image will. It serves the built web UI from `web/dist`, so build it once, and again after changing it: `pnpm --dir web build`. (`--ui DIR` names another directory; the core warns at start when there is no `index.html` in it.)
+- **Plain HTTP** on `127.0.0.1:8080` answers every request, whatever its host or path, with the doorway: the page that warns about the certificate warning and moves the browser on to `https://router.local`. On your computer that name doesn't reach the core, so open `https://localhost:8443` directly, as a browser that arrives over HTTPS does. To follow the doorway's Continue too, start a browser that maps the name to your computer, as the tests do: `google-chrome --user-data-dir=$(mktemp -d) --host-resolver-rules="MAP router.local 127.0.0.1" http://localhost:8080`.
+- **The certificate** is made on the core's first start and kept next to the store, as `certificate.pem` and `private-key.pem`. Your browser warns about it the first time, as it will on the appliance: accept it. It stays the same across restarts, so you accept it once per browser. To see its fingerprint: `openssl x509 -in ~/.local/state/wrenway/certificate.pem -noout -fingerprint -sha256`.
+- **The Vite dev server** serves HTTPS with the core's own certificate and key, read from next to the core's store, so the browser sees the same certificate. It forwards `/api`, the WebSocket included, to the core at `https://127.0.0.1:8443`, trusting only that certificate. For a core elsewhere, name it and its store: `WRENWAY_CORE=https://127.0.0.1:9443 WRENWAY_DB=/path/to/its/store.sqlite pnpm --dir web dev`.
+- Open the web UI at phone width (the browser's device mode). `pnpm --dir web dev --host` lets a phone on your network open it too; it warns about the certificate, which doesn't name your computer's address.
+- The store is `~/.local/state/wrenway/store.sqlite` (`$XDG_STATE_HOME/wrenway/` if that is set). Stop the core and delete the directory's files to start over, the certificate with them; a new certificate means accepting it again.
 - The sockets are `$XDG_RUNTIME_DIR/wrenway/hal.sock` (the HAL's) and `$XDG_RUNTIME_DIR/wrenway/simulator.sock` (the simulator's control socket). A socket path must be shorter than 108 bytes.
-- To run a second set side by side, give each program its own paths and port: `wrenway-core --db FILE --hal SOCKET --listen ADDRESS`, `wrenway-sim --socket SOCKET --control SOCKET`. `--help` on each lists the options.
+- To run a second set side by side, give each program its own paths and ports: `wrenway-core --db FILE --hal SOCKET --https ADDRESS --http ADDRESS`, `wrenway-sim --socket SOCKET --control SOCKET`. A `--db` in another directory gives that core a certificate of its own. `--help` on each lists the options.
 
-The core exits with 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the port), 2 when its command line is wrong, and 3 when it refuses the HAL because the HAL speaks another contract version.
+The core exits with 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the certificate, a port), 2 when its command line is wrong, and 3 when it refuses the HAL because the HAL speaks another contract version.
 
 ## The hardware simulator's command line
 
@@ -85,9 +88,9 @@ Every test command exits with 0 only when everything passed, and leaves its resu
 | --- | --- | --- |
 | `cargo xtask test` | Every suite below, in order | `test-results/summary.json` (which suites passed), and each suite's log |
 | `cargo xtask test lint` | `cargo fmt --check`, and clippy with warnings as errors | `test-results/lint.log` |
-| `cargo xtask test rust` | `cargo test --workspace`: unit tests with the mock HAL, store tests on in-memory SQLite, socket tests, API tests | `test-results/rust.log` |
+| `cargo xtask test rust` | `cargo test --workspace`: unit tests with the mock HAL, store tests on in-memory SQLite, socket tests, API tests, web server tests over HTTPS | `test-results/rust.log` |
 | `cargo xtask test web` | `pnpm install`, `check:api`, `typecheck` and `build` of the web UI | `test-results/web.log` |
-| `cargo xtask test e2e` | Playwright at phone width against the real core on the hardware simulator | `test-results/e2e.log`, and `test-results/e2e/`: `junit.xml`, `report/` (open `index.html`), `artifacts/` (each test's core and simulator logs, store, and a trace when it failed) |
+| `cargo xtask test e2e` | Playwright at phone width against the real core on the hardware simulator, serving the built web UI over HTTPS | `test-results/e2e.log`, and `test-results/e2e/`: `junit.xml`, `report/` (open `index.html`), `artifacts/` (each test's core and simulator logs, store and certificate, and a trace when it failed) |
 
 Several suites at once: `cargo xtask test lint rust`.
 
@@ -96,11 +99,12 @@ While working, run single tests directly. These print to the terminal only (Play
 ```sh
 cargo test -p wrenway-core engine                    # tests whose name contains "engine"
 cargo test -p wrenway-core --test api devices        # the API tests of one resource
+cargo test -p wrenway-core --test web doorway         # the web server's tests of one concern
 pnpm --dir web typecheck
-pnpm --dir web test:e2e e2e/devices.spec.ts          # builds the Rust programs first
+pnpm --dir web test:e2e e2e/devices.spec.ts          # builds the Rust programs and the web UI first
 ```
 
-`pnpm --dir web test:e2e` builds the core and the simulator, starts Vite once, and gives each test a fresh simulator and core of its own, on free ports and temporary sockets, so several checkouts can run it at the same time.
+`pnpm --dir web test:e2e` builds the core, the simulator and the web UI (into `web/dist`), and gives each test a fresh simulator and core of its own, on free ports and temporary sockets, so several checkouts can run it at the same time. The core serves the built web UI over HTTPS with a certificate of its own. A test opens pages with `testbed.phone()`, whose browser trusts that certificate by its pinned key and reaches the core as `router.local`, and calls the REST API with `testbed.get()`, which trusts only that certificate. Playwright's own `page` and `request` fixtures trust neither, and plain HTTP only ever gives the doorway. `e2e/dev-server.spec.ts` runs the Vite dev server against a test's core, so hot reload keeps working.
 
 ## Conventions this build set
 
@@ -113,6 +117,7 @@ Later slices follow these, so the parts keep fitting together.
 - A HAL area is a file in `crates/hal/src/areas/`, a method `apply_<area>` on `Hal`, an interface in `crates/hal/src/varlink/server/`, a call in `varlink/client.rs`, and a `Call` in the mock. Its desired state is worked out in `crates/core/src/derive/<area>.rs` and added to `Desired`. The simulator records it in `world.rs` and shows it in `Areas`.
 - A simulator command is a method on an interface in `crates/simulator/src/control/` (one file per group of commands) and a subcommand in its `main.rs`. It gains a command only when a test needs it.
 - A page of the web UI is a folder in `web/src/pages/` and an entry in `PAGES` in `App.tsx`. The tab bar appears once there are two pages.
+- The web server is `crates/core/src/web/`: what HTTPS serves (the API's router, then the built web UI's files), the doorway, and the certificate. Its tests are a module in `crates/core/tests/web/`.
 
 **Rules**
 
@@ -120,4 +125,5 @@ Later slices follow these, so the parts keep fitting together.
 - A resource is `{ "id", "spec", "status" }`; a collection is `{ "items": [...] }`. JSON fields are `snake_case`. A `PATCH` takes the fields of `spec` that clients may change so far, and refuses any other field. A refusal is `{ "code", "message" }`, with 404 when the thing doesn't exist and 422 when the change can't be made.
 - The store's schema changes only by a new file in `crates/core/src/store/migrations/`, added at the end of `MIGRATIONS`. A new field of the state document needs `#[serde(default)]`.
 - Each HAL call takes the whole desired state of one area. An observation is a struct with one optional field per kind. On types that cross the HAL's socket, comment fields with `//`, not `///` (zlink 0.9 puts field doc comments where `varlinkctl` can't parse the description).
+- Clients reach the appliance over HTTPS only. Plain HTTP answers every request with the doorway, so nothing else ever goes there. The certificate stays the one the core made on its first start: the core refuses to start rather than replace one whose files are there but don't fit.
 - Tests check external behaviour only: what a module returns, what the API answers, what the HAL was handed, what the page shows. Store tests run on SQLite, never a hand-written mock of it.

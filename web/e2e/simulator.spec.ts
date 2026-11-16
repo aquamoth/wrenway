@@ -1,13 +1,13 @@
 // The hardware simulator's command line against the real core, without the web UI.
 import { expect, test } from './testbed'
 
-test('a device reported from the command line is in Untrusted, and the simulator shows it black-holed', async ({ testbed, request }) => {
+test('a device reported from the command line is in Untrusted, and the simulator shows it black-holed', async ({ testbed }) => {
   await testbed.start()
 
   const lease = JSON.parse(await testbed.sim('lease', '02:00:00:00:00:0A', '--hostname', 'tv'))
   expect(lease).toEqual({ hardware_address: '02:00:00:00:00:0a', ip_address: expect.any(String), hostname: 'tv' })
 
-  await expect.poll(async () => (await (await request.get(`${testbed.coreUrl}/api/v1/devices`)).json()).items).toEqual([
+  await expect.poll(async () => ((await testbed.get('/api/v1/devices')).body as { items: unknown[] }).items).toEqual([
     expect.objectContaining({ spec: { name: 'tv', group: 'untrusted' } }),
   ])
   await expect.poll(async () => JSON.parse(await testbed.sim('show'))).toEqual({

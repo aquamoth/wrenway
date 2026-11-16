@@ -1,12 +1,27 @@
 //! `wrenway-core`: starts the core. See `docs/development.md`.
 //!
-//! Exit codes: 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the port),
-//! 2 when its command line is wrong, 3 when it refuses the HAL (another contract version).
+//! Exit codes: 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the
+//! certificate, a port), 2 when its command line is wrong, 3 when it refuses the HAL (another
+//! contract version).
 
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 use clap::{Parser, Subcommand};
-use wrenway_core::{api, engine::Engine, hal_link, store::SqliteStore};
+use wrenway_core::{
+    api,
+    engine::Engine,
+    hal_link,
+    store::SqliteStore,
+    web::{
+        self,
+        certificate::{CERTIFICATE_FILE, Certificate},
+    },
+};
 use wrenway_hal::varlink::{Endpoint, VarlinkHal};
 
 /// The core of a Wrenway appliance: the store, the REST API and the web server. It talks to the
@@ -17,7 +32,8 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// The store's SQLite database file. It is created when missing.
+    /// The store's SQLite database file. It is created when missing. The appliance's certificate
+    /// is kept next to it, made on the first start.
     #[arg(long, value_name = "FILE", default_value_os_t = default_db())]
     db: PathBuf,
 
@@ -25,9 +41,17 @@ struct Cli {
     #[arg(long, value_name = "SOCKET", default_value_os_t = default_hal())]
     hal: PathBuf,
 
-    /// The address the web server listens on.
-    #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8780")]
-    listen: SocketAddr,
+    /// Where to serve HTTPS: the web UI, the REST API and its live updates.
+    #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8443")]
+    https: SocketAddr,
+
+    /// Where to serve plain HTTP, which only ever answers with the doorway to HTTPS.
+    #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8080")]
+    http: SocketAddr,
+
+    /// The built web UI's directory, as `pnpm --dir web build` leaves it.
+    #[arg(long, value_name = "DIR", default_value_os_t = default_ui())]
+    ui: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -49,6 +73,12 @@ fn default_db() -> PathBuf {
 fn default_hal() -> PathBuf {
     let Endpoint::Unix(path) = Endpoint::development_default();
     path
+}
+
+/// `web/dist` in the checkout this core was built from. An image names its own directory.
+fn default_ui() -> PathBuf {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("web/dist")
 }
 
 fn main() -> ExitCode {
@@ -82,11 +112,20 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::new(store);
 
-    let listener = tokio::net::TcpListener::bind(cli.listen)
-        .await
-        .map_err(|e| anyhow::anyhow!("can't listen on {}: {e}", cli.listen))?;
-    tracing::info!("web server: http://{}", listener.local_addr()?);
-    let server = axum::serve(listener, api::router(engine.clone()));
+    let state = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let certificate = Certificate::load_or_create(state)?;
+    tracing::info!("certificate: {}", state.join(CERTIFICATE_FILE).display());
+
+    let bind = |address: SocketAddr| {
+        std::net::TcpListener::bind(address).map_err(|e| anyhow::anyhow!("can't listen on {address}: {e}"))
+    };
+    let (https, http) = (bind(cli.https)?, bind(cli.http)?);
+    tracing::info!("web UI and REST API: https://{}", https.local_addr()?);
+    tracing::info!("doorway: http://{}", http.local_addr()?);
+    if !cli.ui.join("index.html").is_file() {
+        tracing::warn!("no built web UI in {}: build it with `pnpm --dir web build`", cli.ui.display());
+    }
+    let server = web::serve(engine.clone(), https, http, certificate, cli.ui);
 
     let hal = std::sync::Arc::new(VarlinkHal::new(Endpoint::Unix(cli.hal.clone())));
     tracing::info!("HAL socket: {}", cli.hal.display());
