@@ -4,7 +4,15 @@
 //!
 //! History starts at Activate ([`Engine::activate`]), which saves revision 1. The wizard's saves
 //! before it are not revisions; from Activate on, every change people make is one, the way
-//! [`Engine::commit`] says. The confirm window joins here in a later slice.
+//! [`Engine::commit`] says.
+//!
+//! **The confirm window.** A risky change (the rules decide which: a rollback, the WAN, a group's
+//! management access) is applied at once and stays pending for [`CONFIRM_WITHIN`], by the HAL's
+//! clock. The client that made it confirms it ([`Engine::confirm`]) once it reaches the appliance
+//! under the new state; otherwise it reverts, and the revert is a revision of its own. The window
+//! is a row of its own in the store, so it survives a HAL reconnect, and one still open when the
+//! core starts is reverted before the HAL is handed anything. Its deadline joins the alarm (below):
+//! the core keeps no timer of its own for it either.
 //!
 //! Four locks, for four jobs:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
@@ -36,9 +44,10 @@ use crate::{
     observations::{Online, PortLeases, Ports},
     refusal::Refusal,
     resources::{
-        Account, Author, Device, Group, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Schedule, Setup, Wan,
-        WanId,
+        Account, Author, ConfirmWindow, ConfirmWindowStatus, Device, Group, Moment, REVISIONS_PER_PAGE, Revision,
+        RevisionId, RevisionStatus, Schedule, Setup, Wan, WanId,
     },
+    rules::{self, Verdict},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, ScheduleId, ScheduleSpec,
         ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
@@ -67,7 +76,14 @@ pub enum Changed {
     Schedule(Schedule),
     /// Every schedule, as they are now: after one is deleted, so that clients drop it.
     Schedules(Vec<Schedule>),
+    /// The confirm window as it is now: open, or `None` once it is confirmed or reverted.
+    ConfirmWindow(Option<ConfirmWindow>),
 }
+
+/// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
+/// that made it confirms: 90 seconds, time enough for a client to reach the appliance again under the
+/// new state.
+pub const CONFIRM_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(90);
 
 pub struct Engine {
     store: Mutex<Box<dyn Store>>,
@@ -103,13 +119,17 @@ struct HalConnection {
     /// What the HAL was last handed, so that only the areas that changed are handed again. Empty
     /// after a (re)connect, so a new connection gets every area.
     handed: Option<Desired>,
+    /// Whether a HAL has connected since the core started. The first that does gets a confirm window
+    /// left open when the core stopped reverted before it is handed anything (see
+    /// [`Engine::connected`]).
+    started: bool,
 }
 
 impl Engine {
     pub fn new(store: impl Store + 'static) -> Arc<Self> {
         Arc::new(Engine {
             store: Mutex::new(Box::new(store)),
-            connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None }),
+            connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None, started: false }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),
             clock: Mutex::new(None),
@@ -362,7 +382,7 @@ impl Engine {
             let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
             // Announced once saved, as `commit` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
-            (revision, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref()))
+            (revision, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref(), None))
         };
         hand_over_saved(&mut conn, desired).await;
         Ok(revision)
@@ -457,7 +477,7 @@ impl Engine {
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root)?;
             let ports = self.ports().clone().unwrap_or_default();
-            (account, token, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref()))
+            (account, token, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref(), None))
         };
         // Like any change of the state, the HAL is handed what follows from it.
         hand_over_saved(&mut conn, desired).await;
@@ -498,6 +518,10 @@ impl Engine {
     ///   and who made it (`by`), and every live subscriber hears of the new revision. A change from
     ///   nobody signed in is refused then, and so is one while no HAL is connected, since there is no
     ///   clock to stamp it with.
+    /// - The rules ([`rules::check`]) decide whether it may be made, and whether it is risky. A risky
+    ///   change is saved the same way, at once, and opens the confirm window in the same
+    ///   transaction: it reverts [`CONFIRM_WITHIN`] after it was made, by the HAL's clock, unless it
+    ///   is confirmed ([`Engine::confirm`]). Every live subscriber hears of the window too.
     async fn commit(
         &self,
         conn: &HalConnection,
@@ -505,11 +529,28 @@ impl Engine {
         state: &state::State,
         summary: String,
     ) -> Result<Desired, Error> {
+        self.commit_change(conn, by, state, summary, false).await
+    }
+
+    /// [`Engine::commit`], for a change that is a rollback when `rollback` is set.
+    async fn commit_change(
+        &self,
+        conn: &HalConnection,
+        by: Option<Author>,
+        state: &state::State,
+        summary: String,
+        rollback: bool,
+    ) -> Result<Desired, Error> {
         // The time is asked of the HAL while the store is not locked: the store's lock is never held
-        // while the engine waits on the HAL. (`activated` is read in a statement of its own, so the
-        // lock taken to read it is let go before the wait.)
-        let activated = self.store().state()?.activated;
-        let stamp = match activated {
+        // while the engine waits on the HAL. (The state and the window are read in a statement of
+        // their own, so the lock taken to read them is let go before the wait.)
+        let (before, window) = {
+            let store = self.store();
+            (store.state()?, store.window()?)
+        };
+        let verdict =
+            rules::check(&rules::Change { before: &before, after: state, rollback, pending: window.is_some() })?;
+        let stamp = match before.activated {
             true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
             false => None,
         };
@@ -518,12 +559,144 @@ impl Engine {
             None => store.save_state(state)?,
             Some(Stamp { made_at, made_by }) => {
                 let made = RevisionStatus { made_at, made_by: Some(made_by), summary };
-                let revision = store.save_revision(state, &made, WindowAfter::Unchanged)?;
+                let window = match verdict {
+                    Verdict::Safe => WindowAfter::Unchanged,
+                    Verdict::Risky => WindowAfter::Pending { deadline: made_at + CONFIRM_WITHIN },
+                };
+                let revision = store.save_revision(state, &made, window)?;
                 self.announce(Changed::Revision(revision));
+                if verdict == Verdict::Risky {
+                    self.announce(Changed::ConfirmWindow(confirm_window_in(&**store, self.now().as_ref())?));
+                }
             }
         }
         let ports = self.ports().clone().unwrap_or_default();
-        Ok(derive::desired(state, &store.seen_devices()?, &ports, self.now().as_ref()))
+        let deadline = store.window()?.map(|w| w.deadline);
+        Ok(derive::desired(state, &store.seen_devices()?, &ports, self.now().as_ref(), deadline))
+    }
+
+    // ---- rollback and the confirm window ----
+
+    /// Rolls the appliance back to revision `to`: it returns to that revision's state, exactly as it
+    /// was then, as a new revision of its own, so that it can be undone the same way. It is a risky
+    /// change: it opens the confirm window, which it answers with, and reverts unless it is confirmed
+    /// in time.
+    ///
+    /// Exactly as it was then means the whole state anyone set: names, groups, pauses, schedules,
+    /// the WAN, and the accounts, their passwords included. What isn't in a revision stays as it is:
+    /// who is signed in (so a rollback signs nobody out, and the client can confirm), the wizard's
+    /// place, and everything the appliance only observes. Every revision holds the appliance
+    /// activated, so no rollback goes back to first boot.
+    pub async fn roll_back(&self, to: RevisionId, by: Option<Author>) -> Result<ConfirmWindow, Error> {
+        let mut conn = self.connection.lock().await;
+        let (before, state) = {
+            let store = self.store();
+            (store.state()?, store.revision_state(to)?.ok_or_else(|| no_revision(to))?)
+        };
+        if state == before {
+            let message =
+                format!("The appliance is as it was at revision {} already: there is nothing to roll back.", to.0);
+            return Err(Refusal::invalid("already_there", message).into());
+        }
+        let summary = format!("Rolled back to revision {}", to.0);
+        let desired = self.commit_change(&conn, by, &state, summary, true).await?;
+        let changed = self.state_changed(&before, &state);
+        hand_over_saved(&mut conn, desired).await;
+        self.announce_all(changed?);
+        self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))
+    }
+
+    /// Confirms the confirm window `id`: every change in it stays, and it no longer reverts. The
+    /// client that made a risky change confirms it once it reaches the appliance under the new
+    /// state, which proves the change didn't cut it off.
+    ///
+    /// Refused when that window isn't open (it was confirmed or reverted already, or another one is
+    /// open), from nobody signed in, and while no HAL is connected: then nobody can tell whether the
+    /// change is in effect at all, so the window keeps running, and the client confirms once the HAL
+    /// is back.
+    pub async fn confirm(&self, id: RevisionId, by: Option<Author>) -> Result<(), Error> {
+        let mut conn = self.connection.lock().await;
+        by.ok_or_else(Refusal::not_signed_in)?;
+        if self.confirm_window()?.is_none_or(|window| window.id != id) {
+            return Err(not_pending(Some(id)).into());
+        }
+        if conn.hal.is_none() {
+            return Err(no_hal("it can't be confirmed").into());
+        }
+        self.store().close_window()?;
+        self.announce(Changed::ConfirmWindow(None));
+        // The alarm no longer needs to wake the core for the deadline.
+        hand_over_saved(&mut conn, self.desired()?).await;
+        Ok(())
+    }
+
+    /// Checks the confirm window against a reading of the HAL's clock, `now`, and gives what clients
+    /// must hear: once its deadline has come, the window reverts.
+    ///
+    /// The deadline is a time by the HAL's clock, so a clock that jumps forward past it (NTP setting a
+    /// clock that was behind) reverts the change at once: the safe side, back to a confirmed state. A
+    /// clock that jumps back would leave the window open for as long as it jumped, an hour or a year,
+    /// with a change that may have cut the owner off. So by any reading at most [`CONFIRM_WITHIN`]
+    /// are left: the deadline moves back to that. (A short jump back, to after the change was made,
+    /// can still lengthen the window, by less than [`CONFIRM_WITHIN`].)
+    fn check_window(&self, now: jiff::Timestamp) -> Result<Vec<Changed>, Error> {
+        let Some(window) = self.store().window()? else { return Ok(vec![]) };
+        if now >= window.deadline {
+            return self.revert(now, "nobody confirmed it");
+        }
+        if window.deadline > now + CONFIRM_WITHIN {
+            self.store().move_deadline(now + CONFIRM_WITHIN)?;
+            return Ok(vec![Changed::ConfirmWindow(self.confirm_window()?)]);
+        }
+        Ok(vec![])
+    }
+
+    /// Reverts the open confirm window: the state of the last confirmed revision becomes the current
+    /// state again, as a new revision that the appliance makes by itself, with no author. It is
+    /// stamped `at`, a reading of the HAL's clock, and its summary says `why`. Gives what clients
+    /// must hear: the revert, the window gone, and every item it changed. The caller hands the HAL
+    /// what follows.
+    fn revert(&self, at: jiff::Timestamp, why: &str) -> Result<Vec<Changed>, Error> {
+        let (before, after, revision) = {
+            let mut store = self.store();
+            let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };
+            let reverts_to = window.status.reverts_to;
+            let after = store
+                .revision_state(reverts_to)?
+                .ok_or_else(|| StoreError::new(format!("revision {} to revert to is gone", reverts_to.0)))?;
+            let summary = format!("Reverted revision {}: {why}", window.id.0);
+            let made = RevisionStatus { made_at: at, made_by: None, summary };
+            (store.state()?, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?)
+        };
+        let mut changed = vec![Changed::Revision(revision), Changed::ConfirmWindow(None)];
+        changed.extend(self.state_changed(&before, &after)?);
+        Ok(changed)
+    }
+
+    /// The confirm window, while one is open.
+    pub fn confirm_window(&self) -> Result<Option<ConfirmWindow>, Error> {
+        confirm_window_in(&**self.store(), self.now().as_ref())
+    }
+
+    /// What clients must hear when the whole state changed from `before` to `after` at once, as with
+    /// a rollback or a revert: every device, access group, WAN and schedule that isn't as it was.
+    fn state_changed(&self, before: &state::State, after: &state::State) -> Result<Vec<Changed>, Error> {
+        let seen = self.store().seen_devices()?;
+        let online = self.online().clone();
+        let ports = self.ports().clone();
+        let now = self.now();
+        let devices_before = derive::devices(before, &seen, &online);
+        let mut changed: Vec<Changed> = derive::devices(after, &seen, &online)
+            .into_iter()
+            .filter(|device| !devices_before.contains(device))
+            .map(Changed::Device)
+            .collect();
+        let wans_before = derive::wans(before, ports.as_ref());
+        changed.extend(
+            derive::wans(after, ports.as_ref()).into_iter().filter(|wan| !wans_before.contains(wan)).map(Changed::Wan),
+        );
+        changed.extend(differences((before, now.as_ref()), (after, now.as_ref())));
+        Ok(changed)
     }
 
     /// The end of every change people make, once it is saved: hands the HAL the areas that changed
@@ -537,6 +710,14 @@ impl Engine {
     /// every change. Its clock is read, and it is handed every area right away, so a schedule's block
     /// that runs now takes effect at once, after a restart too. The WAN check starts afresh: the
     /// ports have what this HAL reports, and nothing until it does. So does who is on the network.
+    ///
+    /// The HAL is handed the running revision: the current state. A confirm window keeps running
+    /// across a reconnect, since its deadline is in the store, by the HAL's clock: it is handed with
+    /// the alarm again, and reverts at once if it passed while the HAL was away. But a window still
+    /// open when the core started is from before it stopped, and its client can't have confirmed it
+    /// since: the first HAL to connect gets it reverted first, so the appliance always comes back in
+    /// a confirmed state, and the HAL is never handed the pending one. (Should the HAL's clock not be
+    /// read then, nothing is handed and the HAL is tried again: the revert needs its time.)
     pub async fn connected(&self, hal: Arc<dyn Hal>, mut ports: Vec<u32>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         conn.hal = Some(hal);
@@ -547,9 +728,25 @@ impl Engine {
         ports.dedup();
         let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;
         changed.extend(self.change_online(Online::clear)?);
-        if let Some(reading) = read_clock(&conn).await {
-            changed.extend(self.change_clock(reading)?);
+        let reading = read_clock(&conn).await;
+        if let Some(reading) = &reading {
+            changed.extend(self.change_clock(reading.clone())?);
         }
+        match (conn.started, reading.map(|r| r.timestamp())) {
+            (true, Some(now)) => changed.extend(self.check_window(now)?),
+            (true, None) => {}
+            (false, Some(now)) => changed.extend(self.revert(now, "the appliance restarted before it was confirmed")?),
+            (false, None) if self.store().window()?.is_some() => {
+                self.announce_all(changed);
+                conn.hal = None;
+                return Err(HalError::Failed(
+                    "its clock can't be read, so the change pending at the start can't be reverted yet".into(),
+                )
+                .into());
+            }
+            (false, None) => {}
+        }
+        conn.started = true;
         self.announce_all(changed);
         let desired = self.desired()?;
         hand_over(&mut conn, desired).await?;
@@ -592,6 +789,7 @@ impl Engine {
                 handed.alarm = Alarm::default();
             }
             changed.extend(self.change_clock(in_its_zone(reading))?);
+            changed.extend(self.check_window(reading.now.0)?);
         }
         if let Some(lease) = &observation.lease {
             let now = hal.now().await?.now.0;
@@ -671,7 +869,8 @@ impl Engine {
     fn desired(&self) -> Result<Desired, Error> {
         let store = self.store();
         let ports = self.ports().clone().unwrap_or_default();
-        Ok(derive::desired(&store.state()?, &store.seen_devices()?, &ports, self.now().as_ref()))
+        let deadline = store.window()?.map(|w| w.deadline);
+        Ok(derive::desired(&store.state()?, &store.seen_devices()?, &ports, self.now().as_ref(), deadline))
     }
 
     /// The last reading of the HAL's clock, in the appliance's time zone; `None` while nobody can
@@ -724,13 +923,17 @@ struct Stamp {
 /// ends that refusal's message, after "so": "it can't be activated".
 async fn stamp_revision(conn: &HalConnection, by: Option<Author>, what: &str) -> Result<Stamp, Error> {
     let made_by = by.ok_or_else(Refusal::not_signed_in)?;
-    let hal = conn.hal.clone().ok_or_else(|| {
-        Refusal::invalid(
-            "no_hal",
-            format!("The appliance can't reach its hardware right now, so {what}. Try again in a moment."),
-        )
-    })?;
+    let hal = conn.hal.clone().ok_or_else(|| no_hal(what))?;
     Ok(Stamp { made_at: hal.now().await?.now.0, made_by })
+}
+
+/// Refuses what can't be done while no HAL is connected. `what` ends the message, after "so": "it
+/// can't be activated".
+fn no_hal(what: &str) -> Refusal {
+    Refusal::invalid(
+        "no_hal",
+        format!("The appliance can't reach its hardware right now, so {what}. Try again in a moment."),
+    )
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
@@ -816,6 +1019,33 @@ async fn hand_over_saved(conn: &mut HalConnection, desired: Desired) {
     if let Err(e) = hand_over(conn, desired).await {
         tracing::warn!("the HAL didn't take the change yet: {e}");
     }
+}
+
+/// The confirm window as clients see it, while one is open in `store`: its deadline in the time
+/// zone of `now`, the last reading of the HAL's clock (UTC while there is none).
+fn confirm_window_in(store: &dyn Store, now: Option<&Zoned>) -> Result<Option<ConfirmWindow>, Error> {
+    let Some(window) = store.window()? else { return Ok(None) };
+    // The newest page holds every revision in the window: one is ever in it.
+    let mut revisions = store.latest_revisions(None, REVISIONS_PER_PAGE)?;
+    revisions.retain(|revision| revision.id > window.reverts_to);
+    revisions.reverse();
+    let id = revisions.first().map_or(RevisionId(window.reverts_to.0 + 1), |first| first.id);
+    let zone = now.map_or(jiff::tz::TimeZone::UTC, |now| now.time_zone().clone());
+    let deadline = Moment(window.deadline.to_zoned(zone));
+    Ok(Some(ConfirmWindow { id, status: ConfirmWindowStatus { revisions, reverts_to: window.reverts_to, deadline } }))
+}
+
+fn no_revision(id: RevisionId) -> Refusal {
+    Refusal::not_found("no_such_revision", format!("There is no revision {}.", id.0))
+}
+
+/// Refuses a confirm of window `id` (any, with `None`) when it isn't open.
+fn not_pending(id: Option<RevisionId>) -> Refusal {
+    let message = match id {
+        Some(id) => format!("No change is pending in window {}: it was confirmed or reverted.", id.0),
+        None => "No change is pending.".into(),
+    };
+    Refusal::not_found("not_pending", message)
 }
 
 fn no_account(id: &AccountId) -> Refusal {
@@ -1817,6 +2047,8 @@ mod tests {
         };
         engine.update_device(&tablet, &both, root_on_the_web()).await.unwrap();
         engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
+        // The WAN is a risky change: it is confirmed before the next change is made.
+        engine.confirm(RevisionId(4), root_on_the_web()).await.unwrap();
         engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
 
         assert_eq!(
@@ -2603,5 +2835,308 @@ mod tests {
         assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
         assert_eq!(mock.reachability().unwrap().groups, routed(&["02:00:00:00:00:01"], &[], &[]));
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+    }
+
+    // ---- rollback and the confirm window ----
+    //
+    // The mock's clock stands at 12:00 on 2030-01-07, so a risky change made then is pending until
+    // 12:01:30.
+
+    const TABLET: &str = "02:00:00:00:00:01";
+
+    /// An activated appliance with three revisions: 1, Activate, with the tablet in Untrusted; 2, the
+    /// tablet moved to Home; 3, Home renamed "Family". The HAL's clock stands at 12:00 on 2030-01-07.
+    async fn with_three_revisions() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+        clock_at(&engine, &mock, "2030-01-07T12:00:00Z").await;
+        (engine, mock, tablet)
+    }
+
+    #[tokio::test]
+    async fn rolling_back_hands_the_hal_that_revisions_state_in_every_area_and_is_a_new_revision_pending_for_90_seconds()
+     {
+        let (engine, mock, tablet) = with_three_revisions().await;
+        mock.clear_calls();
+
+        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+
+        assert_eq!(
+            handed(&mock),
+            vec![
+                Call::ApplyAlarm(Alarm { wake_at: Some(Time(utc("2030-01-07T12:01:30Z"))) }),
+                Call::ApplyReachability(Reachability {
+                    groups: routed(&[], &[], &[TABLET]),
+                    black_hole: vec![],
+                    paused: vec![]
+                }),
+                Call::ApplyRateLimits(throttled(&[TABLET])),
+            ]
+        );
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::untrusted());
+        assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Home");
+        let rollback = engine.revisions().unwrap().pop().unwrap();
+        assert_eq!(
+            (rollback.id, rollback.status.made_at, rollback.status.summary.as_str()),
+            (RevisionId(4), utc("2030-01-07T12:00:00Z"), "Rolled back to revision 1")
+        );
+        assert_eq!(rollback.status.made_by, root_on_the_web());
+        assert_eq!(window.id, RevisionId(4), "the window is named by the first revision in it");
+        assert_eq!(window.status.revisions, vec![rollback]);
+        assert_eq!(window.status.reverts_to, RevisionId(3));
+        assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:01:30Z"));
+        assert_eq!(engine.confirm_window().unwrap(), Some(window));
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_rollback_stays_past_its_deadline_and_rolling_back_from_it_undoes_it() {
+        let (engine, mock, tablet) = with_three_revisions().await;
+        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+
+        engine.confirm(window.id, root_on_the_web()).await.unwrap();
+
+        assert_eq!(engine.confirm_window().unwrap(), None);
+        assert_eq!(mock.alarm(), Some(Alarm::default()), "nothing to wake the core for");
+        clock_at(&engine, &mock, "2030-01-07T12:05:00Z").await;
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::untrusted(), "it stays");
+        assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 1");
+
+        // Undo the rollback: roll back to the revision before it.
+        let undo = engine.roll_back(RevisionId(3), root_on_the_web()).await.unwrap();
+        engine.confirm(undo.id, root_on_the_web()).await.unwrap();
+
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
+        assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[TABLET], &[], &[]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+        assert_eq!(summaries(&engine)[3..], ["Rolled back to revision 1", "Rolled back to revision 3"]);
+    }
+
+    #[tokio::test]
+    async fn with_no_confirm_the_rollback_reverts_when_the_hals_clock_reaches_its_deadline_as_a_revision_of_its_own() {
+        let (engine, mock, tablet) = with_three_revisions().await;
+        let confirmed = (mock.reachability(), mock.rate_limits());
+        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let mut live = engine.subscribe();
+
+        clock_at(&engine, &mock, "2030-01-07T12:01:29Z").await;
+        assert!(engine.confirm_window().unwrap().is_some(), "a second before, it is still open");
+
+        clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
+
+        assert_eq!(engine.confirm_window().unwrap(), None);
+        assert_eq!((mock.reachability(), mock.rate_limits()), confirmed, "the HAL has revision 3's state again");
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
+        assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
+        let revert = engine.revisions().unwrap().pop().unwrap();
+        let by_itself = RevisionStatus {
+            made_at: utc("2030-01-07T12:01:30Z"),
+            made_by: None,
+            summary: "Reverted revision 4: nobody confirmed it".into(),
+        };
+        assert_eq!(revert, Revision { id: RevisionId(5), status: by_itself });
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        for heard in [
+            Changed::Revision(revert),
+            Changed::ConfirmWindow(None),
+            Changed::Device(engine.device(&tablet).unwrap()),
+            Changed::Group(engine.group(&GroupId::home()).unwrap()),
+        ] {
+            assert!(announced.contains(&heard), "{heard:?} wasn't announced: {announced:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_jumps_forward_past_the_deadline_reverts_at_once_and_one_that_jumps_back_leaves_no_more_than_90_seconds()
+     {
+        let (engine, mock, _tablet) = with_three_revisions().await;
+        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+
+        // An hour back, as NTP may set a clock that ran fast: the window doesn't get an hour longer.
+        clock_at(&engine, &mock, "2030-01-07T11:00:00Z").await;
+
+        let window = engine.confirm_window().unwrap().expect("still open");
+        assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T11:01:30Z"));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-07T11:01:30Z"));
+
+        // A day forward: past the deadline at once.
+        clock_at(&engine, &mock, "2030-01-08T11:00:00Z").await;
+
+        assert_eq!(engine.confirm_window().unwrap(), None);
+        assert_eq!(summaries(&engine).last().unwrap(), "Reverted revision 4: nobody confirmed it");
+    }
+
+    /// The calls of `mock` that handed it the reachability area.
+    fn reachability_handed(mock: &MockHal) -> Vec<Reachability> {
+        mock.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::ApplyReachability(area) => Some(area),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_change_pending_when_the_core_stops_is_reverted_when_it_starts_and_the_hal_is_never_handed_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let tablet = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            let mock = MockHal::new();
+            engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.observed(lease(TABLET, "tablet")).await.unwrap();
+            let tablet = engine.devices().unwrap()[0].id.clone();
+            engine.activate(root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+            mock.set_time(utc("2030-01-07T12:00:00Z"));
+            engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+            tablet
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let mock = MockHal::new();
+        // Well within the 90 seconds: it is reverted all the same.
+        mock.set_time(utc("2030-01-07T12:00:10Z"));
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+
+        assert_eq!(
+            reachability_handed(&mock),
+            [Reachability { groups: routed(&[TABLET], &[], &[]), black_hole: vec![], paused: vec![] }],
+            "only revision 2's state, the confirmed one"
+        );
+        assert_eq!(engine.confirm_window().unwrap(), None);
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
+        let revert = engine.revisions().unwrap().pop().unwrap();
+        let by_itself = RevisionStatus {
+            made_at: utc("2030-01-07T12:00:10Z"),
+            made_by: None,
+            summary: "Reverted revision 3: the appliance restarted before it was confirmed".into(),
+        };
+        assert_eq!(revert, Revision { id: RevisionId(4), status: by_itself });
+    }
+
+    #[tokio::test]
+    async fn when_the_hal_reconnects_it_is_handed_the_running_revision_and_the_window_keeps_its_time() {
+        let (engine, mock, _tablet) = with_three_revisions().await;
+        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let pending = (mock.reachability(), mock.rate_limits());
+        engine.disconnected().await;
+
+        let again = MockHal::new();
+        again.set_time(utc("2030-01-07T12:00:40Z"));
+        engine.connected(again.clone(), BOX.to_vec()).await.unwrap();
+
+        assert_eq!((again.reachability(), again.rate_limits()), pending, "the pending revision is the running one");
+        assert_eq!(again.alarm(), wakes_at("2030-01-07T12:01:30Z"));
+        assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 1");
+        clock_at(&engine, &again, "2030-01-07T12:01:30Z").await;
+        assert_eq!(engine.confirm_window().unwrap(), None, "reverted on time");
+        assert_eq!(again.reachability().unwrap().groups, routed(&[TABLET], &[], &[]));
+    }
+
+    #[tokio::test]
+    async fn while_no_hal_is_connected_a_confirm_is_refused_and_a_window_that_ran_out_meanwhile_reverts_when_one_connects()
+     {
+        let (engine, _mock, _tablet) = with_three_revisions().await;
+        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.disconnected().await;
+
+        let Err(Error::Refused(refused)) = engine.confirm(window.id, root_on_the_web()).await else {
+            panic!("confirmed with no HAL")
+        };
+
+        assert_eq!((refused.kind, refused.code()), (RefusalKind::Invalid, "no_hal"));
+        assert!(engine.confirm_window().unwrap().is_some(), "it keeps running");
+        let again = MockHal::new();
+        again.set_time(utc("2030-01-07T12:05:00Z"));
+        engine.connected(again.clone(), BOX.to_vec()).await.unwrap();
+        assert_eq!(engine.confirm_window().unwrap(), None);
+        assert_eq!(summaries(&engine).last().unwrap(), "Reverted revision 4: nobody confirmed it");
+        assert_eq!(
+            reachability_handed(&again),
+            [Reachability { groups: routed(&[TABLET], &[], &[]), ..Default::default() }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_confirm_names_the_window_it_confirms_and_one_that_is_not_open_is_refused() {
+        let (engine, _mock, _tablet) = with_three_revisions().await;
+        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+
+        let Err(Error::Refused(other)) = engine.confirm(RevisionId(3), root_on_the_web()).await else {
+            panic!("confirmed a window that isn't open")
+        };
+        let Err(Error::Refused(nobody)) = engine.confirm(window.id, None).await else { panic!("confirmed by nobody") };
+        engine.confirm(window.id, root_on_the_web()).await.unwrap();
+        let Err(Error::Refused(again)) = engine.confirm(window.id, root_on_the_web()).await else {
+            panic!("confirmed twice")
+        };
+
+        assert_eq!((other.kind, other.code()), (RefusalKind::NotFound, "not_pending"));
+        assert_eq!((nobody.kind, nobody.code()), (RefusalKind::NotSignedIn, "not_signed_in"));
+        assert_eq!(again.message(), "No change is pending in window 4: it was confirmed or reverted.");
+    }
+
+    #[tokio::test]
+    async fn a_rollback_to_a_revision_there_is_not_or_to_the_state_it_is_in_is_refused_and_nothing_changes() {
+        let (engine, _mock, _tablet) = with_three_revisions().await;
+
+        let Err(Error::Refused(missing)) = engine.roll_back(RevisionId(9), root_on_the_web()).await else {
+            panic!("rolled back to revision 9")
+        };
+        let Err(Error::Refused(there)) = engine.roll_back(RevisionId(3), root_on_the_web()).await else {
+            panic!("rolled back to where it is")
+        };
+
+        assert_eq!((missing.kind, missing.code()), (RefusalKind::NotFound, "no_such_revision"));
+        assert_eq!((there.kind, there.code()), (RefusalKind::Invalid, "already_there"));
+        assert_eq!(summaries(&engine).len(), 3);
+        assert_eq!(engine.confirm_window().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn after_activate_the_wan_set_by_hand_and_a_groups_management_access_go_through_the_window() {
+        let (engine, mock, _tablet) = with_three_revisions().await;
+
+        engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
+
+        assert_eq!(wan_port(&mock), Some(4), "applied at once");
+        let window = engine.confirm_window().unwrap().expect("pending");
+        assert_eq!(window.status.revisions[0].status.summary, "Set the WAN to port 4");
+        clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
+        assert_eq!(wan_port(&mock), None, "reverted: activated with no WAN");
+
+        let off = GroupSpecPatch { management: Some(false), ..Default::default() };
+        engine.update_group(&GroupId::home(), &off, root_on_the_web()).await.unwrap();
+
+        assert!(!mock.reachability().unwrap().groups[0].management, "applied at once");
+        let window = engine.confirm_window().unwrap().expect("pending");
+        assert_eq!(
+            window.status.revisions[0].status.summary,
+            "Turned off management access for access group \"Family\""
+        );
+        assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:03:00Z"));
+        clock_at(&engine, &mock, "2030-01-07T12:03:00Z").await;
+        assert!(mock.reachability().unwrap().groups[0].management, "reverted");
+        assert!(engine.group(&GroupId::home()).unwrap().spec.management);
+    }
+
+    #[tokio::test]
+    async fn while_a_change_is_pending_every_other_change_is_refused_and_nothing_changes() {
+        let (engine, _mock, tablet) = with_three_revisions().await;
+        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+
+        let Err(Error::Refused(refused)) =
+            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await
+        else {
+            panic!("a change was made while one is pending")
+        };
+
+        assert_eq!((refused.kind, refused.code()), (RefusalKind::Invalid, "change_pending"));
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
+        assert_eq!(summaries(&engine).len(), 4);
     }
 }

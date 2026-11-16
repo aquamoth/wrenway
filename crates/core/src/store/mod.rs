@@ -22,6 +22,13 @@ use crate::{
 #[error("the store failed: {0}")]
 pub struct StoreError(String);
 
+impl StoreError {
+    /// The store holds something it can't: a broken invariant, such as a revision that is gone.
+    pub fn new(message: impl Into<String>) -> Self {
+        StoreError(message.into())
+    }
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         StoreError(e.to_string())

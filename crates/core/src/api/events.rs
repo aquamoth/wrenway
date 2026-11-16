@@ -25,7 +25,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::session;
 use crate::{
     engine::{Changed, Engine},
-    resources::{Device, Group, Revision, Schedule, Wan},
+    resources::{ConfirmWindow, Device, Group, Revision, Schedule, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -47,6 +47,9 @@ pub enum Topic {
     Revisions,
     /// Every schedule.
     Schedules,
+    /// The confirm window: a list of one item while it is open, and of none while it is not. When it
+    /// closes, confirmed or reverted, the topic sends its `snapshot` again, empty.
+    ConfirmWindow,
 }
 
 /// What a client sends on the socket.
@@ -66,6 +69,7 @@ pub enum ServerMessage {
     Wans(CollectionEvent<Wan>),
     Revisions(CollectionEvent<Revision>),
     Schedules(CollectionEvent<Schedule>),
+    ConfirmWindow(CollectionEvent<ConfirmWindow>),
 }
 
 /// The kinds of message every topic sends.
@@ -149,6 +153,9 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::Wans => engine.wans().map(|items| ServerMessage::Wans(Snapshot { items })),
         Topic::Revisions => engine.latest_revisions(None).map(|items| ServerMessage::Revisions(Snapshot { items })),
         Topic::Schedules => engine.schedules().map(|items| ServerMessage::Schedules(Snapshot { items })),
+        Topic::ConfirmWindow => engine
+            .confirm_window()
+            .map(|window| ServerMessage::ConfirmWindow(Snapshot { items: window.into_iter().collect() })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -164,6 +171,11 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
         Changed::Revision(item) => (Topic::Revisions, ServerMessage::Revisions(Item { item })),
         Changed::Schedule(item) => (Topic::Schedules, ServerMessage::Schedules(Item { item })),
         Changed::Schedules(items) => (Topic::Schedules, ServerMessage::Schedules(CollectionEvent::Snapshot { items })),
+        Changed::ConfirmWindow(Some(item)) => (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(Item { item })),
+        // Closed, confirmed or reverted: the topic has no item left.
+        Changed::ConfirmWindow(None) => {
+            (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(CollectionEvent::Snapshot { items: vec![] }))
+        }
     };
     topics.contains(&topic).then_some(message)
 }
