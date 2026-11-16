@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::state::AccountId;
 
@@ -11,6 +11,14 @@ pub struct RevisionId(pub u64);
 impl Serialize for RevisionId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&self.0)
+    }
+}
+
+/// Read as clients write it: a string, such as `"4"`.
+impl<'de> Deserialize<'de> for RevisionId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map(RevisionId).map_err(|_| serde::de::Error::custom(format!("{text:?} is no revision's id")))
     }
 }
 

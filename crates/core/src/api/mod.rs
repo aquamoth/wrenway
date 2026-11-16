@@ -14,6 +14,7 @@
 //! module lists. A new route is guarded without doing anything.
 
 mod accounts;
+mod changesets;
 mod devices;
 mod error;
 pub mod events;
@@ -80,6 +81,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(groups::routes())
         .merge(wans::routes())
         .merge(revisions::routes())
+        .merge(changesets::routes())
         .merge(schedules::routes())
         .merge(events::routes())
 }

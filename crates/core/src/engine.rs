@@ -1040,7 +1040,7 @@ fn no_revision(id: RevisionId) -> Refusal {
 }
 
 /// Refuses a confirm of window `id` (any, with `None`) when it isn't open.
-fn not_pending(id: Option<RevisionId>) -> Refusal {
+pub(crate) fn not_pending(id: Option<RevisionId>) -> Refusal {
     let message = match id {
         Some(id) => format!("No change is pending in window {}: it was confirmed or reverted.", id.0),
         None => "No change is pending.".into(),

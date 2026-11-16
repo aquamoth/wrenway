@@ -191,6 +191,80 @@
         }
       }
     },
+    "/api/v1/changesets/pending": {
+      "get": {
+        "tags": [
+          "changesets"
+        ],
+        "summary": "Read the confirm window, while one is open: a risky change was applied, and reverts at its\n`deadline` unless the client that made it confirms. The live topic `confirm_window` follows it.",
+        "operationId": "get_pending",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmWindow"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No change is pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/changesets/pending/confirm": {
+      "post": {
+        "tags": [
+          "changesets"
+        ],
+        "summary": "Confirm the confirm window: every change in it stays, and it no longer reverts. The client that\nmade a risky change confirms once it reaches the appliance again under the new state: the web UI\nwhen its live socket reconnects. Name the window by its id, so that a confirm never keeps another\nwindow's changes than the one the client saw. Every live subscriber hears the window close.",
+        "operationId": "confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Confirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Confirmed"
+          },
+          "404": {
+            "description": "That window isn't open: it was confirmed or reverted already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The appliance can't reach its hardware right now, so nobody can tell whether the change is in effect: the window keeps running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/devices": {
       "get": {
         "tags": [
@@ -517,6 +591,69 @@
           },
           "400": {
             "description": "`before` isn't a revision's id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/revisions/{id}/rollback": {
+      "post": {
+        "tags": [
+          "revisions"
+        ],
+        "summary": "Roll back to this revision: the appliance returns to it, exactly as it was then, as a new\nrevision, so that it can be undone the same way. Everything anyone set returns to what it was\nthen, the accounts' passwords included; who is signed in, and what the appliance only observes,\nstays as it is.",
+        "description": "It is a risky change: it is applied at once and answers the confirm window it opens. Unless the\nclient confirms it (`POST /changesets/pending/confirm`) before the window's deadline, 90 seconds\nby the appliance's clock, it reverts, and the revert is a revision of its own.",
+        "operationId": "roll_back",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The revision to return to",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Rolled back: the new revision, pending in the confirm window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmWindow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id isn't a revision's id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It can't be rolled back now: the appliance is as it was then already, a change is pending, or the appliance can't reach its hardware",
             "content": {
               "application/json": {
                 "schema": {
@@ -1142,6 +1279,80 @@
         ],
         "description": "What a client sends on the socket."
       },
+      "CollectionEvent_ConfirmWindow": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. While it is open, every client shows a warning. There is\nat most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/RevisionId",
+                      "description": "The window's id: the id of the first revision in it. A confirm names it, so that it never\nconfirms another window than the one its client saw."
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/ConfirmWindowStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. While it is open, every client shows a warning. There is\nat most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
+                "required": [
+                  "id",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/RevisionId",
+                    "description": "The window's id: the id of the first revision in it. A confirm names it, so that it never\nconfirms another window than the one its client saw."
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/ConfirmWindowStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Device": {
         "oneOf": [
           {
@@ -1533,6 +1744,61 @@
           }
         ],
         "description": "The kinds of message every topic sends."
+      },
+      "Confirm": {
+        "type": "object",
+        "description": "A confirm: the window it confirms, by its id.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RevisionId"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfirmWindow": {
+        "type": "object",
+        "description": "The confirm window: a risky change was applied at once, and it reverts unless the client that\nmade it confirms before the deadline. While it is open, every client shows a warning. There is\nat most one at a time.\n\nIt has no `spec`: nobody sets it, a risky change opens it.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RevisionId",
+            "description": "The window's id: the id of the first revision in it. A confirm names it, so that it never\nconfirms another window than the one its client saw."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ConfirmWindowStatus"
+          }
+        }
+      },
+      "ConfirmWindowStatus": {
+        "type": "object",
+        "required": [
+          "revisions",
+          "reverts_to",
+          "deadline"
+        ],
+        "properties": {
+          "deadline": {
+            "$ref": "#/components/schemas/Moment",
+            "description": "When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change\nwas made."
+          },
+          "reverts_to": {
+            "$ref": "#/components/schemas/RevisionId",
+            "description": "The revision a revert returns to: the last one confirmed."
+          },
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Revision"
+            },
+            "description": "The revisions pending in it, oldest first: applied, and reverted together unless confirmed."
+          }
+        }
       },
       "Day": {
         "type": "string",
@@ -2243,6 +2509,27 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_ConfirmWindow"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "confirm_window"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "What the server sends on the socket, by topic."
@@ -2362,7 +2649,8 @@
           "groups",
           "wans",
           "revisions",
-          "schedules"
+          "schedules",
+          "confirm_window"
         ]
       },
       "Via": {
