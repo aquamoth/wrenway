@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    CONTRACT_VERSION, Hal, Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease,
+    CONTRACT_VERSION, Dhcp, Hal, Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -177,4 +177,24 @@ async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
 
     assert_eq!(stream.next().await, Some(leased));
     assert_eq!(stream.next().await, Some(pulled));
+}
+
+#[tokio::test]
+async fn the_handshake_names_the_ports_of_the_box() {
+    let mock = MockHal::new();
+    mock.set_ports(vec![1, 2]);
+    let served = Served::start(mock);
+
+    assert_eq!(served.client().handshake().await.unwrap().ports, vec![1, 2]);
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_dhcp_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = Dhcp { ports: vec![1, 4] };
+
+    served.client().apply_dhcp(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyDhcp(desired)]);
 }

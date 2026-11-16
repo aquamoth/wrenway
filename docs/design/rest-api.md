@@ -27,7 +27,7 @@ Everything sits under `/api/v1`:
 | `groups` (access groups) | name, icon, which groups it may reach, management access, filtering, speed, paused; VLAN and subnet (allocated automatically, technical) | paused, limited or free, and its next block; time online |
 | `schedules` | name, access groups, blocks (days, start, end), active | running and next block; `overrides` beneath it: skip the next block, delay by 30 minutes, end the running one |
 | `infrastructure` | kind (appliance, switch, access point), name, adopted or not; access group when not adopted, so the Black hole works for it too | online, model, firmware, separation; `ports` and `radios` beneath it, which are the attachment points; scan and adopt as jobs |
-| `wans` | which port (picked automatically until Activate) | DHCPv4 lease, internet reachable |
+| `wans` | which port (picked automatically until Activate, unless the owner sets it by hand) | DHCPv4 lease, internet reachable; the box's ports, and the other ports where another router hands out addresses |
 | `wifi` | the household network (name, code); the setup Wi-Fi until Activate | which access points serve it |
 | `links` | none | a link between two items of infrastructure, its expected speed, its last test; test as a job |
 | `setup` | the wizard's place | who drives setup; take over, activate |

@@ -197,6 +197,65 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "wans"
+        ],
+        "summary": "Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the\nappliance no longer picks the WAN by itself, so no lease on another port moves it. It applies\nat once, and every live subscriber hears the WAN as it is now.",
+        "operationId": "update_wan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The WAN's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WanUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The WAN, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wan"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The change can't be made, such as a port the box doesn't have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -660,7 +719,7 @@
       },
       "WanSpec": {
         "type": "object",
-        "description": "Which port the WAN is on. Until Activate the appliance picks it by itself: the first port whose\nlease reaches the internet, or, with no internet anywhere, the first port that got a lease.",
+        "description": "Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner\ndoes, the appliance picks it by itself: the first port whose lease reaches the internet, or, with\nno internet anywhere, the first port that got a lease.",
         "properties": {
           "port": {
             "type": [
@@ -668,18 +727,37 @@
               "null"
             ],
             "format": "int32",
-            "description": "The port, by the number printed on the box, from 1. Null while no port has a lease.",
+            "description": "The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set\none by hand, and no port has a lease.",
             "example": 2,
             "minimum": 0
           }
         }
+      },
+      "WanSpecPatch": {
+        "type": "object",
+        "description": "A change to the WAN's spec, as a client writes it. A field left out stays as it is.",
+        "properties": {
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Makes this port the WAN by hand, by the number printed on the box: any port the box has,\nwith a lease or not. From then on the appliance no longer picks the WAN by itself.",
+            "example": 4,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "WanStatus": {
         "type": "object",
         "description": "What the appliance observes on its WAN. Only the appliance writes it.",
         "required": [
           "checking",
-          "internet"
+          "internet",
+          "ports",
+          "other_routers"
         ],
         "properties": {
           "checking": {
@@ -700,8 +778,48 @@
                 "type": "null"
               }
             ]
+          },
+          "other_routers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports, other than the WAN's, where another router hands out addresses, such as an old\nrouter left on the LAN side. The appliance's own DHCP server serves nothing there.",
+            "example": [
+              3
+            ]
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Every port of the box, by the number printed on it: any of them can be made the WAN by hand.\nEmpty while checking.",
+            "example": [
+              1,
+              2,
+              3,
+              4
+            ]
           }
         }
+      },
+      "WanUpdate": {
+        "type": "object",
+        "description": "A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/WanSpecPatch"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

@@ -7,7 +7,11 @@ use std::{
 };
 
 use tokio::sync::broadcast;
-use wrenway_hal::{Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease};
+use wrenway_hal::{Dhcp, Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease};
+
+/// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
+/// old router and two more. The handshake names them, and a cable goes into one of these only.
+pub const PORTS: std::ops::RangeInclusive<u32> = 1..=4;
 
 #[derive(Debug)]
 pub struct World {
@@ -32,6 +36,7 @@ struct Inner {
 pub struct Areas {
     pub networks: Option<Networks>,
     pub reachability: Option<Reachability>,
+    pub dhcp: Option<Dhcp>,
 }
 
 impl World {
@@ -106,6 +111,10 @@ impl World {
 
     pub fn handed_reachability(&self, desired: Reachability) {
         self.lock().areas.reachability = Some(desired);
+    }
+
+    pub fn handed_dhcp(&self, desired: Dhcp) {
+        self.lock().areas.dhcp = Some(desired);
     }
 
     pub fn areas(&self) -> Areas {

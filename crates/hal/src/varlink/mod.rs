@@ -68,4 +68,5 @@ mod names {
     pub const OBSERVATIONS: &str = "org.wrenway.hal.Observations";
     pub const NETWORKS: &str = "org.wrenway.hal.Networks";
     pub const REACHABILITY: &str = "org.wrenway.hal.Reachability";
+    pub const DHCP: &str = "org.wrenway.hal.Dhcp";
 }

@@ -10,9 +10,11 @@
 
 mod devices;
 mod groups;
+mod wans;
 
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::GroupId;
+pub use wans::WanSpecPatch;
 
 use std::collections::BTreeMap;
 
@@ -24,4 +26,9 @@ pub struct State {
     /// has no entry here, and has the default spec (see [`crate::derive::device`]).
     #[serde(default)]
     pub devices: BTreeMap<DeviceId, DeviceSpec>,
+    /// The WAN port the owner set by hand, by the number printed on the box; `None` while the
+    /// appliance picks it by itself. A hand choice is intent, so it is kept here, survives a
+    /// restart, and no lease on another port moves it.
+    #[serde(default)]
+    pub wan_port: Option<u32>,
 }
