@@ -27,6 +27,14 @@ pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
     state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(seen))
 }
 
+/// The access group the HAL is to treat a device as in: its own (the one someone placed it in, or
+/// Untrusted) once the appliance is activated, and none before, since until Activate nothing is
+/// routed and every device is black-holed. Every area that depends on a device's group places it by
+/// this, so they all agree.
+pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> Option<GroupId> {
+    state.activated.then(|| spec(state, seen).group)
+}
+
 fn default_spec(seen: &SeenDevice) -> DeviceSpec {
     let name = match &seen.hostname {
         Some(hostname) if !hostname.trim().is_empty() => hostname.trim().to_string(),

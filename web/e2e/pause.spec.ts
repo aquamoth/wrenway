@@ -62,6 +62,13 @@ test('a group paused from its card stops every device in it, every phone has it 
   await card(page, 'Home').click()
   const sheet = page.getByRole('dialog', { name: 'Home' })
   await expect(sheet.getByRole('button', { name: 'Resume Home' })).toHaveCSS('background-color', RED)
+  // A device in it keeps its own pause button as it was, and its group's choice says the group is paused.
+  await sheet.getByRole('button', { name: /tablet/ }).click()
+  const tablet = page.getByRole('dialog', { name: 'tablet' })
+  await expect(tablet.getByRole('button', { name: 'Pause tablet' })).toHaveCSS('background-color', GREEN)
+  await expect(tablet.getByRole('radio', { name: /Home/ }).getByRole('img', { name: 'Paused' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(tablet).toBeHidden()
   await sheet.getByRole('button', { name: 'Resume Home' }).click()
 
   await expect(sheet.getByRole('button', { name: 'Pause Home' })).toHaveCSS('background-color', GREEN)
@@ -80,14 +87,14 @@ test('a device paused from its sheet stops only that device, and pauses survive 
   for (const p of [page, other]) await p.getByRole('main').getByRole('button', { name: /tablet/ }).click()
   const device = page.getByRole('dialog', { name: 'tablet' })
   await expect(device.getByRole('button', { name: 'Pause tablet' })).toHaveCSS('background-color', GREEN)
-  // Its group's access shows as a dot after the group's name.
-  await expect(device.getByRole('img', { name: 'Online' })).toBeVisible()
+  // A group's choice shows its access only while something stops it.
+  await expect(device.getByRole('img', { name: 'Paused' })).toHaveCount(0)
 
   await device.getByRole('button', { name: 'Pause tablet' }).click()
 
   await expect(device.getByRole('button', { name: 'Resume tablet' })).toHaveCSS('background-color', RED)
   await expect(other.getByRole('dialog', { name: 'tablet' }).getByRole('button', { name: 'Resume tablet' })).toHaveCSS('background-color', RED, { timeout: 1_000 })
-  await expect(device.getByRole('img', { name: 'Online' }), 'its group still runs').toBeVisible()
+  await expect(device.getByRole('img', { name: 'Paused' }), 'its group still runs').toHaveCount(0)
   await expect.poll(() => paused(testbed)).toEqual(['02:00:00:00:00:01'])
   expect((await testbed.get('/api/v1/groups/home')).body).toMatchObject({ status: { access: 'free' } })
 

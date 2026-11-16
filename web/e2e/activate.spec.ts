@@ -33,6 +33,11 @@ function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[];
   ]
 }
 
+/** The rate limits as the simulator is handed them: Untrusted's throttle, with these devices in it. */
+function throttled(untrusted: string[]) {
+  return { groups: [{ id: 'untrusted', devices: untrusted, download_kbps: 1000, upload_kbps: 1000 }] }
+}
+
 test('Activate on the Ready page needs no internet, leaves the wizard for the daily view, and the wizard is gone for good', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
@@ -142,7 +147,12 @@ test('after a restart of the core the appliance is still activated, and the simu
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.activate()
-  const activated = { networks: { wan: 1 }, reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [], paused: [] }, dhcp: { ports: [2, 3, 4] } }
+  const activated = {
+    networks: { wan: 1 },
+    reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [], paused: [] },
+    rate_limits: throttled(['02:00:00:00:00:01']),
+    dhcp: { ports: [2, 3, 4] },
+  }
   await expect.poll(() => areas(testbed)).toEqual(activated)
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
@@ -162,6 +172,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   await expect.poll(() => areas(testbed)).toEqual({
     networks: { wan: 1 },
     reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }), black_hole: [], paused: [] },
+    rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
     dhcp: { ports: [2, 3, 4] },
   })
 })

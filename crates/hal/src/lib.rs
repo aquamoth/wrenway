@@ -25,7 +25,7 @@ pub mod varlink;
 #[cfg(feature = "mock")]
 pub mod mock;
 
-pub use areas::{AccessGroup, Dhcp, Networks, Reachability};
+pub use areas::{AccessGroup, Dhcp, GroupRateLimit, Networks, RateLimits, Reachability};
 pub use error::HalError;
 pub use observation::{Lease, Observation, Presence, Upstream, UpstreamLease};
 pub use time::Time;
@@ -35,7 +35,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 6;
+pub const CONTRACT_VERSION: u32 = 7;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -81,6 +81,9 @@ pub trait Hal: Send + Sync {
 
     /// Area: reachability. Converge to this whole desired state.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError>;
+
+    /// Area: rate limits. Converge to this whole desired state.
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError>;
 
     /// Area: DHCP. Converge to this whole desired state.
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError>;

@@ -1,58 +1,51 @@
 // One device in a bottom sheet, grown from the device page of prototype/daily-phone-ui (variant A):
-// its head (icon, name as an inline field, and the access group it is in, with that group's access as
-// a dot), its own pause button, a word on what that group means for it where that matters, and what
-// the appliance knows about it. Each part is a component of its own, in the order the sheet shows
-// them; a control for the device goes in under the head.
-import { api, MAX_NAME, type Device, type Group } from '../api/client'
+// its head (icon, and name as an inline field), its own pause button, the access group it is in, as
+// one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
+// group means for it where that matters, and what the appliance knows about it. Each part is a
+// component of its own, in the order the sheet shows them; a control for the device goes in under
+// the head.
+import { api, MAX_NAME, type Device } from '../api/client'
 import { useLive } from '../api/live'
 import type { SheetProps } from '../daily/sheets'
-import { AccessDot } from '../groups/access'
-import { useGroup } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { BottomSheet } from '../ui/BottomSheet'
 import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
+import { GroupChooser } from './GroupChooser'
 
 export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const device = useLive('devices')?.find((d) => d.id === id)
-  const group = useGroup(device?.spec.group ?? '')
   if (!device) return null
-  // A device in the Black hole reaches nothing, for good: a pause would change nothing, and its
-  // group's access would say nothing true, so neither shows.
+  // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
+  // no pause button.
   const offNetwork = device.spec.group === 'black_hole'
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name}>
-      <DeviceHead device={device} group={group} showAccess={!offNetwork} />
+      <DeviceHead device={device} />
       {!offNetwork && (
         <div className="mt-4">
           <DevicePause device={device} />
         </div>
       )}
+      <GroupChooser device={device} />
       <DeviceNotice group={device.spec.group} />
       <DeviceDetails device={device} />
     </BottomSheet>
   )
 }
 
-/** The device's icon and name, renamed in place, and under it the access group it is in, with that group's access as a dot. */
-function DeviceHead({ device, group, showAccess }: { device: Device; group: Group | undefined; showAccess: boolean }) {
+/** The device's icon and name, renamed in place. */
+function DeviceHead({ device }: { device: Device }) {
   const rename = async (name: string) => {
     const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } })
     return !error
   }
   return (
-    <div>
-      <div className="flex items-center gap-3">
-        <span className="text-4xl" aria-hidden="true">❔</span>
-        <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
-      </div>
-      <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-600">
-        <span aria-hidden="true">{lookOf(device.spec.group).icon}</span>
-        {group?.spec.name ?? device.spec.group}
-        {group && showAccess && <AccessDot group={group} />}
-      </p>
+    <div className="flex items-center gap-3">
+      <span className="text-4xl" aria-hidden="true">❔</span>
+      <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
     </div>
   )
 }
