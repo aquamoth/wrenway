@@ -19,6 +19,7 @@ mod error;
 pub mod events;
 mod session;
 mod setup;
+mod wans;
 
 use std::sync::Arc;
 
@@ -73,6 +74,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(setup::routes())
         .merge(accounts::routes())
         .merge(devices::routes())
+        .merge(wans::routes())
         .merge(events::routes())
 }
 

@@ -3,7 +3,8 @@
 //!
 //! A test drives it: [`MockHal::set_time`] moves its clock, [`MockHal::report`] puts an
 //! observation on its stream, [`MockHal::set_contract_version`] makes it a HAL of another
-//! contract version, and [`MockHal::set_failing`] makes it fail every area it is handed.
+//! contract version, [`MockHal::set_ports`] gives its box other ports, and [`MockHal::set_failing`]
+//! makes it fail every area it is handed.
 
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::{CONTRACT_VERSION, Hal, HalError, Handshake, Observation, Reachability};
+use crate::{CONTRACT_VERSION, Dhcp, Hal, HalError, Handshake, Networks, Observation, Reachability};
 
 /// One call the core made, as the mock recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +21,9 @@ pub enum Call {
     Handshake,
     Now,
     Observe,
+    ApplyNetworks(Networks),
     ApplyReachability(Reachability),
+    ApplyDhcp(Dhcp),
 }
 
 #[derive(Debug)]
@@ -32,6 +35,8 @@ pub struct MockHal {
 #[derive(Debug)]
 struct Inner {
     contract_version: u32,
+    /// The ports of the box, as the handshake names them.
+    ports: Vec<u32>,
     now: jiff::Timestamp,
     calls: Vec<Call>,
     /// Whether every `apply_*` call fails.
@@ -41,12 +46,13 @@ struct Inner {
 }
 
 impl MockHal {
-    /// A mock of the current contract version, whose clock stands at 2030-01-01T00:00:00Z until a
-    /// test moves it.
+    /// A mock of the current contract version, on a box with four ports (1 to 4, as the hardware
+    /// simulator's), whose clock stands at 2030-01-01T00:00:00Z until a test moves it.
     pub fn new() -> Arc<Self> {
         Arc::new(MockHal {
             inner: Mutex::new(Inner {
                 contract_version: CONTRACT_VERSION,
+                ports: vec![1, 2, 3, 4],
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 calls: Vec::new(),
                 failing: false,
@@ -58,6 +64,11 @@ impl MockHal {
 
     pub fn set_contract_version(&self, version: u32) {
         self.lock().contract_version = version;
+    }
+
+    /// The ports of the box, as the handshake names them from now on.
+    pub fn set_ports(&self, ports: Vec<u32>) {
+        self.lock().ports = ports;
     }
 
     pub fn set_time(&self, now: jiff::Timestamp) {
@@ -92,12 +103,38 @@ impl MockHal {
         self.lock().calls.clear();
     }
 
+    /// The last networks area the core handed over, if any.
+    pub fn networks(&self) -> Option<Networks> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyNetworks(n) => Some(n.clone()),
+            _ => None,
+        })
+    }
+
     /// The last reachability area the core handed over, if any.
     pub fn reachability(&self) -> Option<Reachability> {
         self.lock().calls.iter().rev().find_map(|c| match c {
             Call::ApplyReachability(r) => Some(r.clone()),
             _ => None,
         })
+    }
+
+    /// The last DHCP area the core handed over, if any.
+    pub fn dhcp(&self) -> Option<Dhcp> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyDhcp(d) => Some(d.clone()),
+            _ => None,
+        })
+    }
+
+    /// Records an `apply_*` call, which fails when the mock was told to fail.
+    fn applied(&self, call: Call) -> Result<(), HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(call);
+        if inner.failing {
+            return Err(HalError::Failed("the mock HAL was told to fail".into()));
+        }
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -110,7 +147,11 @@ impl Hal for MockHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::Handshake);
-        Ok(Handshake { contract_version: inner.contract_version, product: "mock HAL".into() })
+        Ok(Handshake {
+            contract_version: inner.contract_version,
+            product: "mock HAL".into(),
+            ports: inner.ports.clone(),
+        })
     }
 
     async fn now(&self) -> Result<jiff::Timestamp, HalError> {
@@ -127,13 +168,16 @@ impl Hal for MockHal {
         Ok(known.chain(live).boxed())
     }
 
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        self.applied(Call::ApplyNetworks(desired))
+    }
+
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
-        let mut inner = self.lock();
-        inner.calls.push(Call::ApplyReachability(desired));
-        if inner.failing {
-            return Err(HalError::Failed("the mock HAL was told to fail".into()));
-        }
-        Ok(())
+        self.applied(Call::ApplyReachability(desired))
+    }
+
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        self.applied(Call::ApplyDhcp(desired))
     }
 }
 

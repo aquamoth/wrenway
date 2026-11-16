@@ -27,7 +27,7 @@ async fn once_the_password_exists_a_request_without_a_session_is_refused() {
     let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
     let browser = core.anonymous();
 
-    for path in ["/api/v1/devices", "/api/v1/setup", "/api/v1/accounts", "/api/v1/openapi.json"] {
+    for path in ["/api/v1/devices", "/api/v1/wans", "/api/v1/setup", "/api/v1/accounts", "/api/v1/openapi.json"] {
         assert_eq!(browser.get(path).await, (401, not_signed_in()), "GET {path}");
     }
     let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
@@ -162,4 +162,21 @@ async fn a_live_subscription_with_a_session_stays_open_once_the_password_exists(
     let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
 
     assert_eq!(live.next().await, json!({ "topic": "devices", "kind": "changed", "item": device }));
+}
+
+#[tokio::test]
+async fn the_check_and_setting_the_wan_by_hand_need_no_session_before_the_password_and_one_after() {
+    let mut core = TestCore::start().await;
+    let browser = core.anonymous();
+
+    // The check page comes before the password: anyone setting up may read the WAN and set it.
+    assert_eq!(browser.get("/api/v1/wans").await.0, 200);
+    let (status, wan) = browser.patch("/api/v1/wans/1", json!({ "spec": { "port": 2 } })).await;
+    assert_eq!((status, &wan["spec"]["port"]), (200, &json!(2)));
+
+    core.client.save_password(PASSWORD).await;
+
+    assert_eq!(browser.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await, (401, not_signed_in()));
+    let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
+    assert_eq!((status, &wan["spec"]["port"]), (200, &json!(3)), "the signed-in browser still can");
 }

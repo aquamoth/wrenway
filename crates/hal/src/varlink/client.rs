@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 use zlink::Call;
 
 use super::{Connection, Endpoint, names};
-use crate::{Hal, HalError, Handshake, Observation, Reachability};
+use crate::{Dhcp, Hal, HalError, Handshake, Networks, Observation, Reachability};
 
 /// A HAL on the far end of a socket, seen through the same [`Hal`] trait as the mock.
 ///
@@ -96,8 +96,18 @@ impl Hal for VarlinkHal {
         Ok(stream.boxed())
     }
 
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::NETWORKS), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::REACHABILITY), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::DHCP), json!({ "desired": desired })).await?;
         Ok(())
     }
 }

@@ -382,6 +382,125 @@
           }
         }
       }
+    },
+    "/api/v1/wans": {
+      "get": {
+        "tags": [
+          "wans"
+        ],
+        "summary": "List the WANs.",
+        "operationId": "list_wans",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WanList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wans/{id}": {
+      "get": {
+        "tags": [
+          "wans"
+        ],
+        "summary": "Read one WAN.",
+        "operationId": "get_wan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The WAN's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wan"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "wans"
+        ],
+        "summary": "Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the\nappliance no longer picks the WAN by itself, so no lease on another port moves it. It applies\nat once, and every live subscriber hears the WAN as it is now.",
+        "operationId": "update_wan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The WAN's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WanUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The WAN, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wan"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The change can't be made, such as a port the box doesn't have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -591,6 +710,86 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_Wan": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`\nis a collection so that a second isn't ruled out.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/WanId"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/WanSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/WanStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`\nis a collection so that a second isn't ruled out.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/WanId"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/WanSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/WanStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "Device": {
         "type": "object",
         "description": "A device: a phone, computer, TV or other thing of the household's that uses the network.",
@@ -784,6 +983,27 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Wan"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "wans"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "What the server sends on the socket, by topic."
@@ -884,6 +1104,7 @@
         "type": "string",
         "description": "A step of the first-boot wizard. The variants are in the wizard's order, and the order\nmatters: a step after [`Step::Password`] needs the admin password to exist.\n\n**Adding a step:** a variant here, in its place in the wizard's order (the first one is where a\nfresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.",
         "enum": [
+          "check",
           "password",
           "ready"
         ]
@@ -892,8 +1113,175 @@
         "type": "string",
         "description": "What can be subscribed to.",
         "enum": [
-          "devices"
+          "devices",
+          "wans"
         ]
+      },
+      "Wan": {
+        "type": "object",
+        "description": "A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`\nis a collection so that a second isn't ruled out.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/WanId"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/WanSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WanStatus"
+          }
+        }
+      },
+      "WanId": {
+        "type": "string",
+        "description": "A WAN's id. There is one WAN, `1`, for now.",
+        "example": "1"
+      },
+      "WanLease": {
+        "type": "object",
+        "description": "A DHCPv4 lease from the upstream.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address leased to the appliance.",
+            "example": "198.51.100.102"
+          },
+          "gateway": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The upstream gateway, when the lease names one.",
+            "example": "198.51.100.1"
+          }
+        }
+      },
+      "WanList": {
+        "type": "object",
+        "description": "The WANs. There is one for now.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Wan"
+            }
+          }
+        }
+      },
+      "WanSpec": {
+        "type": "object",
+        "description": "Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner\ndoes, the appliance picks it by itself: the first port whose lease reaches the internet, or, with\nno internet anywhere, the first port that got a lease.",
+        "properties": {
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set\none by hand, and no port has a lease.",
+            "example": 2,
+            "minimum": 0
+          }
+        }
+      },
+      "WanSpecPatch": {
+        "type": "object",
+        "description": "A change to the WAN's spec, as a client writes it. A field left out stays as it is.",
+        "properties": {
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Makes this port the WAN by hand, by the number printed on the box: any port the box has,\nwith a lease or not. From then on the appliance no longer picks the WAN by itself.",
+            "example": 4,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "WanStatus": {
+        "type": "object",
+        "description": "What the appliance observes on its WAN. Only the appliance writes it.",
+        "required": [
+          "checking",
+          "internet",
+          "ports",
+          "other_routers"
+        ],
+        "properties": {
+          "checking": {
+            "type": "boolean",
+            "description": "True while the appliance can't tell yet what its ports see, such as while its HAL starts;\n`lease` and `internet` then say nothing."
+          },
+          "internet": {
+            "type": "boolean",
+            "description": "Whether the internet check passes over the WAN: DNS resolves and HTTPS opens."
+          },
+          "lease": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WanLease",
+                "description": "The lease an upstream DHCP server (a modem, or another router) gave the appliance on the WAN\nport. Null while there is none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_routers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports, other than the WAN's, where another router hands out addresses, such as an old\nrouter left on the LAN side. The appliance's own DHCP server serves nothing there.",
+            "example": [
+              3
+            ]
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Every port of the box, by the number printed on it: any of them can be made the WAN by hand.\nEmpty while checking.",
+            "example": [
+              1,
+              2,
+              3,
+              4
+            ]
+          }
+        }
+      },
+      "WanUpdate": {
+        "type": "object",
+        "description": "A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/WanSpecPatch"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

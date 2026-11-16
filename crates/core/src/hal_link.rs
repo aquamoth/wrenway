@@ -59,7 +59,7 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
         }));
     }
     let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
-    engine.connected(hal).await.map_err(ConnectError::Failed)?;
+    engine.connected(hal, handshake.ports.clone()).await.map_err(ConnectError::Failed)?;
     tracing::info!("connected to the HAL ({}, contract version {})", handshake.product, handshake.contract_version);
     Ok(observations)
 }

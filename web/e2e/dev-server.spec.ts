@@ -20,7 +20,9 @@ test('the Vite dev server serves the web UI over HTTPS and forwards the API and 
     const page = await testbed.phone()
     await until('Vite to serve the web UI', async () => (await page.goto(`https://localhost:${port}/`))?.ok() ?? false)
 
-    // Saving the password through Vite signs this browser in: the cookie comes through the proxy.
+    // Past the check, then saving the password through Vite signs this browser in: the cookie
+    // comes through the proxy.
+    await page.getByRole('button', { name: 'Continue without internet' }).click()
     await page.getByRole('button', { name: 'Next', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
     expect((await testbed.get('/api/v1/devices')).status).toBe(401)

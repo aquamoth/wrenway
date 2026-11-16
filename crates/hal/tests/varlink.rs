@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    CONTRACT_VERSION, Hal, Lease, Observation, Reachability,
+    CONTRACT_VERSION, Dhcp, Hal, Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -142,4 +142,59 @@ async fn no_hal_on_the_socket_is_unreachable() {
     let err = client.handshake().await.unwrap_err();
 
     assert!(matches!(err, wrenway_hal::HalError::Unreachable(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_networks_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = Networks { wan: Some(2) };
+
+    served.client().apply_networks(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyNetworks(desired)]);
+}
+
+#[tokio::test]
+async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
+    let leased = Observation::upstream(Upstream {
+        port: 2,
+        lease: Some(UpstreamLease {
+            address: "198.51.100.102".into(),
+            gateway: Some("198.51.100.1".into()),
+            obtained: Time("2030-01-01T10:00:00Z".parse().unwrap()),
+            internet: true,
+            reached_internet: Some(Time("2030-01-01T10:00:02.5Z".parse().unwrap())),
+        }),
+    });
+    let pulled = Observation::upstream(Upstream { port: 2, lease: None });
+    let mock = MockHal::new();
+    mock.report(leased.clone());
+    mock.report(pulled.clone());
+    let served = Served::start(mock);
+
+    let mut stream = served.client().observe().await.unwrap();
+
+    assert_eq!(stream.next().await, Some(leased));
+    assert_eq!(stream.next().await, Some(pulled));
+}
+
+#[tokio::test]
+async fn the_handshake_names_the_ports_of_the_box() {
+    let mock = MockHal::new();
+    mock.set_ports(vec![1, 2]);
+    let served = Served::start(mock);
+
+    assert_eq!(served.client().handshake().await.unwrap().ports, vec![1, 2]);
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_dhcp_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = Dhcp { ports: vec![1, 4] };
+
+    served.client().apply_dhcp(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyDhcp(desired)]);
 }

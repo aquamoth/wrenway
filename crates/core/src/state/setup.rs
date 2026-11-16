@@ -12,8 +12,11 @@ use crate::refusal::Refusal;
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
-    /// The admin password: the root account.
+    /// The check: is there internet, and which port is the WAN. It needs no password, so a fresh
+    /// appliance starts here.
     #[default]
+    Check,
+    /// The admin password: the root account.
     Password,
     /// What was set, before Activate.
     Ready,
@@ -57,7 +60,7 @@ mod tests {
 
     #[test]
     fn a_fresh_wizard_is_at_its_first_step() {
-        assert_eq!(WizardPlace::default(), WizardPlace { step: Step::Password, furthest_step: Step::Password });
+        assert_eq!(WizardPlace::default(), WizardPlace { step: Step::Check, furthest_step: Step::Check });
     }
 
     #[test]
@@ -66,6 +69,7 @@ mod tests {
 
         assert_eq!(refusal.code(), "needs_password");
         assert!(WizardPlace::default().moved_to(Step::Password, false).is_ok());
+        assert!(WizardPlace::default().moved_to(Step::Check, false).is_ok());
     }
 
     #[test]

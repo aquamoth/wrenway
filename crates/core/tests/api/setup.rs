@@ -2,21 +2,26 @@ use serde_json::json;
 
 use crate::support::{PASSWORD, TestCore};
 
-#[tokio::test]
-async fn a_fresh_appliance_is_at_the_password_step_with_no_password() {
-    let core = TestCore::start().await;
-
-    assert_eq!(
-        core.get("/api/v1/setup").await,
-        (
-            200,
-            json!({ "spec": { "step": "password" }, "status": { "password_saved": false, "furthest_step": "password" } })
-        )
-    );
-}
-
 fn setup(step: &str, password_saved: bool, furthest_step: &str) -> serde_json::Value {
     json!({ "spec": { "step": step }, "status": { "password_saved": password_saved, "furthest_step": furthest_step } })
+}
+
+#[tokio::test]
+async fn a_fresh_appliance_is_at_the_check_step_with_no_password() {
+    let core = TestCore::start().await;
+
+    assert_eq!(core.get("/api/v1/setup").await, (200, setup("check", false, "check")));
+}
+
+#[tokio::test]
+async fn the_wizard_goes_from_the_check_to_the_password_before_any_password_exists() {
+    let core = TestCore::start().await;
+
+    let answer = core.patch("/api/v1/setup", json!({ "spec": { "step": "password" } })).await;
+
+    assert_eq!(answer, (200, setup("password", false, "password")));
+    let back = core.patch("/api/v1/setup", json!({ "spec": { "step": "check" } })).await;
+    assert_eq!(back, (200, setup("check", false, "password")));
 }
 
 #[tokio::test]
@@ -27,7 +32,7 @@ async fn the_wizard_can_not_go_past_the_password_before_it_is_saved() {
 
     let expected = json!({ "code": "needs_password", "message": "The admin password comes first: save it to go on." });
     assert_eq!(answer, (422, expected));
-    assert_eq!(core.get("/api/v1/setup").await.1, setup("password", false, "password"));
+    assert_eq!(core.get("/api/v1/setup").await.1, setup("check", false, "check"));
 }
 
 #[tokio::test]

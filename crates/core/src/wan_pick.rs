@@ -1,0 +1,91 @@
+//! The WAN pick: which port is the WAN, from the leases the ports have now. Pure: time is an
+//! input (when each port got its lease, and when it first reached the internet, both by the HAL's
+//! clock), so every rule is a plain unit test. The rules are The WAN in `docs/design/first-boot.md`.
+
+use crate::observations::PortLeases;
+
+/// The WAN port, or `None` when no port has a lease.
+///
+/// - The port whose lease reached the internet first is the WAN, without waiting for the other
+///   ports. It stays the WAN while its lease lasts, even while the internet is down again: a modem
+///   whose line drops for a moment doesn't move the WAN to another port.
+/// - With leases but none that has reached the internet, the port that got its lease first is
+///   the WAN: the appliance may sit behind another router that isn't online yet, and nobody is
+///   asked about it.
+/// - Two ports at the same moment: the lower port number, so the answer never depends on order.
+pub fn pick(leases: &PortLeases) -> Option<u32> {
+    // Each candidate is a pair (time, port). Rust compares pairs by their first part, then by
+    // their second, so the smallest pair is the earliest time, and the lower port on a tie.
+    // `?` inside the closure skips a lease that hasn't reached the internet.
+    let first_online = leases.iter().filter_map(|(port, lease)| Some((lease.reached_internet?, *port))).min();
+    let first_leased = || leases.iter().map(|(port, lease)| (lease.obtained, *port)).min();
+    first_online.or_else(first_leased).map(|(_, port)| port)
+}
+
+#[cfg(test)]
+mod tests {
+    use wrenway_hal::{Time, UpstreamLease};
+
+    use super::*;
+
+    fn at(minute: u32) -> Time {
+        Time(format!("2030-01-01T10:{minute:02}:00Z").parse().unwrap())
+    }
+
+    /// A lease obtained at minute `obtained`, which first reached the internet at minute `reached`,
+    /// if it has, with the internet up now or not.
+    fn lease(obtained: u32, reached: Option<u32>, internet: bool) -> UpstreamLease {
+        UpstreamLease {
+            address: "198.51.100.102".into(),
+            gateway: Some("198.51.100.1".into()),
+            obtained: at(obtained),
+            internet,
+            reached_internet: reached.map(at),
+        }
+    }
+
+    fn ports(leases: impl IntoIterator<Item = (u32, UpstreamLease)>) -> PortLeases {
+        leases.into_iter().collect()
+    }
+
+    #[test]
+    fn with_no_lease_on_any_port_there_is_no_wan() {
+        assert_eq!(pick(&ports([])), None);
+    }
+
+    #[test]
+    fn a_port_with_a_lease_but_no_internet_is_the_wan() {
+        assert_eq!(pick(&ports([(2, lease(0, None, false))])), Some(2));
+    }
+
+    #[test]
+    fn with_leases_but_no_internet_the_first_port_that_got_a_lease_is_the_wan() {
+        let leases = ports([(1, lease(5, None, false)), (2, lease(3, None, false)), (3, lease(4, None, false))]);
+
+        assert_eq!(pick(&leases), Some(2));
+    }
+
+    #[test]
+    fn the_first_lease_that_reaches_the_internet_makes_its_port_the_wan_at_once() {
+        // Port 1 got its lease first, but port 2 reached the internet: the other ports are not
+        // waited for.
+        assert_eq!(pick(&ports([(1, lease(0, None, false)), (2, lease(5, Some(6), true))])), Some(2));
+    }
+
+    #[test]
+    fn a_slower_port_reaching_the_internet_later_does_not_take_the_wan() {
+        assert_eq!(pick(&ports([(1, lease(0, Some(9), true)), (2, lease(5, Some(6), true))])), Some(2));
+    }
+
+    #[test]
+    fn a_lease_that_reached_the_internet_keeps_the_wan_while_its_internet_is_down() {
+        // Port 1 is an old router with no internet; port 2 is the modem, whose line dropped.
+        assert_eq!(pick(&ports([(1, lease(0, None, false)), (2, lease(5, Some(6), false))])), Some(2));
+    }
+
+    #[test]
+    fn two_ports_at_the_same_moment_go_to_the_lower_port_number() {
+        assert_eq!(pick(&ports([(3, lease(0, None, false)), (2, lease(0, None, false))])), Some(2));
+        assert_eq!(pick(&ports([(3, lease(0, Some(1), true)), (2, lease(0, Some(1), true))])), Some(2));
+    }
+}

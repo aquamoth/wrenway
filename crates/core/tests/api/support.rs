@@ -17,7 +17,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 use wrenway_core::{api, engine::Engine, hal_link, store::SqliteStore};
-use wrenway_hal::{Lease, Observation, mock::MockHal};
+use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
 
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
@@ -108,6 +108,32 @@ impl TestCore {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("the core never listed {mac}");
+    }
+
+    /// The HAL reports that `port` sees an upstream that gave the appliance a lease, with the
+    /// internet coming through it or not. Both date from one moment by the HAL's clock.
+    pub fn report_upstream(&self, port: u32, internet: bool) {
+        let now = Time("2030-01-01T00:00:00Z".parse().unwrap());
+        let lease = UpstreamLease {
+            address: format!("198.51.100.{}", 100 + port),
+            gateway: Some("198.51.100.1".into()),
+            obtained: now,
+            internet,
+            reached_internet: internet.then_some(now),
+        };
+        self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease) }));
+    }
+
+    /// `GET path`, again and again until its answer passes `check`, and that answer.
+    pub async fn get_until(&self, path: &str, check: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..500 {
+            let (_, answer) = self.get(path).await;
+            if check(&answer) {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{path} never answered as expected");
     }
 }
 

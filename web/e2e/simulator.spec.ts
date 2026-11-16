@@ -11,8 +11,38 @@ test('a device reported from the command line is in Untrusted, and the simulator
     expect.objectContaining({ spec: { name: 'tv', group: 'untrusted' } }),
   ])
   await expect.poll(async () => JSON.parse(await testbed.sim('show'))).toEqual({
+    networks: { wan: null },
     reachability: { black_hole: ['02:00:00:00:00:0a'] },
+    dhcp: { ports: [1, 2, 3, 4] },
   })
+})
+
+test('the core hands the simulator a networks state that names the WAN port', async ({ testbed }) => {
+  await testbed.start()
+  const networks = async () => JSON.parse(await testbed.sim('show')).networks
+  await expect.poll(networks).toEqual({ wan: null })
+
+  const reported = JSON.parse(await testbed.sim('upstream', '2'))
+  expect(reported).toEqual({
+    port: 2,
+    lease: { address: '198.51.100.102', gateway: '198.51.100.1', obtained: expect.any(String), internet: false },
+  })
+  await expect.poll(networks).toEqual({ wan: 2 })
+
+  expect(JSON.parse(await testbed.sim('unplug', '2'))).toEqual({ port: 2 })
+  await expect.poll(networks).toEqual({ wan: null })
+})
+
+test('the simulator refuses a cable in a port its box does not have', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('upstream', '5')).rejects.toThrow(/InvalidPort/)
+})
+
+test('the simulator refuses the internet on a port with nothing upstream', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('internet', '3', 'up')).rejects.toThrow(/NoUpstream/)
 })
 
 test('the simulator refuses a hardware address that is not one', async ({ testbed }) => {

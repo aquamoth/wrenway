@@ -1,5 +1,10 @@
-//! What the appliance only observes: the HAL's reports, as the store keeps them. None of it is
-//! part of the state model or of a revision.
+//! What the appliance only observes: the HAL's reports, as the store keeps them, or as the engine
+//! keeps them in memory while one HAL is connected. None of it is part of the state model or of a
+//! revision.
+
+use std::collections::BTreeMap;
+
+use wrenway_hal::UpstreamLease;
 
 use crate::state::DeviceId;
 
@@ -17,4 +22,23 @@ pub struct SeenDevice {
     pub first_seen: jiff::Timestamp,
     /// When the appliance last saw it, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
+}
+
+/// The lease on each port of the appliance that has one, by port number: what each port sees
+/// upstream, as the HAL reported it, with the HAL's times. A port with a lease is a candidate for
+/// the WAN; one that isn't the WAN has another router on it, which hands out addresses there.
+pub type PortLeases = BTreeMap<u32, UpstreamLease>;
+
+/// The box's ports as the connected HAL sees them: which ports the box has, and what each one sees
+/// upstream.
+///
+/// This is live state: the engine keeps it in memory for as long as one HAL is connected, never in
+/// the store, and the next HAL names and reports it afresh. So the WAN check runs again after every
+/// restart of the core or the HAL, and notices a cable that moved in the meantime.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Ports {
+    /// Every port of the box, by the number printed on it, as the HAL named them at its handshake.
+    pub all: Vec<u32>,
+    /// The lease on each port that has one.
+    pub leases: PortLeases,
 }

@@ -10,3 +10,4 @@ mod events;
 mod openapi;
 mod sessions;
 mod setup;
+mod wans;

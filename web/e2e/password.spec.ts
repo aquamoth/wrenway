@@ -1,14 +1,23 @@
 // The admin password step of first boot, at phone width: the suggestion, saving it, which signs
-// this browser in, and the wizard resuming where it was after a restart of the core.
+// this browser in, and the wizard resuming where it was after a restart of the core. It comes after
+// the check page, which a fresh appliance opens on.
+import type { Page } from '@playwright/test'
 import { expect, test } from './testbed'
+
+/** Opens the wizard on a fresh appliance and goes on past the check, as the owner does. */
+async function toPasswordStep(page: Page) {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
+}
 
 test('the password page suggests a strong password, shown and edited in place, for a password manager to save under root', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
 
-  await page.goto('/')
+  await toPasswordStep(page)
 
-  await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
   const field = page.getByLabel('Admin password')
   await expect(field).toHaveAttribute('type', 'text')
   await expect(field).toHaveAttribute('autocomplete', 'new-password')
@@ -31,7 +40,7 @@ test('the whole of the longest suggestion shows on a narrow phone', async ({ tes
   await testbed.start()
   const page = await testbed.phone()
   await page.setViewportSize({ width: 360, height: 780 })
-  await page.goto('/')
+  await toPasswordStep(page)
   const field = page.getByLabel('Admin password')
 
   // Four words of six letters and a four-digit number: as long as a suggestion gets.
@@ -44,7 +53,7 @@ test('New password suggests another, Copy copies it, and the icon button hides a
   await testbed.start()
   const page = await testbed.phone()
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
-  await page.goto('/')
+  await toPasswordStep(page)
   const field = page.getByLabel('Admin password')
   const first = await field.inputValue()
 
@@ -64,7 +73,7 @@ test('New password suggests another, Copy copies it, and the icon button hides a
 test('saving the password signs this browser in with a cookie that is HttpOnly, Secure and SameSite=Strict, and closes the API to everyone else', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
-  await page.goto('/')
+  await toPasswordStep(page)
   expect((await testbed.get('/api/v1/devices')).status).toBe(200)
 
   await page.getByRole('button', { name: 'Next', exact: true }).click()
@@ -80,7 +89,7 @@ test('saving the password signs this browser in with a cookie that is HttpOnly, 
 test('after a restart of the core the wizard resumes at its step, the session is still signed in, and the password signs in another browser', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
-  await page.goto('/')
+  await toPasswordStep(page)
   const password = await page.getByLabel('Admin password').inputValue()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
@@ -109,6 +118,11 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  // The check is the first step: nothing to go back to, and nowhere visited to go forward to.
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Back' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Forward' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Forward' })).toHaveCount(0)
@@ -116,9 +130,13 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await page.getByRole('button', { name: 'Back' }).click()
 
   await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Back' })).toHaveCount(0)
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
+  // Back to the check, which still works once the password exists, and Forward again.
+  await page.getByRole('button', { name: 'Back' }).click()
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await expect(page.getByText('No internet cable')).toBeVisible()
+  await page.getByRole('button', { name: 'Forward' }).click()
   await page.getByRole('button', { name: 'Forward' }).click()
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
 
@@ -145,7 +163,25 @@ test('a test can open a phone that is signed in already', async ({ testbed }) =>
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
 
-  await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
+  // Signed in, so no sign-in page: the wizard, where the appliance keeps it.
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   expect((await testbed.get('/api/v1/setup')).status).toBe(200)
   expect(await page.evaluate(async () => (await fetch('/api/v1/devices')).status)).toBe(200)
+})
+
+test('the check page stays live once the password is saved, with no reload', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  // Its live updates opened before the password existed, so without the session cookie.
+  await toPasswordStep(page)
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Back' }).click()
+  await page.getByRole('button', { name: 'Back' }).click()
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await testbed.sim('upstream', '2', '--internet')
+
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeVisible()
 })

@@ -13,11 +13,13 @@ mod accounts;
 mod devices;
 mod groups;
 mod setup;
+mod wans;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::GroupId;
 pub use setup::{SetupSpecPatch, Step, WizardPlace};
+pub use wans::WanSpecPatch;
 
 use std::collections::BTreeMap;
 
@@ -33,6 +35,11 @@ pub struct State {
     /// root account; from then on the API needs a session.
     #[serde(default)]
     pub accounts: BTreeMap<AccountId, Account>,
+    /// The WAN port the owner set by hand, by the number printed on the box; `None` while the
+    /// appliance picks it by itself. A hand choice is intent, so it is kept here, survives a
+    /// restart, and no lease on another port moves it.
+    #[serde(default)]
+    pub wan_port: Option<u32>,
 }
 
 impl State {

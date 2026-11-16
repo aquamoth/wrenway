@@ -16,7 +16,7 @@ use wrenway_hal::{
     varlink::{Endpoint, HalServer, runtime_dir},
 };
 
-use control::{areas::AreasProxy, devices::DevicesProxy};
+use control::{areas::AreasProxy, devices::DevicesProxy, ports::PortsProxy};
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
 /// then drive it with the subcommands from another terminal.
@@ -52,8 +52,35 @@ enum Command {
         #[arg(long)]
         hostname: Option<String>,
     },
+    /// A cable to a router that hands out addresses goes into a port, and its DHCP server gives the
+    /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
+    /// upstream, or an old router left on the LAN side.
+    Upstream {
+        /// The port, by its number on the box, from 1 to 4.
+        port: u32,
+        /// The internet comes through it at once.
+        #[arg(long)]
+        internet: bool,
+    },
+    /// The cable on a port is pulled: its upstream and its lease are gone.
+    Unplug {
+        /// The port, by its number on the box, from 1 to 4.
+        port: u32,
+    },
+    /// The internet beyond a port's upstream comes up or goes down.
+    Internet {
+        /// The port, by its number on the box, from 1 to 4.
+        port: u32,
+        state: UpOrDown,
+    },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet).
     Show,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum UpOrDown {
+    Up,
+    Down,
 }
 
 fn default_hal() -> PathBuf {
@@ -86,6 +113,18 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&leased.lease).expect("JSON"));
             Ok(())
         }
+        Command::Upstream { port, internet } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.upstream(port, Some(internet)).await)
+        }
+        Command::Unplug { port } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.unplug(port).await)
+        }
+        Command::Internet { port, state } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.internet(port, matches!(state, UpOrDown::Up)).await)
+        }
         Command::Show => {
             let mut conn = control::connect(&cli.control).await?;
             let shown = conn.show().await.map_err(|e| e.to_string())?.map_err(|()| "show failed".to_string())?;
@@ -93,6 +132,15 @@ async fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Prints what a port sees upstream now, as the simulator reported it, as JSON.
+fn print_upstream(
+    answer: zlink::Result<Result<control::ports::Reported, control::ports::PortsError>>,
+) -> Result<(), String> {
+    let reported = answer.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+    println!("{}", serde_json::to_string_pretty(&reported.upstream).expect("JSON"));
+    Ok(())
 }
 
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM.

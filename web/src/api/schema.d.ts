@@ -135,6 +135,45 @@ export interface paths {
         patch: operations["update_setup"];
         trace?: never;
     };
+    "/api/v1/wans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the WANs. */
+        get: operations["list_wans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wans/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one WAN. */
+        get: operations["get_wan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the
+         *     appliance no longer picks the WAN by itself, so no lease on another port moves it. It applies
+         *     at once, and every live subscriber hears the WAN as it is now.
+         */
+        patch: operations["update_wan"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -205,6 +244,28 @@ export interface components {
                 id: components["schemas"]["DeviceId"];
                 spec: components["schemas"]["DeviceSpec"];
                 status: components["schemas"]["DeviceStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Wan: {
+            items: {
+                id: components["schemas"]["WanId"];
+                spec: components["schemas"]["WanSpec"];
+                status: components["schemas"]["WanStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
+             *     is a collection so that a second isn't ruled out.
+             */
+            item: {
+                id: components["schemas"]["WanId"];
+                spec: components["schemas"]["WanSpec"];
+                status: components["schemas"]["WanStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -292,10 +353,13 @@ export interface components {
          */
         Role: "owner";
         /** @description What the server sends on the socket, by topic. */
-        ServerMessage: components["schemas"]["CollectionEvent_Device"] & {
+        ServerMessage: (components["schemas"]["CollectionEvent_Device"] & {
             /** @enum {string} */
             topic: "devices";
-        };
+        }) | (components["schemas"]["CollectionEvent_Wan"] & {
+            /** @enum {string} */
+            topic: "wans";
+        });
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
          *     its path names it.
@@ -340,12 +404,101 @@ export interface components {
          *     fresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.
          * @enum {string}
          */
-        Step: "password" | "ready";
+        Step: "check" | "password" | "ready";
         /**
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices";
+        Topic: "devices" | "wans";
+        /**
+         * @description A way the appliance reaches the internet: a port with an upstream. There is one for now; `wans`
+         *     is a collection so that a second isn't ruled out.
+         */
+        Wan: {
+            id: components["schemas"]["WanId"];
+            spec: components["schemas"]["WanSpec"];
+            status: components["schemas"]["WanStatus"];
+        };
+        /**
+         * @description A WAN's id. There is one WAN, `1`, for now.
+         * @example 1
+         */
+        WanId: string;
+        /** @description A DHCPv4 lease from the upstream. */
+        WanLease: {
+            /**
+             * @description The address leased to the appliance.
+             * @example 198.51.100.102
+             */
+            address: string;
+            /**
+             * @description The upstream gateway, when the lease names one.
+             * @example 198.51.100.1
+             */
+            gateway?: string | null;
+        };
+        /** @description The WANs. There is one for now. */
+        WanList: {
+            items: components["schemas"]["Wan"][];
+        };
+        /**
+         * @description Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner
+         *     does, the appliance picks it by itself: the first port whose lease reaches the internet, or, with
+         *     no internet anywhere, the first port that got a lease.
+         */
+        WanSpec: {
+            /**
+             * Format: int32
+             * @description The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set
+             *     one by hand, and no port has a lease.
+             * @example 2
+             */
+            port?: number | null;
+        };
+        /** @description A change to the WAN's spec, as a client writes it. A field left out stays as it is. */
+        WanSpecPatch: {
+            /**
+             * Format: int32
+             * @description Makes this port the WAN by hand, by the number printed on the box: any port the box has,
+             *     with a lease or not. From then on the appliance no longer picks the WAN by itself.
+             * @example 4
+             */
+            port?: number | null;
+        };
+        /** @description What the appliance observes on its WAN. Only the appliance writes it. */
+        WanStatus: {
+            /**
+             * @description True while the appliance can't tell yet what its ports see, such as while its HAL starts;
+             *     `lease` and `internet` then say nothing.
+             */
+            checking: boolean;
+            /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
+            internet: boolean;
+            lease?: components["schemas"]["WanLease"] | null;
+            /**
+             * @description The ports, other than the WAN's, where another router hands out addresses, such as an old
+             *     router left on the LAN side. The appliance's own DHCP server serves nothing there.
+             * @example [
+             *       3
+             *     ]
+             */
+            other_routers: number[];
+            /**
+             * @description Every port of the box, by the number printed on it: any of them can be made the WAN by hand.
+             *     Empty while checking.
+             * @example [
+             *       1,
+             *       2,
+             *       3,
+             *       4
+             *     ]
+             */
+            ports: number[];
+        };
+        /** @description A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are. */
+        WanUpdate: {
+            spec: components["schemas"]["WanSpecPatch"];
+        };
     };
     responses: never;
     parameters: never;
@@ -656,6 +809,99 @@ export interface operations {
                 };
             };
             /** @description The wizard can't go there, such as past the admin password before it is saved */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_wans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WanList"];
+                };
+            };
+        };
+    };
+    get_wan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The WAN's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wan"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_wan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The WAN's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WanUpdate"];
+            };
+        };
+        responses: {
+            /** @description The WAN, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wan"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The change can't be made, such as a port the box doesn't have */
             422: {
                 headers: {
                     [name: string]: unknown;

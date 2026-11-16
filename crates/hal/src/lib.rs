@@ -19,29 +19,39 @@
 pub mod areas;
 mod error;
 mod observation;
+mod time;
 pub mod varlink;
 
 #[cfg(feature = "mock")]
 pub mod mock;
 
-pub use areas::Reachability;
+pub use areas::{Dhcp, Networks, Reachability};
 pub use error::HalError;
-pub use observation::{Lease, Observation};
+pub use observation::{Lease, Observation, Upstream, UpstreamLease};
+pub use time::Time;
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 3;
 
-/// What a HAL says about itself when the core connects.
+/// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
+/// box it runs on.
+///
+/// Fields added since the first contract have a default, so that the handshake of a HAL built
+/// against an older contract still reads, and the core can refuse that HAL by its version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Handshake {
     // The version of this contract that the HAL was built against.
     pub contract_version: u32,
     // What the HAL is, for logs ("wrenway-simulator", a hardware model's HAL, …).
     pub product: String,
+    // The box's Ethernet ports, by the numbers printed on it, lowest first. Any of them can be the
+    // WAN.
+    #[serde(default)]
+    pub ports: Vec<u32>,
 }
 
 /// The HAL, as the core sees it and as every HAL implements it.
@@ -61,10 +71,32 @@ pub trait Hal: Send + Sync {
     /// that tests can drive time.
     async fn now(&self) -> Result<jiff::Timestamp, HalError>;
 
-    /// The observation stream: first what the HAL knows now (the current leases), then each new
-    /// thing it sees, as it happens. It ends only when the HAL goes away.
+    /// The observation stream: first what the HAL knows now (the current leases, and what each port
+    /// sees upstream), then each new thing it sees, as it happens. It ends only when the HAL goes
+    /// away.
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError>;
+
+    /// Area: networks. Converge to this whole desired state.
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError>;
 
     /// Area: reachability. Converge to this whole desired state.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError>;
+
+    /// Area: DHCP. Converge to this whole desired state.
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_handshake_of_a_hal_of_an_older_contract_still_reads_so_it_can_be_refused_by_its_version() {
+        let older = serde_json::json!({ "contract_version": 2, "product": "an older HAL" });
+
+        let handshake: Handshake = serde_json::from_value(older).unwrap();
+
+        assert_eq!(handshake.contract_version, 2);
+        assert_eq!(handshake.ports, Vec::<u32>::new());
+    }
 }
