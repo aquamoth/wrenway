@@ -7,7 +7,7 @@ test('a reported device shows up live, and a rename reaches every client and sur
   await testbed.start()
   const other = await (await browser.newContext({ ...devices['Pixel 7'], baseURL: process.env.WRENWAY_E2E_UI_URL })).newPage()
   for (const p of [page, other]) {
-    await p.goto('/')
+    await p.goto('/#devices')
     await expect(p.getByText('No devices yet.')).toBeVisible()
   }
 
