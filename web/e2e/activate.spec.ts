@@ -152,6 +152,8 @@ test('after a restart of the core the appliance is still activated, and the simu
     reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [], paused: [] },
     rate_limits: throttled(['02:00:00:00:00:01']),
     dhcp: { ports: [2, 3, 4] },
+    internet_off: { groups: [] },
+    alarm: { wake_at: null },
   }
   await expect.poll(() => areas(testbed)).toEqual(activated)
   const page = await testbed.phone({ signedIn: true })
@@ -174,5 +176,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }), black_hole: [], paused: [] },
     rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
     dhcp: { ports: [2, 3, 4] },
+    internet_off: { groups: [] },
+    alarm: { wake_at: null },
   })
 })

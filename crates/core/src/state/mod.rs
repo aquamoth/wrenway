@@ -12,12 +12,14 @@
 mod accounts;
 mod devices;
 mod groups;
+mod schedules;
 mod setup;
 mod wans;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
+pub use schedules::{BlockSpec, Day, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay};
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open};
 pub use wans::WanSpecPatch;
 
@@ -52,6 +54,11 @@ pub struct State {
     /// and no rollback can undo it; only a factory reset goes back to first boot.
     #[serde(default)]
     pub activated: bool,
+    /// The schedules, by id. Their blocks are worked out from these and the time whenever they are
+    /// needed (see [`crate::derive::blocks`]), never kept, so a restart or a rollback is right at
+    /// once, even in the middle of a block.
+    #[serde(default)]
+    pub schedules: BTreeMap<ScheduleId, ScheduleSpec>,
 }
 
 impl State {

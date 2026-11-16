@@ -187,6 +187,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the schedules, oldest first, each with its running and next block. */
+        get: operations["list_schedules"];
+        put?: never;
+        /**
+         * Create a schedule. It applies at once: while one of its blocks runs, its access groups' internet
+         *     is off, and the appliance's management stays reachable. Every live subscriber hears it, and the
+         *     access groups it changes.
+         */
+        post: operations["create_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/schedules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one schedule. */
+        get: operations["get_schedule"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a schedule: whatever it turned off comes back on at once. Live subscribers to
+         *     `schedules` hear every schedule again, without it.
+         */
+        delete: operations["delete_schedule"];
+        options?: never;
+        head?: never;
+        /**
+         * Change what people set for a schedule, such as deactivating it (`active: false`): then it turns
+         *     nothing off until it is activated again. It applies at once, and every live subscriber hears it.
+         */
+        patch: operations["update_schedule"];
+        trace?: never;
+    };
     "/api/v1/setup": {
         parameters: {
             query?: never;
@@ -278,7 +325,7 @@ export interface components {
          *     out, so that every client shows the same.
          * @enum {string}
          */
-        Access: "free" | "paused";
+        Access: "free" | "limited" | "paused";
         /** @description Someone who signs in to the appliance. This build has only the root account, the owner's. */
         Account: {
             id: components["schemas"]["AccountId"];
@@ -328,6 +375,37 @@ export interface components {
         Author: {
             account: components["schemas"]["AccountId"];
             via: components["schemas"]["Via"];
+        };
+        /**
+         * @description One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the
+         *     schedule's access groups is off. Blocks are worked out from the schedules and the time whenever
+         *     they are needed, never kept.
+         */
+        Block: {
+            end: components["schemas"]["Moment"];
+            /** @description The schedule it is a block of. */
+            schedule: components["schemas"]["ScheduleId"];
+            start: components["schemas"]["Moment"];
+        };
+        /**
+         * @description One recurring block of a schedule: on each of `days`, from `start` to `end`, by the clocks at
+         *     home (the appliance's time zone), so it keeps its hours across a DST change. An `end` at or
+         *     before its `start` is on the next day: 21:00 to 07:00 runs overnight, and 00:00 to 00:00 is a
+         *     whole day.
+         */
+        BlockSpec: {
+            /** @description The days of the week it starts on: one or more. */
+            days: components["schemas"]["Day"][];
+            /**
+             * @description When it ends, as `HH:MM` on a 24-hour clock.
+             * @example 07:00
+             */
+            end: string;
+            /**
+             * @description When it starts, as `HH:MM` on a 24-hour clock.
+             * @example 21:00
+             */
+            start: string;
         };
         /** @description What a client sends on the socket. */
         ClientMessage: {
@@ -400,6 +478,25 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_Schedule: {
+            items: {
+                id: components["schemas"]["ScheduleId"];
+                spec: components["schemas"]["ScheduleSpec"];
+                status: components["schemas"]["ScheduleStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /** @description A schedule: recurring blocks of time during which its access groups' internet is off. */
+            item: {
+                id: components["schemas"]["ScheduleId"];
+                spec: components["schemas"]["ScheduleSpec"];
+                status: components["schemas"]["ScheduleStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_Wan: {
             items: {
                 id: components["schemas"]["WanId"];
@@ -421,6 +518,11 @@ export interface components {
             /** @enum {string} */
             kind: "changed";
         };
+        /**
+         * @description A day of the week.
+         * @enum {string}
+         */
+        Day: "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
         /** @description A device: a phone, computer, TV or other thing of the household's that uses the network. */
         Device: {
             id: components["schemas"]["DeviceId"];
@@ -563,6 +665,8 @@ export interface components {
              *     or given other rules.
              */
             fixed: boolean;
+            limited_by?: components["schemas"]["Block"] | null;
+            next_block?: components["schemas"]["Block"] | null;
         };
         /**
          * @description A change to an access group: the fields of its `spec` to change. Fields left out stay as they
@@ -571,6 +675,14 @@ export interface components {
         GroupUpdate: {
             spec: components["schemas"]["GroupSpecPatch"];
         };
+        /**
+         * Format: date-time
+         * @description A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone
+         *     at that moment, such as `2030-01-07T21:00:00-05:00`. Its date and time of day are the ones on
+         *     the wall, so a client shows them as they are.
+         * @example 2030-01-07T21:00:00-05:00
+         */
+        Moment: string;
         /** @description The root account to create, with its password. */
         NewAccount: {
             spec: components["schemas"]["NewAccountSpec"];
@@ -581,6 +693,10 @@ export interface components {
              * @example otter-maple-canyon-ember-417
              */
             password: string;
+        };
+        /** @description A new schedule: its whole `spec`. */
+        NewSchedule: {
+            spec: components["schemas"]["ScheduleSpec"];
         };
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
@@ -622,6 +738,81 @@ export interface components {
          * @enum {string}
          */
         Role: "owner";
+        /** @description A schedule: recurring blocks of time during which its access groups' internet is off. */
+        Schedule: {
+            id: components["schemas"]["ScheduleId"];
+            spec: components["schemas"]["ScheduleSpec"];
+            status: components["schemas"]["ScheduleStatus"];
+        };
+        /**
+         * @description A schedule's id: the appliance's own, a whole number written as a string ("1", "2", …). It
+         *     never changes.
+         * @example 1
+         */
+        ScheduleId: string;
+        /** @description Every schedule. */
+        ScheduleList: {
+            items: components["schemas"]["Schedule"][];
+        };
+        /**
+         * @description What people set for a schedule: recurring blocks of time during which its access groups'
+         *     internet is off. The appliance's management stays reachable, so a schedule never locks anyone
+         *     out.
+         */
+        ScheduleSpec: {
+            /**
+             * @description Whether it turns anything off. A deactivated schedule stays off until someone activates it
+             *     again. A new schedule is active unless it says otherwise.
+             */
+            active?: boolean;
+            /** @description When it turns their internet off: one or more blocks. */
+            blocks: components["schemas"]["BlockSpec"][];
+            /**
+             * @description The access groups whose internet it turns off, by id: one or more.
+             * @example [
+             *       "home"
+             *     ]
+             */
+            groups: string[];
+            /**
+             * @description The name people know it by.
+             * @example Bedtime
+             */
+            name: string;
+        };
+        /**
+         * @description A change to a schedule's spec, as a client writes it. A field left out stays as it is; a field
+         *     given replaces the one before it whole.
+         */
+        ScheduleSpecPatch: {
+            /** @description False deactivates it: it turns nothing off until it is activated again with true. */
+            active?: boolean | null;
+            /** @description When it turns their internet off: one or more blocks. */
+            blocks?: components["schemas"]["BlockSpec"][] | null;
+            /**
+             * @description The access groups whose internet it turns off, by id: one or more.
+             * @example [
+             *       "home",
+             *       "visitors"
+             *     ]
+             */
+            groups?: string[] | null;
+            /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
+            name?: string | null;
+        };
+        /**
+         * @description What the appliance works out about a schedule, from its spec and the time by the appliance's
+         *     clock. Only the appliance writes it. Both are null while the appliance can't tell the time: it
+         *     has not reached its hardware since it started.
+         */
+        ScheduleStatus: {
+            next?: components["schemas"]["Block"] | null;
+            running?: components["schemas"]["Block"] | null;
+        };
+        /** @description A change to a schedule: the fields of its `spec` to change. Fields left out stay as they are. */
+        ScheduleUpdate: {
+            spec: components["schemas"]["ScheduleSpecPatch"];
+        };
         /** @description What the server sends on the socket, by topic. */
         ServerMessage: (components["schemas"]["CollectionEvent_Device"] & {
             /** @enum {string} */
@@ -635,6 +826,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Revision"] & {
             /** @enum {string} */
             topic: "revisions";
+        }) | (components["schemas"]["CollectionEvent_Schedule"] & {
+            /** @enum {string} */
+            topic: "schedules";
         });
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
@@ -690,7 +884,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -1210,6 +1404,161 @@ export interface operations {
             };
             /** @description `before` isn't a revision's id */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScheduleList"];
+                };
+            };
+        };
+    };
+    create_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewSchedule"];
+            };
+        };
+        responses: {
+            /** @description The schedule, created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            /** @description It can't be made, such as one with no access group, or no block */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The schedule's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The schedule's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The schedule's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleUpdate"];
+            };
+        };
+        responses: {
+            /** @description The schedule, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The change can't be made, such as an empty name */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -6,7 +6,7 @@ fn group(id: &str, name: &str, fixed: bool) -> serde_json::Value {
     json!({
         "id": id,
         "spec": { "name": name, "paused": false },
-        "status": { "built_in": true, "fixed": fixed, "access": "free" },
+        "status": { "built_in": true, "fixed": fixed, "access": "free", "limited_by": null, "next_block": null },
     })
 }
 
@@ -114,7 +114,7 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
     let expected = json!({
         "id": "untrusted",
         "spec": { "name": "Untrusted", "paused": true },
-        "status": { "built_in": true, "fixed": true, "access": "paused" },
+        "status": { "built_in": true, "fixed": true, "access": "paused", "limited_by": null, "next_block": null },
     });
     assert_eq!((status, &paused), (200, &expected));
     assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": expected }));

@@ -10,6 +10,7 @@ mod events;
 mod groups;
 mod openapi;
 mod revisions;
+mod schedules;
 mod sessions;
 mod setup;
 mod wans;

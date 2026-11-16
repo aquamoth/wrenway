@@ -24,6 +24,8 @@ test('a device reported from the command line is in Untrusted, and the simulator
     },
     rate_limits: { groups: [{ id: 'untrusted', devices: [], download_kbps: 1000, upload_kbps: 1000 }] },
     dhcp: { ports: [1, 2, 3, 4] },
+    internet_off: { groups: [] },
+    alarm: { wake_at: null },
   })
 })
 

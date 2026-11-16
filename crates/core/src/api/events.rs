@@ -25,7 +25,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::session;
 use crate::{
     engine::{Changed, Engine},
-    resources::{Device, Group, Revision, Wan},
+    resources::{Device, Group, Revision, Schedule, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -45,6 +45,8 @@ pub enum Topic {
     /// The revisions: the newest, newest first, as `GET /api/v1/revisions` lists them, then each new
     /// one as it is made.
     Revisions,
+    /// Every schedule.
+    Schedules,
 }
 
 /// What a client sends on the socket.
@@ -63,6 +65,7 @@ pub enum ServerMessage {
     Groups(CollectionEvent<Group>),
     Wans(CollectionEvent<Wan>),
     Revisions(CollectionEvent<Revision>),
+    Schedules(CollectionEvent<Schedule>),
 }
 
 /// The kinds of message every topic sends.
@@ -70,7 +73,7 @@ pub enum ServerMessage {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CollectionEvent<T> {
     /// Every item as it is now. Sent first after a subscribe, and again whenever the server can't
-    /// vouch that the client missed nothing.
+    /// vouch that the client missed nothing, or after an item is gone.
     Snapshot { items: Vec<T> },
     /// One item as it is now, after it appeared or changed.
     Changed { item: T },
@@ -145,12 +148,13 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::Groups => engine.groups().map(|items| ServerMessage::Groups(Snapshot { items })),
         Topic::Wans => engine.wans().map(|items| ServerMessage::Wans(Snapshot { items })),
         Topic::Revisions => engine.latest_revisions(None).map(|items| ServerMessage::Revisions(Snapshot { items })),
+        Topic::Schedules => engine.schedules().map(|items| ServerMessage::Schedules(Snapshot { items })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
 
-/// What a client subscribed to `topics` hears of a change: the item as it is now, or nothing when
-/// it isn't subscribed to the item's topic.
+/// What a client subscribed to `topics` hears of a change: the item as it is now (every item, after
+/// one is gone), or nothing when it isn't subscribed to the item's topic.
 fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> {
     use CollectionEvent::Changed as Item;
     let (topic, message) = match change {
@@ -158,6 +162,8 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
         Changed::Group(item) => (Topic::Groups, ServerMessage::Groups(Item { item })),
         Changed::Wan(item) => (Topic::Wans, ServerMessage::Wans(Item { item })),
         Changed::Revision(item) => (Topic::Revisions, ServerMessage::Revisions(Item { item })),
+        Changed::Schedule(item) => (Topic::Schedules, ServerMessage::Schedules(Item { item })),
+        Changed::Schedules(items) => (Topic::Schedules, ServerMessage::Schedules(CollectionEvent::Snapshot { items })),
     };
     topics.contains(&topic).then_some(message)
 }

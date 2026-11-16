@@ -20,6 +20,11 @@ export type Access = Schemas['Access']
 export type Setup = Schemas['Setup']
 export type Step = Schemas['Step']
 export type Wan = Schemas['Wan']
+export type Schedule = Schemas['Schedule']
+export type ScheduleSpec = Schemas['ScheduleSpec']
+export type BlockSpec = Schemas['BlockSpec']
+export type Block = Schemas['Block']
+export type Day = Schemas['Day']
 
 /** The longest name a device or an access group can have, in characters, as the appliance takes it (`MAX_NAME` in crates/core/src/state/mod.rs). */
 export const MAX_NAME = 64

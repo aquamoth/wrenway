@@ -72,6 +72,7 @@ Every action has two separate properties, and each decides one thing:
 
 - No close ✕. The drag handle, a tap on the backdrop or Esc dismisses the sheet.
 - Edits apply as they are made, so dismissing never loses anything and there is no Save.
+- A sheet for an item that doesn't exist yet, such as a new schedule, has nothing to save to: it keeps its fields until its primary action makes the item ("Create", which says what it still needs while it can't be used), and closes once the item is made. Dismissing it drops the item.
 - The head is the item's icon and its name as an inline field, or plain text when the name can't be changed (a built-in group whose name is fixed).
 - A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc dismisses only the top one.
 - The action bar follows the rules above. A leaving action takes effect once the sheet has slid away, so its content never changes during the slide.

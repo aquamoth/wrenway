@@ -6,8 +6,8 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, CONTRACT_VERSION, Dhcp, GroupRateLimit, Hal, Lease, Networks, Observation, Presence, RateLimits,
-    Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, GroupRateLimit, Hal, InternetOff, InternetOffGroup,
+    Lease, Networks, Observation, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -76,13 +76,74 @@ async fn a_hal_of_another_contract_version_says_so_in_the_handshake() {
 }
 
 #[tokio::test]
-async fn the_clock_is_the_hals() {
+async fn the_clock_is_the_hals_with_the_time_zone_of_the_box() {
     let mock = MockHal::new();
     let then: jiff::Timestamp = "2031-02-03T04:05:06Z".parse().unwrap();
     mock.set_time(then);
+    mock.set_zone("America/New_York");
     let served = Served::start(mock);
 
-    assert_eq!(served.client().now().await.unwrap(), then);
+    let reading = served.client().now().await.unwrap();
+
+    assert_eq!(reading, ClockReading { now: Time(then), zone: "America/New_York".into() });
+    assert_eq!(reading.zoned().unwrap().to_string(), "2031-02-02T23:05:06-05:00[America/New_York]");
+}
+
+#[test]
+fn a_reading_in_a_zone_the_tz_database_does_not_know_is_no_time() {
+    let reading = ClockReading { now: Time("2031-02-03T04:05:06Z".parse().unwrap()), zone: "Atlantis/Lost".into() };
+
+    assert!(matches!(reading.zoned(), Err(wrenway_hal::HalError::Failed(_))));
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_internet_off_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = InternetOff {
+        groups: vec![
+            InternetOffGroup { id: "home".into(), until: Some(Time("2030-01-08T12:00:00Z".parse().unwrap())) },
+            InternetOffGroup { id: "visitors".into(), until: None },
+        ],
+    };
+
+    served.client().apply_internet_off(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyInternetOff(desired.clone())]);
+    assert_eq!(mock.internet_off(), Some(desired));
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_alarm_that_wakes_the_core() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let at = Alarm { wake_at: Some(Time("2030-01-07T21:00:00Z".parse().unwrap())) };
+
+    served.client().apply_alarm(at.clone()).await.unwrap();
+    served.client().apply_alarm(Alarm { wake_at: None }).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyAlarm(at), Call::ApplyAlarm(Alarm { wake_at: None })]);
+    assert_eq!(mock.alarm(), Some(Alarm { wake_at: None }));
+}
+
+#[tokio::test]
+async fn a_clock_that_jumps_says_so_on_the_observation_stream_and_only_to_those_listening_then() {
+    let mock = MockHal::new();
+    mock.set_zone("Europe/Paris");
+    let served = Served::start(mock.clone());
+    let mut stream = served.client().observe().await.unwrap();
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+
+    let then: jiff::Timestamp = "2030-03-31T00:59:59Z".parse().unwrap();
+    mock.jump_to(then);
+
+    let reading = ClockReading { now: Time(then), zone: "Europe/Paris".into() };
+    assert_eq!(stream.next().await, Some(Observation::clock(reading.clone())));
+    assert_eq!(served.client().now().await.unwrap(), reading, "the clock stays where it jumped to");
+    // A reading is about its moment: a core that starts observing later doesn't hear it.
+    let mut later = served.client().observe().await.unwrap();
+    mock.report(lease("02:00:00:00:00:01", None));
+    assert_eq!(later.next().await, Some(lease("02:00:00:00:00:01", None)));
 }
 
 #[tokio::test]

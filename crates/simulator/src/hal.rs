@@ -6,7 +6,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio_stream::wrappers::BroadcastStream;
-use wrenway_hal::{Dhcp, Hal, HalError, Handshake, Networks, Observation, RateLimits, Reachability};
+use wrenway_hal::{
+    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+};
 
 use crate::world::{self, World};
 
@@ -26,9 +28,9 @@ impl Hal for SimHal {
         })
     }
 
-    /// The simulator stands in for the HAL, so it is the one part that reads the OS's clock.
-    async fn now(&self) -> Result<jiff::Timestamp, HalError> {
-        Ok(jiff::Timestamp::now())
+    /// The simulated clock: the OS's, unless someone set it (`wrenway-sim clock`).
+    async fn now(&self) -> Result<ClockReading, HalError> {
+        Ok(self.world.clock())
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
@@ -58,6 +60,18 @@ impl Hal for SimHal {
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         println!("core handed DHCP: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_dhcp(desired);
+        Ok(())
+    }
+
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        println!("core handed internet off: {}", serde_json::to_string(&desired).unwrap_or_default());
+        self.world.handed_internet_off(desired);
+        Ok(())
+    }
+
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        println!("core set the alarm: {}", serde_json::to_string(&desired).unwrap_or_default());
+        self.world.handed_alarm(desired);
         Ok(())
     }
 }

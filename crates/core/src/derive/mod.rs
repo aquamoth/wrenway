@@ -3,26 +3,33 @@
 //! needs it, so everything here is a plain unit test.
 
 mod accounts;
+mod alarm;
 mod devices;
 mod dhcp;
 mod groups;
+mod internet_off;
 mod networks;
 mod rate_limits;
 mod reachability;
+mod schedules;
 mod setup;
 mod wans;
 
 pub use accounts::account;
+pub use alarm::alarm;
 pub use devices::{device, devices};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
+pub use internet_off::internet_off;
 pub use networks::networks;
 pub use rate_limits::rate_limits;
 pub use reachability::reachability;
+pub use schedules::{blocks, schedule, schedules};
 pub use setup::setup;
 pub use wans::wans;
 
-use wrenway_hal::{Dhcp, Networks, RateLimits, Reachability};
+use jiff::Zoned;
+use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, RateLimits, Reachability};
 
 use crate::{
     observations::{PortLeases, Ports, SeenDevice},
@@ -30,21 +37,28 @@ use crate::{
     wan_pick,
 };
 
-/// The desired state of every HAL area: what the core hands the HAL. One field per area.
+/// The desired state of every HAL area: what the core hands the HAL. One field per area, and the
+/// clock's alarm, which says when the core must work it all out again.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Desired {
     pub networks: Networks,
     pub reachability: Reachability,
     pub rate_limits: RateLimits,
     pub dhcp: Dhcp,
+    pub internet_off: InternetOff,
+    pub alarm: Alarm,
 }
 
-pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports) -> Desired {
+/// What the HAL should have, from the state, what the HAL sees, and `now`: the last reading of the
+/// HAL's clock, in the appliance's time zone (`None` while nobody can tell the time).
+pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports, now: Option<&Zoned>) -> Desired {
     Desired {
         networks: networks(state, &ports.leases),
         reachability: reachability(state, seen),
         rate_limits: rate_limits(state, seen),
         dhcp: dhcp(state, ports),
+        internet_off: internet_off(state, now),
+        alarm: alarm(state, now),
     }
 }
 

@@ -19,6 +19,7 @@ mod error;
 pub mod events;
 mod groups;
 mod revisions;
+mod schedules;
 mod session;
 mod setup;
 mod wans;
@@ -79,6 +80,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(groups::routes())
         .merge(wans::routes())
         .merge(revisions::routes())
+        .merge(schedules::routes())
         .merge(events::routes())
 }
 

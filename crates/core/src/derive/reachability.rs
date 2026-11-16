@@ -32,7 +32,7 @@ pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
         })
         .collect();
     let paused_groups: Vec<GroupId> =
-        super::groups(state).into_iter().filter(|g| g.spec.paused).map(|g| g.id).collect();
+        super::groups(state, None).into_iter().filter(|g| g.spec.paused).map(|g| g.id).collect();
     let (mut black_hole, mut paused) = (Vec::new(), Vec::new());
     for seen in seen {
         let addresses = seen.hardware_addresses.iter().cloned();

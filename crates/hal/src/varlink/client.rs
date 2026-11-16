@@ -8,7 +8,10 @@ use tokio::sync::Mutex;
 use zlink::Call;
 
 use super::{Connection, Endpoint, names};
-use crate::{Dhcp, Hal, HalError, Handshake, Networks, Observation, RateLimits, Reachability};
+use crate::{
+    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+    Time,
+};
 
 /// A HAL on the far end of a socket, seen through the same [`Hal`] trait as the mock.
 ///
@@ -58,13 +61,18 @@ impl Hal for VarlinkHal {
         self.call(&format!("{}.Handshake", names::CONTRACT), json!({})).await
     }
 
-    async fn now(&self) -> Result<jiff::Timestamp, HalError> {
+    async fn now(&self) -> Result<ClockReading, HalError> {
         #[derive(Deserialize)]
         struct Reading {
             now: String,
+            zone: String,
         }
         let reading: Reading = self.call(&format!("{}.Now", names::CLOCK), json!({})).await?;
-        reading.now.parse().map_err(|e| HalError::Failed(format!("the HAL's clock said {:?}: {e}", reading.now)))
+        let now = reading
+            .now
+            .parse()
+            .map_err(|e| HalError::Failed(format!("the HAL's clock said {:?}: {e}", reading.now)))?;
+        Ok(ClockReading { now: Time(now), zone: reading.zone })
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
@@ -113,6 +121,16 @@ impl Hal for VarlinkHal {
 
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::DHCP), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::INTERNET_OFF), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.ApplyAlarm", names::CLOCK), json!({ "desired": desired })).await?;
         Ok(())
     }
 }
