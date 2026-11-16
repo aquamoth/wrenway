@@ -77,6 +77,14 @@ Every action has two separate properties, and each decides one thing:
 - A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc dismisses only the top one.
 - The action bar follows the rules above. A leaving action takes effect once the sheet has slid away, so its content never changes during the slide.
 
+## Banner
+
+**Banner**: a slim strip across the very top of the screen that warns about something the appliance is doing to every client at once. So far there is one: while a confirm window is open, every signed-in page says when the risky change reverts unless confirmed, and which change, cut short to one line ("Reverts at 21:31:30 unless confirmed: Rolled back to revision 3").
+
+- It lies over the page and over an open sheet's backdrop, and takes no room: nothing under it moves when it comes or goes. Every page's heading starts below it, so it covers no control.
+- It has nothing to tap, and taps go through it. The client that made the change confirms it by itself; no other client can vouch for it, so none offers to.
+- It is orange (needs attention), and gone the moment the window closes, confirmed or reverted. A revert shows in the history.
+
 ## Fields
 
 - Values are inline fields: a borderless input inside a white card that outlines blue while focused.
