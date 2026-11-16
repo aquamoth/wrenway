@@ -376,21 +376,33 @@ impl Engine {
     ///
     /// `caller` is the device the request comes from, when the core can tell.
     pub async fn preview(&self, changeset: &ChangesetSpec, caller: Option<&DeviceId>) -> Result<Preview, Error> {
-        let _ = caller;
         let conn = self.connection.lock().await;
         let now = read_clock(&conn).await.or_else(|| self.now());
         let current = self.current()?;
         self.check_base(changeset, &current)?;
         let context = current.context(now.as_ref());
-        let made = changeset::apply_all(&current.state, &changeset.operations, &context)?;
-        let (summary, diff) = match made {
-            Some(made) => (Some(made.summary), changeset::diff(&current.state, &made.state, &context, &self.online())),
-            None => (None, vec![]),
+        let status = match changeset::apply_all(&current.state, &changeset.operations, &context)? {
+            Some(made) => {
+                // The rules that commit asks when it is applied: whether it may be made, and why it
+                // is risky.
+                let change = rules::Change {
+                    before: &current.state,
+                    after: &made.state,
+                    rollback: false,
+                    pending: current.pending,
+                    caller: current.device(caller),
+                };
+                let risky = rules::check(&change)? == Verdict::Risky;
+                PreviewStatus {
+                    diff: changeset::diff(&current.state, &made.state, &context, &self.online()),
+                    summary: Some(made.summary),
+                    warnings: rules::warnings(&change),
+                    risky,
+                }
+            }
+            None => PreviewStatus { summary: None, diff: vec![], warnings: vec![], risky: false },
         };
-        Ok(Preview {
-            spec: ChangesetSpec { base: current.revision, ..changeset.clone() },
-            status: PreviewStatus { summary, diff, warnings: vec![], risky: false },
-        })
+        Ok(Preview { spec: ChangesetSpec { base: current.revision, ..changeset.clone() }, status })
     }
 
     /// Applies a changeset: every one of its operations, in order, all or none, saved as one
@@ -405,7 +417,6 @@ impl Engine {
         by: Option<Author>,
         caller: Option<&DeviceId>,
     ) -> Result<AppliedChangeset, Error> {
-        let _ = caller;
         let mut conn = self.connection.lock().await;
         // The time an override is worked out at, as for a single one.
         let now = read_clock(&conn).await.or_else(|| self.now());
@@ -420,7 +431,7 @@ impl Engine {
         let Some(Made { state, summary }) = made else {
             return Ok(applied(None, None));
         };
-        self.commit(&conn, by, &state, summary).await?;
+        self.commit_change(&conn, by, &state, summary, false, current.device(caller)).await?;
         // Under the connection lock nothing else saves a revision, so the newest is this one.
         let revision = match before.activated {
             true => self.store().latest_revisions(None, 1)?.pop(),
@@ -444,11 +455,14 @@ impl Engine {
     /// What a changeset is worked out on: the current state, the revision it is (`None` before
     /// Activate), and what the appliance observes now.
     fn current(&self) -> Result<Current, Error> {
-        let (state, seen, revision) = {
-            let store = self.store();
-            (store.state()?, store.seen_devices()?, store.latest_revisions(None, 1)?.pop().map(|r| r.id))
-        };
-        Ok(Current { state, revision, seen, ports: self.ports().clone() })
+        let store = self.store();
+        Ok(Current {
+            state: store.state()?,
+            revision: store.latest_revisions(None, 1)?.pop().map(|r| r.id),
+            pending: store.window()?.is_some(),
+            seen: store.seen_devices()?,
+            ports: self.ports().clone(),
+        })
     }
 
     /// Refuses a changeset previewed against a revision (its `base`) once anything it touches has
@@ -655,10 +669,11 @@ impl Engine {
         state: &state::State,
         summary: String,
     ) -> Result<Desired, Error> {
-        self.commit_change(conn, by, state, summary, false).await
+        self.commit_change(conn, by, state, summary, false, None).await
     }
 
-    /// [`Engine::commit`], for a change that is a rollback when `rollback` is set.
+    /// [`Engine::commit`], for a change that is a rollback when `rollback` is set, asked from the device
+    /// `caller` when the core can tell (which the rules need).
     async fn commit_change(
         &self,
         conn: &HalConnection,
@@ -666,6 +681,7 @@ impl Engine {
         state: &state::State,
         summary: String,
         rollback: bool,
+        caller: Option<&SeenDevice>,
     ) -> Result<Desired, Error> {
         // The time is asked of the HAL while the store is not locked: the store's lock is never held
         // while the engine waits on the HAL. (The state and the window are read in a statement of
@@ -674,8 +690,13 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.window()?)
         };
-        let verdict =
-            rules::check(&rules::Change { before: &before, after: state, rollback, pending: window.is_some() })?;
+        let verdict = rules::check(&rules::Change {
+            before: &before,
+            after: state,
+            rollback,
+            pending: window.is_some(),
+            caller,
+        })?;
         let stamp = match before.activated {
             true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
             false => None,
@@ -725,7 +746,7 @@ impl Engine {
             return Err(Refusal::invalid("already_there", message).into());
         }
         let summary = format!("Rolled back to revision {}", to.0);
-        let desired = self.commit_change(&conn, by, &state, summary, true).await?;
+        let desired = self.commit_change(&conn, by, &state, summary, true, None).await?;
         let changed = self.state_changed(&before, &state);
         hand_over_saved(&mut conn, desired).await;
         self.announce_all(changed?);
@@ -1053,11 +1074,18 @@ struct Current {
     state: state::State,
     /// The newest revision: the one the current state is. `None` before Activate.
     revision: Option<RevisionId>,
+    /// Whether a confirm window is open.
+    pending: bool,
     seen: Vec<SeenDevice>,
     ports: Option<Ports>,
 }
 
 impl Current {
+    /// The device `id` as the appliance has seen it; `None` for no device, or one it hasn't seen.
+    fn device(&self, id: Option<&DeviceId>) -> Option<&SeenDevice> {
+        self.seen.iter().find(|seen| Some(&seen.id) == id)
+    }
+
     /// What the operations read besides the state, with `now`, the time they are worked out at.
     fn context<'a>(&'a self, now: Option<&'a Zoned>) -> changeset::Context<'a> {
         changeset::Context { seen: &self.seen, ports: self.ports.as_ref(), now }
@@ -3679,5 +3707,37 @@ mod tests {
         let gone = ChangesetSpec { base: Some(RevisionId(9)), ..lunch };
         assert_eq!(refused(engine.apply(&gone, root_on_the_web(), None).await).code(), "no_such_revision");
         assert_eq!(summaries(&engine), ["Activated", "Created schedule \"Lunch\""]);
+    }
+
+    // The device a request comes from is handed in: the core can't tell it yet.
+
+    #[tokio::test]
+    async fn a_changeset_that_cuts_the_callers_own_management_access_is_risky_in_its_preview_and_goes_through_the_window()
+     {
+        let (engine, mock, tablet) = with_three_revisions().await;
+        let leave_home = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "group": "visitors" } },
+            { "op": "update_group", "id": "visitors", "spec": { "name": "Visitors" } },
+        ]));
+
+        let preview = engine.preview(&leave_home, Some(&tablet)).await.unwrap();
+
+        assert!(preview.status.risky);
+        let codes: Vec<_> = preview.status.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert_eq!(codes, ["cuts_your_management_access"]);
+        let from_elsewhere = engine.preview(&leave_home, None).await.unwrap();
+        assert_eq!((from_elsewhere.status.risky, from_elsewhere.status.warnings), (false, vec![]));
+
+        let applied = engine.apply(&preview.spec, root_on_the_web(), Some(&tablet)).await.unwrap();
+
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[TABLET], &[]), "applied at once");
+        let revision = applied.status.revision.unwrap();
+        let window = applied.status.pending.expect("pending in the window");
+        assert_eq!((window.id, window.status.revisions.clone()), (revision.id, vec![revision]));
+        assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:01:30Z"));
+        assert_eq!(engine.confirm_window().unwrap(), Some(window));
+        clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home(), "reverted, nobody confirmed it");
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[TABLET], &[], &[]));
     }
 }
