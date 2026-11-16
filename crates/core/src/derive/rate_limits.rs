@@ -1,6 +1,6 @@
 use wrenway_hal::{GroupRateLimit, RateLimits};
 
-use super::devices::spec;
+use super::devices::placed_in;
 use crate::{
     observations::SeenDevice,
     state::{GroupId, State},
@@ -9,9 +9,9 @@ use crate::{
 /// The rate limits area: every built-in group whose devices are throttled (see
 /// [`GroupId::rate_limit`]), with its limit and who is in it. So far that is Untrusted alone.
 ///
-/// Devices are placed as the reachability area places them: until Activate nothing is routed and
-/// every device is black-holed, so nobody is throttled; from Activate on, each device is in its
-/// access group, and a device moved out of Untrusted is no longer throttled.
+/// Devices are placed as the reachability area places them (see `placed_in`): until Activate
+/// nothing is routed and every device is black-holed, so nobody is throttled; from Activate on, each
+/// device is in its access group, and a device moved out of Untrusted is no longer throttled.
 pub fn rate_limits(state: &State, seen: &[SeenDevice]) -> RateLimits {
     let mut groups: Vec<GroupRateLimit> = GroupId::built_in()
         .into_iter()
@@ -25,12 +25,10 @@ pub fn rate_limits(state: &State, seen: &[SeenDevice]) -> RateLimits {
             })
         })
         .collect();
-    if state.activated {
-        for seen in seen {
-            let group = spec(state, seen).group;
-            if let Some(limited) = groups.iter_mut().find(|limited| limited.id == group.0) {
-                limited.devices.extend(seen.hardware_addresses.iter().cloned());
-            }
+    for seen in seen {
+        let group = placed_in(state, seen);
+        if let Some(limited) = group.and_then(|g| groups.iter_mut().find(|limited| limited.id == g.0)) {
+            limited.devices.extend(seen.hardware_addresses.iter().cloned());
         }
     }
     for limited in &mut groups {
