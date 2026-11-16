@@ -3,8 +3,16 @@
 import createClient from 'openapi-fetch'
 import type { components, paths } from './schema'
 
-/** Same origin: the core serves the web UI, and in development Vite forwards /api to a core. */
-export const api = createClient<paths>()
+/**
+ * Same origin: the core serves the web UI, and in development Vite forwards /api to a core.
+ *
+ * The browser sends the session cookie by itself; the page never sees it. Every request carries
+ * the anti-forgery header, which the core requires on every write: a page of another site can't
+ * add it, so it proves the request came from this web UI.
+ */
+export const api = createClient<paths>({ headers: { 'Wrenway-Anti-Forgery': '1' } })
 
 export type Schemas = components['schemas']
 export type Device = Schemas['Device']
+export type Setup = Schemas['Setup']
+export type Step = Schemas['Step']

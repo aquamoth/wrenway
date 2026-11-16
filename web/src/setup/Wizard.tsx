@@ -1,0 +1,78 @@
+// The first-boot wizard (docs/design/first-boot.md), grown from the wizard on
+// prototype/first-boot-journey and following docs/design/interaction.md.
+//
+// The wizard's place is the `setup` resource's `spec.step`, kept by the appliance: every move
+// (Next, Back, Forward) is saved there first, so the wizard resumes at the same step after a
+// reload or a restart of the core, and on any signed-in browser.
+//
+// **Adding a step:** a folder under setup/ with its page, and an entry in STEPS in the wizard's
+// order, with the same id as its variant of `Step` in the core (crates/core/src/state/setup.rs).
+// The build fails while a step the core knows has no page here. A page gets `StepProps` and puts
+// its buttons in the action bar with `<StepActions>` (step.tsx); its Next calls `next()` once the
+// step's work is saved.
+import { useState, type ComponentType } from 'react'
+import { api, type Setup, type Step } from '../api/client'
+import { cx } from '../ui/cx'
+import { PasswordStep } from './password/PasswordStep'
+import { ReadyStep } from './ready/ReadyStep'
+import { ActionSlot, type StepProps } from './step'
+
+type StepPage = { id: Step; title: string; Page: ComponentType<StepProps> }
+
+const STEPS = [
+  { id: 'password', title: 'Admin password', Page: PasswordStep },
+  { id: 'ready', title: 'Ready', Page: ReadyStep },
+] as const satisfies readonly StepPage[]
+
+// Every step the core knows has a page: this line fails the build when one is missing from STEPS.
+const everyStep: Exclude<Step, (typeof STEPS)[number]['id']> extends never ? true : never = true
+void everyStep
+
+export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Setup) => void }) {
+  const at = Math.max(0, STEPS.findIndex((s) => s.id === setup.spec.step))
+  const furthest = STEPS.findIndex((s) => s.id === setup.status.furthest_step)
+  const [direction, setDirection] = useState<'next' | 'back'>('next')
+  const [bar, setBar] = useState<HTMLDivElement | null>(null)
+  const { title, Page } = STEPS[at]
+
+  const go = async (to: number) => {
+    const { data } = await api.PATCH('/api/v1/setup', { body: { spec: { step: STEPS[to].id } } })
+    if (!data) return false
+    setDirection(to < at ? 'back' : 'next')
+    onChange(data)
+    scrollTo(0, 0)
+    return true
+  }
+
+  return (
+    <div className="pt-safe">
+      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col overflow-x-clip px-5 pt-6">
+        <div className="flex h-9 items-center">
+          <div className="w-24">{at > 0 && <NavButton label="Back" text="‹ Back" onClick={() => go(at - 1)} />}</div>
+          <div className="flex flex-1 justify-center gap-1.5" aria-hidden="true">
+            {STEPS.map((s, i) => <span key={s.id} className={cx('h-1.5 w-6 rounded-full', i <= at ? 'bg-blue-600' : 'bg-slate-200')} />)}
+          </div>
+          <div className="w-24 text-right">{at < furthest && <NavButton label="Forward" text="Forward ›" onClick={() => go(at + 1)} />}</div>
+        </div>
+        {/* Keyed by step, so each page slides in from the side it comes from; the action bar stays put. */}
+        <div key={STEPS[at].id} className={cx('flex flex-1 flex-col', direction === 'next' ? 'animate-page-next' : 'animate-page-back')}>
+          <h1 className="mt-8 text-center text-3xl font-bold">{title}</h1>
+          <div className="mt-8 flex-1 pb-8">
+            <ActionSlot.Provider value={bar}>
+              <Page setup={setup} next={() => go(Math.min(at + 1, STEPS.length - 1))} />
+            </ActionSlot.Provider>
+          </div>
+        </div>
+        <div ref={setBar} className="pb-safe sticky bottom-0 -mx-5 bg-slate-100/95 px-5 pt-3 pb-5 backdrop-blur empty:hidden" />
+      </div>
+    </div>
+  )
+}
+
+function NavButton({ label, text, onClick }: { label: string; text: string; onClick: () => void }) {
+  return (
+    <button type="button" aria-label={label} onClick={onClick} className="text-sm font-semibold text-blue-600">
+      {text}
+    </button>
+  )
+}

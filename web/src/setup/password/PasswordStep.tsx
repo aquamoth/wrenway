@@ -1,0 +1,87 @@
+// The admin password: the root account. Grown from the password step on
+// prototype/first-boot-journey. A strong suggestion is shown by default and edited in place, with
+// "New password" and "Copy" under the field. It is a real `new-password` field with a hidden
+// `root` username, inside a form that Next submits, so a password manager offers to save the
+// right thing. This build has no "Set up with an AI agent" offer, and no QR code: that belongs to
+// the laptop layout, which isn't reviewed yet.
+//
+// Saving the password creates the root account and signs this browser in. Coming back here once
+// it is saved, the field starts empty: the appliance keeps only a hash, so it can't show the
+// password again. Next then moves on and keeps it, or saves a new one typed or suggested here.
+import { useState, type FormEvent } from 'react'
+import { api } from '../../api/client'
+import { PasswordField } from '../../ui/PasswordField'
+import { StepActions, type StepProps } from '../step'
+import { suggestPassword } from './suggest'
+
+/** The fewest characters the appliance takes for a password. */
+const MIN_LENGTH = 12
+
+export function PasswordStep({ setup, next }: StepProps) {
+  const saved = setup.status.password_saved
+  const [value, setValue] = useState(() => (saved ? '' : suggestPassword()))
+  const [refused, setRefused] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const change = (password: string) => {
+    setValue(password)
+    setRefused(false)
+    setCopied(false)
+  }
+  // Counted as characters, as the appliance counts them, not as UTF-16 units.
+  const long = [...value].length >= MIN_LENGTH
+  const ready = long || (saved && value === '')
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!ready || busy) return
+    setBusy(true)
+    try {
+      if (value) {
+        const { error } = saved
+          ? await api.PATCH('/api/v1/accounts/{id}', { params: { path: { id: 'root' } }, body: { spec: { password: value } } })
+          : await api.POST('/api/v1/accounts', { body: { spec: { password: value } } })
+        if (error) return setRefused(true)
+      }
+      await next()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form id="password" onSubmit={submit}>
+      <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+      <p className="text-slate-600">This is the router's admin password. You need it to change any setting, on every phone or computer you manage the router from.</p>
+      <p className="mt-2 font-semibold text-slate-900">Save it in your password manager, or write it down and keep it somewhere safe.</p>
+      <div className="mt-6">
+        <PasswordField
+          label="Admin password"
+          value={value}
+          onChange={change}
+          autoComplete="new-password"
+          shownAtFirst
+          invalid={refused}
+          placeholder={saved ? 'Saved. Type a new one to change it.' : undefined}
+        />
+        <div className="mt-2 flex justify-between">
+          <button type="button" onClick={() => change(suggestPassword())} className={quiet}>
+            <span aria-hidden="true">🎲 </span>New password
+          </button>
+          <button
+            type="button"
+            disabled={!value}
+            onClick={() => navigator.clipboard?.writeText(value).then(() => setCopied(true), () => setCopied(false))}
+            className={quiet}
+          >
+            <span aria-hidden="true">{copied ? '✓ ' : '⧉ '}</span>
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+      </div>
+      <StepActions actions={[{ label: ready ? 'Next' : `Next · needs ${MIN_LENGTH} characters`, primary: true, leaves: true, disabled: !ready || busy, form: 'password' }]} />
+    </form>
+  )
+}
+
+const quiet = 'min-h-10 rounded-lg px-2 text-sm font-semibold text-blue-600 active:bg-blue-50 disabled:opacity-40'
