@@ -4,6 +4,64 @@
  */
 
 export interface paths {
+    "/api/v1/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the accounts. Empty until the admin password is saved. */
+        get: operations["list_accounts"];
+        put?: never;
+        /**
+         * Save the admin password. It creates the root account, and signs this browser in: the answer
+         *     sets the session cookie. From then on every request needs a session.
+         */
+        post: operations["create_account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change what people set for an account: its password. Every session stays signed in. */
+        patch: operations["update_account"];
+        trace?: never;
+    };
+    "/api/v1/accounts/{id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in: a new session for this browser, whose cookie the answer sets. It is the one request
+         *     that needs no session once the admin password exists.
+         */
+        post: operations["sign_in"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices": {
         parameters: {
             query?: never;
@@ -59,6 +117,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read where first boot is: the wizard's step, and whether the admin password is saved. */
+        get: operations["get_setup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Move the wizard to another step. It resumes there, after a restart too. */
+        patch: operations["update_setup"];
+        trace?: never;
+    };
     "/api/v1/wans": {
         parameters: {
             query?: never;
@@ -102,6 +178,44 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Someone who signs in to the appliance. This build has only the root account, the owner's. */
+        Account: {
+            id: components["schemas"]["AccountId"];
+            spec: components["schemas"]["AccountSpec"];
+            status: components["schemas"]["AccountStatus"];
+        };
+        /**
+         * @description An account's id. This build has only the root account, `root`.
+         * @example root
+         */
+        AccountId: string;
+        /** @description Every account. */
+        AccountList: {
+            items: components["schemas"]["Account"][];
+        };
+        /**
+         * @description What people set for an account. Its password is set too, but never read back: the appliance
+         *     keeps only a hash of it.
+         */
+        AccountSpec: {
+            role: components["schemas"]["Role"];
+        };
+        AccountSpecPatch: {
+            /**
+             * @description A new password: at least 12 characters. The appliance keeps only a hash of it.
+             * @example harbor-violet-quartz-meadow-208
+             */
+            password?: string | null;
+        };
+        /**
+         * @description What the appliance knows about an account. Nothing yet: its sessions come with the list of
+         *     signed-in devices.
+         */
+        AccountStatus: Record<string, never>;
+        /** @description A change to an account: the fields of its `spec` to change. */
+        AccountUpdate: {
+            spec: components["schemas"]["AccountSpecPatch"];
+        };
         /** @description What the API answers when it says no: a stable code for programs and a message for people. */
         ApiError: {
             /** @example invalid_name */
@@ -222,6 +336,22 @@ export interface components {
          * @example untrusted
          */
         GroupId: string;
+        /** @description The root account to create, with its password. */
+        NewAccount: {
+            spec: components["schemas"]["NewAccountSpec"];
+        };
+        NewAccountSpec: {
+            /**
+             * @description The admin password: at least 12 characters. The appliance keeps only a hash of it.
+             * @example otter-maple-canyon-ember-417
+             */
+            password: string;
+        };
+        /**
+         * @description What an account may do. This build has only the owner; the manager comes with identity (map 4).
+         * @enum {string}
+         */
+        Role: "owner";
         /** @description What the server sends on the socket, by topic. */
         ServerMessage: (components["schemas"]["CollectionEvent_Device"] & {
             /** @enum {string} */
@@ -230,6 +360,51 @@ export interface components {
             /** @enum {string} */
             topic: "wans";
         });
+        /**
+         * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
+         *     its path names it.
+         */
+        Setup: {
+            spec: components["schemas"]["SetupSpec"];
+            status: components["schemas"]["SetupStatus"];
+        };
+        /** @description What clients set: the wizard's place. */
+        SetupSpec: {
+            /** @description The step the wizard shows. It resumes here, after a restart too. */
+            step: components["schemas"]["Step"];
+        };
+        /** @description A change to the wizard's place, as a client writes it. A field left out stays as it is. */
+        SetupSpecPatch: {
+            step?: components["schemas"]["Step"] | null;
+        };
+        /** @description What the appliance knows about setup. Only the appliance writes it. */
+        SetupStatus: {
+            /** @description The furthest step the wizard has been on. Forward goes up to it. */
+            furthest_step: components["schemas"]["Step"];
+            /**
+             * @description Whether the admin password is saved, which creates the root account. From then on every
+             *     request needs a session.
+             */
+            password_saved: boolean;
+        };
+        /** @description A change to setup: the fields of its `spec` to change. Fields left out stay as they are. */
+        SetupUpdate: {
+            spec: components["schemas"]["SetupSpecPatch"];
+        };
+        /** @description The password to sign in with. */
+        SignIn: {
+            /** @example otter-maple-canyon-ember-417 */
+            password: string;
+        };
+        /**
+         * @description A step of the first-boot wizard. The variants are in the wizard's order, and the order
+         *     matters: a step after [`Step::Password`] needs the admin password to exist.
+         *
+         *     **Adding a step:** a variant here, in its place in the wizard's order (the first one is where a
+         *     fresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.
+         * @enum {string}
+         */
+        Step: "check" | "password" | "ready";
         /**
          * @description What can be subscribed to.
          * @enum {string}
@@ -333,6 +508,154 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountList"];
+                };
+            };
+        };
+    };
+    create_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewAccount"];
+            };
+        };
+        responses: {
+            /** @description The root account, created; the session cookie is set */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            /** @description The admin password is saved already */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The password can't be used, such as one that is too short */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The account's id: `root` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountUpdate"];
+            };
+        };
+        responses: {
+            /** @description The account, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The password can't be used, such as one that is too short */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The account's id: `root` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignIn"];
+            };
+        };
+        responses: {
+            /** @description Signed in; the session cookie is set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That isn't the password */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such account, such as before the admin password is saved */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     list_devices: {
         parameters: {
             query?: never;
@@ -441,6 +764,58 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Setup"];
+                };
+            };
+        };
+    };
+    update_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupUpdate"];
+            };
+        };
+        responses: {
+            /** @description Setup, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Setup"];
+                };
+            };
+            /** @description The wizard can't go there, such as past the admin password before it is saved */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

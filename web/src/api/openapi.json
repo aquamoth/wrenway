@@ -2,10 +2,195 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Wrenway",
-    "description": "The REST API of a Wrenway appliance. Every resource has a `spec` that clients write and a `status` that only the appliance writes. Live updates arrive over the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s.",
+    "description": "The REST API of a Wrenway appliance. Every resource has a `spec` that clients write and a `status` that only the appliance writes. Live updates arrive over the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s.\n\nEvery write (`POST`, `PATCH`, `DELETE`) carries the `anti_forgery` header, or it is refused with 403. Until the admin password is saved, nothing else is needed. Once it is, every request and every live subscription needs the `session` cookie, or it is refused with 401 `not_signed_in`; only signing in needs none. Saving the password and signing in set the cookie, and every answer to a signed-in request sets it again.",
     "version": "1"
   },
   "paths": {
+    "/api/v1/accounts": {
+      "get": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "List the accounts. Empty until the admin password is saved.",
+        "operationId": "list_accounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Save the admin password. It creates the root account, and signs this browser in: the answer\nsets the session cookie. From then on every request needs a session.",
+        "operationId": "create_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The root account, created; the session cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The admin password is saved already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The password can't be used, such as one that is too short",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{id}": {
+      "patch": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Change what people set for an account: its password. Every session stays signed in.",
+        "operationId": "update_account",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The account's id: `root`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The account, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The password can't be used, such as one that is too short",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{id}/sessions": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Sign in: a new session for this browser, whose cookie the answer sets. It is the one request\nthat needs no session once the admin password exists.",
+        "operationId": "sign_in",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The account's id: `root`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Signed in; the session cookie is set"
+          },
+          "401": {
+            "description": "That isn't the password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such account, such as before the admin password is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/devices": {
       "get": {
         "tags": [
@@ -139,6 +324,65 @@
         }
       }
     },
+    "/api/v1/setup": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Read where first boot is: the wizard's step, and whether the admin password is saved.",
+        "operationId": "get_setup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Setup"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Move the wizard to another step. It resumes there, after a restart too.",
+        "operationId": "update_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Setup, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Setup"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The wizard can't go there, such as past the admin password before it is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/wans": {
       "get": {
         "tags": [
@@ -261,6 +505,89 @@
   },
   "components": {
     "schemas": {
+      "Account": {
+        "type": "object",
+        "description": "Someone who signs in to the appliance. This build has only the root account, the owner's.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AccountId"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/AccountSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AccountStatus"
+          }
+        }
+      },
+      "AccountId": {
+        "type": "string",
+        "description": "An account's id. This build has only the root account, `root`.",
+        "example": "root"
+      },
+      "AccountList": {
+        "type": "object",
+        "description": "Every account.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Account"
+            }
+          }
+        }
+      },
+      "AccountSpec": {
+        "type": "object",
+        "description": "What people set for an account. Its password is set too, but never read back: the appliance\nkeeps only a hash of it.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        }
+      },
+      "AccountSpecPatch": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new password: at least 12 characters. The appliance keeps only a hash of it.",
+            "example": "harbor-violet-quartz-meadow-208"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AccountStatus": {
+        "type": "object",
+        "description": "What the appliance knows about an account. Nothing yet: its sessions come with the list of\nsigned-in devices."
+      },
+      "AccountUpdate": {
+        "type": "object",
+        "description": "A change to an account: the fields of its `spec` to change.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/AccountSpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
       "ApiError": {
         "type": "object",
         "description": "What the API answers when it says no: a stable code for programs and a message for people.",
@@ -600,6 +927,40 @@
         "description": "An access group's id: a short, stable string of the appliance's own, such as `untrusted`.",
         "example": "untrusted"
       },
+      "NewAccount": {
+        "type": "object",
+        "description": "The root account to create, with its password.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/NewAccountSpec"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewAccountSpec": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "The admin password: at least 12 characters. The appliance keeps only a hash of it.",
+            "example": "otter-maple-canyon-ember-417"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Role": {
+        "type": "string",
+        "description": "What an account may do. This build has only the owner; the manager comes with identity (map 4).",
+        "enum": [
+          "owner"
+        ]
+      },
       "ServerMessage": {
         "oneOf": [
           {
@@ -646,6 +1007,107 @@
           }
         ],
         "description": "What the server sends on the socket, by topic."
+      },
+      "Setup": {
+        "type": "object",
+        "description": "First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:\nits path names it.",
+        "required": [
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/SetupSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SetupStatus"
+          }
+        }
+      },
+      "SetupSpec": {
+        "type": "object",
+        "description": "What clients set: the wizard's place.",
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "step": {
+            "$ref": "#/components/schemas/Step",
+            "description": "The step the wizard shows. It resumes here, after a restart too."
+          }
+        }
+      },
+      "SetupSpecPatch": {
+        "type": "object",
+        "description": "A change to the wizard's place, as a client writes it. A field left out stays as it is.",
+        "properties": {
+          "step": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Step",
+                "description": "The step to show. A step after the admin password needs the password saved."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetupStatus": {
+        "type": "object",
+        "description": "What the appliance knows about setup. Only the appliance writes it.",
+        "required": [
+          "password_saved",
+          "furthest_step"
+        ],
+        "properties": {
+          "furthest_step": {
+            "$ref": "#/components/schemas/Step",
+            "description": "The furthest step the wizard has been on. Forward goes up to it."
+          },
+          "password_saved": {
+            "type": "boolean",
+            "description": "Whether the admin password is saved, which creates the root account. From then on every\nrequest needs a session."
+          }
+        }
+      },
+      "SetupUpdate": {
+        "type": "object",
+        "description": "A change to setup: the fields of its `spec` to change. Fields left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/SetupSpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignIn": {
+        "type": "object",
+        "description": "The password to sign in with.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "example": "otter-maple-canyon-ember-417"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Step": {
+        "type": "string",
+        "description": "A step of the first-boot wizard. The variants are in the wizard's order, and the order\nmatters: a step after [`Step::Password`] needs the admin password to exist.\n\n**Adding a step:** a variant here, in its place in the wizard's order (the first one is where a\nfresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.",
+        "enum": [
+          "check",
+          "password",
+          "ready"
+        ]
       },
       "Topic": {
         "type": "string",
@@ -820,6 +1282,20 @@
           }
         },
         "additionalProperties": false
+      }
+    },
+    "securitySchemes": {
+      "anti_forgery": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Wrenway-Anti-Forgery",
+        "description": "On every write, with any value, such as `1`."
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-wrenway-session",
+        "description": "The session: HttpOnly, Secure and SameSite=Strict, set by saving the admin password or signing in."
       }
     }
   }

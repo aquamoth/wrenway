@@ -6,10 +6,19 @@
   /* Focus rings only for keyboard focus (docs/design/interaction.md). */
   :focus:not(:focus-visible) { outline: none; }
   :focus-visible { outline: 2px solid var(--color-blue-500); outline-offset: 2px; }
+
+  /* Edge's own show-password button: password fields bring their own (ui/PasswordField.tsx). */
+  input::-ms-reveal { display: none; }
 }
 
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
+
+/* Wizard pages slide about 48 px with a fade: in from the right going forward, from the left going back. */
+@keyframes page-next { from { transform: translateX(48px); opacity: 0; } }
+@keyframes page-back { from { transform: translateX(-48px); opacity: 0; } }
+@utility animate-page-next { animation: page-next 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@utility animate-page-back { animation: page-back 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
 
 /* When the device asks for reduced motion, every transition is instant. */
 @media (prefers-reduced-motion: reduce) {

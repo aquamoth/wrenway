@@ -13,7 +13,7 @@ use wrenway_hal::Lease;
 
 use crate::{
     observations::SeenDevice,
-    state::{DeviceId, State},
+    state::{AccountId, DeviceId, State, WizardPlace},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +39,19 @@ pub trait Store: Send {
     /// The current state: everything anyone set. A fresh store has the empty state.
     fn state(&self) -> Result<State, StoreError>;
     fn save_state(&mut self, state: &State) -> Result<(), StoreError>;
+
+    // ---- the wizard's place, a row of its own ----
+
+    /// Where the first-boot wizard is. A fresh store is at its first step.
+    fn wizard_place(&self) -> Result<WizardPlace, StoreError>;
+    fn save_wizard_place(&mut self, place: &WizardPlace) -> Result<(), StoreError>;
+
+    // ---- sessions: who is signed in ----
+
+    /// Keeps a new session of `account`, by its token's hash.
+    fn add_session(&mut self, token_hash: &str, account: &AccountId) -> Result<(), StoreError>;
+    /// The account whose session has this token hash, if there is one.
+    fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError>;
 
     // ---- observations: devices ----
 

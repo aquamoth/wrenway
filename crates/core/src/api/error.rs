@@ -24,7 +24,7 @@ pub struct ApiError {
 pub struct Rejection(StatusCode, ApiError);
 
 impl Rejection {
-    fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
+    pub(super) fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
         Rejection(status, ApiError { code: code.into(), message: message.into() })
     }
 }
@@ -40,6 +40,8 @@ impl From<Refusal> for Rejection {
         let status = match r.kind {
             RefusalKind::NotFound => StatusCode::NOT_FOUND,
             RefusalKind::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
+            RefusalKind::Conflict => StatusCode::CONFLICT,
+            RefusalKind::WrongPassword => StatusCode::UNAUTHORIZED,
         };
         Rejection::new(status, r.code(), r.message())
     }

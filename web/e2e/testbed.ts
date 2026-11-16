@@ -17,6 +17,12 @@ export const repo = path.resolve(import.meta.dirname, '../..')
 const bin = path.join(process.env.CARGO_TARGET_DIR ?? path.join(repo, 'target'), 'debug')
 const run = promisify(execFile)
 
+/** The admin password the testbed saves and signs in with, unless a test names another. */
+export const PASSWORD = 'otter-maple-canyon-ember-417'
+
+/** The session cookie's name, as the core sets it. */
+export const SESSION_COOKIE = '__Host-wrenway-session'
+
 export class Testbed {
   /** Sockets live in a short temporary directory: a socket path must be under 108 bytes. */
   private readonly sockets = fs.mkdtempSync(path.join(os.tmpdir(), 'wrenway-e2e-'))
@@ -26,6 +32,8 @@ export class Testbed {
   private core?: ChildProcess
   private coreStarts = 0
   private browser?: Browser
+  /** The testbed's own session, once `savePassword` gave it one. */
+  private session?: string
 
   /** The core's ports, picked free once, so a restarted core is at the same address. */
   private constructor(
@@ -61,10 +69,13 @@ export class Testbed {
     await until('the simulator', async () => fs.existsSync(this.controlSocket))
   }
 
-  /** Starts the core on the store of this test. Resolves once its API answers over HTTPS. */
+  /**
+   * Starts the core on the store of this test. Resolves once its API answers over HTTPS, with or
+   * without a session.
+   */
   async startCore() {
     this.core = this.spawnCore()
-    await until('the core to answer', async () => (await this.get('/api/v1/devices')).status === 200)
+    await until('the core to answer', async () => [200, 401].includes((await this.get('/api/v1/setup')).status))
   }
 
   /** Starts the core and resolves with its exit code, for a core that is expected to stop. */
@@ -99,28 +110,73 @@ export class Testbed {
   }
 
   /**
-   * A new page at phone width, its base URL the web UI. Its browser trusts this core's certificate
-   * by its pinned fingerprint, never by ignoring certificate errors in general (see `browserArgs`).
+   * A new page at phone width, its base URL the web UI: a new device. Its browser trusts this
+   * core's certificate by its pinned fingerprint, never by ignoring certificate errors in general
+   * (see `browserArgs`).
+   *
+   * It has no session, as a device that never signed in. With `signedIn`, it signs in to a session
+   * of its own first, as if someone had typed the admin password on it (`savePassword` must have
+   * saved it).
    */
-  async phone(): Promise<Page> {
+  async phone({ signedIn = false } = {}): Promise<Page> {
     this.browser ??= await chromium.launch({ args: browserArgs(keyPin(this.certificate())) })
     const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: this.url })
+    if (signedIn) {
+      const value = await this.newSession()
+      await context.addCookies([{ name: SESSION_COOKIE, value, url: this.url, httpOnly: true, secure: true, sameSite: 'Strict' }])
+    }
     return context.newPage()
   }
 
-  /** A GET of the REST API over HTTPS, trusting only this core's certificate. */
+  /**
+   * Saves the admin password (`PASSWORD`), as the password step does, and keeps the session that
+   * gives for the testbed's own requests (`get`, `request`).
+   */
+  async savePassword() {
+    const { status, session } = await this.call('POST', '/api/v1/accounts', { spec: { password: PASSWORD } })
+    if (status !== 201 || !session) throw new Error(`saving the password answered ${status}`)
+    this.session = session
+  }
+
+  /** A GET of the REST API over HTTPS, trusting only this core's certificate, with the testbed's session if it has one. */
   get(apiPath: string): Promise<{ status: number; body: unknown }> {
+    return this.request('GET', apiPath)
+  }
+
+  /** A request to the REST API, as `get`; a write carries the anti-forgery header, as the web UI's do. */
+  async request(method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+    const { status, body: answer } = await this.call(method, apiPath, body)
+    return { status, body: answer }
+  }
+
+  /** Signs in to a new session of the root account, and gives its token. */
+  private async newSession(): Promise<string> {
+    const { status, session } = await this.call('POST', '/api/v1/accounts/root/sessions', { password: PASSWORD })
+    if (status !== 204 || !session) throw new Error(`signing in answered ${status}`)
+    return session
+  }
+
+  private call(method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: unknown; session?: string }> {
+    const headers: Record<string, string> = {}
+    if (this.session) headers.cookie = `${SESSION_COOKIE}=${this.session}`
+    if (method !== 'GET') headers['wrenway-anti-forgery'] = '1'
+    if (body !== undefined) headers['content-type'] = 'application/json'
     return new Promise((resolve, reject) => {
-      const request = https.get(
-        { host: '127.0.0.1', port: this.httpsPort, path: apiPath, servername: 'router.local', ca: this.certificate() },
+      const request = https.request(
+        { method, host: '127.0.0.1', port: this.httpsPort, path: apiPath, servername: 'router.local', ca: this.certificate(), headers },
         (response) => {
           let text = ''
           response.setEncoding('utf8')
           response.on('data', (chunk) => (text += chunk))
-          response.on('end', () => resolve({ status: response.statusCode ?? 0, body: text ? JSON.parse(text) : null }))
+          response.on('end', () => {
+            const cookie = response.headers['set-cookie']?.find((c) => c.startsWith(`${SESSION_COOKIE}=`))
+            const session = cookie?.split(';')[0].slice(SESSION_COOKIE.length + 1)
+            resolve({ status: response.statusCode ?? 0, body: text ? JSON.parse(text) : null, session })
+          })
         },
       )
       request.on('error', reject)
+      request.end(body === undefined ? undefined : JSON.stringify(body))
     })
   }
 

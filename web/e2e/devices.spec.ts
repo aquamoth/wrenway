@@ -1,5 +1,7 @@
 // The walking skeleton at phone width: a device reported from the simulator's command line shows
-// up live, and a rename reaches every other open client and survives a restart of the core.
+// up live, and a rename reaches every other open client and survives a restart of the core. No
+// admin password is saved, so the API needs no session. The daily view is at /#devices until
+// Activate exists.
 import { expect, test } from './testbed'
 
 test('a reported device shows up live, and a rename reaches every client and survives a restart', async ({ testbed }) => {

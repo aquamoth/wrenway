@@ -4,15 +4,20 @@
 // gateway. Under it, each other port where another router hands out addresses is named, since
 // that router confuses the household's devices. Grown from the check page on
 // prototype/first-boot-journey; the firmware row is a later slice.
+//
+// It is the wizard's first step, before the admin password, so it works with no session. Next
+// moves on to the password whatever the check says: a router may run without internet, in a lab
+// say, and its button says so when there is none.
 import { useCallback, useEffect, useState } from 'react'
 import { useLive } from '../../api/live'
 import { cx } from '../../ui/cx'
+import { StepActions, type StepProps } from '../step'
 import { internetState } from './internet'
 import { WanSheet } from './WanSheet'
 
 const row = 'flex min-h-14 w-full items-center gap-3 py-2 text-left'
 
-export function CheckStep() {
+export function CheckStep({ next }: StepProps) {
   const wan = useLive('wans')?.[0]
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
@@ -26,6 +31,7 @@ export function CheckStep() {
   // "Checking…", so the page never claims there is no cable when nobody knows.
   if (!wan) return null
   const state = internetState(wan)
+  const online = wan.status.checking || (!!wan.status.lease && wan.status.internet)
   const content = <RowContent icon="🌐" name="Internet" status={state.text} color={state.color} />
 
   return (
@@ -49,6 +55,7 @@ export function CheckStep() {
         </ul>
       )}
       <WanSheet wan={wan} open={open} onClose={close} />
+      <StepActions actions={[{ label: online ? 'Next' : 'Continue without internet', primary: true, leaves: true, onClick: next }]} />
     </div>
   )
 }

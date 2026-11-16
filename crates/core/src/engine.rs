@@ -20,11 +20,12 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Hal, HalError, Observation};
 
 use crate::{
+    credentials,
     derive::{self, Desired},
     observations::{PortLeases, Ports},
     refusal::Refusal,
-    resources::{Device, Wan, WanId},
-    state::{DeviceId, DeviceSpecPatch, WanSpecPatch},
+    resources::{Account, Device, Setup, Wan, WanId},
+    state::{self, AccountId, DeviceId, DeviceSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
     store::{Store, StoreError},
 };
 
@@ -54,7 +55,15 @@ pub struct Engine {
     /// or the HAL, a cable that moved meanwhile is noticed.
     ports: Mutex<Option<Ports>>,
     live: broadcast::Sender<Changed>,
+    /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
+    hashing: tokio::sync::Semaphore,
 }
+
+/// How many password hashes the engine works out at once. Each takes 19 MiB of memory and tens of
+/// milliseconds of CPU, and signing in needs no session, so without a limit anyone on the network
+/// could start enough sign-ins at once to run a small router out of memory. Past the limit, a
+/// sign-in waits its turn.
+const HASHES_AT_ONCE: usize = 2;
 
 /// The engine's side of the link to the HAL.
 struct HalConnection {
@@ -72,6 +81,7 @@ impl Engine {
             connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None }),
             ports: Mutex::new(None),
             live: broadcast::channel(256).0,
+            hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
         })
     }
 
@@ -152,13 +162,135 @@ impl Engine {
         Ok(device)
     }
 
-    /// The end of every change people make, once it is saved: hands the HAL the areas that changed
-    /// and tells every live subscriber. The change is saved, which is what the client asked for, so a
-    /// HAL that can't take it now only gets a warning: it gets every area again when it reconnects.
-    async fn saved(&self, conn: &mut HalConnection, desired: Desired, changed: Changed) {
-        if let Err(e) = hand_over(conn, desired).await {
-            tracing::warn!("the HAL didn't take the change yet: {e}");
+    // ---- first boot: the wizard's place, the root account and sessions ----
+
+    pub fn setup(&self) -> Result<Setup, Error> {
+        let store = self.store();
+        Ok(derive::setup(&store.state()?, &store.wizard_place()?))
+    }
+
+    /// Moves the wizard. Its place is saved before this returns, so it resumes there after a
+    /// restart. Nothing reaches the HAL: the place is the wizard's alone.
+    pub fn update_setup(&self, patch: &SetupSpecPatch) -> Result<Setup, Error> {
+        let mut store = self.store();
+        let state = store.state()?;
+        let mut place = store.wizard_place()?;
+        if let Some(step) = patch.step {
+            place = place.moved_to(step, state.password_saved())?;
+            store.save_wizard_place(&place)?;
         }
+        Ok(derive::setup(&state, &place))
+    }
+
+    /// Whether the admin password is saved. From then on every request needs a session.
+    pub fn password_saved(&self) -> Result<bool, Error> {
+        Ok(self.store().state()?.password_saved())
+    }
+
+    /// The account signed in by the session with this token, if it is one.
+    pub fn session_account(&self, token: &str) -> Result<Option<AccountId>, Error> {
+        Ok(self.store().session_account(&credentials::token_hash(token))?)
+    }
+
+    pub fn account(&self, id: &AccountId) -> Result<Account, Error> {
+        let state = self.store().state()?;
+        let account = state.accounts.get(id).ok_or_else(|| no_account(id))?;
+        Ok(derive::account(id, account))
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>, Error> {
+        Ok(self.store().state()?.accounts.iter().map(|(id, account)| derive::account(id, account)).collect())
+    }
+
+    /// Gives an account a new password. Every session stays signed in.
+    pub async fn change_password(&self, id: &AccountId, password: &str) -> Result<Account, Error> {
+        state::check_password(password)?;
+        if !self.store().state()?.accounts.contains_key(id) {
+            return Err(no_account(id).into());
+        }
+        let hash = self.hash_password(password).await;
+        let mut conn = self.connection.lock().await;
+        let (account, desired) = {
+            let mut store = self.store();
+            let mut state = store.state()?;
+            let saved = state.accounts.get_mut(id).ok_or_else(|| no_account(id))?;
+            saved.password_hash = hash;
+            let account = derive::account(id, saved);
+            store.save_state(&state)?;
+            (account, derive::desired(&state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
+        };
+        hand_over_saved(&mut conn, desired).await;
+        Ok(account)
+    }
+
+    /// Signs in to an account with its password: a new session, whose token it answers with.
+    pub async fn sign_in(&self, id: &AccountId, password: &str) -> Result<String, Error> {
+        let hash = {
+            let state = self.store().state()?;
+            let account = state.accounts.get(id).ok_or_else(|| no_account(id))?;
+            account.password_hash.clone()
+        };
+        if !self.password_matches(password, &hash).await {
+            return Err(Refusal::wrong_password().into());
+        }
+        let (token, token_hash) = credentials::new_session();
+        self.store().add_session(&token_hash, id)?;
+        Ok(token)
+    }
+
+    /// Saves the admin password, which creates the root account, and starts a session for the
+    /// browser that saved it. It answers with the account and the new session's token. Refused
+    /// when the root account exists already: from then on its password is changed, not saved.
+    pub async fn save_password(&self, password: &str) -> Result<(Account, String), Error> {
+        state::check_password(password)?;
+        let hash = self.hash_password(password).await;
+        let mut conn = self.connection.lock().await;
+        let (account, token, desired) = {
+            let mut store = self.store();
+            let mut state = store.state()?;
+            let root = AccountId::root();
+            if state.accounts.contains_key(&root) {
+                return Err(Refusal::conflict(
+                    "password_saved",
+                    "The admin password is saved already. Change it on the root account instead.",
+                )
+                .into());
+            }
+            let saved = state::Account { role: Role::Owner, password_hash: hash };
+            let account = derive::account(&root, &saved);
+            state.accounts.insert(root.clone(), saved);
+            store.save_state(&state)?;
+            let (token, token_hash) = credentials::new_session();
+            store.add_session(&token_hash, &root)?;
+            (account, token, derive::desired(&state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
+        };
+        // Like any change of the state, the HAL is handed what follows from it.
+        hand_over_saved(&mut conn, desired).await;
+        Ok((account, token))
+    }
+
+    /// A password's hash, worked out on a thread for blocking work: it takes tens of milliseconds of
+    /// CPU, which would hold up other requests on the threads that serve them. At most
+    /// [`HASHES_AT_ONCE`] at a time.
+    async fn hash_password(&self, password: &str) -> String {
+        let _turn = self.hashing.acquire().await.expect("the semaphore is never closed");
+        let password = password.to_owned();
+        tokio::task::spawn_blocking(move || credentials::hash_password(&password)).await.expect("hashing never panics")
+    }
+
+    /// Whether `password` is the one `hash` was made from, worked out as [`Engine::hash_password`] is.
+    async fn password_matches(&self, password: &str, hash: &str) -> bool {
+        let _turn = self.hashing.acquire().await.expect("the semaphore is never closed");
+        let (password, hash) = (password.to_owned(), hash.to_owned());
+        tokio::task::spawn_blocking(move || credentials::password_matches(&password, &hash))
+            .await
+            .expect("checking never panics")
+    }
+
+    /// The end of every change people make, once it is saved: hands the HAL the areas that changed
+    /// (see [`hand_over_saved`]) and tells every live subscriber.
+    async fn saved(&self, conn: &mut HalConnection, desired: Desired, changed: Changed) {
+        hand_over_saved(conn, desired).await;
         self.announce(changed);
     }
 
@@ -285,6 +417,19 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     }
     conn.handed = Some(desired);
     Ok(())
+}
+
+/// Hands the HAL the areas a saved change made differ. The change is saved, which is what the
+/// client asked for, so a HAL that can't take it now only gets a warning: it gets every area again
+/// when it reconnects.
+async fn hand_over_saved(conn: &mut HalConnection, desired: Desired) {
+    if let Err(e) = hand_over(conn, desired).await {
+        tracing::warn!("the HAL didn't take the change yet: {e}");
+    }
+}
+
+fn no_account(id: &AccountId) -> Refusal {
+    Refusal::not_found("no_such_account", format!("There is no account {id}."))
 }
 
 fn find_wan(wans: Vec<Wan>, id: &WanId) -> Result<Wan, Refusal> {

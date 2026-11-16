@@ -1,0 +1,28 @@
+use serde::Serialize;
+
+use crate::state::Step;
+
+/// First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
+/// its path names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Setup {
+    pub spec: SetupSpec,
+    pub status: SetupStatus,
+}
+
+/// What clients set: the wizard's place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SetupSpec {
+    /// The step the wizard shows. It resumes here, after a restart too.
+    pub step: Step,
+}
+
+/// What the appliance knows about setup. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SetupStatus {
+    /// Whether the admin password is saved, which creates the root account. From then on every
+    /// request needs a session.
+    pub password_saved: bool,
+    /// The furthest step the wizard has been on. Forward goes up to it.
+    pub furthest_step: Step,
+}
