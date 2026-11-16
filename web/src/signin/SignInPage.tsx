@@ -28,6 +28,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
   return (
     <div className="pt-safe">
       <form id="sign-in" onSubmit={submit} className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pt-6">
+        {/* As far down as a wizard step's title, under its row of Back and the progress bars (h-9, then mt-8). */}
         <h1 className="mt-17 text-center text-3xl font-bold">Sign in</h1>
         <div className="mt-8 flex-1 pb-8">
           <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />

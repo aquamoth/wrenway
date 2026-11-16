@@ -115,25 +115,25 @@ export class Testbed {
    * (see `browserArgs`).
    *
    * It has no session, as a device that never signed in. With `signedIn`, it signs in to a session
-   * of its own first, as if someone had typed the admin password on it (the password must be saved,
-   * by `savePassword` or by a page).
+   * of its own first, as if someone had typed the admin password on it (`savePassword` must have
+   * saved it).
    */
-  async phone({ signedIn = false, password = PASSWORD } = {}): Promise<Page> {
+  async phone({ signedIn = false } = {}): Promise<Page> {
     this.browser ??= await chromium.launch({ args: browserArgs(keyPin(this.certificate())) })
     const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: this.url })
     if (signedIn) {
-      const value = await this.newSession(password)
+      const value = await this.newSession()
       await context.addCookies([{ name: SESSION_COOKIE, value, url: this.url, httpOnly: true, secure: true, sameSite: 'Strict' }])
     }
     return context.newPage()
   }
 
   /**
-   * Saves the admin password, as the password step does, and keeps the session that gives for the
-   * testbed's own requests (`get`, `request`).
+   * Saves the admin password (`PASSWORD`), as the password step does, and keeps the session that
+   * gives for the testbed's own requests (`get`, `request`).
    */
-  async savePassword(password = PASSWORD) {
-    const { status, session } = await this.call('POST', '/api/v1/accounts', { spec: { password } })
+  async savePassword() {
+    const { status, session } = await this.call('POST', '/api/v1/accounts', { spec: { password: PASSWORD } })
     if (status !== 201 || !session) throw new Error(`saving the password answered ${status}`)
     this.session = session
   }
@@ -150,8 +150,8 @@ export class Testbed {
   }
 
   /** Signs in to a new session of the root account, and gives its token. */
-  private async newSession(password: string): Promise<string> {
-    const { status, session } = await this.call('POST', '/api/v1/accounts/root/sessions', { password })
+  private async newSession(): Promise<string> {
+    const { status, session } = await this.call('POST', '/api/v1/accounts/root/sessions', { password: PASSWORD })
     if (status !== 204 || !session) throw new Error(`signing in answered ${status}`)
     return session
   }

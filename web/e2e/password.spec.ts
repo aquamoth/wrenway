@@ -34,8 +34,8 @@ test('the whole of the longest suggestion shows on a narrow phone', async ({ tes
   await page.goto('/')
   const field = page.getByLabel('Admin password')
 
-  // Four words of six letters and a number: as long as a suggestion gets.
-  await field.fill('meadow-window-mitten-walrus-888')
+  // Four words of six letters and a four-digit number: as long as a suggestion gets.
+  await field.fill('meadow-window-mitten-walrus-8888')
 
   expect(await field.evaluate((input: HTMLInputElement) => input.scrollWidth <= input.clientWidth)).toBe(true)
 })

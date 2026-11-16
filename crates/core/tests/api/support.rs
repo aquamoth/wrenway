@@ -241,6 +241,17 @@ impl Live {
         }
     }
 
+    /// The close code the server ends the socket with, within a second; `None` when a message
+    /// comes instead.
+    pub async fn closed(&mut self) -> Option<u16> {
+        let message =
+            tokio::time::timeout(Duration::from_secs(1), self.0.next()).await.expect("an answer within a second");
+        match message {
+            Some(Ok(Message::Close(Some(frame)))) => Some(frame.code.into()),
+            _ => None,
+        }
+    }
+
     /// Nothing more arrives for a while.
     pub async fn is_quiet(&mut self) -> bool {
         tokio::time::timeout(Duration::from_millis(200), self.0.next()).await.is_err()

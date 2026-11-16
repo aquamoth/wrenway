@@ -49,9 +49,9 @@ tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 x509-parser = "0.18"
 
-# Argon2 is slow on purpose, and unoptimised it is slower still: tens of milliseconds become
-# seconds. Every build, tests included, optimises it, so a sign-in in a debug build takes as long
-# as on the appliance.
+# Argon2 (the password hash) is slow on purpose, and unoptimised it is slower still: tens of
+# milliseconds become seconds. Every build, tests included, optimises it and BLAKE2, the hash
+# Argon2 uses inside, so a sign-in in a debug build takes as long as on the appliance.
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]

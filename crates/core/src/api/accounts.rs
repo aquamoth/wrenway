@@ -113,11 +113,12 @@ pub struct AccountUpdate {
 #[serde(deny_unknown_fields)]
 pub struct AccountSpecPatch {
     /// A new password: at least 12 characters. The appliance keeps only a hash of it.
+    #[serde(default)]
     #[schema(example = "harbor-violet-quartz-meadow-208")]
-    pub password: String,
+    pub password: Option<String>,
 }
 
-/// Change an account's password. Every session stays signed in.
+/// Change what people set for an account: its password. Every session stays signed in.
 #[utoipa::path(
     patch,
     path = "/accounts/{id}",
@@ -135,5 +136,9 @@ async fn update_account(
     Path(id): Path<String>,
     Json(update): Json<AccountUpdate>,
 ) -> Result<Json<Account>, Rejection> {
-    Ok(Json(engine.change_password(&AccountId(id), &update.spec.password).await?))
+    let id = AccountId(id);
+    match &update.spec.password {
+        Some(password) => Ok(Json(engine.change_password(&id, password).await?)),
+        None => Ok(Json(engine.account(&id)?)),
+    }
 }

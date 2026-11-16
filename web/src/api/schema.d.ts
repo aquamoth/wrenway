@@ -38,7 +38,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Change an account's password. Every session stays signed in. */
+        /** Change what people set for an account: its password. Every session stays signed in. */
         patch: operations["update_account"];
         trace?: never;
     };
@@ -166,7 +166,7 @@ export interface components {
              * @description A new password: at least 12 characters. The appliance keeps only a hash of it.
              * @example harbor-violet-quartz-meadow-208
              */
-            password: string;
+            password?: string | null;
         };
         /**
          * @description What the appliance knows about an account. Nothing yet: its sessions come with the list of

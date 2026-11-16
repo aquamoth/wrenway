@@ -45,7 +45,15 @@ pub struct Engine {
     store: Mutex<Box<dyn Store>>,
     connection: tokio::sync::Mutex<HalConnection>,
     live: broadcast::Sender<Changed>,
+    /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
+    hashing: tokio::sync::Semaphore,
 }
+
+/// How many password hashes the engine works out at once. Each takes 19 MiB of memory and tens of
+/// milliseconds of CPU, and signing in needs no session, so without a limit anyone on the network
+/// could start enough sign-ins at once to run a small router out of memory. Past the limit, a
+/// sign-in waits its turn.
+const HASHES_AT_ONCE: usize = 2;
 
 /// The engine's side of the link to the HAL.
 struct HalConnection {
@@ -62,6 +70,7 @@ impl Engine {
             store: Mutex::new(Box::new(store)),
             connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None }),
             live: broadcast::channel(256).0,
+            hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
         })
     }
 
@@ -124,7 +133,7 @@ impl Engine {
         let state = store.state()?;
         let mut place = store.wizard_place()?;
         if let Some(step) = patch.step {
-            place = place.moved_to(step, !state.accounts.is_empty())?;
+            place = place.moved_to(step, state.password_saved())?;
             store.save_wizard_place(&place)?;
         }
         Ok(derive::setup(&state, &place))
@@ -132,12 +141,18 @@ impl Engine {
 
     /// Whether the admin password is saved. From then on every request needs a session.
     pub fn password_saved(&self) -> Result<bool, Error> {
-        Ok(!self.store().state()?.accounts.is_empty())
+        Ok(self.store().state()?.password_saved())
     }
 
     /// The account signed in by the session with this token, if it is one.
     pub fn session_account(&self, token: &str) -> Result<Option<AccountId>, Error> {
         Ok(self.store().session_account(&credentials::token_hash(token))?)
+    }
+
+    pub fn account(&self, id: &AccountId) -> Result<Account, Error> {
+        let state = self.store().state()?;
+        let account = state.accounts.get(id).ok_or_else(|| no_account(id))?;
+        Ok(derive::account(id, account))
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>, Error> {
@@ -150,7 +165,7 @@ impl Engine {
         if !self.store().state()?.accounts.contains_key(id) {
             return Err(no_account(id).into());
         }
-        let hash = hash_password(password).await;
+        let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
         let (account, desired) = {
             let mut store = self.store();
@@ -174,7 +189,7 @@ impl Engine {
             let account = state.accounts.get(id).ok_or_else(|| no_account(id))?;
             account.password_hash.clone()
         };
-        if !password_matches(password, &hash).await {
+        if !self.password_matches(password, &hash).await {
             return Err(Refusal::wrong_password().into());
         }
         let (token, token_hash) = credentials::new_session();
@@ -187,7 +202,7 @@ impl Engine {
     /// when the root account exists already: from then on its password is changed, not saved.
     pub async fn save_password(&self, password: &str) -> Result<(Account, String), Error> {
         state::check_password(password)?;
-        let hash = hash_password(password).await;
+        let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
         let (account, token, desired) = {
             let mut store = self.store();
@@ -213,6 +228,24 @@ impl Engine {
             tracing::warn!("the HAL didn't take the change yet: {e}");
         }
         Ok((account, token))
+    }
+
+    /// A password's hash, worked out on a thread for blocking work: it takes tens of milliseconds of
+    /// CPU, which would hold up other requests on the threads that serve them. At most
+    /// [`HASHES_AT_ONCE`] at a time.
+    async fn hash_password(&self, password: &str) -> String {
+        let _turn = self.hashing.acquire().await.expect("the semaphore is never closed");
+        let password = password.to_owned();
+        tokio::task::spawn_blocking(move || credentials::hash_password(&password)).await.expect("hashing never panics")
+    }
+
+    /// Whether `password` is the one `hash` was made from, worked out as [`Engine::hash_password`] is.
+    async fn password_matches(&self, password: &str, hash: &str) -> bool {
+        let _turn = self.hashing.acquire().await.expect("the semaphore is never closed");
+        let (password, hash) = (password.to_owned(), hash.to_owned());
+        tokio::task::spawn_blocking(move || credentials::password_matches(&password, &hash))
+            .await
+            .expect("checking never panics")
     }
 
     /// A HAL connected: from now on it gets every change. It is handed every area right away.
@@ -281,21 +314,6 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     }
     conn.handed = Some(desired);
     Ok(())
-}
-
-/// A password's hash, worked out on a thread for blocking work: it takes tens of milliseconds of
-/// CPU, which would hold up other requests on the threads that serve them.
-async fn hash_password(password: &str) -> String {
-    let password = password.to_owned();
-    tokio::task::spawn_blocking(move || credentials::hash_password(&password)).await.expect("hashing never panics")
-}
-
-/// Whether `password` is the one `hash` was made from, worked out off the serving threads too.
-async fn password_matches(password: &str, hash: &str) -> bool {
-    let (password, hash) = (password.to_owned(), hash.to_owned());
-    tokio::task::spawn_blocking(move || credentials::password_matches(&password, &hash))
-        .await
-        .expect("checking never panics")
 }
 
 fn no_account(id: &AccountId) -> Refusal {

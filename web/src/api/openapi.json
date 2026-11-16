@@ -80,7 +80,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Change an account's password. Every session stays signed in.",
+        "summary": "Change what people set for an account: its password. Every session stays signed in.",
         "operationId": "update_account",
         "parameters": [
           {
@@ -440,12 +440,12 @@
       },
       "AccountSpecPatch": {
         "type": "object",
-        "required": [
-          "password"
-        ],
         "properties": {
           "password": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "A new password: at least 12 characters. The appliance keeps only a hash of it.",
             "example": "harbor-violet-quartz-meadow-208"
           }

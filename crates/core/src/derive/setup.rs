@@ -7,6 +7,6 @@ use crate::{
 pub fn setup(state: &State, place: &WizardPlace) -> Setup {
     Setup {
         spec: SetupSpec { step: place.step },
-        status: SetupStatus { password_saved: !state.accounts.is_empty(), furthest_step: place.furthest_step },
+        status: SetupStatus { password_saved: state.password_saved(), furthest_step: place.furthest_step },
     }
 }

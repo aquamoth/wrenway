@@ -34,3 +34,10 @@ pub struct State {
     #[serde(default)]
     pub accounts: BTreeMap<AccountId, Account>,
 }
+
+impl State {
+    /// Whether the admin password is saved: the root account exists.
+    pub fn password_saved(&self) -> bool {
+        !self.accounts.is_empty()
+    }
+}

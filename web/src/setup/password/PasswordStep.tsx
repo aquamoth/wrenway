@@ -65,18 +65,21 @@ export function PasswordStep({ setup, next }: StepProps) {
           placeholder={saved ? 'Saved. Type a new one to change it.' : undefined}
         />
         <div className="mt-2 flex justify-between">
-          <button type="button" onClick={() => change(suggestPassword())} className={quiet}>
+          <button type="button" onClick={() => change(suggestPassword())} className={textButton}>
             <span aria-hidden="true">🎲 </span>New password
           </button>
-          <button
-            type="button"
-            disabled={!value}
-            onClick={() => navigator.clipboard?.writeText(value).then(() => setCopied(true), () => setCopied(false))}
-            className={quiet}
-          >
-            <span aria-hidden="true">{copied ? '✓ ' : '⧉ '}</span>
-            {copied ? 'Copied' : 'Copy'}
-          </button>
+          {/* Offered only where the browser can copy. */}
+          {navigator.clipboard && (
+            <button
+              type="button"
+              disabled={!value}
+              onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true), () => setCopied(false))}
+              className={textButton}
+            >
+              <span aria-hidden="true">{copied ? '✓ ' : '⧉ '}</span>
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          )}
         </div>
       </div>
       <StepActions actions={[{ label: ready ? 'Next' : `Next · needs ${MIN_LENGTH} characters`, primary: true, leaves: true, disabled: !ready || busy, form: 'password' }]} />
@@ -84,4 +87,4 @@ export function PasswordStep({ setup, next }: StepProps) {
   )
 }
 
-const quiet = 'min-h-10 rounded-lg px-2 text-sm font-semibold text-blue-600 active:bg-blue-50 disabled:opacity-40'
+const textButton = 'min-h-10 rounded-lg px-2 text-sm font-semibold text-blue-600 active:bg-blue-50 disabled:opacity-40'

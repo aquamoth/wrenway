@@ -138,3 +138,28 @@ async fn an_answer_to_a_browser_with_no_session_sets_no_cookie() {
 
     assert_eq!(set_cookie(&response), None);
 }
+
+#[tokio::test]
+async fn a_live_subscription_opened_before_the_password_existed_is_closed_once_it_exists() {
+    let mut core = TestCore::start().await;
+    let mut early = core.anonymous().live().await;
+    early.subscribe("devices").await;
+    assert_eq!(early.next().await["kind"], "snapshot");
+
+    core.client.save_password(PASSWORD).await;
+    core.report_lease("02:00:00:00:00:01", "tablet").await;
+
+    assert_eq!(early.closed().await, Some(1008), "closed instead of hearing the device");
+}
+
+#[tokio::test]
+async fn a_live_subscription_with_a_session_stays_open_once_the_password_exists() {
+    let core = TestCore::signed_in().await;
+    let mut live = core.live().await;
+    live.subscribe("devices").await;
+    live.next().await;
+
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+
+    assert_eq!(live.next().await, json!({ "topic": "devices", "kind": "changed", "item": device }));
+}

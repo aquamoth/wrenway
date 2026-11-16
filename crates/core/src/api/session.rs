@@ -101,8 +101,20 @@ pub(super) async fn guard(
     Ok(response)
 }
 
+/// Whether a client with this session token, or none, may be answered: it is signed in, or the
+/// admin password doesn't exist yet. A live subscription asks this before every message it sends,
+/// so one opened before the password existed stops once it does.
+pub(super) fn admitted(engine: &Engine, token: Option<&str>) -> Result<bool, crate::engine::Error> {
+    if let Some(token) = token
+        && engine.session_account(token)?.is_some()
+    {
+        return Ok(true);
+    }
+    Ok(!engine.password_saved()?)
+}
+
 /// The session token a request's cookies carry, if they carry one.
-fn token(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
         .iter()

@@ -123,3 +123,12 @@ async fn an_account_that_does_not_exist_has_no_password_to_change() {
 
     assert_eq!(answer, (404, json!({ "code": "no_such_account", "message": "There is no account nobody." })));
 }
+
+#[tokio::test]
+async fn a_patch_that_sets_nothing_changes_nothing() {
+    let core = TestCore::signed_in().await;
+
+    assert_eq!(core.patch("/api/v1/accounts/root", json!({ "spec": {} })).await, (200, root()));
+    assert_eq!(core.anonymous().sign_in(PASSWORD).await.0, 204, "the password is unchanged");
+    assert_eq!(core.patch("/api/v1/accounts/nobody", json!({ "spec": {} })).await.0, 404);
+}
