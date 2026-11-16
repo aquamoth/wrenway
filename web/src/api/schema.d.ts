@@ -71,7 +71,8 @@ export interface paths {
         };
         /**
          * Read the confirm window, while one is open: a risky change was applied, and reverts at its
-         *     `deadline` unless the client that made it confirms. The live topic `confirm_window` follows it.
+         *     `deadline` unless the client that made it confirms. Every change made while it is open joins it
+         *     and moves the deadline, and they revert together. The live topic `confirm_window` follows it.
          */
         get: operations["get_pending"];
         put?: never;
@@ -527,8 +528,9 @@ export interface components {
         } | {
             /**
              * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
-             *     made it confirms before the deadline. While it is open, every client shows a warning. There is
-             *     at most one at a time.
+             *     made it confirms before the deadline. Every change made while it is open joins it, risky or not,
+             *     and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
+             *     client shows a warning. There is at most one at a time.
              *
              *     It has no `spec`: nobody sets it, a risky change opens it.
              */
@@ -654,8 +656,9 @@ export interface components {
         };
         /**
          * @description The confirm window: a risky change was applied at once, and it reverts unless the client that
-         *     made it confirms before the deadline. While it is open, every client shows a warning. There is
-         *     at most one at a time.
+         *     made it confirms before the deadline. Every change made while it is open joins it, risky or not,
+         *     and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
+         *     client shows a warning. There is at most one at a time.
          *
          *     It has no `spec`: nobody sets it, a risky change opens it.
          */
@@ -669,8 +672,8 @@ export interface components {
         };
         ConfirmWindowStatus: {
             /**
-             * @description When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change
-             *     was made.
+             * @description When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds
+             *     after the latest of them was made.
              */
             deadline: components["schemas"]["Moment"];
             /** @description The revision a revert returns to: the last one confirmed. */

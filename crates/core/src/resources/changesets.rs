@@ -3,8 +3,9 @@ use serde::Serialize;
 use super::{Moment, Revision, RevisionId};
 
 /// The confirm window: a risky change was applied at once, and it reverts unless the client that
-/// made it confirms before the deadline. While it is open, every client shows a warning. There is
-/// at most one at a time.
+/// made it confirms before the deadline. Every change made while it is open joins it, risky or not,
+/// and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
+/// client shows a warning. There is at most one at a time.
 ///
 /// It has no `spec`: nobody sets it, a risky change opens it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -21,7 +22,7 @@ pub struct ConfirmWindowStatus {
     pub revisions: Vec<Revision>,
     /// The revision a revert returns to: the last one confirmed.
     pub reverts_to: RevisionId,
-    /// When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change
-    /// was made.
+    /// When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds
+    /// after the latest of them was made.
     pub deadline: Moment,
 }

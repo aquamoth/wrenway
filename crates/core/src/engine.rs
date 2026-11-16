@@ -11,10 +11,10 @@
 //! clock. The client that made it confirms it ([`Engine::confirm`]) once it reaches the appliance
 //! under the new state; otherwise it reverts, and the revert is a revision of its own. Every change
 //! made while the window is open joins it, risky or not, and restarts the 90 seconds: the changes
-//! in it are confirmed or reverted together, all or none. The window
-//! is a row of its own in the store, so it survives a HAL reconnect, and one still open when the
-//! core starts is reverted before the HAL is handed anything. Its deadline joins the alarm (below):
-//! the core keeps no timer of its own for it either.
+//! in it are confirmed or reverted together, all or none. The window is a row of its own in the
+//! store, so it survives a HAL reconnect, and one still open when the core starts is reverted
+//! before the HAL is handed anything. Its deadline joins the alarm (below): the core keeps no timer
+//! of its own for it either.
 //!
 //! Four locks, for four jobs:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
