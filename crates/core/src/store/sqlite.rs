@@ -72,6 +72,24 @@ impl SqliteStore {
         rows.into_iter().map(|row| self.seen_device_from(row)).collect()
     }
 
+    /// The revisions whose rows match `tail`, the end of the query (`WHERE …`, `ORDER BY …`), with
+    /// when, who and the summary: never the state they hold, which only a rollback needs.
+    fn select_revisions(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<Revision>, StoreError> {
+        let sql = format!("SELECT id, made_at, account, via, summary FROM revisions {tail}");
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let rows = statement
+            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<Vec<(i64, String, String, String, String)>, _>>()?;
+        rows.into_iter()
+            .map(|(id, made_at, account, via, summary)| {
+                let via = Via::parse(&via).ok_or_else(|| StoreError(format!("revision {id} came via {via:?}")))?;
+                let made_by = Author { account: AccountId(account), via };
+                let status = RevisionStatus { made_at: timestamp(&made_at)?, made_by, summary };
+                Ok(Revision { id: revision_id(id)?, status })
+            })
+            .collect()
+    }
+
     fn seen_device_from(
         &self,
         (id, ip_address, hostname, first_seen, last_seen): (i64, Option<String>, Option<String>, String, String),
@@ -144,19 +162,14 @@ impl Store for SqliteStore {
     }
 
     fn revisions(&self) -> Result<Vec<Revision>, StoreError> {
-        let mut statement =
-            self.db.prepare_cached("SELECT id, made_at, account, via, summary FROM revisions ORDER BY id")?;
-        let rows = statement
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-            .collect::<Result<Vec<(i64, String, String, String, String)>, _>>()?;
-        rows.into_iter()
-            .map(|(id, made_at, account, via, summary)| {
-                let via = Via::parse(&via).ok_or_else(|| StoreError(format!("revision {id} came via {via:?}")))?;
-                let made_by = Author { account: AccountId(account), via };
-                let status = RevisionStatus { made_at: timestamp(&made_at)?, made_by, summary };
-                Ok(Revision { id: revision_id(id)?, status })
-            })
-            .collect()
+        self.select_revisions("ORDER BY id", [])
+    }
+
+    fn latest_revisions(&self, before: Option<RevisionId>, limit: usize) -> Result<Vec<Revision>, StoreError> {
+        // Past the largest number SQLite has, "before" means every revision.
+        let before = before.and_then(|id| i64::try_from(id.0).ok()).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.select_revisions("WHERE id < ?1 ORDER BY id DESC LIMIT ?2", params![before, limit])
     }
 
     fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError> {
@@ -417,6 +430,59 @@ mod tests {
         assert_eq!(store.state().unwrap(), second);
         assert_eq!(store.revision_state(RevisionId(1)).unwrap(), Some(first), "each revision holds the whole state");
         assert_eq!(store.revision_state(RevisionId(2)).unwrap(), Some(second));
+    }
+
+    #[test]
+    fn the_latest_revisions_come_newest_first_a_page_at_a_time() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        for summary in ["Activated", "WAN on port 4", "WAN on port 1"] {
+            store.save_revision(&activated(), &made("2030-01-01T10:00:00Z", summary)).unwrap();
+        }
+        let ids = |page: Vec<Revision>| page.into_iter().map(|r| r.id.0).collect::<Vec<_>>();
+
+        assert_eq!(ids(store.latest_revisions(None, 2).unwrap()), [3, 2]);
+        assert_eq!(ids(store.latest_revisions(Some(RevisionId(2)), 2).unwrap()), [1], "the page before revision 2");
+        assert_eq!(ids(store.latest_revisions(Some(RevisionId(1)), 2).unwrap()), Vec::<u64>::new());
+        assert_eq!(ids(store.latest_revisions(None, 10).unwrap()), [3, 2, 1]);
+        let newest = &store.latest_revisions(None, 1).unwrap()[0];
+        assert_eq!(newest.status, made("2030-01-01T10:00:00Z", "WAN on port 1"), "with when, who and the summary");
+    }
+
+    #[test]
+    fn a_revision_is_one_row_with_the_whole_state_and_no_session_or_anything_observed() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let seen = store
+            .record_lease(&lease("02:00:00:00:4f:21", "192.0.2.77", Some("android-7f3a")), at("2030-01-01T09:30:00Z"))
+            .unwrap();
+        store.add_session("session-hash-5e1d", &AccountId::root()).unwrap();
+        let mut state = activated();
+        state.devices.insert(seen.id, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home() });
+
+        store.save_revision(&state, &made("2030-01-01T10:00:00Z", "Moved device \"Kitchen tablet\" to Home")).unwrap();
+
+        // The stored row itself, every column of it.
+        let rows: Vec<String> = self::rows(&store, "SELECT made_at, account, via, summary, document FROM revisions");
+        assert_eq!(rows.len(), 1, "one row");
+        let document = rows[0].rsplit('|').next().unwrap();
+        assert_eq!(serde_json::from_str::<State>(document).unwrap(), state, "the whole state, as it was saved");
+        for observed_or_signed_in in ["02:00:00:00:4f:21", "192.0.2.77", "android-7f3a", "09:30", "session-hash-5e1d"] {
+            assert!(
+                !rows[0].contains(observed_or_signed_in),
+                "{observed_or_signed_in} is in the revision: {}",
+                rows[0]
+            );
+        }
+    }
+
+    /// Each row of `sql`'s answer, its columns joined by `|`.
+    fn rows(store: &SqliteStore, sql: &str) -> Vec<String> {
+        let mut statement = store.db.prepare(sql).unwrap();
+        let columns = statement.column_count();
+        statement
+            .query_map([], |r| (0..columns).map(|i| r.get::<_, String>(i)).collect::<Result<Vec<_>, _>>())
+            .unwrap()
+            .map(|row| row.unwrap().join("|"))
+            .collect()
     }
 
     #[test]

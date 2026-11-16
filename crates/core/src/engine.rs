@@ -26,7 +26,9 @@ use crate::{
     derive::{self, Desired},
     observations::{Online, PortLeases, Ports},
     refusal::Refusal,
-    resources::{Account, Author, Device, Group, Revision, RevisionStatus, Setup, Wan, WanId},
+    resources::{
+        Account, Author, Device, Group, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Setup, Wan, WanId,
+    },
     state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
     store::{Store, StoreError},
 };
@@ -47,6 +49,8 @@ pub enum Changed {
     Device(Device),
     Group(Group),
     Wan(Wan),
+    /// A new revision: every change people make from Activate on is one (see [`Engine::commit`]).
+    Revision(Revision),
 }
 
 pub struct Engine {
@@ -260,12 +264,20 @@ impl Engine {
             (revision, derive::desired(&state, &store.seen_devices()?, &ports))
         };
         hand_over_saved(&mut conn, desired).await;
+        self.announce(Changed::Revision(revision.clone()));
         Ok(revision)
     }
 
     /// Every revision, oldest first. Empty until Activate.
     pub fn revisions(&self) -> Result<Vec<Revision>, Error> {
         Ok(self.store().revisions()?)
+    }
+
+    /// The latest revisions, newest first: the activity log as clients list it. A page of
+    /// [`REVISIONS_PER_PAGE`] at most, from the newest, or with `before`, from the one before that.
+    /// Each has when, who and what changed; the whole state it holds stays in the store.
+    pub fn latest_revisions(&self, before: Option<RevisionId>) -> Result<Vec<Revision>, Error> {
+        Ok(self.store().latest_revisions(before, REVISIONS_PER_PAGE)?)
     }
 
     /// Whether the admin password is saved. From then on every request needs a session.
@@ -382,8 +394,9 @@ impl Engine {
     /// - Before Activate, the state is saved as it is, and is no revision: history starts at
     ///   Activate.
     /// - From Activate on, it is saved as a revision too, stamped with the time by the HAL's clock
-    ///   and who made it (`by`). A change from nobody signed in is refused then, and so is one while
-    ///   no HAL is connected, since there is no clock to stamp it with.
+    ///   and who made it (`by`), and every live subscriber hears of the new revision. A change from
+    ///   nobody signed in is refused then, and so is one while no HAL is connected, since there is no
+    ///   clock to stamp it with.
     async fn commit(
         &self,
         conn: &HalConnection,
@@ -403,7 +416,8 @@ impl Engine {
         match stamp {
             None => store.save_state(state)?,
             Some(Stamp { made_at, made_by }) => {
-                store.save_revision(state, &RevisionStatus { made_at, made_by, summary })?;
+                let revision = store.save_revision(state, &RevisionStatus { made_at, made_by, summary })?;
+                self.announce(Changed::Revision(revision));
             }
         }
         Ok(derive::desired(state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
@@ -1599,6 +1613,79 @@ mod tests {
                 "Changed the password of root",
             ]
         );
+    }
+
+    /// The revisions announced to `live` so far, by their summaries.
+    fn announced_revisions(live: &mut broadcast::Receiver<Changed>) -> Vec<(RevisionId, String)> {
+        std::iter::from_fn(|| live.try_recv().ok())
+            .filter_map(|changed| match changed {
+                Changed::Revision(revision) => Some((revision.id, revision.status.summary)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn activate_and_each_change_after_it_announce_their_revision_to_live_subscribers() {
+        let (engine, _mock) = engine_with_password().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let tablet = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        engine.activate(root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+
+        assert_eq!(
+            announced_revisions(&mut live),
+            [
+                (RevisionId(1), "Activated".into()),
+                (RevisionId(2), "Renamed device \"tablet\" to \"Kitchen tablet\"".into()),
+                (RevisionId(3), "Renamed access group \"Home\" to \"Family\"".into()),
+            ],
+            "a change that changes nothing makes no revision to announce"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_latest_revisions_come_newest_first_a_hundred_at_a_time() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+        for n in 2..=101 {
+            engine.update_device(&tablet, &rename(&format!("tablet {n}")), root_on_the_web()).await.unwrap();
+        }
+        let ids = |page: Vec<Revision>| page.into_iter().map(|r| r.id.0).collect::<Vec<_>>();
+
+        let newest = engine.latest_revisions(None).unwrap();
+        assert_eq!(ids(newest.clone()), (2..=101).rev().collect::<Vec<_>>());
+        assert_eq!(newest[0].status.summary, "Renamed device \"tablet 100\" to \"tablet 101\"");
+        assert_eq!(ids(engine.latest_revisions(Some(RevisionId(2))).unwrap()), [1], "the page before");
+    }
+
+    #[tokio::test]
+    async fn before_activate_a_change_announces_no_revision() {
+        let (engine, _mock) = engine_with_password().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let tablet = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+
+        assert_eq!(announced_revisions(&mut live), []);
+    }
+
+    #[tokio::test]
+    async fn after_activate_signing_in_and_what_the_appliance_observes_make_no_revision() {
+        let (engine, _mock, _tablet) = activated_with_a_tablet().await;
+        let mut live = engine.subscribe();
+
+        engine.sign_in(&AccountId::root(), PASSWORD).await.unwrap();
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+        engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+        engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
+
+        assert_eq!(summaries(&engine), ["Activated"]);
+        assert_eq!(announced_revisions(&mut live), []);
     }
 
     #[tokio::test]
