@@ -18,8 +18,8 @@ use crate::{
 /// stays in its group and is listed in `paused` too. A black-holed device is only black-holed,
 /// since it reaches nothing anyway, so nothing is paused before Activate.
 pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
-    let specs = super::groups(state, None);
-    let mut groups: Vec<AccessGroup> = specs
+    let access_groups = super::groups(state, None);
+    let mut groups: Vec<AccessGroup> = access_groups
         .iter()
         .filter_map(|group| {
             let reach = group.id.reach()?;
@@ -33,7 +33,7 @@ pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
             })
         })
         .collect();
-    let paused_groups: Vec<GroupId> = specs.into_iter().filter(|g| g.spec.paused).map(|g| g.id).collect();
+    let paused_groups: Vec<GroupId> = access_groups.into_iter().filter(|g| g.spec.paused).map(|g| g.id).collect();
     let (mut black_hole, mut paused) = (Vec::new(), Vec::new());
     for seen in seen {
         let addresses = seen.hardware_addresses.iter().cloned();

@@ -154,3 +154,80 @@ test('when the simulator reconnects it is handed the running revision again, and
   await expect(page.getByRole('alert')).toBeHidden()
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
 })
+
+/** The summary of the newest revision, through the API. */
+async function newest(testbed: Testbed) {
+  const { body } = await testbed.get('/api/v1/revisions')
+  return (body as { items: { status: { summary: string } }[] }).items[0].status.summary
+}
+
+/**
+ * A signed-in phone on the Home tab whose live socket gets through only while `link.through` says
+ * so: set it to false, and every new connection the page opens is closed at once, as if a change
+ * had cut this browser off from the appliance. `link.refused` counts them.
+ */
+async function phoneThatCanBeCutOff(testbed: Testbed) {
+  const page = await testbed.phone({ signedIn: true })
+  const link = { through: true, refused: 0 }
+  await page.routeWebSocket(/\/api\/v1\/events$/, (socket) => {
+    if (link.through) return socket.connectToServer()
+    link.refused++
+    void socket.close()
+  })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  return { page, link }
+}
+
+/** Rolls back to revision 1 from the page's History, with the page cut off from then on. */
+async function rollBackAndGetCutOff(page: Page, link: { through: boolean }) {
+  const rows = await openHistory(page)
+  await rows.last().getByRole('button').click()
+  link.through = false
+  await page.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back to revision 1' }).click()
+}
+
+test('a page the change cuts off confirms nothing, other pages can only wait, and the rollback reverts', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  const { page, link } = await phoneThatCanBeCutOff(testbed)
+
+  await rollBackAndGetCutOff(page, link)
+
+  // It tries to reach the appliance again, more than once, and gets nowhere: nothing is confirmed.
+  await expect.poll(() => link.refused).toBeGreaterThanOrEqual(2)
+  const { status, body } = await testbed.get('/api/v1/changesets/pending')
+  expect(status).toBe(200)
+  expect(await groupOf(testbed, TABLET)).toBe('untrusted')
+  // Another page shows no way to roll back while the change is pending.
+  const other = await onHome(testbed)
+  await (await openHistory(other)).last().getByRole('button').click()
+  await expect(other.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back · waits for the pending change' })).toBeDisabled()
+
+  await testbed.sim('clock', (body as Window).status.deadline)
+
+  await expect.poll(() => newest(testbed)).toBe('Reverted revision 3: nobody confirmed it')
+  await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
+})
+
+test('a page that comes back while the change it made is pending confirms it as it loads', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  const { page, link } = await phoneThatCanBeCutOff(testbed)
+  await rollBackAndGetCutOff(page, link)
+  await expect.poll(() => link.refused).toBeGreaterThanOrEqual(1)
+  expect((await testbed.get('/api/v1/changesets/pending')).status).toBe(200)
+
+  // The page leaves, and comes back in the same tab once the appliance can be reached again.
+  await page.goto('about:blank')
+  link.through = true
+  await page.goto('/')
+
+  await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
+  expect(await newest(testbed)).toBe('Rolled back to revision 1')
+  await expect(page.getByRole('alert')).toBeHidden()
+})

@@ -8,6 +8,7 @@
 
 mod accounts;
 mod alarm;
+mod confirm_window;
 mod devices;
 mod dhcp;
 mod groups;
@@ -21,6 +22,7 @@ mod wans;
 
 pub use accounts::account;
 pub use alarm::alarm;
+pub use confirm_window::confirm_window;
 pub use devices::{device, devices};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};

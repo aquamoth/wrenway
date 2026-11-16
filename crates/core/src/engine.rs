@@ -44,8 +44,8 @@ use crate::{
     observations::{Online, PortLeases, Ports},
     refusal::Refusal,
     resources::{
-        Account, Author, ConfirmWindow, ConfirmWindowStatus, Device, Group, Moment, REVISIONS_PER_PAGE, Revision,
-        RevisionId, RevisionStatus, Schedule, Setup, Wan, WanId,
+        Account, Author, ConfirmWindow, Device, Group, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus,
+        Schedule, Setup, Wan, WanId,
     },
     rules::{self, Verdict},
     state::{
@@ -122,14 +122,18 @@ struct HalConnection {
     /// Whether a HAL has connected since the core started. The first that does gets a confirm window
     /// left open when the core stopped reverted before it is handed anything (see
     /// [`Engine::connected`]).
-    started: bool,
+    connected_since_start: bool,
 }
 
 impl Engine {
     pub fn new(store: impl Store + 'static) -> Arc<Self> {
         Arc::new(Engine {
             store: Mutex::new(Box::new(store)),
-            connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None, started: false }),
+            connection: tokio::sync::Mutex::new(HalConnection {
+                hal: None,
+                handed: None,
+                connected_since_start: false,
+            }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),
             clock: Mutex::new(None),
@@ -642,15 +646,25 @@ impl Engine {
     /// Refused when that window isn't open (it was confirmed or reverted already, or another one is
     /// open), from nobody signed in, and while no HAL is connected: then nobody can tell whether the
     /// change is in effect at all, so the window keeps running, and the client confirms once the HAL
-    /// is back.
+    /// is back. A confirm that comes after the deadline by the HAL's clock is too late, even when the
+    /// HAL's reading of the deadline hasn't arrived yet: the change reverts then and there.
     pub async fn confirm(&self, id: RevisionId, by: Option<Author>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         by.ok_or_else(Refusal::not_signed_in)?;
         if self.confirm_window()?.is_none_or(|window| window.id != id) {
             return Err(not_pending(Some(id)).into());
         }
-        if conn.hal.is_none() {
+        let Some(hal) = conn.hal.clone() else {
             return Err(no_hal("it can't be confirmed").into());
+        };
+        // The deadline may have passed before the HAL's reading of it reached the core: then the
+        // change reverts, as that reading would have made it, and the confirm is too late.
+        let now = hal.now().await?.now.0;
+        if self.store().window()?.is_some_and(|window| now >= window.deadline) {
+            let changed = self.revert(now, "nobody confirmed it")?;
+            hand_over_saved(&mut conn, self.desired()?).await;
+            self.announce_all(changed);
+            return Err(not_pending(Some(id)).into());
         }
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
@@ -761,7 +775,7 @@ impl Engine {
         if let Some(reading) = &reading {
             changed.extend(self.change_clock(reading.clone())?);
         }
-        match (conn.started, reading.map(|r| r.timestamp())) {
+        match (conn.connected_since_start, reading.map(|r| r.timestamp())) {
             (true, Some(now)) => changed.extend(self.check_window(now)?),
             (true, None) => {}
             (false, Some(now)) => changed.extend(self.revert(now, "the appliance restarted before it was confirmed")?),
@@ -775,7 +789,7 @@ impl Engine {
             }
             (false, None) => {}
         }
-        conn.started = true;
+        conn.connected_since_start = true;
         self.announce_all(changed);
         let desired = self.desired()?;
         hand_over(&mut conn, desired).await?;
@@ -1055,13 +1069,8 @@ async fn hand_over_saved(conn: &mut HalConnection, desired: Desired) {
 fn confirm_window_in(store: &dyn Store, now: Option<&Zoned>) -> Result<Option<ConfirmWindow>, Error> {
     let Some(window) = store.window()? else { return Ok(None) };
     // The newest page holds every revision in the window: one is ever in it.
-    let mut revisions = store.latest_revisions(None, REVISIONS_PER_PAGE)?;
-    revisions.retain(|revision| revision.id > window.reverts_to);
-    revisions.reverse();
-    let id = revisions.first().map_or(RevisionId(window.reverts_to.0 + 1), |first| first.id);
-    let zone = now.map_or(jiff::tz::TimeZone::UTC, |now| now.time_zone().clone());
-    let deadline = Moment(window.deadline.to_zoned(zone));
-    Ok(Some(ConfirmWindow { id, status: ConfirmWindowStatus { revisions, reverts_to: window.reverts_to, deadline } }))
+    let latest = store.latest_revisions(None, REVISIONS_PER_PAGE)?;
+    Ok(Some(derive::confirm_window(&window, latest, now)))
 }
 
 fn no_revision(id: RevisionId) -> Refusal {
@@ -3312,5 +3321,52 @@ mod tests {
         assert_eq!((refused.kind, refused.code()), (RefusalKind::Invalid, "change_pending"));
         assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
         assert_eq!(summaries(&engine).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_confirm_that_comes_after_the_deadline_by_the_hals_clock_is_refused_and_the_change_reverts() {
+        let (engine, mock, tablet) = with_three_revisions().await;
+        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        // The deadline passes, and the HAL's reading of it hasn't reached the core yet.
+        mock.set_time(utc("2030-01-07T12:01:31Z"));
+
+        let Err(Error::Refused(late)) = engine.confirm(window.id, root_on_the_web()).await else {
+            panic!("confirmed after the deadline")
+        };
+
+        assert_eq!((late.kind, late.code()), (RefusalKind::NotFound, "not_pending"));
+        assert_eq!(engine.confirm_window().unwrap(), None);
+        assert_eq!(summaries(&engine).last().unwrap(), "Reverted revision 4: nobody confirmed it");
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[TABLET], &[], &[]));
+    }
+
+    #[tokio::test]
+    async fn rolling_back_across_the_wan_and_a_schedule_hands_the_hal_every_area_as_it_was() {
+        let (engine, mock, _tablet) = with_three_revisions().await;
+        let before = (mock.networks(), mock.dhcp(), mock.internet_off(), mock.reachability(), mock.rate_limits());
+        engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
+        engine.confirm(RevisionId(4), root_on_the_web()).await.unwrap();
+        engine
+            .create_schedule(&every_day("Lunch", &[GroupId::home()], "11:00", "13:00"), root_on_the_web())
+            .await
+            .unwrap();
+        engine
+            .update_device(&engine.devices().unwrap()[0].id, &move_to(GroupId::visitors()), root_on_the_web())
+            .await
+            .unwrap();
+        assert_ne!(
+            (mock.networks(), mock.dhcp(), mock.internet_off()),
+            (before.0.clone(), before.1.clone(), before.2.clone())
+        );
+
+        let window = engine.roll_back(RevisionId(3), root_on_the_web()).await.unwrap();
+        engine.confirm(window.id, root_on_the_web()).await.unwrap();
+
+        assert_eq!(
+            (mock.networks(), mock.dhcp(), mock.internet_off(), mock.reachability(), mock.rate_limits()),
+            before
+        );
+        assert_eq!(engine.schedules().unwrap(), vec![]);
     }
 }
