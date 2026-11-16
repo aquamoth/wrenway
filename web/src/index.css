@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+@layer base {
+  html { -webkit-tap-highlight-color: transparent; }
+
+  /* Focus rings only for keyboard focus (docs/design/interaction.md). */
+  :focus:not(:focus-visible) { outline: none; }
+  :focus-visible { outline: 2px solid var(--color-blue-500); outline-offset: 2px; }
+}
+
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+@utility pt-safe { padding-top: env(safe-area-inset-top); }
+
+/* When the device asks for reduced motion, every transition is instant. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
+}
