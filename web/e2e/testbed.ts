@@ -238,7 +238,9 @@ export class Testbed {
 
   private spawn(program: string, args: string[], logName: string) {
     const log = fs.openSync(path.join(this.out, logName), 'w')
-    return spawn(path.join(bin, program), args, { stdio: ['ignore', log, log] })
+    // In UTC whatever the computer's own zone, so a fresh simulator's box tells UTC; a test sets
+    // another with `wrenway-sim clock --zone`.
+    return spawn(path.join(bin, program), args, { stdio: ['ignore', log, log], env: { ...process.env, TZ: 'UTC' } })
   }
 }
 

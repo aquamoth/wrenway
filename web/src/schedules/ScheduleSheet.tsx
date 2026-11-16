@@ -1,0 +1,78 @@
+// One schedule in a bottom sheet, grown from the schedule page of prototype/daily-phone-ui (variant
+// A): its name, renamed in place; what it is doing now, as the appliance worked it out; its access
+// groups and its blocks, each change saved as it is made (no Edit, no Save); and in its action bar,
+// Deactivate or Activate, and Delete, which asks again in place before it deletes.
+import { useState } from 'react'
+import { api, MAX_NAME, type Schedule, type ScheduleSpec } from '../api/client'
+import type { SheetProps } from '../daily/sheets'
+import type { Action } from '../ui/ActionBar'
+import { BottomSheet } from '../ui/BottomSheet'
+import { InlineField } from '../ui/InlineField'
+import { Section } from '../ui/Section'
+import { BlockFields, GroupChips, toggled } from './fields'
+import { useSchedule } from './live'
+import { doing } from './words'
+
+/** Saves a change to a schedule's spec; resolves `false` when the appliance refused it. */
+async function change(id: string, spec: Partial<ScheduleSpec>): Promise<boolean> {
+  const { error } = await api.PATCH('/api/v1/schedules/{id}', { params: { path: { id } }, body: { spec } })
+  return !error
+}
+
+export function ScheduleSheet({ id, open, onClose }: SheetProps & { id: string }) {
+  const schedule = useSchedule(id)
+  const [deleting, setDeleting] = useState(false)
+  if (!schedule) return null
+  const { name, active } = schedule.spec
+  const actions: Action[] = deleting
+    ? [
+        { label: 'Keep it', onClick: () => setDeleting(false) },
+        { label: `Delete ${name}`, primary: true, leaves: true, onClick: () => void api.DELETE('/api/v1/schedules/{id}', { params: { path: { id } } }) },
+      ]
+    : [
+        { label: active ? 'Deactivate' : 'Activate', onClick: () => void change(id, { active: !active }) },
+        { label: 'Delete', onClick: () => setDeleting(true) },
+      ]
+  return (
+    <BottomSheet open={open} onClose={onClose} label={name} actions={actions}>
+      <InlineField label="Name" value={name} save={(name) => change(id, { name })} maxLength={MAX_NAME} />
+      <ScheduleDoing schedule={schedule} />
+      <ScheduleGroups schedule={schedule} />
+      <ScheduleBlocks schedule={schedule} />
+    </BottomSheet>
+  )
+}
+
+/** What the schedule is doing now: running until, next, or deactivated. */
+function ScheduleDoing({ schedule }: { schedule: Schedule }) {
+  return <p className="mt-4 rounded-2xl bg-white p-4 font-medium shadow-sm">{doing(schedule) || 'Nothing coming up'}</p>
+}
+
+/** The access groups it covers. The last one stays: a schedule covers at least one. */
+function ScheduleGroups({ schedule }: { schedule: Schedule }) {
+  const { groups } = schedule.spec
+  const toggle = (group: string) => {
+    const next = toggled(groups, group)
+    if (next.length > 0) void change(schedule.id, { groups: next })
+  }
+  return (
+    <Section title="Groups">
+      <GroupChips chosen={groups} toggle={toggle} />
+    </Section>
+  )
+}
+
+/** Its blocks: each one's days and hours. A block keeps at least one day. */
+function ScheduleBlocks({ schedule }: { schedule: Schedule }) {
+  const { blocks } = schedule.spec
+  return blocks.map((block, n) => (
+    <Section key={n} title="Internet off">
+      <BlockFields
+        block={block}
+        change={(changed) => {
+          if (changed.days.length > 0) void change(schedule.id, { blocks: blocks.map((b, i) => (i === n ? changed : b)) })
+        }}
+      />
+    </Section>
+  ))
+}

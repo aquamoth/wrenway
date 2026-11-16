@@ -5,12 +5,14 @@ import { useLive } from '../../api/live'
 import { useGroups } from '../../groups/live'
 import { Section } from '../../ui/Section'
 import { GroupCard } from './GroupCard'
+import { Schedules } from './Schedules'
 
 export function FamilyTab() {
   return (
     <div>
       <h1 className="mt-6 text-2xl font-bold">Family Wi-Fi</h1>
       <Groups />
+      <Schedules />
     </div>
   )
 }

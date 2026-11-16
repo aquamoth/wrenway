@@ -7,6 +7,8 @@ import { api, MAX_NAME, type Group } from '../api/client'
 import { useLive } from '../api/live'
 import type { SheetProps } from '../daily/sheets'
 import { DeviceList } from '../devices/DeviceList'
+import { useSchedules } from '../schedules/live'
+import { ScheduleList } from '../schedules/ScheduleList'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
@@ -20,8 +22,20 @@ export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
     <BottomSheet open={open} onClose={onClose} label={group.spec.name}>
       <GroupHead group={group} />
       <GroupAbout group={group} />
+      <GroupSchedules group={group} />
       <GroupDevices group={group} />
     </BottomSheet>
+  )
+}
+
+/** The schedules that cover the group, live, each opening its own sheet over this one; nothing while none does. */
+function GroupSchedules({ group }: { group: Group }) {
+  const schedules = useSchedules()?.filter((s) => s.spec.groups.includes(group.id))
+  if (!schedules?.length) return null
+  return (
+    <Section title="Schedules">
+      <ScheduleList schedules={schedules} empty="" />
+    </Section>
   )
 }
 

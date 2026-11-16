@@ -20,7 +20,7 @@ test('the access groups are listed, every one but the Black hole, and a new devi
   await testbed.activate()
   const page = await onFamily(testbed)
 
-  const cards = page.getByRole('main').getByRole('button')
+  const cards = page.getByRole('main').getByRole('button', { name: /\d+ devices?/ })
   await expect(cards).toHaveCount(3)
   for (const [i, name] of ['Home', 'Visitors', 'Untrusted'].entries()) {
     await expect(cards.nth(i)).toContainText(name)

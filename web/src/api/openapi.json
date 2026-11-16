@@ -485,6 +485,196 @@
         }
       }
     },
+    "/api/v1/schedules": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "List the schedules, oldest first, each with its running and next block.",
+        "operationId": "list_schedules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Create a schedule. It applies at once: while one of its blocks runs, its access groups' internet\nis off, and the appliance's management stays reachable. Every live subscriber hears it, and the\naccess groups it changes.",
+        "operationId": "create_schedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSchedule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The schedule, created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It can't be made, such as one with no access group, or no block",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/schedules/{id}": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Read one schedule.",
+        "operationId": "get_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The schedule's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Delete a schedule: whatever it turned off comes back on at once. Live subscribers to\n`schedules` hear every schedule again, without it.",
+        "operationId": "delete_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The schedule's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Change what people set for a schedule, such as deactivating it (`active: false`): then it turns\nnothing off until it is activated again. It applies at once, and every live subscriber hears it.",
+        "operationId": "update_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The schedule's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The schedule, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The change can't be made, such as an empty name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/setup": {
       "get": {
         "tags": [
@@ -711,7 +901,8 @@
         "type": "string",
         "description": "Whether anything stops an access group's network access right now, as the appliance works it\nout, so that every client shows the same.",
         "enum": [
-          "free"
+          "free",
+          "limited"
         ]
       },
       "Account": {
@@ -831,6 +1022,58 @@
           }
         }
       },
+      "Block": {
+        "type": "object",
+        "description": "One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the\nschedule's access groups is off. Blocks are worked out from the schedules and the time whenever\nthey are needed, never kept.",
+        "required": [
+          "schedule",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleId",
+            "description": "The schedule it is a block of."
+          },
+          "start": {
+            "$ref": "#/components/schemas/Moment"
+          }
+        }
+      },
+      "BlockSpec": {
+        "type": "object",
+        "description": "One recurring block of a schedule: on each of `days`, from `start` to `end`, by the clocks at\nhome (the appliance's time zone), so it keeps its hours across a DST change. An `end` at or\nbefore its `start` is on the next day: 21:00 to 07:00 runs overnight, and 00:00 to 00:00 is a\nwhole day.",
+        "required": [
+          "days",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Day"
+            },
+            "description": "The days of the week it starts on: one or more."
+          },
+          "end": {
+            "type": "string",
+            "description": "When it ends, as `HH:MM` on a 24-hour clock.",
+            "example": "07:00",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          },
+          "start": {
+            "type": "string",
+            "description": "When it starts, as `HH:MM` on a 24-hour clock.",
+            "example": "21:00",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          }
+        },
+        "additionalProperties": false
+      },
       "ClientMessage": {
         "oneOf": [
           {
@@ -859,7 +1102,7 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing.",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
             "required": [
               "items",
               "kind"
@@ -939,7 +1182,7 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing.",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
             "required": [
               "items",
               "kind"
@@ -1015,11 +1258,91 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_Schedule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A schedule: recurring blocks of time during which its access groups' internet is off.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/ScheduleId"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/ScheduleSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/ScheduleStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A schedule: recurring blocks of time during which its access groups' internet is off.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/ScheduleId"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/ScheduleSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/ScheduleStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Wan": {
         "oneOf": [
           {
             "type": "object",
-            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing.",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
             "required": [
               "items",
               "kind"
@@ -1094,6 +1417,19 @@
           }
         ],
         "description": "The kinds of message every topic sends."
+      },
+      "Day": {
+        "type": "string",
+        "description": "A day of the week.",
+        "enum": [
+          "monday",
+          "tuesday",
+          "wednesday",
+          "thursday",
+          "friday",
+          "saturday",
+          "sunday"
+        ]
       },
       "Device": {
         "type": "object",
@@ -1328,6 +1664,28 @@
           "fixed": {
             "type": "boolean",
             "description": "Its name and its rules are the appliance's own (Visitors and Untrusted): it can't be renamed\nor given other rules."
+          },
+          "limited_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Block",
+                "description": "The block of one of its schedules that turns its internet off now (its access is `limited`);\nof several at once, the one that ends last. Null while none does."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_block": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Block",
+                "description": "The next block of any of its schedules to start; null while none of its schedules is\nactive, and while the appliance can't tell the time."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -1343,6 +1701,12 @@
           }
         },
         "additionalProperties": false
+      },
+      "Moment": {
+        "type": "string",
+        "format": "date-time",
+        "description": "A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone\nat that moment, such as `2030-01-07T21:00:00-05:00`. Its date and time of day are the ones on\nthe wall, so a client shows them as they are.",
+        "example": "2030-01-07T21:00:00-05:00"
       },
       "NewAccount": {
         "type": "object",
@@ -1367,6 +1731,19 @@
             "type": "string",
             "description": "The admin password: at least 12 characters. The appliance keeps only a hash of it.",
             "example": "otter-maple-canyon-ember-417"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewSchedule": {
+        "type": "object",
+        "description": "A new schedule: its whole `spec`.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/ScheduleSpec"
           }
         },
         "additionalProperties": false
@@ -1422,6 +1799,170 @@
         "enum": [
           "owner"
         ]
+      },
+      "Schedule": {
+        "type": "object",
+        "description": "A schedule: recurring blocks of time during which its access groups' internet is off.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ScheduleId"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/ScheduleSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ScheduleStatus"
+          }
+        }
+      },
+      "ScheduleId": {
+        "type": "string",
+        "description": "A schedule's id: the appliance's own, a whole number written as a string (\"1\", \"2\", …). It\nnever changes.",
+        "example": "1"
+      },
+      "ScheduleList": {
+        "type": "object",
+        "description": "Every schedule.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            }
+          }
+        }
+      },
+      "ScheduleSpec": {
+        "type": "object",
+        "description": "What people set for a schedule: recurring blocks of time during which its access groups'\ninternet is off. The appliance's management stays reachable, so a schedule never locks anyone\nout.",
+        "required": [
+          "name",
+          "groups",
+          "blocks"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Whether it turns anything off. A deactivated schedule stays off until someone activates it\nagain. A new schedule is active unless it says otherwise."
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockSpec"
+            },
+            "description": "When it turns their internet off: one or more blocks."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The access groups whose internet it turns off, by id: one or more.",
+            "example": [
+              "home"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The name people know it by.",
+            "example": "Bedtime"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScheduleSpecPatch": {
+        "type": "object",
+        "description": "A change to a schedule's spec, as a client writes it. A field left out stays as it is; a field\ngiven replaces the one before it whole.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "False deactivates it: it turns nothing off until it is activated again with true."
+          },
+          "blocks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/BlockSpec"
+            },
+            "description": "When it turns their internet off: one or more blocks."
+          },
+          "groups": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The access groups whose internet it turns off, by id: one or more.",
+            "example": [
+              "home",
+              "visitors"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name: 1 to 64 characters, without leading or trailing spaces."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScheduleStatus": {
+        "type": "object",
+        "description": "What the appliance works out about a schedule, from its spec and the time by the appliance's\nclock. Only the appliance writes it. Both are null while the appliance can't tell the time: it\nhas not reached its hardware since it started.",
+        "properties": {
+          "next": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Block",
+                "description": "The next block to start; null while the schedule is deactivated."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Block",
+                "description": "The block that runs now, with the internet off; null while none does, and while the schedule\nis deactivated."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ScheduleUpdate": {
+        "type": "object",
+        "description": "A change to a schedule: the fields of its `spec` to change. Fields left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/ScheduleSpecPatch"
+          }
+        },
+        "additionalProperties": false
       },
       "ServerMessage": {
         "oneOf": [
@@ -1482,6 +2023,27 @@
                     "type": "string",
                     "enum": [
                       "wans"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Schedule"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "schedules"
                     ]
                   }
                 }
@@ -1604,7 +2166,8 @@
         "enum": [
           "devices",
           "groups",
-          "wans"
+          "wans",
+          "schedules"
         ]
       },
       "Via": {
