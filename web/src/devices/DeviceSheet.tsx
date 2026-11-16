@@ -1,16 +1,19 @@
 // One device in a bottom sheet, grown from the device page of prototype/daily-phone-ui (variant A):
-// its head (icon, name as an inline field, and the access group it is in), a word on what that group
-// means for it where that matters, and what the appliance knows about it. Each part is a component
-// of its own, in the order the sheet shows them; a control for the device goes in under the head.
+// its head (icon, name as an inline field, and the access group it is in, with that group's access as
+// a dot), its own pause button, a word on what that group means for it where that matters, and what
+// the appliance knows about it. Each part is a component of its own, in the order the sheet shows
+// them; a control for the device goes in under the head.
 import { api, MAX_NAME, type Device, type Group } from '../api/client'
 import { useLive } from '../api/live'
 import type { SheetProps } from '../daily/sheets'
+import { AccessDot } from '../groups/access'
 import { useGroup } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { BottomSheet } from '../ui/BottomSheet'
 import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
+import { DevicePause } from './DevicePause'
 
 export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const device = useLive('devices')?.find((d) => d.id === id)
@@ -19,6 +22,9 @@ export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) 
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name}>
       <DeviceHead device={device} group={group} />
+      <div className="mt-4">
+        <DevicePause device={device} />
+      </div>
       <DeviceNotice group={device.spec.group} />
       <DeviceDetails device={device} />
     </BottomSheet>
@@ -40,6 +46,7 @@ function DeviceHead({ device, group }: { device: Device; group: Group | undefine
       <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-600">
         <span aria-hidden="true">{lookOf(device.spec.group).icon}</span>
         {group?.spec.name ?? device.spec.group}
+        {group && <AccessDot group={group} />}
       </p>
     </div>
   )
