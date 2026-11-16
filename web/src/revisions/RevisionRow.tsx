@@ -21,7 +21,7 @@ export function RevisionRow({ revision }: { revision: Revision }) {
     <li className="py-2.5">
       <span className="block font-medium break-words">{summary}</span>
       <span className="block text-xs text-slate-500">
-        {WHEN.format(new Date(made_at))} · {made_by.account}, {VIA[made_by.via]}
+        {WHEN.format(new Date(made_at))} · {made_by ? `${made_by.account}, ${VIA[made_by.via]}` : 'the appliance'}
       </span>
     </li>
   )

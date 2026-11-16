@@ -48,7 +48,7 @@ mod tests {
     fn named(id: &str, name: &str, fixed: bool) -> Group {
         Group {
             id: GroupId(id.into()),
-            spec: GroupSpec { name: name.into(), paused: false },
+            spec: GroupSpec { name: name.into(), paused: false, management: id == "home" },
             status: GroupStatus { built_in: true, fixed, access: Access::Free, limited_by: None, next_block: None },
         }
     }
@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn a_group_someone_renamed_has_its_new_name_and_keeps_its_place() {
         let mut state = State::default();
-        state.groups.insert(GroupId::home(), GroupSpec { name: "Family".into(), paused: false });
+        state.groups.insert(GroupId::home(), GroupSpec { name: "Family".into(), paused: false, management: true });
 
         assert_eq!(group(&state, &GroupId::home(), None), Some(named("home", "Family", false)));
         assert_eq!(groups(&state, None)[0], named("home", "Family", false));
@@ -78,12 +78,16 @@ mod tests {
     #[test]
     fn a_paused_group_says_so_in_its_status_and_is_free_again_once_resumed() {
         let mut state = State::default();
-        state.groups.insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: true });
+        state
+            .groups
+            .insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: true, management: false });
 
         assert_eq!(group(&state, &GroupId::untrusted(), None).unwrap().status.access, Access::Paused);
         assert_eq!(group(&state, &GroupId::home(), None).unwrap().status.access, Access::Free, "only that group");
 
-        state.groups.insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: false });
+        state
+            .groups
+            .insert(GroupId::untrusted(), GroupSpec { name: "Untrusted".into(), paused: false, management: false });
         assert_eq!(group(&state, &GroupId::untrusted(), None).unwrap().status.access, Access::Free);
     }
 
@@ -153,7 +157,7 @@ mod tests {
     fn a_paused_group_is_paused_whatever_its_schedules_say_and_still_names_the_block_that_runs() {
         let mut state = State::default();
         schedule(&mut state, "1", &[GroupId::home()], "16:00", "18:00");
-        state.groups.insert(GroupId::home(), GroupSpec { name: "Home".into(), paused: true });
+        state.groups.insert(GroupId::home(), GroupSpec { name: "Home".into(), paused: true, management: true });
 
         let home = group(&state, &GroupId::home(), Some(&utc("2030-01-07 17:00"))).unwrap().status;
 

@@ -627,6 +627,11 @@ export interface components {
         /** @description What people set for an access group. */
         GroupSpec: {
             /**
+             * @description Management access: whether its devices may reach the appliance's management (the web UI,
+             *     the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
+             */
+            management: boolean;
+            /**
              * @description The name people know it by.
              * @example Home
              */
@@ -640,6 +645,13 @@ export interface components {
         };
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
+            /**
+             * @description `false` turns the group's management access off, `true` on. Only Home's can change so far:
+             *     Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
+             *     value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
+             *     unless it is confirmed (`/changesets/pending`).
+             */
+            management?: boolean | null;
             /**
              * @description A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted
              *     keep their names: for them only the name they have is taken.
@@ -725,8 +737,7 @@ export interface components {
              * @description When the change was applied, by the appliance's clock.
              */
             made_at: string;
-            /** @description Who made it. */
-            made_by: components["schemas"]["Author"];
+            made_by?: components["schemas"]["Author"] | null;
             /**
              * @description What changed, in a few words, as the list of revisions shows it.
              * @example Activated

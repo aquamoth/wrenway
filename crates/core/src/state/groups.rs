@@ -70,7 +70,13 @@ impl GroupId {
             "black_hole" => "Black hole",
             _ => return None,
         };
-        Some(GroupSpec { name: name.into(), paused: false })
+        Some(GroupSpec { name: name.into(), paused: false, management: self.has_management_by_default() })
+    }
+
+    /// Whether this group's devices reach the appliance's management until someone changes it: only
+    /// Home's do (see [`GroupId::reach`]).
+    fn has_management_by_default(&self) -> bool {
+        self.reach().is_some_and(|reach| reach.management)
     }
 
     /// What this group's devices may reach once the appliance is activated. `None` for the Black
@@ -87,7 +93,9 @@ impl GroupId {
     ///   its DNS lookups is the DNS area, which comes later.)
     ///
     /// Visitors, Untrusted and the Black hole can never be given other rules. Home's are its
-    /// defaults, which the owner's configuration may change once it exists.
+    /// defaults, which the owner's configuration may change once it exists; its management access
+    /// can be changed already, in its spec ([`GroupSpec::management`]), which is what the HAL is
+    /// handed.
     pub fn reach(&self) -> Option<Reach> {
         let reach = |groups: Vec<GroupId>, management| Reach { groups, internet: true, management };
         match self.0.as_str() {
@@ -124,6 +132,32 @@ pub struct GroupSpec {
     #[serde(default)]
     #[schema(required)]
     pub paused: bool,
+    /// Management access: whether its devices may reach the appliance's management (the web UI,
+    /// the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
+    pub management: bool,
+}
+
+/// The access groups as a saved state document holds them. A document saved before management
+/// access could be changed has no `management` in a group's spec: each such group reads with the
+/// management access it had then, its own default, so that Home keeps it and nobody else gains it.
+pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
+    saved: D,
+) -> Result<std::collections::BTreeMap<GroupId, GroupSpec>, D::Error> {
+    #[derive(Deserialize)]
+    struct Saved {
+        name: String,
+        #[serde(default)]
+        paused: bool,
+        management: Option<bool>,
+    }
+    let groups = std::collections::BTreeMap::<GroupId, Saved>::deserialize(saved)?;
+    Ok(groups
+        .into_iter()
+        .map(|(id, Saved { name, paused, management })| {
+            let management = management.unwrap_or_else(|| id.has_management_by_default());
+            (id, GroupSpec { name, paused, management })
+        })
+        .collect())
 }
 
 /// A change to an access group's spec, as a client writes it. A field left out stays as it is.
@@ -138,6 +172,12 @@ pub struct GroupSpecPatch {
     /// Untrusted included.
     #[serde(default)]
     pub paused: Option<bool>,
+    /// `false` turns the group's management access off, `true` on. Only Home's can change so far:
+    /// Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
+    /// value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
+    /// unless it is confirmed (`/changesets/pending`).
+    #[serde(default)]
+    pub management: Option<bool>,
 }
 
 impl GroupSpec {
@@ -150,6 +190,9 @@ impl GroupSpec {
         }
         if self.paused != before.paused {
             done.push(Done::paused(&item, self.paused));
+        }
+        if self.management != before.management {
+            done.push(Done::management(&item, self.management));
         }
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
@@ -171,6 +214,18 @@ impl GroupSpecPatch {
         }
         if let Some(paused) = self.paused {
             spec.paused = paused;
+        }
+        if let Some(management) = self.management.filter(|m| *m != spec.management) {
+            if id.is_fixed() {
+                return Err(Refusal::invalid("fixed_group", format!("{} is built in: it keeps its rules.", spec.name)));
+            }
+            if *id == GroupId::black_hole() {
+                return Err(Refusal::invalid(
+                    "black_hole",
+                    format!("{} reaches nothing: it can't have management access.", spec.name),
+                ));
+            }
+            spec.management = management;
         }
         Ok(spec)
     }
@@ -236,14 +291,14 @@ mod tests {
     }
 
     fn home() -> GroupSpec {
-        GroupSpec { name: "Home".into(), paused: false }
+        GroupSpec { name: "Home".into(), paused: false, management: true }
     }
 
     #[test]
     fn home_can_be_renamed_and_the_new_name_is_trimmed() {
         let renamed = rename("  Family ").apply_to(&GroupId::home(), &home()).unwrap();
 
-        assert_eq!(renamed, GroupSpec { name: "Family".into(), paused: false });
+        assert_eq!(renamed, GroupSpec { name: "Family".into(), paused: false, management: true });
     }
 
     #[test]
@@ -278,7 +333,7 @@ mod tests {
     fn the_black_hole_can_be_renamed_like_home() {
         let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &GroupId::black_hole().default_spec().unwrap());
 
-        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into(), paused: false }));
+        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into(), paused: false, management: false }));
     }
 
     #[test]
@@ -303,10 +358,61 @@ mod tests {
         }
     }
 
+    fn management(on: bool) -> GroupSpecPatch {
+        GroupSpecPatch { management: Some(on), ..Default::default() }
+    }
+
+    #[test]
+    fn only_home_starts_with_management_access() {
+        let has = GroupId::built_in().map(|id| id.default_spec().unwrap().management);
+
+        assert_eq!(has, [true, false, false, false]);
+    }
+
+    #[test]
+    fn homes_management_access_is_turned_off_and_on_by_a_patch() {
+        let off = management(false).apply_to(&GroupId::home(), &home()).unwrap();
+
+        assert_eq!(off, GroupSpec { management: false, ..home() });
+        assert_eq!(management(true).apply_to(&GroupId::home(), &off), Ok(home()));
+    }
+
+    #[test]
+    fn visitors_and_untrusted_keep_their_rules_and_the_black_hole_never_reaches_the_management() {
+        for id in [GroupId::visitors(), GroupId::untrusted()] {
+            let spec = id.default_spec().unwrap();
+
+            let refusal = management(true).apply_to(&id, &spec).unwrap_err();
+
+            assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "fixed_group"), "for {id}");
+            assert_eq!(refusal.message(), format!("{} is built in: it keeps its rules.", spec.name));
+            assert_eq!(management(false).apply_to(&id, &spec), Ok(spec), "its own rule is taken, for {id}");
+        }
+        let black_hole = GroupSpec { name: "Banned".into(), ..GroupId::black_hole().default_spec().unwrap() };
+
+        let refusal = management(true).apply_to(&GroupId::black_hole(), &black_hole).unwrap_err();
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "black_hole"));
+        assert_eq!(refusal.message(), "Banned reaches nothing: it can't have management access.");
+    }
+
+    #[test]
+    fn a_group_saved_before_management_access_could_change_reads_with_its_own() {
+        let saved = r#"{"groups": {"home": {"name": "Family"}, "untrusted": {"name": "Untrusted", "paused": true}}}"#;
+
+        let state: crate::state::State = serde_json::from_str(saved).unwrap();
+
+        assert_eq!(
+            state.groups[&GroupId::home()],
+            GroupSpec { name: "Family".into(), paused: false, management: true }
+        );
+        assert!(!state.groups[&GroupId::untrusted()].management);
+    }
+
     #[test]
     fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
         let paused = GroupSpec { paused: true, ..home() };
-        let renamed_and_paused = GroupSpec { name: "Family".into(), paused: true };
+        let renamed_and_paused = GroupSpec { name: "Family".into(), paused: true, management: true };
 
         assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
         assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");
@@ -317,6 +423,18 @@ mod tests {
         assert_eq!(
             renamed_and_paused.summary_since(&home()),
             "Renamed access group \"Home\" to \"Family\" and paused it"
+        );
+    }
+
+    #[test]
+    fn a_revision_says_whose_management_access_was_turned_off_or_on() {
+        let off = GroupSpec { management: false, ..home() };
+
+        assert_eq!(off.summary_since(&home()), "Turned off management access for access group \"Home\"");
+        assert_eq!(home().summary_since(&off), "Turned on management access for access group \"Home\"");
+        assert_eq!(
+            GroupSpec { paused: true, ..off.clone() }.summary_since(&home()),
+            "Paused access group \"Home\" and turned off its management access"
         );
     }
 }

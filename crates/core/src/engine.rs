@@ -43,7 +43,7 @@ use crate::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, ScheduleId, ScheduleSpec,
         ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
     },
-    store::{Store, StoreError},
+    store::{Store, StoreError, WindowAfter},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -358,8 +358,8 @@ impl Engine {
             let ports = self.ports().clone().unwrap_or_default();
             state.wan_port = derive::wan_port(&state, Some(&ports.leases));
             state.activated = true;
-            let made = RevisionStatus { made_at, made_by, summary: "Activated".into() };
-            let revision = store.save_revision(&state, &made)?;
+            let made = RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into() };
+            let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
             // Announced once saved, as `commit` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
             (revision, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref()))
@@ -517,7 +517,8 @@ impl Engine {
         match stamp {
             None => store.save_state(state)?,
             Some(Stamp { made_at, made_by }) => {
-                let revision = store.save_revision(state, &RevisionStatus { made_at, made_by, summary })?;
+                let made = RevisionStatus { made_at, made_by: Some(made_by), summary };
+                let revision = store.save_revision(state, &made, WindowAfter::Unchanged)?;
                 self.announce(Changed::Revision(revision));
             }
         }
@@ -1659,7 +1660,7 @@ mod tests {
             id: RevisionId(1),
             status: RevisionStatus {
                 made_at: "2031-06-07T08:09:10Z".parse().unwrap(),
-                made_by: Author { account: AccountId::root(), via: Via::Web },
+                made_by: Some(Author { account: AccountId::root(), via: Via::Web }),
                 summary: "Activated".into(),
             },
         };
@@ -1801,7 +1802,7 @@ mod tests {
         let renamed = &revisions[1];
         assert_eq!(renamed.id, RevisionId(2));
         assert_eq!(renamed.status.made_at, "2031-06-07T08:09:10Z".parse().unwrap());
-        assert_eq!(renamed.status.made_by, Author { account: AccountId::root(), via: Via::Web });
+        assert_eq!(renamed.status.made_by, Some(Author { account: AccountId::root(), via: Via::Web }));
     }
 
     #[tokio::test]

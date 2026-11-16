@@ -33,8 +33,9 @@ pub struct Revision {
 pub struct RevisionStatus {
     /// When the change was applied, by the appliance's clock.
     pub made_at: jiff::Timestamp,
-    /// Who made it.
-    pub made_by: Author,
+    /// Who made it; null when the appliance made it by itself, such as the revert of a change nobody
+    /// confirmed.
+    pub made_by: Option<Author>,
     /// What changed, in a few words, as the list of revisions shows it.
     #[schema(example = "Activated")]
     pub summary: String,

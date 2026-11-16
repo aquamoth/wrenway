@@ -37,7 +37,7 @@ pub struct State {
     pub devices: BTreeMap<DeviceId, DeviceSpec>,
     /// The access groups someone set something for, such as a new name. A built-in group nobody
     /// changed has no entry here, and has its default spec (see [`GroupId::default_spec`]).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "groups::saved_groups")]
     pub groups: BTreeMap<GroupId, GroupSpec>,
     /// The accounts that can sign in. Empty until the admin password is saved, which creates the
     /// root account; from then on the API needs a session.
@@ -101,6 +101,15 @@ impl Done {
         match paused {
             true => Done { first: format!("Paused {item}"), then: "paused it".into() },
             false => Done { first: format!("Resumed {item}"), then: "resumed it".into() },
+        }
+    }
+
+    /// `item`'s management access was turned on, or off.
+    fn management(item: &str, on: bool) -> Done {
+        let word = if on { "on" } else { "off" };
+        Done {
+            first: format!("Turned {word} management access for {item}"),
+            then: format!("turned {word} its management access"),
         }
     }
 

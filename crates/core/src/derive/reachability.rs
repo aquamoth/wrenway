@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// The reachability area: every built-in group that routes (all but the Black hole), with its rules
-/// (see [`GroupId::reach`]), and who is in it.
+/// (see [`GroupId::reach`]) and the management access its spec says, and who is in it.
 ///
 /// Until Activate nothing is routed, so every device the appliance has seen is black-holed: its
 /// traffic is logged and dropped. From Activate on, each device is in its access group: the one
@@ -18,21 +18,22 @@ use crate::{
 /// stays in its group and is listed in `paused` too. A black-holed device is only black-holed,
 /// since it reaches nothing anyway, so nothing is paused before Activate.
 pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
-    let mut groups: Vec<AccessGroup> = GroupId::built_in()
-        .into_iter()
-        .filter_map(|id| {
-            let reach = id.reach()?;
+    let specs = super::groups(state, None);
+    let mut groups: Vec<AccessGroup> = specs
+        .iter()
+        .filter_map(|group| {
+            let reach = group.id.reach()?;
             Some(AccessGroup {
                 devices: vec![],
                 reaches: reach.groups.into_iter().map(|g| g.0).collect(),
                 internet: reach.internet,
-                management: reach.management,
-                id: id.0,
+                // Its management access is in its spec: Home's can be turned off.
+                management: group.spec.management,
+                id: group.id.0.clone(),
             })
         })
         .collect();
-    let paused_groups: Vec<GroupId> =
-        super::groups(state, None).into_iter().filter(|g| g.spec.paused).map(|g| g.id).collect();
+    let paused_groups: Vec<GroupId> = specs.into_iter().filter(|g| g.spec.paused).map(|g| g.id).collect();
     let (mut black_hole, mut paused) = (Vec::new(), Vec::new());
     for seen in seen {
         let addresses = seen.hardware_addresses.iter().cloned();
@@ -156,6 +157,21 @@ mod tests {
 
         assert_eq!(reach.black_hole, vec!["02:00:00:00:00:01".to_string()]);
         assert_eq!(reach.groups, groups(&[], &[], &[]));
+    }
+
+    #[test]
+    fn home_with_its_management_access_turned_off_reaches_everything_else_it_did() {
+        let mut state = State { activated: true, ..State::default() };
+        placed(&mut state, "1", GroupId::home());
+        state
+            .groups
+            .insert(GroupId::home(), GroupSpec { management: false, ..GroupId::home().default_spec().unwrap() });
+
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])]);
+
+        let mut expected = groups(&["02:00:00:00:00:01"], &[], &[]);
+        expected[0].management = false;
+        assert_eq!(reach.groups, expected);
     }
 
     // ---- pauses ----

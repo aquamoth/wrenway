@@ -1749,9 +1749,14 @@
         "description": "What people set for an access group.",
         "required": [
           "name",
-          "paused"
+          "paused",
+          "management"
         ],
         "properties": {
+          "management": {
+            "type": "boolean",
+            "description": "Management access: whether its devices may reach the appliance's management (the web UI,\nthe API). Home has it from the start; Visitors, Untrusted and the Black hole never do."
+          },
           "name": {
             "type": "string",
             "description": "The name people know it by.",
@@ -1767,6 +1772,13 @@
         "type": "object",
         "description": "A change to an access group's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "management": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` turns the group's management access off, `true` on. Only Home's can change so far:\nVisitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the\nvalue they have is taken. After Activate this is a risky change: it reverts in 90 seconds\nunless it is confirmed (`/changesets/pending`)."
+          },
           "name": {
             "type": [
               "string",
@@ -1928,7 +1940,6 @@
         "type": "object",
         "required": [
           "made_at",
-          "made_by",
           "summary"
         ],
         "properties": {
@@ -1938,8 +1949,15 @@
             "description": "When the change was applied, by the appliance's clock."
           },
           "made_by": {
-            "$ref": "#/components/schemas/Author",
-            "description": "Who made it."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Author",
+                "description": "Who made it; null when the appliance made it by itself, such as the revert of a change nobody\nconfirmed."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "summary": {
             "type": "string",

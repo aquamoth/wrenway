@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use wrenway_hal::Lease;
 
-use super::{Store, StoreError};
+use super::{Store, StoreError, Window, WindowAfter};
 use crate::{
     observations::SeenDevice,
     resources::{Author, Revision, RevisionId, RevisionStatus, Via},
@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_state_and_devices.sql"),
     include_str!("migrations/0002_setup_and_sessions.sql"),
     include_str!("migrations/0003_revisions.sql"),
+    include_str!("migrations/0004_confirm_window.sql"),
 ];
 
 /// The store on SQLite. One connection; the engine serialises the calls.
@@ -79,11 +80,18 @@ impl SqliteStore {
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
             .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-            .collect::<Result<Vec<(i64, String, String, String, String)>, _>>()?;
+            .collect::<Result<Vec<(i64, String, Option<String>, Option<String>, String)>, _>>()?;
         rows.into_iter()
             .map(|(id, made_at, account, via, summary)| {
-                let via = Via::parse(&via).ok_or_else(|| StoreError(format!("revision {id} came via {via:?}")))?;
-                let made_by = Author { account: AccountId(account), via };
+                // Both are null for a revision the appliance made by itself.
+                let made_by = match (account, via) {
+                    (Some(account), Some(via)) => {
+                        let via =
+                            Via::parse(&via).ok_or_else(|| StoreError(format!("revision {id} came via {via:?}")))?;
+                        Some(Author { account: AccountId(account), via })
+                    }
+                    _ => None,
+                };
                 let status = RevisionStatus { made_at: timestamp(&made_at)?, made_by, summary };
                 Ok(Revision { id: revision_id(id)?, status })
             })
@@ -142,21 +150,41 @@ impl Store for SqliteStore {
         write_state(&self.db, &serde_json::to_string(state)?)
     }
 
-    fn save_revision(&mut self, state: &State, made: &RevisionStatus) -> Result<Revision, StoreError> {
+    fn save_revision(
+        &mut self,
+        state: &State,
+        made: &RevisionStatus,
+        window: WindowAfter,
+    ) -> Result<Revision, StoreError> {
         let document = serde_json::to_string(state)?;
         let tx = self.db.transaction()?;
+        // The newest revision so far: the one a window that opens now reverts to.
+        let before: Option<i64> = tx.query_row("SELECT max(id) FROM revisions", [], |r| r.get(0))?;
         write_state(&tx, &document)?;
         tx.execute(
             "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 made.made_at.to_string(),
-                made.made_by.account.0,
-                made.made_by.via.as_str(),
+                made.made_by.as_ref().map(|by| &by.account.0),
+                made.made_by.as_ref().map(|by| by.via.as_str()),
                 made.summary,
                 document
             ],
         )?;
         let id = tx.last_insert_rowid();
+        match window {
+            WindowAfter::Unchanged => {}
+            WindowAfter::Pending { deadline } => {
+                let reverts_to = before.ok_or_else(|| StoreError("a pending revision with none before it".into()))?;
+                tx.execute(
+                    "INSERT INTO confirm_window (id, reverts_to, deadline) VALUES (1, ?1, ?2)",
+                    params![reverts_to, deadline.to_string()],
+                )?;
+            }
+            WindowAfter::Closed => {
+                tx.execute("DELETE FROM confirm_window", [])?;
+            }
+        }
         tx.commit()?;
         Ok(Revision { id: revision_id(id)?, status: made.clone() })
     }
@@ -177,6 +205,29 @@ impl Store for SqliteStore {
         let document: Option<String> =
             self.db.query_row("SELECT document FROM revisions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         Ok(document.map(|d| serde_json::from_str(&d)).transpose()?)
+    }
+
+    fn window(&self) -> Result<Option<Window>, StoreError> {
+        let row: Option<(i64, String)> = self
+            .db
+            .query_row("SELECT reverts_to, deadline FROM confirm_window WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        row.map(|(reverts_to, deadline)| {
+            Ok(Window { reverts_to: revision_id(reverts_to)?, deadline: timestamp(&deadline)? })
+        })
+        .transpose()
+    }
+
+    fn close_window(&mut self) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM confirm_window", [])?;
+        Ok(())
+    }
+
+    fn move_deadline(&mut self, deadline: jiff::Timestamp) -> Result<(), StoreError> {
+        self.db.execute("UPDATE confirm_window SET deadline = ?1", [deadline.to_string()])?;
+        Ok(())
     }
 
     fn wizard_place(&self) -> Result<WizardPlace, StoreError> {
@@ -385,7 +436,7 @@ mod tests {
 
     /// A revision's when, who and summary: made at `at` by root through the web UI.
     fn made(at_text: &str, summary: &str) -> RevisionStatus {
-        RevisionStatus { made_at: at(at_text), made_by: root_on_the_web(), summary: summary.into() }
+        RevisionStatus { made_at: at(at_text), made_by: Some(root_on_the_web()), summary: summary.into() }
     }
 
     fn activated() -> State {
@@ -412,9 +463,12 @@ mod tests {
         let mut second = first.clone();
         second.wan_port = Some(4);
 
-        let one = store.save_revision(&first, &made("2030-01-01T10:00:00Z", "Activated")).unwrap();
+        let one =
+            store.save_revision(&first, &made("2030-01-01T10:00:00Z", "Activated"), WindowAfter::Unchanged).unwrap();
         assert_eq!(store.state().unwrap(), first);
-        let two = store.save_revision(&second, &made("2030-01-01T11:00:00Z", "WAN on port 4")).unwrap();
+        let two = store
+            .save_revision(&second, &made("2030-01-01T11:00:00Z", "WAN on port 4"), WindowAfter::Unchanged)
+            .unwrap();
 
         assert_eq!(
             one,
@@ -422,7 +476,7 @@ mod tests {
                 id: RevisionId(1),
                 status: RevisionStatus {
                     made_at: at("2030-01-01T10:00:00Z"),
-                    made_by: root_on_the_web(),
+                    made_by: Some(root_on_the_web()),
                     summary: "Activated".into()
                 },
             }
@@ -438,7 +492,7 @@ mod tests {
     fn the_latest_revisions_come_newest_first_a_page_at_a_time() {
         let mut store = SqliteStore::open_in_memory().unwrap();
         for summary in ["Activated", "WAN on port 4", "WAN on port 1"] {
-            store.save_revision(&activated(), &made("2030-01-01T10:00:00Z", summary)).unwrap();
+            store.save_revision(&activated(), &made("2030-01-01T10:00:00Z", summary), WindowAfter::Unchanged).unwrap();
         }
         let ids = |page: Vec<Revision>| page.into_iter().map(|r| r.id.0).collect::<Vec<_>>();
 
@@ -462,7 +516,13 @@ mod tests {
             .devices
             .insert(seen.id, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
 
-        store.save_revision(&state, &made("2030-01-01T10:00:00Z", "Moved device \"Kitchen tablet\" to Home")).unwrap();
+        store
+            .save_revision(
+                &state,
+                &made("2030-01-01T10:00:00Z", "Moved device \"Kitchen tablet\" to Home"),
+                WindowAfter::Unchanged,
+            )
+            .unwrap();
 
         // The stored row itself, every column of it, read past the store's own methods: they give a
         // revision back as a `State`, which has no place for a session or an observation, so only
@@ -508,13 +568,155 @@ mod tests {
         let path = dir.path().join("store.sqlite");
         let saved = {
             let mut store = SqliteStore::open(&path).unwrap();
-            store.save_revision(&activated(), &made("2030-01-01T10:00:00Z", "Activated")).unwrap()
+            store
+                .save_revision(&activated(), &made("2030-01-01T10:00:00Z", "Activated"), WindowAfter::Unchanged)
+                .unwrap()
         };
 
         let store = SqliteStore::open(&path).unwrap();
 
         assert_eq!(store.revisions().unwrap(), vec![saved]);
         assert_eq!(store.state().unwrap(), activated());
+    }
+
+    // ---- the confirm window ----
+
+    /// An activated store with revision 1, and a second state that differs from it: the WAN on port 4.
+    fn with_revision_1() -> (SqliteStore, State) {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        store.save_revision(&activated(), &made("2030-01-01T10:00:00Z", "Activated"), WindowAfter::Unchanged).unwrap();
+        let mut moved = activated();
+        moved.wan_port = Some(4);
+        (store, moved)
+    }
+
+    #[test]
+    fn a_pending_revision_is_applied_at_once_and_opens_the_window_which_reverts_to_the_revision_before_it() {
+        let (mut store, moved) = with_revision_1();
+        assert_eq!(store.window().unwrap(), None, "no window until a revision is pending");
+
+        let pending = store
+            .save_revision(
+                &moved,
+                &made("2030-01-01T11:00:00Z", "Set the WAN to port 4"),
+                WindowAfter::Pending { deadline: at("2030-01-01T11:01:30Z") },
+            )
+            .unwrap();
+
+        assert_eq!(pending.id, RevisionId(2));
+        assert_eq!(store.state().unwrap(), moved);
+        assert_eq!(
+            store.window().unwrap(),
+            Some(Window { reverts_to: RevisionId(1), deadline: at("2030-01-01T11:01:30Z") })
+        );
+    }
+
+    #[test]
+    fn a_confirmed_window_is_gone_and_its_revision_stays_the_current_state() {
+        let (mut store, moved) = with_revision_1();
+        let pending = WindowAfter::Pending { deadline: at("2030-01-01T11:01:30Z") };
+        store.save_revision(&moved, &made("2030-01-01T11:00:00Z", "Set the WAN to port 4"), pending).unwrap();
+
+        store.close_window().unwrap();
+
+        assert_eq!(store.window().unwrap(), None);
+        assert_eq!(store.state().unwrap(), moved);
+        assert_eq!(store.revisions().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_revert_by_the_appliance_is_a_revision_of_its_own_with_no_author_and_it_closes_the_window() {
+        let (mut store, moved) = with_revision_1();
+        let pending = WindowAfter::Pending { deadline: at("2030-01-01T11:01:30Z") };
+        store.save_revision(&moved, &made("2030-01-01T11:00:00Z", "Set the WAN to port 4"), pending).unwrap();
+        let by_itself = RevisionStatus {
+            made_at: at("2030-01-01T11:01:30Z"),
+            made_by: None,
+            summary: "Reverted revision 2: nobody confirmed it".into(),
+        };
+
+        let revert = store.save_revision(&activated(), &by_itself, WindowAfter::Closed).unwrap();
+
+        assert_eq!(revert, Revision { id: RevisionId(3), status: by_itself });
+        assert_eq!(store.revisions().unwrap()[2], revert, "it reads back with no author");
+        assert_eq!(store.state().unwrap(), activated());
+        assert_eq!(store.window().unwrap(), None);
+    }
+
+    #[test]
+    fn the_windows_deadline_can_move() {
+        let (mut store, moved) = with_revision_1();
+        let pending = WindowAfter::Pending { deadline: at("2030-01-01T11:01:30Z") };
+        store.save_revision(&moved, &made("2030-01-01T11:00:00Z", "Set the WAN to port 4"), pending).unwrap();
+
+        store.move_deadline(at("2030-01-01T09:01:30Z")).unwrap();
+
+        assert_eq!(store.window().unwrap().map(|w| w.deadline), Some(at("2030-01-01T09:01:30Z")));
+    }
+
+    #[test]
+    fn an_open_window_is_still_there_when_the_file_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        {
+            let mut store = SqliteStore::open(&path).unwrap();
+            store
+                .save_revision(&activated(), &made("2030-01-01T10:00:00Z", "Activated"), WindowAfter::Unchanged)
+                .unwrap();
+            let pending = WindowAfter::Pending { deadline: at("2030-01-01T11:01:30Z") };
+            store
+                .save_revision(&activated(), &made("2030-01-01T11:00:00Z", "Rolled back to revision 1"), pending)
+                .unwrap();
+        }
+
+        let store = SqliteStore::open(&path).unwrap();
+
+        assert_eq!(
+            store.window().unwrap(),
+            Some(Window { reverts_to: RevisionId(1), deadline: at("2030-01-01T11:01:30Z") })
+        );
+    }
+
+    #[test]
+    fn revisions_saved_before_reverts_existed_keep_their_numbers_and_the_next_follows_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        {
+            // A store as the core before this one left it: three migrations, and two revisions.
+            let db = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..3] {
+                db.execute_batch(migration).unwrap();
+            }
+            db.pragma_update(None, "user_version", 3).unwrap();
+            for summary in ["Activated", "Set the WAN to port 4"] {
+                db.execute(
+                    "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, 'root', 'web', ?2, ?3)",
+                    params!["2030-01-01T10:00:00Z", summary, serde_json::to_string(&activated()).unwrap()],
+                )
+                .unwrap();
+            }
+        }
+
+        let mut store = SqliteStore::open(&path).unwrap();
+        let next = store
+            .save_revision(
+                &activated(),
+                &made("2030-01-01T11:00:00Z", "Rolled back to revision 1"),
+                WindowAfter::Unchanged,
+            )
+            .unwrap();
+
+        let summaries: Vec<_> = store.revisions().unwrap().into_iter().map(|r| (r.id, r.status.summary)).collect();
+        assert_eq!(
+            summaries,
+            [
+                (RevisionId(1), "Activated".to_string()),
+                (RevisionId(2), "Set the WAN to port 4".to_string()),
+                (RevisionId(3), "Rolled back to revision 1".to_string())
+            ]
+        );
+        assert_eq!(next.id, RevisionId(3));
+        assert_eq!(store.revisions().unwrap()[0].status.made_by, Some(root_on_the_web()));
     }
 
     #[test]
