@@ -39,7 +39,7 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, ClockReading, Hal, HalError, Observation};
 
 use crate::{
-    changeset::{self, Made},
+    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_schedule},
     credentials,
     derive::{self, Desired},
     observations::{Online, PortLeases, Ports, SeenDevice},
@@ -176,22 +176,15 @@ impl Engine {
     /// change is saved before this returns, so it survives a restart.
     pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch, by: Option<Author>) -> Result<Wan, Error> {
         let mut conn = self.connection.lock().await;
-        let mut state = self.store().state()?;
+        let before = self.store().state()?;
         let ports = self.ports().clone();
-        let current = find_wan(derive::wans(&state, ports.as_ref()), id)?;
-        let by_hand = patch.apply_to(state.wan_port, ports.as_ref().map(|p| p.all.as_slice()))?;
-        // Nothing to save when it is already the choice. The port the appliance picked by itself is
-        // saved when it is chosen by hand, so it no longer moves.
-        if by_hand == state.wan_port {
-            return Ok(current);
-        }
-        state.wan_port = by_hand;
-        let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
-        let summary = match wan.spec.port {
-            Some(port) => format!("Set the WAN to port {port}"),
-            None => "Set no WAN".into(),
+        let operation = Operation::UpdateWan { id: id.clone(), spec: patch.clone() };
+        let context = changeset::Context { seen: &[], ports: ports.as_ref(), now: None };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
+            return Ok(find_wan(derive::wans(&before, ports.as_ref()), id)?);
         };
         let desired = self.commit(&conn, by, &state, summary).await?;
+        let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
         self.saved(&mut conn, desired, Changed::Wan(wan.clone())).await;
         Ok(wan)
     }
@@ -204,24 +197,19 @@ impl Engine {
         by: Option<Author>,
     ) -> Result<Device, Error> {
         let mut conn = self.connection.lock().await;
-        let (seen, mut state) = {
+        let (seen, before) = {
             let store = self.store();
-            (store.seen_device(id)?.ok_or_else(|| no_device(id))?, store.state()?)
+            (store.seen_devices()?, store.state()?)
         };
-        let current = derive::device(&state, &seen, &self.online());
-        let spec = patch.apply_to(&current.spec, &GroupId::built_in())?;
-        // Nothing to save when it is what the device has already. Except that a name given to a
-        // device still on its default spec is saved, even when it is the name it shows, so that it
-        // stays when the device's hostname changes.
-        let named = patch.name.is_some() && !state.devices.contains_key(id);
-        if spec == current.spec && !named {
-            return Ok(current);
-        }
-        let group = derive::group(&state, &spec.group, None).map_or_else(|| spec.group.to_string(), |g| g.spec.name);
-        let summary = spec.summary_since(&current.spec, &group);
-        state.devices.insert(id.clone(), spec);
+        let operation = Operation::UpdateDevice { id: id.clone(), spec: patch.clone() };
+        let context = changeset::Context { seen: &seen, ports: None, now: None };
+        let made = operation.apply(&before, &context)?;
+        let seen = seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_device(id))?;
+        let Some(Made { state, summary }) = made else {
+            return Ok(derive::device(&before, seen, &self.online()));
+        };
         let desired = self.commit(&conn, by, &state, summary).await?;
-        let device = derive::device(&state, &seen, &self.online());
+        let device = derive::device(&state, seen, &self.online());
         self.saved(&mut conn, desired, Changed::Device(device.clone())).await;
         Ok(device)
     }
@@ -239,14 +227,12 @@ impl Engine {
     /// this returns.
     pub async fn update_group(&self, id: &GroupId, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
         let mut conn = self.connection.lock().await;
-        let mut state = self.store().state()?;
-        let current = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
-        let spec = patch.apply_to(id, &current.spec)?;
-        if spec == current.spec {
-            return Ok(current);
-        }
-        let summary = spec.summary_since(&current.spec);
-        state.groups.insert(id.clone(), spec);
+        let before = self.store().state()?;
+        let operation = Operation::UpdateGroup { id: id.clone(), spec: patch.clone() };
+        let context = changeset::Context { seen: &[], ports: None, now: None };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
+            return Ok(derive::group(&before, id, self.now().as_ref()).ok_or_else(|| no_group(id))?);
+        };
         let desired = self.commit(&conn, by, &state, summary).await?;
         let group = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
         self.saved(&mut conn, desired, Changed::Group(group.clone())).await;
@@ -277,11 +263,12 @@ impl Engine {
     pub async fn create_schedule(&self, spec: &ScheduleSpec, by: Option<Author>) -> Result<Schedule, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        let spec = spec.checked(&GroupId::built_in())?;
         let id = ScheduleId::next(before.schedules.keys());
-        let mut state = before.clone();
-        state.schedules.insert(id.clone(), spec.clone());
-        self.commit(&conn, by, &state, format!("Created schedule \"{}\"", spec.name)).await?;
+        let operation = Operation::CreateSchedule { spec: spec.clone() };
+        let context = changeset::Context { seen: &[], ports: None, now: None };
+        let Made { state, summary } =
+            operation.apply(&before, &context)?.expect("a new schedule always changes the state");
+        self.commit(&conn, by, &state, summary).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(derive::schedule(&state, &id, self.now().as_ref()).ok_or_else(|| no_schedule(&id))?)
     }
@@ -296,18 +283,12 @@ impl Engine {
     ) -> Result<Schedule, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        let current = before.schedules.get(id).ok_or_else(|| no_schedule(id))?;
-        let spec = patch.apply_to(current, &GroupId::built_in())?;
-        if spec == *current {
+        let operation = Operation::UpdateSchedule { id: id.clone(), spec: patch.clone() };
+        let now = self.now();
+        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
-        }
-        let name =
-            |group: &GroupId| derive::group(&before, group, None).map_or_else(|| group.to_string(), |g| g.spec.name);
-        let summary = spec.summary_since(current, name);
-        let mut state = before.clone();
-        state.schedules.insert(id.clone(), spec);
-        // An override of a block the schedule no longer has is over.
-        state.overrides = derive::lasting_overrides(&state, self.now().as_ref());
+        };
         self.commit(&conn, by, &state, summary).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(derive::schedule(&state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
@@ -317,11 +298,12 @@ impl Engine {
     pub async fn delete_schedule(&self, id: &ScheduleId, by: Option<Author>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        let mut state = before.clone();
-        let spec = state.schedules.remove(id).ok_or_else(|| no_schedule(id))?;
-        // Its overrides go with it, so a schedule made later under its id has none of them.
-        state.overrides = derive::lasting_overrides(&state, self.now().as_ref());
-        self.commit(&conn, by, &state, format!("Deleted schedule \"{}\"", spec.name)).await?;
+        let operation = Operation::DeleteSchedule { id: id.clone() };
+        let now = self.now();
+        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let Made { state, summary } =
+            operation.apply(&before, &context)?.expect("deleting a schedule always changes the state");
+        self.commit(&conn, by, &state, summary).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(())
     }
@@ -339,11 +321,10 @@ impl Engine {
     ) -> Result<Schedule, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        if !before.schedules.contains_key(id) {
-            return Err(no_schedule(id).into());
-        }
+        let operation = Operation::OverrideBlock { id: id.clone(), kind, block };
         let now = read_clock(&conn).await.or_else(|| self.now());
-        let Some((state, summary)) = derive::with_override(&before, id, kind, block, now.as_ref())? else {
+        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
         };
         self.commit(&conn, by, &state, summary).await?;
@@ -1225,24 +1206,6 @@ pub(crate) fn not_pending(id: Option<RevisionId>) -> Refusal {
 
 fn no_account(id: &AccountId) -> Refusal {
     Refusal::not_found("no_such_account", format!("There is no account {id}."))
-}
-
-fn find_wan(wans: Vec<Wan>, id: &WanId) -> Result<Wan, Refusal> {
-    wans.into_iter()
-        .find(|w| w.id == *id)
-        .ok_or_else(|| Refusal::not_found("no_such_wan", format!("There is no WAN {}.", id.0)))
-}
-
-fn no_device(id: &DeviceId) -> Refusal {
-    Refusal::not_found("no_such_device", format!("There is no device {id}."))
-}
-
-fn no_group(id: &GroupId) -> Refusal {
-    Refusal::not_found("no_such_group", format!("There is no access group {id}."))
-}
-
-fn no_schedule(id: &ScheduleId) -> Refusal {
-    Refusal::not_found("no_such_schedule", format!("There is no schedule {id}."))
 }
 
 #[cfg(test)]
