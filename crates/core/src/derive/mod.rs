@@ -7,6 +7,7 @@ mod devices;
 mod dhcp;
 mod groups;
 mod networks;
+mod rate_limits;
 mod reachability;
 mod setup;
 mod wans;
@@ -16,11 +17,12 @@ pub use devices::{device, devices};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use networks::networks;
+pub use rate_limits::rate_limits;
 pub use reachability::reachability;
 pub use setup::setup;
 pub use wans::wans;
 
-use wrenway_hal::{Dhcp, Networks, Reachability};
+use wrenway_hal::{Dhcp, Networks, RateLimits, Reachability};
 
 use crate::{
     observations::{PortLeases, Ports, SeenDevice},
@@ -33,6 +35,7 @@ use crate::{
 pub struct Desired {
     pub networks: Networks,
     pub reachability: Reachability,
+    pub rate_limits: RateLimits,
     pub dhcp: Dhcp,
 }
 
@@ -40,6 +43,7 @@ pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports) -> Desired {
     Desired {
         networks: networks(state, &ports.leases),
         reachability: reachability(state, seen),
+        rate_limits: rate_limits(state, seen),
         dhcp: dhcp(state, ports),
     }
 }
