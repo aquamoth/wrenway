@@ -105,12 +105,13 @@ async fn the_hal_gets_the_whole_reachability_area() {
     let desired = Reachability {
         groups: vec![AccessGroup {
             id: "home".into(),
-            devices: vec!["02:00:00:00:00:02".into()],
+            devices: vec!["02:00:00:00:00:02".into(), "02:00:00:00:00:03".into()],
             reaches: vec!["home".into()],
             internet: true,
             management: true,
         }],
         black_hole: vec!["02:00:00:00:00:01".into()],
+        paused: vec!["02:00:00:00:00:02".into()],
     };
 
     served.client().apply_reachability(desired.clone()).await.unwrap();

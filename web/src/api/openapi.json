@@ -711,7 +711,8 @@
         "type": "string",
         "description": "Whether anything stops an access group's network access right now, as the appliance works it\nout, so that every client shows the same.",
         "enum": [
-          "free"
+          "free",
+          "paused"
         ]
       },
       "Account": {
@@ -1140,7 +1141,8 @@
         "description": "What people set for a device.",
         "required": [
           "name",
-          "group"
+          "group",
+          "paused"
         ],
         "properties": {
           "group": {
@@ -1151,6 +1153,10 @@
             "type": "string",
             "description": "The name people know it by.",
             "example": "Kitchen tablet"
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Whether it is paused: all its network access is stopped, the appliance's management\nincluded, until someone resumes it. Only this device: its access group is untouched, and it\nstays in it. A device is also stopped while its group is paused (the group's\n`status.access`), whatever this says."
           }
         }
       },
@@ -1172,6 +1178,13 @@
               "null"
             ],
             "description": "A new name: 1 to 64 characters, without leading or trailing spaces."
+          },
+          "paused": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` pauses the device, `false` resumes it. Its access group is untouched."
           }
         },
         "additionalProperties": false
@@ -1284,13 +1297,18 @@
         "type": "object",
         "description": "What people set for an access group.",
         "required": [
-          "name"
+          "name",
+          "paused"
         ],
         "properties": {
           "name": {
             "type": "string",
             "description": "The name people know it by.",
             "example": "Home"
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Whether it is paused: all network access of its devices is stopped, the appliance's\nmanagement included, whatever its schedules say, until someone resumes it. Its devices stay\nin it."
           }
         }
       },
@@ -1304,6 +1322,13 @@
               "null"
             ],
             "description": "A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted\nkeep their names: for them only the name they have is taken."
+          },
+          "paused": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` pauses the group, `false` resumes it. Every group can be paused, Visitors and\nUntrusted included."
           }
         },
         "additionalProperties": false

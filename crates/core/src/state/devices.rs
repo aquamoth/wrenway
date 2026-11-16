@@ -23,6 +23,14 @@ pub struct DeviceSpec {
     pub name: String,
     /// The access group it is in, by its id: `untrusted` until someone moves it.
     pub group: GroupId,
+    /// Whether it is paused: all its network access is stopped, the appliance's management
+    /// included, until someone resumes it. Only this device: its access group is untouched, and it
+    /// stays in it. A device is also stopped while its group is paused (the group's
+    /// `status.access`), whatever this says.
+    // Saved documents from before pauses existed have no such field: they read as not paused.
+    #[serde(default)]
+    #[schema(required)]
+    pub paused: bool,
 }
 
 /// A change to a device's spec, as a client writes it. A field left out stays as it is.
@@ -39,20 +47,29 @@ pub struct DeviceSpecPatch {
     #[serde(default)]
     #[schema(value_type = Option<String>, example = "home")]
     pub group: Option<GroupId>,
+    /// `true` pauses the device, `false` resumes it. Its access group is untouched.
+    #[serde(default)]
+    pub paused: Option<bool>,
 }
 
 impl DeviceSpec {
     /// What changed from `before` to this spec, as a revision's summary says it. `group` is the
     /// name of the access group it is in now.
     pub fn summary_since(&self, before: &DeviceSpec, group: &str) -> String {
-        let renamed = format!("Renamed device \"{}\" to \"{}\"", before.name, self.name);
-        match (self.name != before.name, self.group != before.group) {
-            (true, true) => format!("{renamed} and moved it to {group}"),
-            (true, false) => renamed,
-            (false, true) => format!("Moved device \"{}\" to {group}", before.name),
-            // The name it showed, given to it for good: it stays when its hostname changes.
-            (false, false) => format!("Named device \"{}\"", self.name),
+        let whose = format!("device \"{}\"", before.name);
+        let mut did = Vec::new();
+        if self.name != before.name {
+            did.push((format!("Renamed {whose} to \"{}\"", self.name), format!("renamed it \"{}\"", self.name)));
         }
+        if self.group != before.group {
+            did.push((format!("Moved {whose} to {group}"), format!("moved it to {group}")));
+        }
+        if self.paused != before.paused {
+            did.push(super::paused_or_resumed(self.paused, &whose));
+        }
+        // With nothing else: the name it showed, given to it for good, so it stays when its
+        // hostname changes.
+        super::summary(&did).unwrap_or_else(|| format!("Named device \"{}\"", self.name))
     }
 }
 
@@ -69,6 +86,9 @@ impl DeviceSpecPatch {
             }
             spec.group = group.clone();
         }
+        if let Some(paused) = self.paused {
+            spec.paused = paused;
+        }
         Ok(spec)
     }
 }
@@ -79,7 +99,7 @@ mod tests {
     use crate::state::MAX_NAME;
 
     fn spec() -> DeviceSpec {
-        DeviceSpec { name: "tablet".into(), group: GroupId::untrusted() }
+        DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false }
     }
 
     fn rename(name: &str) -> DeviceSpecPatch {
@@ -114,7 +134,7 @@ mod tests {
     fn a_device_can_be_moved_to_any_built_in_access_group_and_keeps_its_name() {
         for group in [GroupId::home(), GroupId::visitors(), GroupId::untrusted(), GroupId::black_hole()] {
             let moved = move_to(group.clone()).apply_to(&spec(), &GroupId::built_in()).unwrap();
-            assert_eq!(moved, DeviceSpec { name: "tablet".into(), group });
+            assert_eq!(moved, DeviceSpec { name: "tablet".into(), group, paused: false });
         }
     }
 
@@ -128,10 +148,42 @@ mod tests {
 
     #[test]
     fn a_name_and_a_group_change_together() {
-        let patch = DeviceSpecPatch { name: Some("Kitchen tablet".into()), group: Some(GroupId::home()) };
+        let patch =
+            DeviceSpecPatch { name: Some("Kitchen tablet".into()), group: Some(GroupId::home()), ..Default::default() };
 
         let changed = patch.apply_to(&spec(), &GroupId::built_in()).unwrap();
 
-        assert_eq!(changed, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home() });
+        assert_eq!(changed, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
+    }
+
+    fn pause(paused: bool) -> DeviceSpecPatch {
+        DeviceSpecPatch { paused: Some(paused), ..Default::default() }
+    }
+
+    #[test]
+    fn a_device_is_paused_and_resumed_by_a_patch_and_stays_in_its_group() {
+        assert!(!spec().paused, "a device starts unpaused");
+
+        let paused = pause(true).apply_to(&spec(), &GroupId::built_in()).unwrap();
+
+        assert_eq!(paused, DeviceSpec { paused: true, ..spec() });
+        assert_eq!(pause(false).apply_to(&paused, &GroupId::built_in()), Ok(spec()));
+    }
+
+    #[test]
+    fn a_revision_says_which_device_was_paused_or_resumed_and_what_else_changed_with_it() {
+        let paused = DeviceSpec { paused: true, ..spec() };
+        let everything = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: true };
+
+        assert_eq!(paused.summary_since(&spec(), "Untrusted"), "Paused device \"tablet\"");
+        assert_eq!(spec().summary_since(&paused, "Untrusted"), "Resumed device \"tablet\"");
+        assert_eq!(
+            DeviceSpec { group: GroupId::home(), ..paused.clone() }.summary_since(&spec(), "Home"),
+            "Moved device \"tablet\" to Home and paused it"
+        );
+        assert_eq!(
+            everything.summary_since(&spec(), "Home"),
+            "Renamed device \"tablet\" to \"Kitchen tablet\", moved it to Home and paused it"
+        );
     }
 }

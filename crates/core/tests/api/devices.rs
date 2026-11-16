@@ -23,7 +23,7 @@ async fn a_reported_device_is_listed_in_untrusted() {
         list,
         json!({ "items": [{
             "id": id,
-            "spec": { "name": "tablet", "group": "untrusted" },
+            "spec": { "name": "tablet", "group": "untrusted", "paused": false },
             "status": {
                 "online": false,
                 "hardware_addresses": ["02:00:00:00:00:01"],
@@ -54,7 +54,7 @@ async fn a_rename_answers_with_the_device_as_it_is_now_and_stays() {
     let (status, renamed) = core.patch(&path, json!({ "spec": { "name": "Kitchen tablet" } })).await;
 
     assert_eq!(status, 200);
-    assert_eq!(renamed["spec"], json!({ "name": "Kitchen tablet", "group": "untrusted" }));
+    assert_eq!(renamed["spec"], json!({ "name": "Kitchen tablet", "group": "untrusted", "paused": false }));
     assert_eq!(core.get(&path).await, (200, renamed));
 }
 
@@ -101,7 +101,7 @@ async fn a_device_can_be_moved_to_each_built_in_access_group_and_stays_there() {
         let (status, moved) = core.patch(&path, json!({ "spec": { "group": group } })).await;
 
         assert_eq!(status, 200, "moving to {group}");
-        assert_eq!(moved["spec"], json!({ "name": "tablet", "group": group }));
+        assert_eq!(moved["spec"], json!({ "name": "tablet", "group": group, "paused": false }));
         assert_eq!(core.get(&path).await, (200, moved));
     }
 }
@@ -142,5 +142,25 @@ async fn once_activated_a_rename_and_a_move_by_the_signed_in_owner_are_made() {
 
     let (status, changed) = core.patch(&path, json!({ "spec": { "name": "Kitchen tablet", "group": "home" } })).await;
 
-    assert_eq!((status, &changed["spec"]), (200, &json!({ "name": "Kitchen tablet", "group": "home" })));
+    assert_eq!(
+        (status, &changed["spec"]),
+        (200, &json!({ "name": "Kitchen tablet", "group": "home", "paused": false }))
+    );
+}
+
+#[tokio::test]
+async fn once_activated_a_device_is_paused_and_resumed_and_its_group_is_untouched() {
+    let core = TestCore::activated().await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+
+    let (status, paused) = core.patch(&path, json!({ "spec": { "paused": true } })).await;
+
+    assert_eq!((status, &paused["spec"]), (200, &json!({ "name": "tablet", "group": "untrusted", "paused": true })));
+    assert_eq!(core.get(&path).await, (200, paused));
+    assert_eq!(core.get("/api/v1/groups/untrusted").await.1["status"]["access"], "free");
+
+    let (status, resumed) = core.patch(&path, json!({ "spec": { "paused": false } })).await;
+
+    assert_eq!((status, &resumed["spec"]["paused"]), (200, &json!(false)));
 }

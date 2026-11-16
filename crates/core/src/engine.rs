@@ -639,7 +639,7 @@ mod tests {
     use super::*;
     use crate::{
         refusal::RefusalKind,
-        resources::{RevisionId, RevisionStatus, Via, WanLease},
+        resources::{Access, RevisionId, RevisionStatus, Via, WanLease},
         state::{GroupId, Step},
         store::SqliteStore,
     };
@@ -686,7 +686,11 @@ mod tests {
 
     /// The reachability area before Activate: nobody routed, these addresses black-holed.
     fn nothing_routed(black_hole: &[&str]) -> Reachability {
-        Reachability { groups: routed(&[], &[], &[]), black_hole: black_hole.iter().map(|a| a.to_string()).collect() }
+        Reachability {
+            groups: routed(&[], &[], &[]),
+            black_hole: black_hole.iter().map(|a| a.to_string()).collect(),
+            paused: vec![],
+        }
     }
 
     #[tokio::test]
@@ -1009,7 +1013,7 @@ mod tests {
     // ---- access groups ----
 
     fn rename_group(name: &str) -> GroupSpecPatch {
-        GroupSpecPatch { name: Some(name.into()) }
+        GroupSpecPatch { name: Some(name.into()), ..Default::default() }
     }
 
     #[tokio::test]
@@ -1484,6 +1488,7 @@ mod tests {
             Some(Reachability {
                 groups: routed(&[macs[0]], &[macs[1]], &[macs[2], macs[4]]),
                 black_hole: vec![macs[3].into()],
+                paused: vec![],
             })
         );
     }
@@ -1498,7 +1503,7 @@ mod tests {
         engine.update_device(&id, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
         assert_eq!(
             mock.reachability(),
-            Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![] })
+            Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![], paused: vec![] })
         );
 
         engine.update_device(&id, &move_to(GroupId::black_hole()), root_on_the_web()).await.unwrap();
@@ -1515,7 +1520,7 @@ mod tests {
         assert_eq!(engine.devices().unwrap()[0].spec.group, GroupId::untrusted());
         assert_eq!(
             mock.reachability(),
-            Some(Reachability { groups: routed(&[], &[], &["02:00:00:00:00:01"]), black_hole: vec![] })
+            Some(Reachability { groups: routed(&[], &[], &["02:00:00:00:00:01"]), black_hole: vec![], paused: vec![] })
         );
     }
 
@@ -1584,7 +1589,11 @@ mod tests {
         let (engine, _mock, tablet) = activated_with_a_tablet().await;
 
         engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
-        let both = DeviceSpecPatch { name: Some("Kitchen tablet".into()), group: Some(GroupId::visitors()) };
+        let both = DeviceSpecPatch {
+            name: Some("Kitchen tablet".into()),
+            group: Some(GroupId::visitors()),
+            ..Default::default()
+        };
         engine.update_device(&tablet, &both, root_on_the_web()).await.unwrap();
         engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
         engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", root_on_the_web()).await.unwrap();
@@ -1686,6 +1695,96 @@ mod tests {
         assert_eq!(engine.device(&tablet).unwrap().spec.name, "Kitchen tablet");
         assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Family");
         assert_eq!(engine.revisions().unwrap().len(), 3);
+    }
+
+    // ---- pauses ----
+
+    fn pause_group(paused: bool) -> GroupSpecPatch {
+        GroupSpecPatch { paused: Some(paused), ..Default::default() }
+    }
+
+    fn pause_device(paused: bool) -> DeviceSpecPatch {
+        DeviceSpecPatch { paused: Some(paused), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn pausing_a_group_pauses_its_devices_at_the_hal_is_announced_and_is_a_revision_and_so_is_a_resume() {
+        let (engine, mock, _tablet) = activated_with_a_tablet().await;
+        let before = mock.reachability();
+        let mut live = engine.subscribe();
+
+        let paused = engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web()).await.unwrap();
+
+        assert_eq!(paused.status.access, Access::Paused);
+        assert_eq!(live.try_recv().unwrap(), Changed::Group(paused));
+        assert_eq!(
+            mock.reachability(),
+            Some(Reachability {
+                groups: routed(&[], &[], &["02:00:00:00:00:01"]),
+                black_hole: vec![],
+                paused: vec!["02:00:00:00:00:01".into()],
+            })
+        );
+
+        let resumed = engine.update_group(&GroupId::untrusted(), &pause_group(false), root_on_the_web()).await.unwrap();
+
+        assert_eq!(resumed.status.access, Access::Free);
+        assert_eq!(live.try_recv().unwrap(), Changed::Group(resumed));
+        assert_eq!(mock.reachability(), before, "the earlier reachability, back");
+        assert_eq!(
+            summaries(&engine),
+            ["Activated", "Paused access group \"Untrusted\"", "Resumed access group \"Untrusted\""]
+        );
+    }
+
+    #[tokio::test]
+    async fn pausing_a_device_pauses_only_that_device_at_the_hal_and_is_a_revision() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+
+        let paused = engine.update_device(&tablet, &pause_device(true), root_on_the_web()).await.unwrap();
+
+        assert!(paused.spec.paused);
+        assert_eq!(paused.spec.group, GroupId::untrusted(), "it stays in its group");
+        assert_eq!(
+            mock.reachability(),
+            Some(Reachability {
+                groups: routed(&[], &[], &["02:00:00:00:00:01", "02:00:00:00:00:02"]),
+                black_hole: vec![],
+                paused: vec!["02:00:00:00:00:01".into()],
+            })
+        );
+        assert_eq!(engine.group(&GroupId::untrusted()).unwrap().status.access, Access::Free, "its group is untouched");
+        assert_eq!(summaries(&engine), ["Activated", "Paused device \"tablet\""]);
+    }
+
+    #[tokio::test]
+    async fn pauses_survive_a_restart_of_the_core_and_a_hal_that_connects_is_handed_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let (tablet, before) = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            let mock = MockHal::new();
+            engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+            let tablet = engine.devices().unwrap()[0].id.clone();
+            engine.activate(root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &pause_device(true), root_on_the_web()).await.unwrap();
+            engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web()).await.unwrap();
+            (tablet, mock.reachability())
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+
+        assert!(engine.device(&tablet).unwrap().spec.paused);
+        assert_eq!(engine.group(&GroupId::untrusted()).unwrap().status.access, Access::Paused);
+        assert_eq!(mock.reachability(), before);
+        assert_eq!(before.unwrap().paused, ["02:00:00:00:00:01", "02:00:00:00:00:02"]);
     }
 
     #[tokio::test]

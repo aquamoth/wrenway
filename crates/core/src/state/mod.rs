@@ -73,3 +73,26 @@ fn checked_name(name: &str, whose: &str) -> Result<String, Refusal> {
     }
     Ok(name.to_string())
 }
+
+/// A revision's summary of a change to one device or access group, from what it did, in order:
+/// `None` when it did nothing. Each thing done comes as two wordings, `(first, then)`: in full when
+/// it comes first, naming the item ("Paused device \"tablet\""), and after that as what was done to
+/// "it" ("paused it"). So a change that did three things reads: `Renamed device "tablet" to "Kitchen
+/// tablet", moved it to Home and paused it`.
+fn summary(did: &[(String, String)]) -> Option<String> {
+    let ((first, _), rest) = did.split_first()?;
+    let mut text = first.clone();
+    for (n, (_, then)) in rest.iter().enumerate() {
+        text += if n + 1 == rest.len() { " and " } else { ", " };
+        text += then;
+    }
+    Some(text)
+}
+
+/// What a pause or a resume did, as [`summary`] takes it: `whose` is the item, as in `device "tablet"`.
+fn paused_or_resumed(paused: bool, whose: &str) -> (String, String) {
+    match paused {
+        true => (format!("Paused {whose}"), "paused it".into()),
+        false => (format!("Resumed {whose}"), "resumed it".into()),
+    }
+}
