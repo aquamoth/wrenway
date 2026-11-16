@@ -279,7 +279,7 @@ impl BlockChange {
 /// run. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now
 /// and starts again in 30 minutes; each delay adds 30 minutes more. `end`: the block that runs now
 /// ends, and the internet is back on at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OverrideKind {
     Skip,
@@ -289,21 +289,23 @@ pub enum OverrideKind {
 
 /// A change to a schedule's spec, as a client writes it. A field left out stays as it is; a field
 /// given replaces the one before it whole.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+// Serialized too, since a changeset's preview hands its operations back: a field left out is left
+// out there as well, so the operation reads back as it was sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleSpecPatch {
     /// A new name: 1 to 64 characters, without leading or trailing spaces.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The access groups whose internet it turns off, by id: one or more.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Vec<String>>, example = json!(["home", "visitors"]))]
     pub groups: Option<Vec<GroupId>>,
     /// When it turns their internet off: one or more blocks.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<BlockSpec>>,
     /// False deactivates it: it turns nothing off until it is activated again with true.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
 }
 

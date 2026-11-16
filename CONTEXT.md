@@ -148,6 +148,10 @@ _Avoid_: bundle, web part, extension
 A plugin that adopts one family of switch or access point models.
 _Avoid_: recipe, driver, infrastructure adapter
 
+**Changeset**:
+Several changes applied together, all or none, as one revision. It can be previewed first: a dry run that says what would change and what it may cut off, and keeps nothing on the appliance. A single change is a changeset of one.
+_Avoid_: batch, transaction, draft
+
 **Revision**:
 The appliance's whole state as anyone set it (configuration, daily state such as pauses and placements, accounts and agent grants), saved each time a change is applied, with when, who and what changed. The appliance keeps as many as its storage allows. What the appliance only observes, such as which devices it has seen, is not part of a revision.
 _Avoid_: version (kept for system versions), snapshot, commit

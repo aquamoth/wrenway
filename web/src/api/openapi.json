@@ -191,6 +191,78 @@
         }
       }
     },
+    "/api/v1/changesets": {
+      "post": {
+        "tags": [
+          "changesets"
+        ],
+        "summary": "Apply a changeset: every operation in order, each on what the ones before it left, all of them\nor none, saved as one revision. Each is the same change as its single write (`update_device` is\n`PATCH /devices/{id}`). Every live subscriber hears each item that changed.",
+        "description": "A risky changeset (its preview says so) is applied at once and opens the confirm window; one\napplied while a window is open joins it, risky or not, and restarts its 90 seconds. Either way it\nanswers that window at `status.pending`: unless a client confirms it\n(`POST /changesets/pending/confirm`) before the window's deadline, by the appliance's clock, every\nchange in it reverts, and the revert is a revision of its own.",
+        "operationId": "apply",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewChangeset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It changes nothing, so nothing was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppliedChangeset"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Applied: the revision it made, and the confirm window it is pending in, if any",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppliedChangeset"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An operation names something there isn't, or `base` is no revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Something it touches changed since `base`, the revision it was previewed against (`changed_since_preview`): preview it again. Or it came after the open confirm window's deadline, which reverted just then (`reverted`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "An operation can't be made (the refusal says which), or the appliance can't reach its hardware",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/changesets/pending": {
       "get": {
         "tags": [
@@ -254,6 +326,67 @@
           },
           "422": {
             "description": "The appliance can't reach its hardware right now, so nobody can tell whether the change is in effect: the window keeps running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/changesets/preview": {
+      "post": {
+        "tags": [
+          "changesets"
+        ],
+        "summary": "Preview a changeset: what applying it would do now, worked out without saving anything. It\nanswers what its revision would say, every device, access group, WAN and schedule it would\nchange as it would be before and after, why it is risky (`warnings`), and the confirm window it\nwould join (`joins`), since every change made while one is open joins it. It is refused as\napplying it would be. Nothing is kept on the appliance: the answer's `spec` is the changeset with\nthe revision it was previewed against as its `base`, and applying that is refused with 409\n`changed_since_preview` once anything it touches has changed since.",
+        "operationId": "preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewChangeset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What it would do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An operation names something there isn't, or `base` is no revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Something it touches changed since `base` (`changed_since_preview`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "An operation can't be made; the refusal says which",
             "content": {
               "application/json": {
                 "schema": {
@@ -1258,6 +1391,49 @@
           }
         }
       },
+      "AppliedChangeset": {
+        "type": "object",
+        "description": "A changeset that was applied.",
+        "required": [
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/ChangesetSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AppliedStatus"
+          }
+        }
+      },
+      "AppliedStatus": {
+        "type": "object",
+        "properties": {
+          "pending": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConfirmWindow",
+                "description": "The confirm window it is pending in: the one it opened, when it is risky, or the one that was\nopen already, which it joined. Every change in it reverts at the window's `deadline` unless a\nclient confirms it (`POST /changesets/pending/confirm`). Null when it isn't pending."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Revision",
+                "description": "The revision it made: one, for all of its operations. Null when it changed nothing, and\nbefore Activate, when nothing is a revision."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Author": {
         "type": "object",
         "description": "Who made a change: the account, and the kind of client it came through.",
@@ -1329,6 +1505,34 @@
             "description": "When it starts, as `HH:MM` on a 24-hour clock.",
             "example": "21:00",
             "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangesetSpec": {
+        "type": "object",
+        "description": "A changeset: several operations, made in order, all or none, and saved as one revision. A\nsingle write is a changeset with one operation.",
+        "required": [
+          "operations"
+        ],
+        "properties": {
+          "base": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RevisionId",
+                "description": "The revision it was previewed against, which a preview fills in: applying it is then refused\nwith 409 `changed_since_preview` when anything it touches has changed since. Left out, or\nnull, it applies to whatever the appliance has now. (Null before Activate, when there are no\nrevisions yet.)"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Operation"
+            },
+            "description": "What to change, in order: each operation works on what the ones before it left."
           }
         },
         "additionalProperties": false
@@ -2048,6 +2252,128 @@
         },
         "additionalProperties": false
       },
+      "Difference": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "before",
+              "after",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "$ref": "#/components/schemas/Device"
+              },
+              "before": {
+                "$ref": "#/components/schemas/Device"
+              },
+              "id": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "devices"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "before",
+              "after",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "$ref": "#/components/schemas/Group"
+              },
+              "before": {
+                "$ref": "#/components/schemas/Group"
+              },
+              "id": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "groups"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "before",
+              "after",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "$ref": "#/components/schemas/Wan"
+              },
+              "before": {
+                "$ref": "#/components/schemas/Wan"
+              },
+              "id": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "wans"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A schedule: created (`before` is null), changed, or deleted (`after` is null).",
+            "required": [
+              "id",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Schedule"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "before": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Schedule"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "schedules"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One item a changeset would change, before and after."
+      },
       "Group": {
         "type": "object",
         "description": "An access group: a named set of devices that share the same network rules. Every device is in\nexactly one.",
@@ -2231,6 +2557,19 @@
         },
         "additionalProperties": false
       },
+      "NewChangeset": {
+        "type": "object",
+        "description": "A changeset, as a client sends it.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/ChangesetSpec"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewOverride": {
         "type": "object",
         "description": "An override of one block of a schedule: what to do to which block.",
@@ -2264,6 +2603,177 @@
         },
         "additionalProperties": false
       },
+      "Operation": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Change a device, as `PATCH /devices/{id}` does.",
+            "required": [
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_device"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/DeviceSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Change an access group, as `PATCH /groups/{id}` does.",
+            "required": [
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "home"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_group"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/GroupSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Change a WAN, as `PATCH /wans/{id}` does.",
+            "required": [
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_wan"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/WanSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Create a schedule, as `POST /schedules` does. It gets the next id of the appliance's own.",
+            "required": [
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "create_schedule"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/ScheduleSpec"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Change a schedule, as `PATCH /schedules/{id}` does.",
+            "required": [
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_schedule"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/ScheduleSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete a schedule, as `DELETE /schedules/{id}` does.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "delete_schedule"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Make an override of one block of a schedule, as `POST /schedules/{id}/overrides` does.",
+            "required": [
+              "id",
+              "kind",
+              "block",
+              "op"
+            ],
+            "properties": {
+              "block": {
+                "type": "string",
+                "format": "date-time",
+                "description": "The block, by its `scheduled_start`: RFC 3339, with any offset.",
+                "example": "2030-01-07T21:00:00-05:00"
+              },
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/OverrideKind"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "override_block"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One change in a changeset: what one single write does, with what it names (the path's id) and\nwhat it sends (its body)."
+      },
       "OverrideKind": {
         "type": "string",
         "description": "What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't\nrun. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now\nand starts again in 30 minutes; each delay adds 30 minutes more. `end`: the block that runs now\nends, and the internet is back on at once.",
@@ -2272,6 +2782,68 @@
           "delay",
           "end"
         ]
+      },
+      "Preview": {
+        "type": "object",
+        "description": "A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`\nis the changeset with `base` filled in, ready to apply as it is.",
+        "required": [
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/ChangesetSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PreviewStatus"
+          }
+        }
+      },
+      "PreviewStatus": {
+        "type": "object",
+        "required": [
+          "diff",
+          "warnings",
+          "risky"
+        ],
+        "properties": {
+          "diff": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Difference"
+            },
+            "description": "Every device, access group, WAN and schedule it would change, as clients would see it before\nand after: what people set, and what the appliance works out from it, such as an access\ngroup's next block once a schedule covers it."
+          },
+          "joins": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConfirmWindow",
+                "description": "The confirm window open now, which it would join when applied, risky or not: it would then be\nconfirmed or reverted together with the changes already in it, and restart its 90 seconds.\nNull while none is open, and when it changes nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "risky": {
+            "type": "boolean",
+            "description": "Whether it is a risky change by itself: applied, it opens the confirm window (or joins the one\nopen), and it reverts 90 seconds later by the appliance's clock unless the client confirms it."
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What its revision would say it did; null when it changes nothing."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Warning"
+            },
+            "description": "Why it is risky, one warning per reason: it may cut the caller's own management access\n(`cuts_your_management_access`), it changes the WAN (`wan`), or it changes an access group's\nmanagement access (`management_access`). Empty when it is not risky."
+          }
+        }
       },
       "Revision": {
         "type": "object",
@@ -3014,6 +3586,25 @@
           }
         },
         "additionalProperties": false
+      },
+      "Warning": {
+        "type": "object",
+        "description": "A reason a change is risky: something it may cut off from the appliance's management.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "A stable code, such as `cuts_your_management_access`.",
+            "example": "management_access"
+          },
+          "message": {
+            "type": "string",
+            "example": "Turns off management access for access group \"Home\": its devices would no longer reach this appliance's web UI and API."
+          }
+        }
       }
     },
     "securitySchemes": {

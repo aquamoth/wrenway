@@ -41,13 +41,14 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, ClockReading, Hal, HalError, Observation};
 
 use crate::{
+    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_schedule},
     credentials,
     derive::{self, Desired},
-    observations::{Online, PortLeases, Ports},
+    observations::{Online, PortLeases, Ports, SeenDevice},
     refusal::Refusal,
     resources::{
-        Account, Author, ConfirmWindow, Device, Group, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus,
-        Schedule, Setup, Wan, WanId,
+        Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Preview,
+        PreviewStatus, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Schedule, Setup, Wan, WanId,
     },
     rules::{self, Verdict},
     state::{
@@ -177,22 +178,15 @@ impl Engine {
     /// change is saved before this returns, so it survives a restart.
     pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch, by: Option<Author>) -> Result<Wan, Error> {
         let mut conn = self.connection.lock().await;
-        let mut state = self.store().state()?;
+        let before = self.store().state()?;
         let ports = self.ports().clone();
-        let current = find_wan(derive::wans(&state, ports.as_ref()), id)?;
-        let by_hand = patch.apply_to(state.wan_port, ports.as_ref().map(|p| p.all.as_slice()))?;
-        // Nothing to save when it is already the choice. The port the appliance picked by itself is
-        // saved when it is chosen by hand, so it no longer moves.
-        if by_hand == state.wan_port {
-            return Ok(current);
-        }
-        state.wan_port = by_hand;
-        let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
-        let summary = match wan.spec.port {
-            Some(port) => format!("Set the WAN to port {port}"),
-            None => "Set no WAN".into(),
+        let operation = Operation::UpdateWan { id: id.clone(), spec: patch.clone() };
+        let context = changeset::Context { seen: &[], ports: ports.as_ref(), now: None };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
+            return Ok(find_wan(derive::wans(&before, ports.as_ref()), id)?);
         };
         let desired = self.commit(&mut conn, by, &state, summary).await?;
+        let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
         self.saved(&mut conn, desired, Changed::Wan(wan.clone())).await;
         Ok(wan)
     }
@@ -205,24 +199,19 @@ impl Engine {
         by: Option<Author>,
     ) -> Result<Device, Error> {
         let mut conn = self.connection.lock().await;
-        let (seen, mut state) = {
+        let (seen, before) = {
             let store = self.store();
-            (store.seen_device(id)?.ok_or_else(|| no_device(id))?, store.state()?)
+            (store.seen_devices()?, store.state()?)
         };
-        let current = derive::device(&state, &seen, &self.online());
-        let spec = patch.apply_to(&current.spec, &GroupId::built_in())?;
-        // Nothing to save when it is what the device has already. Except that a name given to a
-        // device still on its default spec is saved, even when it is the name it shows, so that it
-        // stays when the device's hostname changes.
-        let named = patch.name.is_some() && !state.devices.contains_key(id);
-        if spec == current.spec && !named {
-            return Ok(current);
-        }
-        let group = derive::group(&state, &spec.group, None).map_or_else(|| spec.group.to_string(), |g| g.spec.name);
-        let summary = spec.summary_since(&current.spec, &group);
-        state.devices.insert(id.clone(), spec);
+        let operation = Operation::UpdateDevice { id: id.clone(), spec: patch.clone() };
+        let context = changeset::Context { seen: &seen, ports: None, now: None };
+        let made = operation.apply(&before, &context)?;
+        let seen = seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_device(id))?;
+        let Some(Made { state, summary }) = made else {
+            return Ok(derive::device(&before, seen, &self.online()));
+        };
         let desired = self.commit(&mut conn, by, &state, summary).await?;
-        let device = derive::device(&state, &seen, &self.online());
+        let device = derive::device(&state, seen, &self.online());
         self.saved(&mut conn, desired, Changed::Device(device.clone())).await;
         Ok(device)
     }
@@ -240,14 +229,12 @@ impl Engine {
     /// this returns.
     pub async fn update_group(&self, id: &GroupId, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
         let mut conn = self.connection.lock().await;
-        let mut state = self.store().state()?;
-        let current = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
-        let spec = patch.apply_to(id, &current.spec)?;
-        if spec == current.spec {
-            return Ok(current);
-        }
-        let summary = spec.summary_since(&current.spec);
-        state.groups.insert(id.clone(), spec);
+        let before = self.store().state()?;
+        let operation = Operation::UpdateGroup { id: id.clone(), spec: patch.clone() };
+        let context = changeset::Context { seen: &[], ports: None, now: None };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
+            return Ok(derive::group(&before, id, self.now().as_ref()).ok_or_else(|| no_group(id))?);
+        };
         let desired = self.commit(&mut conn, by, &state, summary).await?;
         let group = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
         self.saved(&mut conn, desired, Changed::Group(group.clone())).await;
@@ -278,11 +265,12 @@ impl Engine {
     pub async fn create_schedule(&self, spec: &ScheduleSpec, by: Option<Author>) -> Result<Schedule, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        let spec = spec.checked(&GroupId::built_in())?;
         let id = ScheduleId::next(before.schedules.keys());
-        let mut state = before.clone();
-        state.schedules.insert(id.clone(), spec.clone());
-        self.commit(&mut conn, by, &state, format!("Created schedule \"{}\"", spec.name)).await?;
+        let operation = Operation::CreateSchedule { spec: spec.clone() };
+        let context = changeset::Context { seen: &[], ports: None, now: None };
+        let Made { state, summary } =
+            operation.apply(&before, &context)?.expect("a new schedule always changes the state");
+        self.commit(&mut conn, by, &state, summary).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(derive::schedule(&state, &id, self.now().as_ref()).ok_or_else(|| no_schedule(&id))?)
     }
@@ -297,18 +285,12 @@ impl Engine {
     ) -> Result<Schedule, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        let current = before.schedules.get(id).ok_or_else(|| no_schedule(id))?;
-        let spec = patch.apply_to(current, &GroupId::built_in())?;
-        if spec == *current {
+        let operation = Operation::UpdateSchedule { id: id.clone(), spec: patch.clone() };
+        let now = self.now();
+        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
-        }
-        let name =
-            |group: &GroupId| derive::group(&before, group, None).map_or_else(|| group.to_string(), |g| g.spec.name);
-        let summary = spec.summary_since(current, name);
-        let mut state = before.clone();
-        state.schedules.insert(id.clone(), spec);
-        // An override of a block the schedule no longer has is over.
-        state.overrides = derive::lasting_overrides(&state, self.now().as_ref());
+        };
         self.commit(&mut conn, by, &state, summary).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(derive::schedule(&state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
@@ -318,11 +300,12 @@ impl Engine {
     pub async fn delete_schedule(&self, id: &ScheduleId, by: Option<Author>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        let mut state = before.clone();
-        let spec = state.schedules.remove(id).ok_or_else(|| no_schedule(id))?;
-        // Its overrides go with it, so a schedule made later under its id has none of them.
-        state.overrides = derive::lasting_overrides(&state, self.now().as_ref());
-        self.commit(&mut conn, by, &state, format!("Deleted schedule \"{}\"", spec.name)).await?;
+        let operation = Operation::DeleteSchedule { id: id.clone() };
+        let now = self.now();
+        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let Made { state, summary } =
+            operation.apply(&before, &context)?.expect("deleting a schedule always changes the state");
+        self.commit(&mut conn, by, &state, summary).await?;
         self.schedule_saved(&mut conn, &before, &state).await;
         Ok(())
     }
@@ -340,11 +323,10 @@ impl Engine {
     ) -> Result<Schedule, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
-        if !before.schedules.contains_key(id) {
-            return Err(no_schedule(id).into());
-        }
+        let operation = Operation::OverrideBlock { id: id.clone(), kind, block };
         let now = read_clock(&conn).await.or_else(|| self.now());
-        let Some((state, summary)) = derive::with_override(&before, id, kind, block, now.as_ref())? else {
+        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
         };
         self.commit(&mut conn, by, &state, summary).await?;
@@ -366,6 +348,112 @@ impl Engine {
             Err(e) => tracing::error!("the HAL wasn't handed the change: {e}"),
         }
         self.announce_all(changed);
+    }
+
+    // ---- changesets: several operations at once ----
+
+    /// Previews a changeset: works out what applying it would do now, and saves nothing, keeps
+    /// nothing and tells the HAL nothing. It is refused as applying it would be, and otherwise
+    /// answers what would change, and the revision it was previewed against (the newest, which
+    /// the current state is) as the changeset's `base`, ready to apply.
+    ///
+    /// `caller` is the device the request comes from, when the core can tell.
+    pub async fn preview(&self, changeset: &ChangesetSpec, caller: Option<&DeviceId>) -> Result<Preview, Error> {
+        let conn = self.connection.lock().await;
+        let now = read_clock(&conn).await.or_else(|| self.now());
+        let current = self.current()?;
+        self.check_base(changeset, &current)?;
+        let context = current.context(now.as_ref());
+        let status = match changeset::apply_all(&current.state, &changeset.operations, &context)? {
+            Some(made) => {
+                // The rules that commit asks when it is applied: whether it may be made, and why it
+                // is risky.
+                let change = rules::Change {
+                    before: &current.state,
+                    after: &made.state,
+                    rollback: false,
+                    caller: current.device(caller),
+                };
+                let risky = rules::check(&change)? == Verdict::Risky;
+                PreviewStatus {
+                    diff: changeset::diff(&current.state, &made.state, &context, &self.online()),
+                    summary: Some(made.summary),
+                    warnings: rules::warnings(&change),
+                    risky,
+                    // Every change made while a window is open joins it (see `commit`).
+                    joins: self.confirm_window()?,
+                }
+            }
+            None => PreviewStatus { summary: None, diff: vec![], warnings: vec![], risky: false, joins: None },
+        };
+        Ok(Preview { spec: ChangesetSpec { base: current.revision, ..changeset.clone() }, status })
+    }
+
+    /// Applies a changeset: every one of its operations, in order, all or none, saved as one
+    /// revision through [`Engine::commit`], like any single change, so the rules and the confirm
+    /// window apply to it the same way. The HAL is handed what follows, and clients hear every
+    /// device, access group, WAN and schedule that changed.
+    ///
+    /// `caller` is the device the request comes from, when the core can tell.
+    pub async fn apply(
+        &self,
+        changeset: &ChangesetSpec,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<AppliedChangeset, Error> {
+        let mut conn = self.connection.lock().await;
+        // The time an override is worked out at, as for a single one.
+        let now = read_clock(&conn).await.or_else(|| self.now());
+        let current = self.current()?;
+        self.check_base(changeset, &current)?;
+        let before = &current.state;
+        let applied = |revision, pending| AppliedChangeset {
+            spec: changeset.clone(),
+            status: AppliedStatus { revision, pending },
+        };
+        let made = changeset::apply_all(before, &changeset.operations, &current.context(now.as_ref()))?;
+        let Some(Made { state, summary }) = made else {
+            return Ok(applied(None, None));
+        };
+        self.commit_change(&mut conn, by, &state, summary, false, current.device(caller)).await?;
+        // Under the connection lock nothing else saves a revision, so the newest is this one.
+        let revision = match before.activated {
+            true => self.store().latest_revisions(None, 1)?.pop(),
+            false => None,
+        };
+        // The devices and WANs that changed; the access groups and schedules follow, with the HAL's
+        // clock read afresh, as after any change to the schedules.
+        let devices_and_wans: Vec<Changed> = self
+            .state_changed(before, &state)?
+            .into_iter()
+            .filter(|changed| matches!(changed, Changed::Device(_) | Changed::Wan(_)))
+            .collect();
+        self.schedule_saved(&mut conn, before, &state).await;
+        self.announce_all(devices_and_wans);
+        let pending = self
+            .confirm_window()?
+            .filter(|window| revision.as_ref().is_some_and(|r| window.status.revisions.contains(r)));
+        Ok(applied(revision, pending))
+    }
+
+    /// What a changeset is worked out on: the current state, the revision it is (`None` before
+    /// Activate), and what the appliance observes now.
+    fn current(&self) -> Result<Current, Error> {
+        let store = self.store();
+        Ok(Current {
+            state: store.state()?,
+            revision: store.latest_revisions(None, 1)?.pop().map(|r| r.id),
+            seen: store.seen_devices()?,
+            ports: self.ports().clone(),
+        })
+    }
+
+    /// Refuses a changeset previewed against a revision (its `base`) once anything it touches has
+    /// changed since; one with no `base` applies to whatever is there now.
+    fn check_base(&self, changeset: &ChangesetSpec, current: &Current) -> Result<(), Error> {
+        let Some(base) = changeset.base else { return Ok(()) };
+        let previewed = self.store().revision_state(base)?.ok_or_else(|| no_revision(base))?;
+        Ok(changeset::check_unchanged(&changeset.operations, base, &previewed, &current.state)?)
     }
 
     // ---- first boot: the wizard's place, the root account and sessions ----
@@ -573,10 +661,11 @@ impl Engine {
         state: &state::State,
         summary: String,
     ) -> Result<Desired, Error> {
-        self.commit_change(conn, by, state, summary, false).await
+        self.commit_change(conn, by, state, summary, false, None).await
     }
 
-    /// [`Engine::commit`], for a change that is a rollback when `rollback` is set.
+    /// [`Engine::commit`], for a change that is a rollback when `rollback` is set, asked from the device
+    /// `caller` when the core can tell (which the rules need).
     async fn commit_change(
         &self,
         conn: &mut HalConnection,
@@ -584,6 +673,7 @@ impl Engine {
         state: &state::State,
         summary: String,
         rollback: bool,
+        caller: Option<&SeenDevice>,
     ) -> Result<Desired, Error> {
         // The time is asked of the HAL while the store is not locked: the store's lock is never held
         // while the engine waits on the HAL. (The state and the window are read in a statement of
@@ -592,7 +682,7 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.window()?)
         };
-        let verdict = rules::check(&rules::Change { before: &before, after: state, rollback })?;
+        let verdict = rules::check(&rules::Change { before: &before, after: state, rollback, caller })?;
         let stamp = match before.activated {
             true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
             false => None,
@@ -660,7 +750,7 @@ impl Engine {
             return Err(Refusal::invalid("already_there", message).into());
         }
         let summary = format!("Rolled back to revision {}", to.0);
-        let desired = self.commit_change(&mut conn, by, &state, summary, true).await?;
+        let desired = self.commit_change(&mut conn, by, &state, summary, true, None).await?;
         let changed = self.state_changed(&before, &state);
         hand_over_saved(&mut conn, desired).await;
         self.announce_all(changed?);
@@ -996,6 +1086,27 @@ impl Engine {
     }
 }
 
+/// What a changeset is worked out on (see [`Engine::current`]).
+struct Current {
+    state: state::State,
+    /// The newest revision: the one the current state is. `None` before Activate.
+    revision: Option<RevisionId>,
+    seen: Vec<SeenDevice>,
+    ports: Option<Ports>,
+}
+
+impl Current {
+    /// The device `id` as the appliance has seen it; `None` for no device, or one it hasn't seen.
+    fn device(&self, id: Option<&DeviceId>) -> Option<&SeenDevice> {
+        self.seen.iter().find(|seen| Some(&seen.id) == id)
+    }
+
+    /// What the operations read besides the state, with `now`, the time they are worked out at.
+    fn context<'a>(&'a self, now: Option<&'a Zoned>) -> changeset::Context<'a> {
+        changeset::Context { seen: &self.seen, ports: self.ports.as_ref(), now }
+    }
+}
+
 /// When a change is made, by the HAL's clock, and who makes it: what its revision records.
 struct Stamp {
     made_at: jiff::Timestamp,
@@ -1157,24 +1268,6 @@ fn no_account(id: &AccountId) -> Refusal {
     Refusal::not_found("no_such_account", format!("There is no account {id}."))
 }
 
-fn find_wan(wans: Vec<Wan>, id: &WanId) -> Result<Wan, Refusal> {
-    wans.into_iter()
-        .find(|w| w.id == *id)
-        .ok_or_else(|| Refusal::not_found("no_such_wan", format!("There is no WAN {}.", id.0)))
-}
-
-fn no_device(id: &DeviceId) -> Refusal {
-    Refusal::not_found("no_such_device", format!("There is no device {id}."))
-}
-
-fn no_group(id: &GroupId) -> Refusal {
-    Refusal::not_found("no_such_group", format!("There is no access group {id}."))
-}
-
-fn no_schedule(id: &ScheduleId) -> Refusal {
-    Refusal::not_found("no_such_schedule", format!("There is no schedule {id}."))
-}
-
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
@@ -1186,8 +1279,8 @@ mod tests {
     use super::*;
     use crate::{
         refusal::RefusalKind,
-        resources::{Access, RevisionId, RevisionStatus, Via, WanLease},
-        state::{GroupId, Step},
+        resources::{Access, Difference, PreviewStatus, RevisionId, RevisionStatus, Via, WanLease},
+        state::{DeviceSpec, GroupId, Step},
         store::SqliteStore,
     };
 
@@ -3613,5 +3706,267 @@ mod tests {
             before
         );
         assert_eq!(engine.schedules().unwrap(), vec![]);
+    }
+
+    // ---- changesets: several operations at once, and their preview ----
+
+    /// A changeset of these operations, written as a client writes them, with no preview behind it.
+    fn changeset(operations: serde_json::Value) -> ChangesetSpec {
+        serde_json::from_value(serde_json::json!({ "operations": operations })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_changeset_applies_every_operation_at_once_as_one_revision_and_the_hal_gets_them_all() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        let mut live = engine.subscribe();
+
+        let applied = engine
+            .apply(
+                &changeset(serde_json::json!([
+                    { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet", "group": "home" } },
+                    { "op": "update_group", "id": "visitors", "spec": { "paused": true } },
+                    { "op": "create_schedule", "spec": every_day("Lunch", &[GroupId::home()], "11:00", "13:00") },
+                ])),
+                root_on_the_web(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let summary = "Renamed device \"tablet\" to \"Kitchen tablet\" and moved it to Home; \
+                       Paused access group \"Visitors\"; Created schedule \"Lunch\"";
+        assert_eq!(summaries(&engine), ["Activated", summary]);
+        let revision = engine.revisions().unwrap().pop().unwrap();
+        assert_eq!(applied.status.revision, Some(revision.clone()));
+        assert_eq!(applied.status.pending, None, "nothing in it is risky");
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "Kitchen tablet");
+        assert!(engine.group(&GroupId::visitors()).unwrap().spec.paused);
+        assert_eq!(engine.schedule(&one()).unwrap().spec.name, "Lunch");
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[TABLET], &[], &[]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+        let heard: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        for item in [
+            Changed::Revision(revision),
+            Changed::Device(engine.device(&tablet).unwrap()),
+            Changed::Group(engine.group(&GroupId::visitors()).unwrap()),
+            Changed::Schedule(engine.schedule(&one()).unwrap()),
+        ] {
+            assert!(heard.contains(&item), "{item:?} wasn't announced: {heard:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_changeset_with_one_operation_that_can_not_be_made_makes_none_of_them_and_says_which() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        mock.clear_calls();
+
+        let some_impossible = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet" } },
+            { "op": "update_group", "id": "home", "spec": { "paused": true } },
+            { "op": "update_device", "id": tablet, "spec": { "group": "garage" } },
+        ]));
+
+        let refusal = refused(engine.apply(&some_impossible, root_on_the_web(), None).await);
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_group"));
+        assert_eq!(refusal.message(), "Operation 3: There is no access group garage.");
+        assert_eq!(summaries(&engine), ["Activated"]);
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
+        assert!(!engine.group(&GroupId::home()).unwrap().spec.paused);
+        assert_eq!(handed(&mock), [], "the HAL was handed nothing");
+    }
+
+    #[tokio::test]
+    async fn a_changeset_that_changes_nothing_makes_no_revision() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+        let nothing = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "group": "untrusted", "paused": false } },
+            { "op": "update_group", "id": "home", "spec": { "name": "Home" } },
+            { "op": "update_wan", "id": "1", "spec": {} },
+        ]));
+
+        let applied = engine.apply(&nothing, root_on_the_web(), None).await.unwrap();
+
+        assert_eq!(applied.status, AppliedStatus { revision: None, pending: None });
+        assert_eq!(summaries(&engine), ["Activated"]);
+        let preview = engine.preview(&nothing, None).await.unwrap();
+        assert_eq!(
+            preview.status,
+            PreviewStatus { summary: None, diff: vec![], warnings: vec![], risky: false, joins: None }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_preview_answers_what_would_change_and_the_revision_it_was_made_against_and_changes_nothing() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        let device = engine.device(&tablet).unwrap();
+        let home = engine.group(&GroupId::home()).unwrap();
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+        let wanted = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet", "group": "home" } },
+            { "op": "create_schedule", "spec": every_day("Lunch", &[GroupId::home()], "11:00", "13:00") },
+        ]));
+
+        let preview = engine.preview(&wanted, None).await.unwrap();
+
+        assert_eq!(preview.spec, ChangesetSpec { base: Some(RevisionId(1)), ..wanted });
+        let status = preview.status;
+        assert_eq!(
+            status.summary.as_deref(),
+            Some("Renamed device \"tablet\" to \"Kitchen tablet\" and moved it to Home; Created schedule \"Lunch\"")
+        );
+        assert_eq!((status.warnings, status.risky), (vec![], false));
+        let [
+            Difference::Devices { id: device_id, before: device_before, after: device_after },
+            Difference::Groups { id: group_id, before: group_before, after: group_after },
+            Difference::Schedules { id: schedule_id, before: None, after: Some(schedule) },
+        ] = &status.diff[..]
+        else {
+            panic!("not the diff: {:?}", status.diff)
+        };
+        assert_eq!((device_id, device_before), (&tablet, &device));
+        let renamed = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false };
+        assert_eq!(device_after, &Device { spec: renamed, ..device.clone() });
+        // Home is no different as people set it, but the schedule covers it now: its next block.
+        assert_eq!((group_id, group_before), (&GroupId::home(), &home));
+        assert_eq!(times(&group_after.status.next_block), from_to("2030-01-01T11:00:00Z", "2030-01-01T13:00:00Z"));
+        assert_eq!((schedule_id, schedule.spec.name.as_str()), (&one(), "Lunch"));
+        assert_eq!(engine.device(&tablet).unwrap(), device, "nothing changed");
+        assert_eq!(engine.schedules().unwrap(), vec![]);
+        assert_eq!(summaries(&engine), ["Activated"]);
+        assert_eq!(handed(&mock), [], "the HAL was handed nothing");
+        assert!(live.try_recv().is_err(), "nobody heard of anything");
+    }
+
+    /// The changeset of these operations as a preview of them now hands it back, ready to apply.
+    async fn previewed(engine: &Engine, operations: serde_json::Value) -> ChangesetSpec {
+        engine.preview(&changeset(operations), None).await.unwrap().spec
+    }
+
+    fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> Refusal {
+        match result {
+            Err(Error::Refused(refusal)) => refusal,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn applying_a_previewed_changeset_is_refused_once_something_it_touches_changed_and_not_for_anything_else() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+        let rename = previewed(
+            &engine,
+            serde_json::json!([{ "op": "update_device", "id": tablet, "spec": { "name": "Kitchen" } }]),
+        )
+        .await;
+        let pause_home =
+            previewed(&engine, serde_json::json!([{ "op": "update_group", "id": "home", "spec": { "paused": true } }]))
+                .await;
+
+        // Meanwhile another client moves the tablet: the rename touches it, pausing Home doesn't.
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+
+        let stale = refused(engine.apply(&rename, root_on_the_web(), None).await);
+        assert_eq!((stale.kind, stale.code()), (RefusalKind::Conflict, "changed_since_preview"));
+        assert_eq!(
+            stale.message(),
+            "Device 1 changed since this changeset was previewed at revision 1: preview it again."
+        );
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
+        let again = refused(engine.preview(&rename, None).await);
+        assert_eq!(again.code(), "changed_since_preview", "a preview of it says so too");
+        engine.apply(&pause_home, root_on_the_web(), None).await.unwrap();
+        assert!(engine.group(&GroupId::home()).unwrap().spec.paused);
+        assert_eq!(
+            summaries(&engine),
+            ["Activated", "Moved device \"tablet\" to Home", "Paused access group \"Home\""]
+        );
+    }
+
+    #[tokio::test]
+    async fn of_two_previewed_changesets_that_create_a_schedule_the_second_is_refused_once_the_first_is_applied() {
+        let (engine, _mock, _tablet) = activated_with_a_tablet().await;
+        let create = |name| {
+            serde_json::json!([
+                { "op": "create_schedule", "spec": every_day(name, &[GroupId::home()], "11:00", "13:00") }
+            ])
+        };
+        let lunch = previewed(&engine, create("Lunch")).await;
+        let dinner = previewed(&engine, create("Dinner")).await;
+
+        engine.apply(&lunch, root_on_the_web(), None).await.unwrap();
+        let second = refused(engine.apply(&dinner, root_on_the_web(), None).await);
+
+        assert_eq!(
+            second.message(),
+            "The schedules changed since this changeset was previewed at revision 1: preview it again."
+        );
+        let gone = ChangesetSpec { base: Some(RevisionId(9)), ..lunch };
+        assert_eq!(refused(engine.apply(&gone, root_on_the_web(), None).await).code(), "no_such_revision");
+        assert_eq!(summaries(&engine), ["Activated", "Created schedule \"Lunch\""]);
+    }
+
+    // The device a request comes from is handed in: the core can't tell it yet.
+
+    #[tokio::test]
+    async fn a_changeset_that_cuts_the_callers_own_management_access_is_risky_in_its_preview_and_goes_through_the_window()
+     {
+        let (engine, mock, tablet) = with_three_revisions().await;
+        let leave_home = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "group": "visitors" } },
+            { "op": "update_group", "id": "visitors", "spec": { "name": "Visitors" } },
+        ]));
+
+        let preview = engine.preview(&leave_home, Some(&tablet)).await.unwrap();
+
+        assert!(preview.status.risky);
+        let codes: Vec<_> = preview.status.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert_eq!(codes, ["cuts_your_management_access"]);
+        let from_elsewhere = engine.preview(&leave_home, None).await.unwrap();
+        assert_eq!((from_elsewhere.status.risky, from_elsewhere.status.warnings), (false, vec![]));
+
+        let applied = engine.apply(&preview.spec, root_on_the_web(), Some(&tablet)).await.unwrap();
+
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[TABLET], &[]), "applied at once");
+        let revision = applied.status.revision.unwrap();
+        let window = applied.status.pending.expect("pending in the window");
+        assert_eq!((window.id, window.status.revisions.clone()), (revision.id, vec![revision]));
+        assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:01:30Z"));
+        assert_eq!(engine.confirm_window().unwrap(), Some(window));
+        clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home(), "reverted, nobody confirmed it");
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[TABLET], &[], &[]));
+    }
+
+    #[tokio::test]
+    async fn a_changeset_applied_while_a_change_is_pending_joins_the_window_as_one_revision_and_its_preview_says_so() {
+        let (engine, mock, tablet) = with_three_revisions().await;
+        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        mock.set_time(utc("2030-01-07T12:01:00Z"));
+        let both = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet" } },
+            { "op": "update_group", "id": "visitors", "spec": { "paused": true } },
+        ]));
+
+        let preview = engine.preview(&both, None).await.unwrap();
+
+        assert!(!preview.status.risky, "not risky by itself");
+        assert_eq!(preview.status.joins, Some(window.clone()), "it would join the window open now");
+
+        let applied = engine.apply(&preview.spec, root_on_the_web(), None).await.unwrap();
+
+        let revision = applied.status.revision.expect("one revision");
+        assert_eq!(revision.id, RevisionId(5));
+        let joined = applied.status.pending.expect("pending in the window it joined");
+        assert_eq!(joined.id, window.id);
+        assert_eq!(joined.status.revisions[1..], [revision]);
+        assert_eq!(joined.status.deadline.0.timestamp(), utc("2030-01-07T12:02:30Z"), "90 seconds from it");
+        assert_eq!(engine.confirm_window().unwrap(), Some(joined));
+        clock_at(&engine, &mock, "2030-01-07T12:02:30Z").await;
+        assert_eq!(summaries(&engine).last().unwrap(), "Reverted revisions 4 and 5: nobody confirmed them");
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
+        assert!(!engine.group(&GroupId::visitors()).unwrap().spec.paused);
+        let nothing_open = engine.preview(&both, None).await.unwrap();
+        assert_eq!(nothing_open.status.joins, None);
     }
 }

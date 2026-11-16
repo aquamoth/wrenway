@@ -28,3 +28,30 @@ fn the_web_uis_copy_of_the_openapi_document_is_up_to_date() {
          and commit what it changes."
     );
 }
+
+#[test]
+fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
+    let document = serde_json::to_value(wrenway_core::api::openapi()).unwrap();
+
+    for path in ["/api/v1/changesets", "/api/v1/changesets/preview"] {
+        assert!(document["paths"][path]["post"].is_object(), "{path}");
+    }
+    let operations: Vec<&str> = document["components"]["schemas"]["Operation"]["oneOf"]
+        .as_array()
+        .expect("one schema per operation")
+        .iter()
+        .map(|operation| operation["properties"]["op"]["enum"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        operations,
+        [
+            "update_device",
+            "update_group",
+            "update_wan",
+            "create_schedule",
+            "update_schedule",
+            "delete_schedule",
+            "override_block"
+        ]
+    );
+}

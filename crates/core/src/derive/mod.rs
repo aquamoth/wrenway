@@ -23,7 +23,7 @@ mod wans;
 pub use accounts::account;
 pub use alarm::alarm;
 pub use confirm_window::confirm_window;
-pub use devices::{device, devices};
+pub use devices::{device, devices, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use internet_off::internet_off;
