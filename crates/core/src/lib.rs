@@ -18,6 +18,7 @@
 //!   built web UI, and the doorway on plain HTTP.
 
 pub mod api;
+pub mod changeset;
 pub mod credentials;
 pub mod derive;
 pub mod engine;

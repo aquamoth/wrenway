@@ -1,14 +1,14 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::refusal::Refusal;
 
 /// A change to the WAN's spec, as a client writes it. A field left out stays as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WanSpecPatch {
     /// Makes this port the WAN by hand, by the number printed on the box: any port the box has,
     /// with a lease or not. From then on the appliance no longer picks the WAN by itself.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 4)]
     pub port: Option<u32>,
 }

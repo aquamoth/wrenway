@@ -161,22 +161,22 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
 }
 
 /// A change to an access group's spec, as a client writes it. A field left out stays as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GroupSpecPatch {
     /// A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted
     /// keep their names: for them only the name they have is taken.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// `true` pauses the group, `false` resumes it. Every group can be paused, Visitors and
     /// Untrusted included.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
     /// `false` turns the group's management access off, `true` on. Only Home's can change so far:
     /// Visitors and Untrusted keep their rules, and the Black hole reaches nothing; for them only the
     /// value they have is taken. After Activate this is a risky change: it reverts in 90 seconds
     /// unless it is confirmed (`/changesets/pending`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<bool>,
 }
 

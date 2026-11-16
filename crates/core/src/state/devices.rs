@@ -34,21 +34,21 @@ pub struct DeviceSpec {
 }
 
 /// A change to a device's spec, as a client writes it. A field left out stays as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceSpecPatch {
     /// A new name: 1 to 64 characters, without leading or trailing spaces.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The access group to move it to, by its id. The built-in groups are `home`, `visitors`,
     /// `untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes
     /// only where the device will be once the appliance is activated.
     // Shown as a plain string, so the description above stays with it in the generated client.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, example = "home")]
     pub group: Option<GroupId>,
     /// `true` pauses the device, `false` resumes it. Its access group is untouched.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
 }
 

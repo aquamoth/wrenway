@@ -1,6 +1,10 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::{Moment, Revision, RevisionId};
+use super::{Device, Group, Moment, Revision, RevisionId, Schedule, Wan, WanId};
+use crate::{
+    changeset::Operation,
+    state::{DeviceId, GroupId, ScheduleId},
+};
 
 /// The confirm window: a risky change was applied at once, and it reverts unless the client that
 /// made it confirms before the deadline. While it is open, every client shows a warning. There is
@@ -24,4 +28,102 @@ pub struct ConfirmWindowStatus {
     /// When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change
     /// was made.
     pub deadline: Moment,
+}
+
+/// A changeset: several operations, made in order, all or none, and saved as one revision. A
+/// single write is a changeset with one operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangesetSpec {
+    /// What to change, in order: each operation works on what the ones before it left.
+    pub operations: Vec<Operation>,
+    /// The revision it was previewed against, which a preview fills in: applying it is then refused
+    /// with 409 `changed_since_preview` when anything it touches has changed since. Left out, or
+    /// null, it applies to whatever the appliance has now. (Null before Activate, when there are no
+    /// revisions yet.)
+    #[serde(default)]
+    pub base: Option<RevisionId>,
+}
+
+/// A changeset that was applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct AppliedChangeset {
+    pub spec: ChangesetSpec,
+    pub status: AppliedStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct AppliedStatus {
+    /// The revision it made: one, for all of its operations. Null when it changed nothing, and
+    /// before Activate, when nothing is a revision.
+    pub revision: Option<Revision>,
+    /// The confirm window it is pending in, when it is risky: it reverts at the window's
+    /// `deadline` unless the client confirms it (`POST /changesets/pending/confirm`).
+    pub pending: Option<ConfirmWindow>,
+}
+
+/// A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
+/// is the changeset with `base` filled in, ready to apply as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Preview {
+    pub spec: ChangesetSpec,
+    pub status: PreviewStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PreviewStatus {
+    /// What its revision would say it did; null when it changes nothing.
+    pub summary: Option<String>,
+    /// Every device, access group, WAN and schedule it would change, as clients would see it before
+    /// and after: what people set, and what the appliance works out from it, such as an access
+    /// group's next block once a schedule covers it.
+    pub diff: Vec<Difference>,
+    /// What it may cut off, such as the caller's own management access. Each makes it risky.
+    pub warnings: Vec<Warning>,
+    /// Whether it is a risky change: applied, it opens the confirm window, and it reverts 90 seconds
+    /// later by the appliance's clock unless the client confirms it.
+    pub risky: bool,
+}
+
+/// One item a changeset would change, before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "resource", rename_all = "snake_case")]
+pub enum Difference {
+    Devices {
+        #[schema(value_type = String)]
+        id: DeviceId,
+        before: Device,
+        after: Device,
+    },
+    Groups {
+        #[schema(value_type = String)]
+        id: GroupId,
+        before: Group,
+        after: Group,
+    },
+    Wans {
+        #[schema(value_type = String)]
+        id: WanId,
+        before: Wan,
+        after: Wan,
+    },
+    /// A schedule: created (`before` is null), changed, or deleted (`after` is null).
+    Schedules {
+        #[schema(value_type = String)]
+        id: ScheduleId,
+        before: Option<Schedule>,
+        after: Option<Schedule>,
+    },
+}
+
+/// Something a change may cut off: a reason it is risky.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Warning {
+    /// A stable code, such as `cuts_your_management_access`.
+    #[schema(example = "management_access")]
+    pub code: String,
+    #[schema(
+        example = "Turns off management access for access group \"Home\": its devices can no longer reach this appliance's web UI and API."
+    )]
+    pub message: String,
 }

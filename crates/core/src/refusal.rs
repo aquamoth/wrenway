@@ -48,6 +48,12 @@ impl Refusal {
         }
     }
 
+    /// The same refusal, its message saying where it arose: `Operation 2: There is no device 9.`
+    pub fn within(mut self, place: &str) -> Self {
+        self.message = format!("{place}: {}", self.message);
+        self
+    }
+
     /// A stable, machine-readable code, such as `invalid_name`.
     pub fn code(&self) -> &'static str {
         self.code
