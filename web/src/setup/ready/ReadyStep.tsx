@@ -14,7 +14,8 @@ export function ReadyStep({ setup, refresh }: StepProps) {
   const online = useLive('wans')?.[0]?.status.internet ?? false
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  const ready = setup.status.password_saved
+  // Activate needs only the admin password.
+  const canActivate = setup.status.password_saved
 
   const activate = async () => {
     if (busy) return
@@ -32,14 +33,14 @@ export function ReadyStep({ setup, refresh }: StepProps) {
     }
   }
 
-  const label = !ready ? 'Activate · needs a password' : failed ? 'Activate · try again' : 'Activate'
+  const label = !canActivate ? 'Activate · needs a password' : failed ? 'Activate · try again' : 'Activate'
   return (
     <>
       <ul className="divide-y divide-slate-200">
         <Line done={online}>{online ? 'Internet' : 'No internet yet'}</Line>
-        <Line done={ready}>Admin password</Line>
+        <Line done={canActivate}>Admin password</Line>
       </ul>
-      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !ready || busy, onClick: activate }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || busy, onClick: activate }]} />
     </>
   )
 }

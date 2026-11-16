@@ -82,7 +82,8 @@ test('before Activate every device is black-holed; after it each is routed in it
 
 test('devices placed on the Devices step are routed by their groups once Activate is pressed, and the Black hole stays black-holed', async ({ testbed }) => {
   await testbed.start()
-  for (const [mac, name] of [['02:00:00:00:00:01', 'tablet'], ['02:00:00:00:00:02', 'tv'], ['02:00:00:00:00:03', 'stranger'], ['02:00:00:00:00:04', 'laptop']]) {
+  const devices = [['02:00:00:00:00:01', 'tablet'], ['02:00:00:00:00:02', 'tv'], ['02:00:00:00:00:03', 'stranger'], ['02:00:00:00:00:04', 'laptop'], ['02:00:00:00:00:05', 'phone']]
+  for (const [mac, name] of devices) {
     await testbed.sim('lease', mac, '--hostname', name)
   }
   const page = await testbed.phone()
@@ -91,17 +92,21 @@ test('devices placed on the Devices step are routed by their groups once Activat
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
-  // The laptop stays where it landed, in Untrusted; each other one goes to a group of its own.
-  for (const [name, group] of [['tablet', 'Home'], ['tv', 'Visitors'], ['stranger', 'Black hole']]) {
+  // One goes to each group, the phone into Untrusted by way of Home, and the laptop stays where it
+  // landed, in Untrusted.
+  const moves: [string, string[]][] = [['tablet', ['Home']], ['tv', ['Visitors']], ['stranger', ['Black hole']], ['phone', ['Home', 'Untrusted']]]
+  for (const [name, groups] of moves) {
     await page.getByRole('button', { name: new RegExp(name) }).click()
     const sheet = page.getByRole('dialog')
-    await sheet.getByRole('radio', { name: group }).click()
-    await expect(sheet.getByRole('radio', { name: group })).toBeChecked()
+    for (const group of groups) {
+      await sheet.getByRole('radio', { name: group }).click()
+      await expect(sheet.getByRole('radio', { name: group })).toBeChecked()
+    }
     await sheet.getByRole('button', { name: 'Done' }).click()
     await expect(sheet).toBeHidden()
-    await expect(page.getByRole('button', { name: new RegExp(name) })).toContainText(group)
+    await expect(page.getByRole('button', { name: new RegExp(name) })).toContainText(groups[groups.length - 1])
   }
-  const every = ['02:00:00:00:00:01', '02:00:00:00:00:02', '02:00:00:00:00:03', '02:00:00:00:00:04']
+  const every = devices.map(([mac]) => mac)
   expect((await areas(testbed)).reachability).toEqual({ groups: routed({}), black_hole: every })
   await page.getByRole('button', { name: 'Next', exact: true }).click()
 
@@ -109,7 +114,7 @@ test('devices placed on the Devices step are routed by their groups once Activat
 
   await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
   await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
-    groups: routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04'] }),
+    groups: routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04', '02:00:00:00:00:05'] }),
     black_hole: ['02:00:00:00:00:03'],
   })
 })
@@ -138,16 +143,20 @@ test('after a restart of the core the appliance is still activated, and the simu
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
 
-  await testbed.restartCore()
+  // While the core is stopped, the modem's cable is pulled and a new device asks for an address.
+  // The simulator keeps what the old core handed it, so only the new core can make it what follows.
+  await testbed.stopCore()
+  await testbed.sim('unplug', '1')
+  await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'laptop')
+  await testbed.startCore()
 
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Devices' })).toBeVisible()
-  expect(await areas(testbed)).toEqual(activated)
-  // The restarted core routes a new device in Untrusted, as an activated appliance does.
-  await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'laptop')
-  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
-    groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
-    black_hole: [],
+  // Still activated: the new device is routed in Untrusted, and the WAN stays on port 1 with no
+  // lease there (a core that wasn't activated would have no WAN, and serve DHCP on port 1).
+  await expect.poll(() => areas(testbed)).toEqual({
+    networks: { wan: 1 },
+    reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }), black_hole: [] },
+    dhcp: { ports: [2, 3, 4] },
   })
-  expect((await areas(testbed)).networks).toEqual({ wan: 1 })
 })

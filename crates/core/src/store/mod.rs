@@ -14,7 +14,7 @@ use wrenway_hal::Lease;
 
 use crate::{
     observations::SeenDevice,
-    resources::{Author, Revision, RevisionId},
+    resources::{Revision, RevisionId, RevisionStatus},
     state::{AccountId, DeviceId, State, WizardPlace},
 };
 
@@ -44,17 +44,11 @@ pub trait Store: Send {
 
     // ---- revisions: history, from Activate on ----
 
-    /// Saves `state` as the current state and as the next revision, made at `made_at` by
-    /// `made_by`, in one transaction: the state never becomes current without its revision, nor the
-    /// other way round. Answers the revision; the first is revision 1. This is how every change
-    /// that becomes a revision is saved, Activate's first.
-    fn save_revision(
-        &mut self,
-        state: &State,
-        made_at: jiff::Timestamp,
-        made_by: &Author,
-        summary: &str,
-    ) -> Result<Revision, StoreError>;
+    /// Saves `state` as the current state and as the next revision, with when, who and a summary
+    /// (`made`), in one transaction: the state never becomes current without its revision, nor the
+    /// other way round. Answers the revision, numbered: the first is revision 1. This is how every
+    /// change that becomes a revision is saved, Activate's first.
+    fn save_revision(&mut self, state: &State, made: &RevisionStatus) -> Result<Revision, StoreError>;
     /// Every revision, oldest first. Empty until Activate.
     fn revisions(&self) -> Result<Vec<Revision>, StoreError>;
     /// The whole state a revision holds, exactly as it was saved; `None` for a revision there isn't.

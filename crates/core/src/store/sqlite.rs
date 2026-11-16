@@ -124,24 +124,23 @@ impl Store for SqliteStore {
         write_state(&self.db, &serde_json::to_string(state)?)
     }
 
-    fn save_revision(
-        &mut self,
-        state: &State,
-        made_at: jiff::Timestamp,
-        made_by: &Author,
-        summary: &str,
-    ) -> Result<Revision, StoreError> {
+    fn save_revision(&mut self, state: &State, made: &RevisionStatus) -> Result<Revision, StoreError> {
         let document = serde_json::to_string(state)?;
         let tx = self.db.transaction()?;
         write_state(&tx, &document)?;
         tx.execute(
             "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![made_at.to_string(), made_by.account.0, made_by.via.as_str(), summary, document],
+            params![
+                made.made_at.to_string(),
+                made.made_by.account.0,
+                made.made_by.via.as_str(),
+                made.summary,
+                document
+            ],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
-        let status = RevisionStatus { made_at, made_by: made_by.clone(), summary: summary.to_owned() };
-        Ok(Revision { id: revision_id(id)?, status })
+        Ok(Revision { id: revision_id(id)?, status: made.clone() })
     }
 
     fn revisions(&self) -> Result<Vec<Revision>, StoreError> {
@@ -370,6 +369,11 @@ mod tests {
         Author { account: AccountId::root(), via: Via::Web }
     }
 
+    /// A revision's when, who and summary: made at `at` by root through the web UI.
+    fn made(at_text: &str, summary: &str) -> RevisionStatus {
+        RevisionStatus { made_at: at(at_text), made_by: root_on_the_web(), summary: summary.into() }
+    }
+
     fn activated() -> State {
         let mut state = State { activated: true, wan_port: Some(2), ..State::default() };
         state
@@ -393,10 +397,9 @@ mod tests {
         let mut second = first.clone();
         second.wan_port = Some(4);
 
-        let one = store.save_revision(&first, at("2030-01-01T10:00:00Z"), &root_on_the_web(), "Activated").unwrap();
+        let one = store.save_revision(&first, &made("2030-01-01T10:00:00Z", "Activated")).unwrap();
         assert_eq!(store.state().unwrap(), first);
-        let two =
-            store.save_revision(&second, at("2030-01-01T11:00:00Z"), &root_on_the_web(), "WAN on port 4").unwrap();
+        let two = store.save_revision(&second, &made("2030-01-01T11:00:00Z", "WAN on port 4")).unwrap();
 
         assert_eq!(
             one,
@@ -431,7 +434,7 @@ mod tests {
         let path = dir.path().join("store.sqlite");
         let saved = {
             let mut store = SqliteStore::open(&path).unwrap();
-            store.save_revision(&activated(), at("2030-01-01T10:00:00Z"), &root_on_the_web(), "Activated").unwrap()
+            store.save_revision(&activated(), &made("2030-01-01T10:00:00Z", "Activated")).unwrap()
         };
 
         let store = SqliteStore::open(&path).unwrap();

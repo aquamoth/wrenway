@@ -25,7 +25,7 @@ use crate::{
     derive::{self, Desired},
     observations::{PortLeases, Ports},
     refusal::Refusal,
-    resources::{Account, Author, Device, Revision, Setup, Wan, WanId},
+    resources::{Account, Author, Device, Revision, RevisionStatus, Setup, Wan, WanId},
     state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, Role, SetupSpecPatch, WanSpecPatch},
     store::{Store, StoreError},
 };
@@ -195,9 +195,10 @@ impl Engine {
     /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
     /// that connects later gets it.
     ///
-    /// **How a change becomes a revision** (every applied change does, from here on): under the
-    /// connection lock, take the time from the HAL, change the state, and save it with
-    /// [`Store::save_revision`], which keeps the current state and its revision in one transaction.
+    /// **How a change becomes a revision** (so far only Activate makes one; every applied change will,
+    /// once a later slice makes it so): under the connection lock, take the time from the HAL, change
+    /// the state, and save it with [`Store::save_revision`], which keeps the current state and its
+    /// revision in one transaction.
     pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
         let mut conn = self.connection.lock().await;
         state::check_activate(&self.store().state()?)?;
@@ -217,7 +218,8 @@ impl Engine {
             let ports = self.ports().clone().unwrap_or_default();
             state.wan_port = derive::wan_port(&state, Some(&ports.leases));
             state.activated = true;
-            let revision = store.save_revision(&state, made_at, &by, "Activated")?;
+            let made = RevisionStatus { made_at, made_by: by, summary: "Activated".into() };
+            let revision = store.save_revision(&state, &made)?;
             (revision, derive::desired(&state, &store.seen_devices()?, &ports))
         };
         hand_over_saved(&mut conn, desired).await;
