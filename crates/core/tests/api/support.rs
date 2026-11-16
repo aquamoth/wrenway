@@ -32,6 +32,8 @@ impl TestCore {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let core = TestCore { mock, base, http: reqwest::Client::new(), tasks: vec![link, server] };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core

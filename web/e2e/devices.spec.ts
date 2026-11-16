@@ -1,11 +1,10 @@
 // The walking skeleton at phone width: a device reported from the simulator's command line shows
 // up live, and a rename reaches every other open client and survives a restart of the core.
-import { devices } from '@playwright/test'
 import { expect, test } from './testbed'
 
-test('a reported device shows up live, and a rename reaches every client and survives a restart', async ({ testbed, browser, page }) => {
+test('a reported device shows up live, and a rename reaches every client and survives a restart', async ({ testbed }) => {
   await testbed.start()
-  const other = await (await browser.newContext({ ...devices['Pixel 7'], baseURL: process.env.WRENWAY_E2E_UI_URL })).newPage()
+  const [page, other] = [await testbed.phone(), await testbed.phone()]
   for (const p of [page, other]) {
     await p.goto('/')
     await expect(p.getByText('No devices yet.')).toBeVisible()
@@ -27,7 +26,8 @@ test('a reported device shows up live, and a rename reaches every client and sur
   // The other page has it within a second.
   await expect(other.getByRole('button', { name: /Kitchen tablet/ })).toBeVisible({ timeout: 1_000 })
 
-  // After a restart of the core, a fresh load still has the new name, from the store.
+  // After a restart of the core, a fresh load still has the new name, from the store, over the
+  // same certificate (the browser pinned it, so a new one would fail).
   await testbed.restartCore()
   await page.reload()
   await expect(page.getByRole('button', { name: /Kitchen tablet/ })).toBeVisible()

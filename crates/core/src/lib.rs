@@ -10,6 +10,8 @@
 //! - [`engine`]: applies changes and observations, hands the HAL what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
 //! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document.
+//! - [`web`]: the web server: HTTPS with the appliance's own certificate for the API and the
+//!   built web UI, and the doorway on plain HTTP.
 
 pub mod api;
 pub mod derive;
@@ -20,3 +22,4 @@ pub mod refusal;
 pub mod resources;
 pub mod state;
 pub mod store;
+pub mod web;
