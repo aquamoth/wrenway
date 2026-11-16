@@ -3522,23 +3522,16 @@ mod tests {
         let (engine, mock, tablet) = activated_with_a_tablet().await;
         mock.clear_calls();
 
-        let Err(Error::Refused(refused)) = engine
-            .apply(
-                &changeset(serde_json::json!([
-                    { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet" } },
-                    { "op": "update_group", "id": "home", "spec": { "paused": true } },
-                    { "op": "update_device", "id": tablet, "spec": { "group": "garage" } },
-                ])),
-                root_on_the_web(),
-                None,
-            )
-            .await
-        else {
-            panic!("applied")
-        };
+        let some_impossible = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet" } },
+            { "op": "update_group", "id": "home", "spec": { "paused": true } },
+            { "op": "update_device", "id": tablet, "spec": { "group": "garage" } },
+        ]));
 
-        assert_eq!((refused.kind, refused.code()), (RefusalKind::Invalid, "no_such_group"));
-        assert_eq!(refused.message(), "Operation 3: There is no access group garage.");
+        let refusal = refused(engine.apply(&some_impossible, root_on_the_web(), None).await);
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_group"));
+        assert_eq!(refusal.message(), "Operation 3: There is no access group garage.");
         assert_eq!(summaries(&engine), ["Activated"]);
         assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
         assert!(!engine.group(&GroupId::home()).unwrap().spec.paused);

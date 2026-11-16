@@ -78,7 +78,9 @@ pub struct PreviewStatus {
     /// and after: what people set, and what the appliance works out from it, such as an access
     /// group's next block once a schedule covers it.
     pub diff: Vec<Difference>,
-    /// What it may cut off, such as the caller's own management access. Each makes it risky.
+    /// Why it is risky, one warning per reason: it may cut the caller's own management access
+    /// (`cuts_your_management_access`), it changes the WAN (`wan`), or it changes an access group's
+    /// management access (`management_access`). Empty when it is not risky.
     pub warnings: Vec<Warning>,
     /// Whether it is a risky change: applied, it opens the confirm window, and it reverts 90 seconds
     /// later by the appliance's clock unless the client confirms it.
@@ -116,14 +118,14 @@ pub enum Difference {
     },
 }
 
-/// Something a change may cut off: a reason it is risky.
+/// A reason a change is risky: something it may cut off from the appliance's management.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Warning {
     /// A stable code, such as `cuts_your_management_access`.
     #[schema(example = "management_access")]
     pub code: String,
     #[schema(
-        example = "Turns off management access for access group \"Home\": its devices can no longer reach this appliance's web UI and API."
+        example = "Turns off management access for access group \"Home\": its devices would no longer reach this appliance's web UI and API."
     )]
     pub message: String,
 }

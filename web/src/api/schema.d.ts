@@ -1056,7 +1056,11 @@ export interface components {
             risky: boolean;
             /** @description What its revision would say it did; null when it changes nothing. */
             summary?: string | null;
-            /** @description What it may cut off, such as the caller's own management access. Each makes it risky. */
+            /**
+             * @description Why it is risky, one warning per reason: it may cut the caller's own management access
+             *     (`cuts_your_management_access`), it changes the WAN (`wan`), or it changes an access group's
+             *     management access (`management_access`). Empty when it is not risky.
+             */
             warnings: components["schemas"]["Warning"][];
         };
         /**
@@ -1366,14 +1370,14 @@ export interface components {
         WanUpdate: {
             spec: components["schemas"]["WanSpecPatch"];
         };
-        /** @description Something a change may cut off: a reason it is risky. */
+        /** @description A reason a change is risky: something it may cut off from the appliance's management. */
         Warning: {
             /**
              * @description A stable code, such as `cuts_your_management_access`.
              * @example management_access
              */
             code: string;
-            /** @example Turns off management access for access group "Home": its devices can no longer reach this appliance's web UI and API. */
+            /** @example Turns off management access for access group "Home": its devices would no longer reach this appliance's web UI and API. */
             message: string;
         };
     };
@@ -1701,7 +1705,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description An operation can't be made; the refusal says which */
+            /** @description It couldn't be applied now: an operation can't be made (the refusal says which), or a change is pending (`change_pending`) */
             422: {
                 headers: {
                     [name: string]: unknown;

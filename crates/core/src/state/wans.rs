@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::refusal::Refusal;
 
 /// A change to the WAN's spec, as a client writes it. A field left out stays as it is.
+// Serialized too, since a changeset's preview hands its operations back: a field left out is left
+// out there as well, so the operation reads back as it was sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WanSpecPatch {

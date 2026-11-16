@@ -75,18 +75,18 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         ));
     }
     let wan = match (before.wan_port, after.wan_port) {
-        (from, to) if from == to => None,
-        (Some(from), Some(to)) => Some(format!(
+        (Some(from), Some(to)) if from != to => Some(format!(
             "Moves the WAN from port {from} to port {to}: the appliance may lose its way to the internet."
         )),
         (Some(_), None) => Some("Leaves the appliance with no WAN: it loses its way to the internet.".into()),
         (None, Some(to)) => Some(format!("Sets the WAN to port {to}.")),
-        (None, None) => None,
+        // The same port as before, or no WAN before and after.
+        _ => None,
     };
     warnings.extend(wan.map(|message| warning("wan", &message)));
-    for (group, now) in derive::groups(before, None).into_iter().zip(derive::groups(after, None)) {
+    for (group, changed) in derive::groups(before, None).into_iter().zip(derive::groups(after, None)) {
         let item = format!("access group \"{}\"", group.spec.name);
-        match (group.spec.management, now.spec.management) {
+        match (group.spec.management, changed.spec.management) {
             (true, false) => warnings.push(warning(
                 "management_access",
                 &format!(
@@ -298,7 +298,6 @@ mod tests {
     #[test]
     fn each_other_reason_a_change_is_risky_is_a_warning_too() {
         let before = activated();
-        let warning = |code: &str, message: &str| Warning { code: code.into(), message: message.into() };
 
         assert_eq!(
             warnings(&change(&before, &State { wan_port: Some(4), ..activated() })),

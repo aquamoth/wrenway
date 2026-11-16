@@ -1,12 +1,17 @@
 //! Changesets: every change people make to the state, as operations, each defined once here, and
 //! several of them made together. Pure logic, no I/O, like the rules.
 //!
-//! Every write the API takes that becomes a revision is an [`Operation`]: a change to a device, an
-//! access group or the WAN, and a schedule created, changed or deleted, or an override of one of its
-//! blocks. A single write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is
-//! worked out by the same [`Operation::apply`]; a changeset (`POST /changesets`) makes several in
-//! order, all or none ([`apply_all`]), and they are saved as one revision. So there is one definition
-//! of what each operation does, whichever way it arrives.
+//! The writes people make every day are each an [`Operation`]: a change to a device, an access group
+//! or the WAN, and a schedule created, changed or deleted, or an override of one of its blocks. A
+//! single write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked
+//! out by the same [`Operation::apply`]; a changeset (`POST /changesets`) makes several in order, all
+//! or none ([`apply_all`]), and they are saved as one revision. So there is one definition of what
+//! each operation does, whichever way it arrives.
+//!
+//! Three changes that become revisions are not operations. Activate and a rollback are actions of
+//! their own, each with its own path. A new password is left out because a preview hands its
+//! changeset back as it was sent, which would send the password back in plain text, and because
+//! working out its hash takes tens of milliseconds and memory that only a real change should cost.
 
 use jiff::Zoned;
 use serde::{Deserialize, Serialize};
@@ -195,26 +200,15 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// groups, WANs, schedules.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now } = *context;
-    let mut diff: Vec<Difference> = derive::devices(before, seen, online)
-        .into_iter()
-        .zip(derive::devices(after, seen, online))
-        .filter(|(before, after)| before != after)
+    let devices = changed(derive::devices(before, seen, online), derive::devices(after, seen, online));
+    let groups = changed(derive::groups(before, now), derive::groups(after, now));
+    let wans = changed(derive::wans(before, ports), derive::wans(after, ports));
+    let mut diff: Vec<Difference> = devices
         .map(|(before, after)| Difference::Devices { id: after.id.clone(), before, after })
+        .chain(groups.map(|(before, after)| Difference::Groups { id: after.id.clone(), before, after }))
+        .chain(wans.map(|(before, after)| Difference::Wans { id: after.id.clone(), before, after }))
         .collect();
-    diff.extend(
-        derive::groups(before, now)
-            .into_iter()
-            .zip(derive::groups(after, now))
-            .filter(|(before, after)| before != after)
-            .map(|(before, after)| Difference::Groups { id: after.id.clone(), before, after }),
-    );
-    diff.extend(
-        derive::wans(before, ports)
-            .into_iter()
-            .zip(derive::wans(after, ports))
-            .filter(|(before, after)| before != after)
-            .map(|(before, after)| Difference::Wans { id: after.id.clone(), before, after }),
-    );
+    // Schedules come and go, so each id in either state is compared.
     let mut schedules: Vec<&ScheduleId> = before.schedules.keys().chain(after.schedules.keys()).collect();
     schedules.sort_by_key(|id| id.order());
     schedules.dedup();
@@ -223,6 +217,13 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
         (before != after).then(|| Difference::Schedules { id: id.clone(), before, after })
     }));
     diff
+}
+
+/// The items that differ, before and after, of two lists of the same items in the same order (every
+/// device the appliance has seen, the built-in access groups, the WAN): they never come or go with a
+/// change people make.
+fn changed<T: PartialEq>(before: Vec<T>, after: Vec<T>) -> impl Iterator<Item = (T, T)> {
+    before.into_iter().zip(after).filter(|(before, after)| before != after)
 }
 
 /// Refused, with 409 `changed_since_preview`, when anything `operations` touch is not as people set
@@ -237,7 +238,7 @@ pub fn check_unchanged(
     previewed: &State,
     current: &State,
 ) -> Result<(), Refusal> {
-    let mut changed: Vec<Item> = Vec::new();
+    let mut changed: Vec<Touched> = Vec::new();
     for item in operations.iter().map(Operation::touches) {
         if !item.same_in(previewed, current) && !changed.contains(&item) {
             changed.push(item);
@@ -245,6 +246,7 @@ pub fn check_unchanged(
     }
     let Some((first, rest)) = changed.split_first() else { return Ok(()) };
     let mut names = first.name();
+    // The first name begins the sentence: "Device 1 changed …".
     names[..1].make_ascii_uppercase();
     for (n, item) in rest.iter().enumerate() {
         names += if n + 1 == rest.len() { " and " } else { ", " };
@@ -257,7 +259,7 @@ pub fn check_unchanged(
 
 /// What an operation touches, as people set it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Item {
+enum Touched {
     Device(DeviceId),
     Group(GroupId),
     Wan,
@@ -267,42 +269,42 @@ enum Item {
 }
 
 impl Operation {
-    fn touches(&self) -> Item {
+    fn touches(&self) -> Touched {
         match self {
-            Operation::UpdateDevice { id, .. } => Item::Device(id.clone()),
-            Operation::UpdateGroup { id, .. } => Item::Group(id.clone()),
-            Operation::UpdateWan { .. } => Item::Wan,
-            Operation::CreateSchedule { .. } => Item::ScheduleIds,
+            Operation::UpdateDevice { id, .. } => Touched::Device(id.clone()),
+            Operation::UpdateGroup { id, .. } => Touched::Group(id.clone()),
+            Operation::UpdateWan { .. } => Touched::Wan,
+            Operation::CreateSchedule { .. } => Touched::ScheduleIds,
             Operation::UpdateSchedule { id, .. }
             | Operation::DeleteSchedule { id }
-            | Operation::OverrideBlock { id, .. } => Item::Schedule(id.clone()),
+            | Operation::OverrideBlock { id, .. } => Touched::Schedule(id.clone()),
         }
     }
 }
 
-impl Item {
+impl Touched {
     /// Whether people set this item the same in `a` as in `b`.
     fn same_in(&self, a: &State, b: &State) -> bool {
         let overrides = |state: &State, id: &ScheduleId| -> Vec<Override> {
             state.overrides.iter().filter(|o| o.schedule == *id).cloned().collect()
         };
         match self {
-            Item::Device(id) => a.devices.get(id) == b.devices.get(id),
-            Item::Group(id) => a.groups.get(id) == b.groups.get(id),
-            Item::Wan => a.wan_port == b.wan_port,
-            Item::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
-            Item::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
+            Touched::Device(id) => a.devices.get(id) == b.devices.get(id),
+            Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
+            Touched::Wan => a.wan_port == b.wan_port,
+            Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
+            Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
         }
     }
 
     /// The item, as a refusal names it.
     fn name(&self) -> String {
         match self {
-            Item::Device(id) => format!("device {id}"),
-            Item::Group(id) => format!("access group {id}"),
-            Item::Wan => "the WAN".into(),
-            Item::Schedule(id) => format!("schedule {id}"),
-            Item::ScheduleIds => "the schedules".into(),
+            Touched::Device(id) => format!("device {id}"),
+            Touched::Group(id) => format!("access group {id}"),
+            Touched::Wan => "the WAN".into(),
+            Touched::Schedule(id) => format!("schedule {id}"),
+            Touched::ScheduleIds => "the schedules".into(),
         }
     }
 }

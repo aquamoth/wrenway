@@ -45,7 +45,7 @@ pub struct NewChangeset {
         (status = 200, description = "What it would do", body = Preview),
         (status = 404, description = "An operation names something there isn't, or `base` is no revision", body = ApiError),
         (status = 409, description = "Something it touches changed since `base` (`changed_since_preview`)", body = ApiError),
-        (status = 422, description = "An operation can't be made; the refusal says which", body = ApiError)
+        (status = 422, description = "It couldn't be applied now: an operation can't be made (the refusal says which), or a change is pending (`change_pending`)", body = ApiError)
     )
 )]
 async fn preview(State(engine): State<Arc<Engine>>, Json(new): Json<NewChangeset>) -> Result<Json<Preview>, Rejection> {
