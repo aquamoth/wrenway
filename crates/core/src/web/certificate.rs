@@ -1,0 +1,275 @@
+//! The appliance's own certificate: self-signed, made on the core's first start and kept ever
+//! after, so a browser that accepted it once, and a CLI that pinned it, keep trusting it.
+//!
+//! It is kept as two PEM files next to the store, so whatever wipes or backs up the store's
+//! directory (a factory reset, a backup) takes the certificate with it. Development tools read
+//! the same files: the Vite dev server serves the web UI with them, and the end-to-end tests pin
+//! the browser to this certificate.
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use rcgen::{
+    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+    date_time_ymd,
+};
+use rustls::{
+    ServerConfig,
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+};
+
+/// The file the certificate is kept in, next to the store.
+pub const CERTIFICATE_FILE: &str = "certificate.pem";
+/// The file its private key is kept in, readable only by the core's own user.
+pub const PRIVATE_KEY_FILE: &str = "private-key.pem";
+
+/// The names the certificate covers. Browsers reach the appliance as `router.local` (over mDNS),
+/// and its own DNS also answers `router.home.arpa`. `localhost` and the loopback addresses are
+/// for a browser or tool on the same computer, as in development.
+const NAMES: [&str; 5] = ["router.local", "router.home.arpa", "localhost", "127.0.0.1", "::1"];
+
+#[derive(Debug, thiserror::Error)]
+#[error("the certificate in {dir}: {reason}")]
+pub struct CertificateError {
+    dir: PathBuf,
+    reason: String,
+}
+
+/// The certificate, ready to serve HTTPS with.
+#[derive(Debug, Clone)]
+pub struct Certificate {
+    pem: String,
+    tls: Arc<ServerConfig>,
+}
+
+impl Certificate {
+    /// The certificate kept in `dir`, made there first when it has none.
+    ///
+    /// A certificate whose private key is missing or doesn't match is refused, never replaced:
+    /// a new certificate would break the trust of every browser and CLI that accepted the old one.
+    pub fn load_or_create(dir: &Path) -> Result<Self, CertificateError> {
+        let error = |reason: String| CertificateError { dir: dir.to_path_buf(), reason };
+        let pem = match std::fs::read_to_string(dir.join(CERTIFICATE_FILE)) {
+            Ok(pem) => pem,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => create(dir).map_err(error)?,
+            Err(e) => return Err(error(format!("{CERTIFICATE_FILE}: {e}"))),
+        };
+        let private_key = std::fs::read_to_string(dir.join(PRIVATE_KEY_FILE))
+            .map_err(|e| error(format!("{PRIVATE_KEY_FILE}: {e}")))?;
+        let tls = tls_config(&pem, &private_key).map_err(error)?;
+        Ok(Certificate { pem, tls: Arc::new(tls) })
+    }
+
+    /// The certificate as PEM text, as it is kept and served.
+    pub fn pem(&self) -> &str {
+        &self.pem
+    }
+
+    /// What the HTTPS server needs: the certificate, its key, and the protocols it offers.
+    pub(super) fn tls(&self) -> Arc<ServerConfig> {
+        self.tls.clone()
+    }
+}
+
+/// Makes a new key and certificate in `dir`, and gives the certificate's PEM text.
+fn create(dir: &Path) -> Result<String, String> {
+    // ECDSA P-256 with SHA-256, rcgen's default: every browser and TLS library takes it.
+    let key = KeyPair::generate().map_err(|e| format!("can't make a key: {e}"))?;
+    let mut params = CertificateParams::new(NAMES.map(String::from)).map_err(|e| e.to_string())?;
+    params.distinguished_name = DistinguishedName::new();
+    params.distinguished_name.push(DnType::CommonName, NAMES[0]);
+    // A leaf, saying so (CA:FALSE): Codex refuses a certificate that could sign others, even one it
+    // was told to trust. And one for a web server, which Apple requires.
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    // Fixed dates, not the day it is made. The core reads no clock from its OS, and the appliance
+    // may not know the time at first boot anyway. A computer whose clock runs behind (a dual-booted
+    // Windows often does) rejects a certificate that starts later than its own today. Starting
+    // before 1 July 2019 also keeps Apple's limit of 825 days away, which applies only to
+    // certificates issued from then on. It never runs out; a factory reset replaces it.
+    params.not_before = date_time_ymd(2000, 1, 1);
+    params.not_after = date_time_ymd(9999, 12, 31);
+    let certificate = params.self_signed(&key).map_err(|e| format!("can't make the certificate: {e}"))?;
+
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // The certificate is written last: once it is there, both are.
+    write(&dir.join(PRIVATE_KEY_FILE), &key.serialize_pem(), true)?;
+    write(&dir.join(CERTIFICATE_FILE), &certificate.pem(), false)?;
+    Ok(certificate.pem())
+}
+
+/// Writes a file whole or not at all: to a new file first, then renamed over the old name.
+fn write(path: &Path, text: &str, private: bool) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let new = path.with_extension("pem.new");
+    let _ = std::fs::remove_file(&new);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut file = options.open(&new).map_err(fail)?;
+    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(fail)?;
+    std::fs::rename(&new, path).map_err(fail)
+}
+
+fn tls_config(pem: &str, private_key: &str) -> Result<ServerConfig, String> {
+    let certificate =
+        CertificateDer::from_pem_slice(pem.as_bytes()).map_err(|e| format!("{CERTIFICATE_FILE} doesn't read: {e}"))?;
+    let key = PrivateKeyDer::from_pem_slice(private_key.as_bytes())
+        .map_err(|e| format!("{PRIVATE_KEY_FILE} doesn't read: {e}"))?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .map_err(|e| match e {
+            rustls::Error::InconsistentKeys(_) => format!("{PRIVATE_KEY_FILE} doesn't match {CERTIFICATE_FILE}"),
+            e => format!("{PRIVATE_KEY_FILE}: {e}"),
+        })?;
+    // HTTP/2 when the browser offers it, HTTP/1.1 otherwise (WebSockets use HTTP/1.1).
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use x509_parser::{
+        extensions::{GeneralName, ParsedExtension},
+        prelude::{FromDer, X509Certificate},
+    };
+
+    use super::*;
+
+    /// The certificate's DER bytes, from its PEM text.
+    fn der(certificate: &Certificate) -> Vec<u8> {
+        let (_, pem) = x509_parser::pem::parse_x509_pem(certificate.pem().as_bytes()).unwrap();
+        pem.contents
+    }
+
+    #[test]
+    fn the_first_start_makes_a_certificate_and_every_later_start_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let first = Certificate::load_or_create(dir.path()).unwrap();
+        let again = Certificate::load_or_create(dir.path()).unwrap();
+
+        assert_eq!(again.pem(), first.pem());
+        assert_eq!(std::fs::read_to_string(dir.path().join(CERTIFICATE_FILE)).unwrap(), first.pem());
+    }
+
+    #[test]
+    fn every_appliance_gets_a_certificate_of_its_own() {
+        let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+
+        let one = Certificate::load_or_create(one.path()).unwrap();
+        let other = Certificate::load_or_create(other.path()).unwrap();
+
+        assert_ne!(one.pem(), other.pem());
+    }
+
+    #[test]
+    fn the_certificate_covers_the_appliances_names_and_this_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        let certificate = Certificate::load_or_create(dir.path()).unwrap();
+        let der = der(&certificate);
+        let (_, parsed) = X509Certificate::from_der(&der).unwrap();
+
+        let names = parsed.subject_alternative_name().unwrap().unwrap().value;
+        let dns: Vec<&str> = names
+            .general_names
+            .iter()
+            .filter_map(|n| if let GeneralName::DNSName(d) = n { Some(*d) } else { None })
+            .collect();
+        let ips: Vec<IpAddr> = names
+            .general_names
+            .iter()
+            .filter_map(|n| match n {
+                GeneralName::IPAddress(b) if b.len() == 4 => Some(IpAddr::from(<[u8; 4]>::try_from(*b).unwrap())),
+                GeneralName::IPAddress(b) if b.len() == 16 => Some(IpAddr::from(<[u8; 16]>::try_from(*b).unwrap())),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(dns, ["router.local", "router.home.arpa", "localhost"]);
+        assert_eq!(ips, ["127.0.0.1".parse::<IpAddr>().unwrap(), "::1".parse().unwrap()]);
+    }
+
+    #[test]
+    fn the_certificate_is_a_leaf_for_a_web_server_not_an_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let certificate = Certificate::load_or_create(dir.path()).unwrap();
+        let der = der(&certificate);
+        let (_, parsed) = X509Certificate::from_der(&der).unwrap();
+
+        let constraints = parsed.basic_constraints().unwrap().expect("basic constraints, saying CA:FALSE");
+        assert!(!constraints.value.ca);
+        let usage = parsed.extended_key_usage().unwrap().expect("an extended key usage");
+        assert!(usage.value.server_auth);
+        assert!(
+            parsed
+                .extensions()
+                .iter()
+                .all(|e| !matches!(e.parsed_extension(), ParsedExtension::UnsupportedExtension { .. })),
+            "only extensions every client knows"
+        );
+    }
+
+    #[test]
+    fn the_certificate_starts_long_before_it_was_made_and_never_runs_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let certificate = Certificate::load_or_create(dir.path()).unwrap();
+        let der = der(&certificate);
+        let (_, parsed) = X509Certificate::from_der(&der).unwrap();
+
+        // Before 1 July 2019: Apple limits certificates issued from then on to 825 days.
+        assert!(parsed.validity().not_before.to_datetime().year() < 2019);
+        assert_eq!(parsed.validity().not_after.to_datetime().year(), 9999);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_cores_own_user_can_read_the_private_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+
+        Certificate::load_or_create(dir.path()).unwrap();
+
+        let mode = std::fs::metadata(dir.path().join(PRIVATE_KEY_FILE)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_certificate_whose_private_key_is_missing_is_refused_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = Certificate::load_or_create(dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join(PRIVATE_KEY_FILE)).unwrap();
+
+        let error = Certificate::load_or_create(dir.path()).unwrap_err();
+
+        assert!(error.to_string().contains(PRIVATE_KEY_FILE), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.path().join(CERTIFICATE_FILE)).unwrap(), made.pem());
+    }
+
+    #[test]
+    fn a_private_key_that_is_not_the_certificates_is_refused() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        Certificate::load_or_create(dir.path()).unwrap();
+        Certificate::load_or_create(other.path()).unwrap();
+        std::fs::copy(other.path().join(PRIVATE_KEY_FILE), dir.path().join(PRIVATE_KEY_FILE)).unwrap();
+
+        let error = Certificate::load_or_create(dir.path()).unwrap_err();
+
+        assert!(error.to_string().contains("doesn't match"), "{error}");
+    }
+}

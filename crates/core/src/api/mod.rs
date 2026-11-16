@@ -62,7 +62,8 @@ pub fn openapi_json() -> String {
     text
 }
 
-/// The web server's router: the API and its OpenAPI document at `/api/v1/openapi.json`.
+/// The REST API's router, with its OpenAPI document at `/api/v1/openapi.json`. The web server
+/// ([`crate::web`]) serves it over HTTPS only.
 pub fn router(engine: Arc<Engine>) -> axum::Router {
     let (api, _) = routes().split_for_parts();
     let document = Arc::new(openapi());
