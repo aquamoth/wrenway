@@ -23,9 +23,9 @@ const LOOKS: Record<string, Look> = {
   untrusted: {
     icon: '❔',
     pill: 'bg-amber-100 text-amber-900',
-    about: "Where devices the appliance doesn't recognise land. They can't reach anything at home.",
+    about: "Where devices the appliance doesn't recognise land. They have slow internet and can't reach anything at home.",
     forDevice: {
-      text: "The appliance doesn't recognise this device. It can't reach anything at home while you decide.",
+      text: "The appliance doesn't recognise this device. It has slow internet and can't reach anything at home while you decide.",
       note: 'border border-amber-200 bg-amber-50',
     },
   },
