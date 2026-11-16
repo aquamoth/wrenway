@@ -16,7 +16,7 @@ use wrenway_hal::{
     varlink::{Endpoint, HalServer, runtime_dir},
 };
 
-use control::{areas::AreasProxy, devices::DevicesProxy, ports::PortsProxy};
+use control::{areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, ports::PortsProxy};
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
 /// then drive it with the subcommands from another terminal.
@@ -80,6 +80,16 @@ enum Command {
     },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet).
     Show,
+    /// The box's clock. With TIME it jumps there and runs on; with --zone the box tells the time in
+    /// that zone from now on. Either way the core hears it at once. It prints the clock as JSON.
+    Clock {
+        /// Where the clock jumps to: RFC 3339 (2030-01-07T20:59:30Z, or with an offset), or a time
+        /// on the wall in the box's time zone (2030-01-07T20:59:30).
+        time: Option<String>,
+        /// The time zone the box tells the time in, by its IANA name, such as America/New_York.
+        #[arg(long)]
+        zone: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -143,6 +153,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&shown.areas).expect("JSON"));
             Ok(())
         }
+        Command::Clock { time, zone } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let read = conn
+                .set(time.as_deref(), zone.as_deref())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&read.clock).expect("JSON"));
+            Ok(())
+        }
     }
 }
 
@@ -163,14 +183,16 @@ async fn serve(socket: PathBuf, control: PathBuf, contract_version: u32) -> Resu
         HalServer::bind(hal, &Endpoint::Unix(socket.clone())).map_err(|e| format!("{}: {e}", socket.display()))?;
     wrenway_hal::varlink::prepare_socket_path(&control).map_err(|e| format!("{}: {e}", control.display()))?;
     let control_listener = zlink::tokio::unix::bind(&control).map_err(|e| format!("{}: {e}", control.display()))?;
-    let control_server = zlink::Server::new(control_listener, control::Control::new(world));
+    let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
     println!("HAL socket: {}", socket.display());
     println!("control socket: {}", control.display());
 
-    // Both servers run on this one thread: a zlink server can't move between threads.
+    // Both servers run on this one thread: a zlink server can't move between threads. So does the
+    // alarm, which wakes the core when the clock reaches the time it asked for.
     let result = tokio::select! {
         r = hal_server.run_until(std::future::pending()) => r.map_err(|e| e.to_string()),
         r = control_server.run() => r.map_err(|e| e.to_string()),
+        () = world.run_alarm() => Ok(()),
         () = stopped() => Ok(()),
     };
     let _ = std::fs::remove_file(&socket);

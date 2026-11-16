@@ -25,17 +25,17 @@ pub mod varlink;
 #[cfg(feature = "mock")]
 pub mod mock;
 
-pub use areas::{AccessGroup, Dhcp, Networks, Reachability};
+pub use areas::{AccessGroup, Alarm, Dhcp, InternetOff, InternetOffGroup, Networks, Reachability};
 pub use error::HalError;
 pub use observation::{Lease, Observation, Presence, Upstream, UpstreamLease};
-pub use time::Time;
+pub use time::{ClockReading, Time};
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 5;
+pub const CONTRACT_VERSION: u32 = 6;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -67,9 +67,9 @@ pub trait Hal: Send + Sync {
     /// The first call when the core connects: the contract version and what the HAL is.
     async fn handshake(&self) -> Result<Handshake, HalError>;
 
-    /// The clock: the time now. The core never reads the time from its own OS, only from here, so
-    /// that tests can drive time.
-    async fn now(&self) -> Result<jiff::Timestamp, HalError>;
+    /// The clock: the time now, and the box's time zone. The core never reads the time from its own
+    /// OS, only from here, so that tests can drive time, DST changes and clock jumps included.
+    async fn now(&self) -> Result<ClockReading, HalError>;
 
     /// The observation stream: first what the HAL knows now (the current leases, and what each port
     /// sees upstream), then each new thing it sees, as it happens. It ends only when the HAL goes
@@ -84,6 +84,13 @@ pub trait Hal: Send + Sync {
 
     /// Area: DHCP. Converge to this whole desired state.
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError>;
+
+    /// Area: internet off. Converge to this whole desired state.
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError>;
+
+    /// The clock's alarm: when to wake the core next, with a clock reading on the observation
+    /// stream. It replaces the alarm before it.
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError>;
 }
 
 #[cfg(test)]

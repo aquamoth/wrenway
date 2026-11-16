@@ -1,0 +1,50 @@
+use serde::{Serialize, Serializer};
+
+use crate::state::{ScheduleId, ScheduleSpec};
+
+/// A schedule: recurring blocks of time during which its access groups' internet is off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Schedule {
+    pub id: ScheduleId,
+    pub spec: ScheduleSpec,
+    pub status: ScheduleStatus,
+}
+
+/// What the appliance works out about a schedule, from its spec and the time by the appliance's
+/// clock. Only the appliance writes it. Both are null while the appliance can't tell the time: it
+/// has not reached its hardware since it started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ScheduleStatus {
+    /// The block that runs now, with the internet off; null while none does, and while the schedule
+    /// is deactivated.
+    pub running: Option<Block>,
+    /// The next block to start; null while the schedule is deactivated.
+    pub next: Option<Block>,
+}
+
+/// One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the
+/// schedule's access groups is off. Blocks are worked out from the schedules and the time whenever
+/// they are needed, never kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Block {
+    /// The schedule it is a block of.
+    pub schedule: ScheduleId,
+    pub start: Moment,
+    pub end: Moment,
+}
+
+/// A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone
+/// at that moment, such as `2030-01-07T21:00:00-05:00`. Its date and time of day are the ones on
+/// the wall, so a client shows them as they are.
+//
+// (A `//` comment, so it stays out of the OpenAPI document.) It wraps a `jiff::Zoned`, a time in a
+// time zone, and writes it with its offset only: RFC 3339 has no place for the zone's name.
+#[derive(Debug, Clone, PartialEq, Eq, utoipa::ToSchema)]
+#[schema(value_type = String, format = DateTime, example = "2030-01-07T21:00:00-05:00")]
+pub struct Moment(pub jiff::Zoned);
+
+impl Serialize for Moment {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0.timestamp().display_with_offset(self.0.offset()))
+    }
+}

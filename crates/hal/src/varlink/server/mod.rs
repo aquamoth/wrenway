@@ -7,6 +7,7 @@
 mod clock;
 mod contract;
 mod dhcp;
+mod internet_off;
 mod networks;
 mod observations;
 mod reachability;
@@ -26,6 +27,7 @@ struct HalService {
     networks: networks::NetworksInterface,
     reachability: reachability::ReachabilityInterface,
     dhcp: dhcp::DhcpInterface,
+    internet_off: internet_off::InternetOffInterface,
 }
 
 /// A HAL bound to its socket, ready to serve.
@@ -51,7 +53,8 @@ impl HalServer {
             observations: observations::ObservationsInterface(hal.clone()),
             networks: networks::NetworksInterface(hal.clone()),
             reachability: reachability::ReachabilityInterface(hal.clone()),
-            dhcp: dhcp::DhcpInterface(hal),
+            dhcp: dhcp::DhcpInterface(hal.clone()),
+            internet_off: internet_off::InternetOffInterface(hal),
         };
         Ok(HalServer { listener, service })
     }

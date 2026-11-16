@@ -9,6 +9,7 @@ mod devices;
 mod events;
 mod groups;
 mod openapi;
+mod schedules;
 mod sessions;
 mod setup;
 mod wans;

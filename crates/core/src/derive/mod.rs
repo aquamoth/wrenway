@@ -8,6 +8,7 @@ mod dhcp;
 mod groups;
 mod networks;
 mod reachability;
+mod schedules;
 mod setup;
 mod wans;
 
@@ -17,10 +18,12 @@ pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use networks::networks;
 pub use reachability::reachability;
+pub use schedules::{alarm, blocks, internet_off, schedule, schedules};
 pub use setup::setup;
 pub use wans::wans;
 
-use wrenway_hal::{Dhcp, Networks, Reachability};
+use jiff::Zoned;
+use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Reachability};
 
 use crate::{
     observations::{PortLeases, Ports, SeenDevice},
@@ -28,19 +31,26 @@ use crate::{
     wan_pick,
 };
 
-/// The desired state of every HAL area: what the core hands the HAL. One field per area.
+/// The desired state of every HAL area: what the core hands the HAL. One field per area, and the
+/// clock's alarm, which says when the core must work it all out again.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Desired {
     pub networks: Networks,
     pub reachability: Reachability,
     pub dhcp: Dhcp,
+    pub internet_off: InternetOff,
+    pub alarm: Alarm,
 }
 
-pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports) -> Desired {
+/// What the HAL should have, from the state, what the HAL sees, and `now`: the last reading of the
+/// HAL's clock, in the appliance's time zone (`None` while nobody can tell the time).
+pub fn desired(state: &State, seen: &[SeenDevice], ports: &Ports, now: Option<&Zoned>) -> Desired {
     Desired {
         networks: networks(state, &ports.leases),
         reachability: reachability(state, seen),
         dhcp: dhcp(state, ports),
+        internet_off: internet_off(state, now),
+        alarm: alarm(state, now),
     }
 }
 

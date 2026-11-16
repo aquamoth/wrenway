@@ -1,10 +1,12 @@
 //! The mock HAL: a stand-in for the HAL inside the core's unit tests. It answers each call and
 //! records it, so a test can check what the core handed the HAL.
 //!
-//! A test drives it: [`MockHal::set_time`] moves its clock, [`MockHal::report`] puts an
-//! observation on its stream, [`MockHal::set_contract_version`] makes it a HAL of another
-//! contract version, [`MockHal::set_ports`] gives its box other ports, and [`MockHal::set_failing`]
-//! makes it fail every area it is handed.
+//! A test drives it: [`MockHal::set_time`] and [`MockHal::set_zone`] set its clock quietly,
+//! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
+//! the alarm, [`MockHal::report`] puts an observation on its stream,
+//! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
+//! [`MockHal::set_ports`] gives its box other ports, and [`MockHal::set_failing`] makes it fail
+//! every area it is handed.
 
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +15,10 @@ use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::{CONTRACT_VERSION, Dhcp, Hal, HalError, Handshake, Networks, Observation, Reachability};
+use crate::{
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
+    Reachability, Time,
+};
 
 /// One call the core made, as the mock recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +29,8 @@ pub enum Call {
     ApplyNetworks(Networks),
     ApplyReachability(Reachability),
     ApplyDhcp(Dhcp),
+    ApplyInternetOff(InternetOff),
+    ApplyAlarm(Alarm),
 }
 
 #[derive(Debug)]
@@ -38,6 +45,8 @@ struct Inner {
     /// The ports of the box, as the handshake names them.
     ports: Vec<u32>,
     now: jiff::Timestamp,
+    /// The box's time zone, by its IANA name.
+    zone: String,
     calls: Vec<Call>,
     /// Whether every `apply_*` call fails.
     failing: bool,
@@ -54,6 +63,7 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
+                zone: "UTC".into(),
                 calls: Vec::new(),
                 failing: false,
                 reported: Vec::new(),
@@ -73,6 +83,22 @@ impl MockHal {
 
     pub fn set_time(&self, now: jiff::Timestamp) {
         self.lock().now = now;
+    }
+
+    /// The box's time zone, by its IANA name, such as "America/New_York". It is "UTC" until a test
+    /// sets another.
+    pub fn set_zone(&self, zone: &str) {
+        self.lock().zone = zone.into();
+    }
+
+    /// The clock moves to `now` and the mock says so on the observation stream, as a HAL does when
+    /// its clock jumps or reaches the alarm the core set. Only the observers open now hear it: a
+    /// reading is about its moment, so a later observer doesn't.
+    pub fn jump_to(&self, now: jiff::Timestamp) {
+        let mut inner = self.lock();
+        inner.now = now;
+        let reading = ClockReading { now: Time(now), zone: inner.zone.clone() };
+        let _ = self.live.send(Observation::clock(reading));
     }
 
     /// Makes every `apply_*` call fail, as on a HAL whose OS tools said no.
@@ -127,6 +153,22 @@ impl MockHal {
         })
     }
 
+    /// The last internet off area the core handed over, if any.
+    pub fn internet_off(&self) -> Option<InternetOff> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyInternetOff(i) => Some(i.clone()),
+            _ => None,
+        })
+    }
+
+    /// The last alarm the core set, if any.
+    pub fn alarm(&self) -> Option<Alarm> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyAlarm(a) => Some(a.clone()),
+            _ => None,
+        })
+    }
+
     /// Records an `apply_*` call, which fails when the mock was told to fail.
     fn applied(&self, call: Call) -> Result<(), HalError> {
         let mut inner = self.lock();
@@ -154,10 +196,10 @@ impl Hal for MockHal {
         })
     }
 
-    async fn now(&self) -> Result<jiff::Timestamp, HalError> {
+    async fn now(&self) -> Result<ClockReading, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::Now);
-        Ok(inner.now)
+        Ok(ClockReading { now: Time(inner.now), zone: inner.zone.clone() })
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
@@ -178,6 +220,14 @@ impl Hal for MockHal {
 
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         self.applied(Call::ApplyDhcp(desired))
+    }
+
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        self.applied(Call::ApplyInternetOff(desired))
+    }
+
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        self.applied(Call::ApplyAlarm(desired))
     }
 }
 

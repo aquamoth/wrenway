@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Time;
+use crate::{ClockReading, Time};
 
 /// Something the HAL saw happen, unasked, on the observation stream.
 ///
@@ -19,6 +19,11 @@ pub struct Observation {
     // A device came onto the network, or left it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<Presence>,
+    // The HAL's clock reached the alarm the core set, or jumped, or the box's time zone changed:
+    // the time now, as Clock.Now would answer. It is about its moment, so a core that starts
+    // observing later doesn't hear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockReading>,
 }
 
 impl Observation {
@@ -32,6 +37,10 @@ impl Observation {
 
     pub fn presence(presence: Presence) -> Self {
         Observation { presence: Some(presence), ..Observation::default() }
+    }
+
+    pub fn clock(reading: ClockReading) -> Self {
+        Observation { clock: Some(reading), ..Observation::default() }
     }
 }
 

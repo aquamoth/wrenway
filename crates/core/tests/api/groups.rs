@@ -6,7 +6,7 @@ fn group(id: &str, name: &str, fixed: bool) -> serde_json::Value {
     json!({
         "id": id,
         "spec": { "name": name },
-        "status": { "built_in": true, "fixed": fixed, "access": "free" },
+        "status": { "built_in": true, "fixed": fixed, "access": "free", "limited_by": null, "next_block": null },
     })
 }
 

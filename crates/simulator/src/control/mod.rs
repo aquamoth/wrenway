@@ -6,6 +6,7 @@
 //! file and a field below), and a subcommand in `main.rs`.
 
 pub mod areas;
+pub mod clock;
 pub mod devices;
 pub mod ports;
 
@@ -19,6 +20,7 @@ pub struct Control {
     devices: devices::DevicesInterface,
     ports: ports::PortsInterface,
     areas: areas::AreasInterface,
+    clock: clock::ClockInterface,
 }
 
 impl Control {
@@ -26,7 +28,8 @@ impl Control {
         Control {
             devices: devices::DevicesInterface(world.clone()),
             ports: ports::PortsInterface(world.clone()),
-            areas: areas::AreasInterface(world),
+            areas: areas::AreasInterface(world.clone()),
+            clock: clock::ClockInterface(world),
         }
     }
 }

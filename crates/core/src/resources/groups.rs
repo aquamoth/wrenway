@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use super::Block;
 use crate::state::{GroupId, GroupSpec};
 
 /// An access group: a named set of devices that share the same network rules. Every device is in
@@ -22,6 +23,12 @@ pub struct GroupStatus {
     pub fixed: bool,
     /// Whether anything stops its devices' network access right now.
     pub access: Access,
+    /// The block of one of its schedules that turns its internet off now (its access is `limited`);
+    /// of several at once, the one that ends last. Null while none does.
+    pub limited_by: Option<Block>,
+    /// The next block of any of its schedules to start; null while none of its schedules is
+    /// active, and while the appliance can't tell the time.
+    pub next_block: Option<Block>,
 }
 
 /// Whether anything stops an access group's network access right now, as the appliance works it
@@ -34,4 +41,7 @@ pub struct GroupStatus {
 pub enum Access {
     /// Nothing stops it: its devices reach what its rules say.
     Free,
+    /// A block of one of its schedules runs: its devices' internet is off, and everything else,
+    /// the appliance's management included, stays as its rules say.
+    Limited,
 }

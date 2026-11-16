@@ -11,23 +11,35 @@
 //!   at a time and areas reach the HAL in the order they were decided;
 //! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
 //!   call, so reads such as `GET /api/v1/devices` never wait on a slow HAL;
-//! - `ports` and `online` (plain locks) guard the box's ports and the devices on the network as the
-//!   HAL sees them, which is live state kept in memory, never in the store (see [`Ports`] and
-//!   [`Online`]). When `store` is needed too, it is taken first; `ports` and `online` are never
-//!   held together.
+//! - `ports`, `online` and `clock` (plain locks) guard the box's ports, the devices on the network
+//!   and the last reading of the HAL's clock, which is live state kept in memory, never in the
+//!   store (see [`Ports`] and [`Online`]). When `store` is needed too, it is taken first; these
+//!   three are never held together.
+//!
+//! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
+//! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
+//! at the next moment that changes anything (the alarm, worked out with the rest of the HAL's
+//! desired state), and the HAL then sends a fresh reading on the observation stream. It sends one
+//! too when its clock jumps or its time zone changes. Each reading is handled like any other
+//! observation: everything is worked out again, the HAL is handed what changed, and clients hear
+//! of it. So between two readings nothing time-dependent can change, and the reading is right.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use jiff::Zoned;
 use tokio::sync::broadcast;
-use wrenway_hal::{Hal, HalError, Observation};
+use wrenway_hal::{Alarm, Hal, HalError, Observation};
 
 use crate::{
     credentials,
     derive::{self, Desired},
     observations::{Online, PortLeases, Ports},
     refusal::Refusal,
-    resources::{Account, Author, Device, Group, Revision, RevisionStatus, Setup, Wan, WanId},
-    state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
+    resources::{Account, Author, Device, Group, Revision, RevisionStatus, Schedule, Setup, Wan, WanId},
+    state::{
+        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, ScheduleId, ScheduleSpec,
+        ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
+    },
     store::{Store, StoreError},
 };
 
@@ -47,6 +59,9 @@ pub enum Changed {
     Device(Device),
     Group(Group),
     Wan(Wan),
+    Schedule(Schedule),
+    /// Every schedule, as they are now: after one is deleted, so that clients drop it.
+    Schedules(Vec<Schedule>),
 }
 
 pub struct Engine {
@@ -60,6 +75,11 @@ pub struct Engine {
     /// The hardware addresses the connected HAL sees on the network now. Emptied whenever a HAL
     /// connects or goes away, so a device is online only while a HAL says so.
     online: Mutex<Online>,
+    /// The last reading of the HAL's clock, in the appliance's time zone; `None` until a HAL has
+    /// connected since the core started, since then nobody can tell the time. It is read when a HAL
+    /// connects, when a schedule changes, and whenever the HAL sends a reading (its alarm, a jump).
+    /// It is kept while the HAL is away, as the best there is, and read afresh when one connects.
+    clock: Mutex<Option<Zoned>>,
     live: broadcast::Sender<Changed>,
     /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
     hashing: tokio::sync::Semaphore,
@@ -87,6 +107,7 @@ impl Engine {
             connection: tokio::sync::Mutex::new(HalConnection { hal: None, handed: None }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),
+            clock: Mutex::new(None),
             live: broadcast::channel(256).0,
             hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
         })
@@ -166,7 +187,7 @@ impl Engine {
         if spec == current.spec && !named {
             return Ok(current);
         }
-        let group = derive::group(&state, &spec.group).map_or_else(|| spec.group.to_string(), |g| g.spec.name);
+        let group = derive::group(&state, &spec.group, None).map_or_else(|| spec.group.to_string(), |g| g.spec.name);
         let summary = spec.summary_since(&current.spec, &group);
         state.devices.insert(id.clone(), spec);
         let desired = self.commit(&conn, by, &state, summary).await?;
@@ -177,11 +198,11 @@ impl Engine {
 
     /// Every access group, in the order they are offered.
     pub fn groups(&self) -> Result<Vec<Group>, Error> {
-        Ok(derive::groups(&self.store().state()?))
+        Ok(derive::groups(&self.store().state()?, self.now().as_ref()))
     }
 
     pub fn group(&self, id: &GroupId) -> Result<Group, Error> {
-        Ok(derive::group(&self.store().state()?, id).ok_or_else(|| no_group(id))?)
+        Ok(derive::group(&self.store().state()?, id, self.now().as_ref()).ok_or_else(|| no_group(id))?)
     }
 
     /// Changes what people set for an access group, such as its name. The change is saved before
@@ -189,7 +210,7 @@ impl Engine {
     pub async fn update_group(&self, id: &GroupId, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
         let mut conn = self.connection.lock().await;
         let mut state = self.store().state()?;
-        let current = derive::group(&state, id).ok_or_else(|| no_group(id))?;
+        let current = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
         let spec = patch.apply_to(id, &current.spec)?;
         if spec == current.spec {
             return Ok(current);
@@ -197,7 +218,7 @@ impl Engine {
         let summary = spec.summary_since(&current.spec);
         state.groups.insert(id.clone(), spec);
         let desired = self.commit(&conn, by, &state, summary).await?;
-        let group = derive::group(&state, id).ok_or_else(|| no_group(id))?;
+        let group = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
         self.saved(&mut conn, desired, Changed::Group(group.clone())).await;
         Ok(group)
     }
@@ -208,6 +229,89 @@ impl Engine {
     pub fn delete_group(&self, id: &GroupId) -> Result<(), Error> {
         let group = self.group(id)?;
         Err(Refusal::invalid("built_in", format!("{} is built in: it can't be deleted.", group.spec.name)).into())
+    }
+
+    // ---- schedules ----
+
+    /// Every schedule, oldest first, with its running and next block by the HAL's clock.
+    pub fn schedules(&self) -> Result<Vec<Schedule>, Error> {
+        Ok(derive::schedules(&self.store().state()?, self.now().as_ref()))
+    }
+
+    pub fn schedule(&self, id: &ScheduleId) -> Result<Schedule, Error> {
+        Ok(derive::schedule(&self.store().state()?, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
+    }
+
+    /// Creates a schedule with this spec, under an id of the appliance's own. It is saved before this
+    /// returns, and its blocks take effect at once: when one runs now, its groups' internet goes off.
+    pub async fn create_schedule(&self, spec: &ScheduleSpec, by: Option<Author>) -> Result<Schedule, Error> {
+        let mut conn = self.connection.lock().await;
+        let before = self.store().state()?;
+        let spec = spec.checked(&GroupId::built_in())?;
+        let id = ScheduleId::next(before.schedules.keys());
+        let mut state = before.clone();
+        state.schedules.insert(id.clone(), spec.clone());
+        self.commit(&conn, by, &state, format!("Created schedule \"{}\"", spec.name)).await?;
+        self.schedule_saved(&mut conn, &before, &state).await;
+        Ok(derive::schedule(&state, &id, self.now().as_ref()).ok_or_else(|| no_schedule(&id))?)
+    }
+
+    /// Changes what people set for a schedule: its name, its groups, its blocks, or whether it is
+    /// active. A deactivated schedule turns nothing off until it is activated again.
+    pub async fn update_schedule(
+        &self,
+        id: &ScheduleId,
+        patch: &ScheduleSpecPatch,
+        by: Option<Author>,
+    ) -> Result<Schedule, Error> {
+        let mut conn = self.connection.lock().await;
+        let before = self.store().state()?;
+        let current = before.schedules.get(id).ok_or_else(|| no_schedule(id))?;
+        let spec = patch.apply_to(current, &GroupId::built_in())?;
+        if spec == *current {
+            return self.schedule(id);
+        }
+        let summary = spec.summary_since(current);
+        let mut state = before.clone();
+        state.schedules.insert(id.clone(), spec);
+        self.commit(&conn, by, &state, summary).await?;
+        self.schedule_saved(&mut conn, &before, &state).await;
+        Ok(derive::schedule(&state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
+    }
+
+    /// Deletes a schedule: whatever it turned off comes back on at once.
+    pub async fn delete_schedule(&self, id: &ScheduleId, by: Option<Author>) -> Result<(), Error> {
+        let mut conn = self.connection.lock().await;
+        let before = self.store().state()?;
+        let mut state = before.clone();
+        let spec = state.schedules.remove(id).ok_or_else(|| no_schedule(id))?;
+        self.commit(&conn, by, &state, format!("Deleted schedule \"{}\"", spec.name)).await?;
+        self.schedule_saved(&mut conn, &before, &state).await;
+        Ok(())
+    }
+
+    /// The end of every change to the schedules, once it is saved: the HAL's clock is read afresh,
+    /// so the blocks are worked out from the time now, the HAL is handed what follows, and clients
+    /// hear of every schedule and access group that changed with it.
+    async fn schedule_saved(&self, conn: &mut HalConnection, before: &state::State, after: &state::State) {
+        let earlier = self.now();
+        if let Err(e) = self.read_clock(conn).await {
+            tracing::warn!("the HAL's clock couldn't be read; the last reading stands: {e}");
+        }
+        let changed = differences((before, earlier.as_ref()), (after, self.now().as_ref()));
+        match self.desired() {
+            Ok(desired) => hand_over_saved(conn, desired).await,
+            Err(e) => tracing::error!("the HAL wasn't handed the change: {e}"),
+        }
+        self.announce_all(changed);
+    }
+
+    /// Reads the HAL's clock, when a HAL is connected, and keeps the reading.
+    async fn read_clock(&self, conn: &HalConnection) -> Result<(), Error> {
+        let Some(hal) = conn.hal.clone() else { return Ok(()) };
+        let reading = hal.now().await?.zoned()?;
+        *self.clock() = Some(reading);
+        Ok(())
     }
 
     // ---- first boot: the wizard's place, the root account and sessions ----
@@ -257,7 +361,7 @@ impl Engine {
             state.activated = true;
             let made = RevisionStatus { made_at, made_by, summary: "Activated".into() };
             let revision = store.save_revision(&state, &made)?;
-            (revision, derive::desired(&state, &store.seen_devices()?, &ports))
+            (revision, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref()))
         };
         hand_over_saved(&mut conn, desired).await;
         Ok(revision)
@@ -344,7 +448,8 @@ impl Engine {
             store.save_state(&state)?;
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root)?;
-            (account, token, derive::desired(&state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
+            let ports = self.ports().clone().unwrap_or_default();
+            (account, token, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref()))
         };
         // Like any change of the state, the HAL is handed what follows from it.
         hand_over_saved(&mut conn, desired).await;
@@ -406,7 +511,8 @@ impl Engine {
                 store.save_revision(state, &RevisionStatus { made_at, made_by, summary })?;
             }
         }
-        Ok(derive::desired(state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
+        let ports = self.ports().clone().unwrap_or_default();
+        Ok(derive::desired(state, &store.seen_devices()?, &ports, self.now().as_ref()))
     }
 
     /// The end of every change people make, once it is saved: hands the HAL the areas that changed
@@ -417,8 +523,9 @@ impl Engine {
     }
 
     /// A HAL connected, on a box with these ports, as its handshake named them: from now on it gets
-    /// every change. It is handed every area right away, and the WAN check starts afresh: the ports
-    /// have what this HAL reports, and nothing until it does. So does who is on the network.
+    /// every change. Its clock is read, and it is handed every area right away, so a schedule's block
+    /// that runs now takes effect at once, after a restart too. The WAN check starts afresh: the
+    /// ports have what this HAL reports, and nothing until it does. So does who is on the network.
     pub async fn connected(&self, hal: Arc<dyn Hal>, mut ports: Vec<u32>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
         conn.hal = Some(hal);
@@ -429,6 +536,9 @@ impl Engine {
         ports.dedup();
         let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;
         changed.extend(self.change_online(Online::clear)?);
+        let (state, earlier) = (self.store().state()?, self.now());
+        self.read_clock(&conn).await?;
+        changed.extend(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())));
         self.announce_all(changed);
         let desired = self.desired()?;
         hand_over(&mut conn, desired).await?;
@@ -455,7 +565,8 @@ impl Engine {
 
     /// Something the HAL saw. A device's lease is stamped with the HAL's clock as it arrives; what a
     /// port sees upstream carries the HAL's own times; a device coming or going changes only whether
-    /// it is online.
+    /// it is online. A reading of the HAL's clock (its alarm went off, or its clock jumped) is the
+    /// time from now on: whatever depends on the time is worked out again from it.
     pub async fn observed(&self, observation: Observation) -> Result<(), Error> {
         if observation == Observation::default() {
             return Ok(());
@@ -463,8 +574,19 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         let hal = conn.hal.clone().ok_or_else(|| HalError::Unreachable("no HAL is connected".into()))?;
         let mut changed = Vec::new();
+        if let Some(reading) = &observation.clock {
+            let reading = reading.zoned()?;
+            let (state, earlier) = (self.store().state()?, self.now());
+            *self.clock() = Some(reading);
+            changed.extend(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())));
+            // An alarm wakes the core once, so the HAL holds none now: it is handed the next one,
+            // even when that is the same time again.
+            if let Some(handed) = conn.handed.as_mut() {
+                handed.alarm = Alarm::default();
+            }
+        }
         if let Some(lease) = &observation.lease {
-            let now = hal.now().await?;
+            let now = hal.now().await?.now.0;
             let mut store = self.store();
             let seen = store.record_lease(lease, now)?;
             changed.push(Changed::Device(derive::device(&store.state()?, &seen, &self.online())));
@@ -531,7 +653,18 @@ impl Engine {
     fn desired(&self) -> Result<Desired, Error> {
         let store = self.store();
         let ports = self.ports().clone().unwrap_or_default();
-        Ok(derive::desired(&store.state()?, &store.seen_devices()?, &ports))
+        Ok(derive::desired(&store.state()?, &store.seen_devices()?, &ports, self.now().as_ref()))
+    }
+
+    /// The last reading of the HAL's clock, in the appliance's time zone; `None` while nobody can
+    /// tell the time.
+    fn now(&self) -> Option<Zoned> {
+        self.clock().clone()
+    }
+
+    fn clock(&self) -> MutexGuard<'_, Option<Zoned>> {
+        // Every change to it is one whole assignment, so a poisoned lock is still safe to use.
+        self.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn announce(&self, changed: Changed) {
@@ -579,7 +712,7 @@ async fn stamp_revision(conn: &HalConnection, by: Option<Author>, what: &str) ->
             format!("The appliance can't reach its hardware right now, so {what}. Try again in a moment."),
         )
     })?;
-    Ok(Stamp { made_at: hal.now().await?, made_by })
+    Ok(Stamp { made_at: hal.now().await?.now.0, made_by })
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
@@ -595,11 +728,37 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     if before.as_ref().map(|b| &b.reachability) != Some(&desired.reachability) {
         hal.apply_reachability(desired.reachability.clone()).await?;
     }
+    if before.as_ref().map(|b| &b.internet_off) != Some(&desired.internet_off) {
+        hal.apply_internet_off(desired.internet_off.clone()).await?;
+    }
     if before.as_ref().map(|b| &b.dhcp) != Some(&desired.dhcp) {
         hal.apply_dhcp(desired.dhcp.clone()).await?;
     }
+    // The alarm last, once the areas are as they should be until it goes off.
+    if before.as_ref().map(|b| &b.alarm) != Some(&desired.alarm) {
+        hal.apply_alarm(desired.alarm.clone()).await?;
+    }
     conn.handed = Some(desired);
     Ok(())
+}
+
+/// What clients must hear when the state, or the time it is worked out at, changed from `before`
+/// to `after`: every access group and schedule that isn't as it was. When a schedule is gone, they
+/// hear every schedule as it is now instead, so that they drop it.
+fn differences(before: (&state::State, Option<&Zoned>), after: (&state::State, Option<&Zoned>)) -> Vec<Changed> {
+    let groups_before = derive::groups(before.0, before.1);
+    let mut changed: Vec<Changed> = derive::groups(after.0, after.1)
+        .into_iter()
+        .filter(|group| !groups_before.contains(group))
+        .map(Changed::Group)
+        .collect();
+    let (schedules_before, schedules) = (derive::schedules(before.0, before.1), derive::schedules(after.0, after.1));
+    if schedules_before.iter().any(|old| !schedules.iter().any(|s| s.id == old.id)) {
+        changed.push(Changed::Schedules(schedules));
+    } else {
+        changed.extend(schedules.into_iter().filter(|s| !schedules_before.contains(s)).map(Changed::Schedule));
+    }
+    changed
 }
 
 /// Hands the HAL the areas a saved change made differ. The change is saved, which is what the
@@ -629,10 +788,15 @@ fn no_group(id: &GroupId) -> Refusal {
     Refusal::not_found("no_such_group", format!("There is no access group {id}."))
 }
 
+fn no_schedule(id: &ScheduleId) -> Refusal {
+    Refusal::not_found("no_such_schedule", format!("There is no schedule {id}."))
+}
+
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
-        AccessGroup, Dhcp, Lease, Networks, Presence, Reachability, Time, Upstream, UpstreamLease,
+        AccessGroup, ClockReading, Dhcp, InternetOff, InternetOffGroup, Lease, Networks, Presence, Reachability, Time,
+        Upstream, UpstreamLease,
         mock::{Call, MockHal},
     };
 
@@ -696,9 +860,12 @@ mod tests {
         assert_eq!(
             first.calls(),
             vec![
+                Call::Now,
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&[])),
-                Call::ApplyDhcp(every_port.clone())
+                Call::ApplyInternetOff(InternetOff::default()),
+                Call::ApplyDhcp(every_port.clone()),
+                Call::ApplyAlarm(Alarm::default()),
             ]
         );
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
@@ -710,9 +877,12 @@ mod tests {
         assert_eq!(
             second.calls(),
             vec![
+                Call::Now,
                 Call::ApplyNetworks(Networks::default()),
                 Call::ApplyReachability(nothing_routed(&["02:00:00:00:00:01"])),
-                Call::ApplyDhcp(every_port)
+                Call::ApplyInternetOff(InternetOff::default()),
+                Call::ApplyDhcp(every_port),
+                Call::ApplyAlarm(Alarm::default()),
             ]
         );
     }
@@ -1175,6 +1345,7 @@ mod tests {
     #[tokio::test]
     async fn the_hals_times_pick_the_wan_whatever_order_the_reports_arrive_in() {
         let (engine, mock) = connected_engine().await;
+        mock.clear_calls();
 
         // As after a restart: port 2 reached the internet first, but port 1 is reported first.
         engine.observed(upstream(1, 0, Some(9), true)).await.unwrap();
@@ -1780,5 +1951,318 @@ mod tests {
 
         assert!(engine.setup().unwrap().status.activated);
         assert_eq!(later.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:01"]));
+    }
+
+    // ---- schedules ----
+    //
+    // The mock's clock tells UTC. 2030-01-07 is a Monday.
+
+    fn time(text: &str) -> state::TimeOfDay {
+        state::TimeOfDay::try_from(text.to_string()).unwrap()
+    }
+
+    /// A schedule on `groups`, every day from `start` to `end`.
+    fn every_day(name: &str, groups: &[GroupId], start: &str, end: &str) -> ScheduleSpec {
+        use state::Day::*;
+        let days = vec![Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday];
+        let block = state::BlockSpec { days, start: time(start), end: time(end) };
+        ScheduleSpec { name: name.into(), groups: groups.to_vec(), blocks: vec![block], active: true }
+    }
+
+    fn utc(text: &str) -> jiff::Timestamp {
+        text.parse().unwrap()
+    }
+
+    /// The HAL's clock reaches `at`, and says so: its alarm went off, or it jumped.
+    async fn clock_at(engine: &Engine, mock: &MockHal, at: &str) {
+        mock.set_time(utc(at));
+        engine.observed(Observation::clock(ClockReading { now: Time(utc(at)), zone: "UTC".into() })).await.unwrap();
+    }
+
+    /// An activated appliance whose HAL's clock stands at `at`.
+    async fn activated_at(at: &str) -> (Arc<Engine>, Arc<MockHal>) {
+        let (engine, mock) = engine_with_password().await;
+        engine.activate(root_on_the_web()).await.unwrap();
+        clock_at(&engine, &mock, at).await;
+        (engine, mock)
+    }
+
+    fn off(groups: &[(&str, &str)]) -> Option<InternetOff> {
+        let groups =
+            groups.iter().map(|(id, until)| InternetOffGroup { id: (*id).into(), until: Some(Time(utc(until))) });
+        Some(InternetOff { groups: groups.collect() })
+    }
+
+    fn wakes_at(at: &str) -> Option<Alarm> {
+        Some(Alarm { wake_at: Some(Time(utc(at))) })
+    }
+
+    fn one() -> ScheduleId {
+        ScheduleId("1".into())
+    }
+
+    /// When a block starts and ends, by UTC.
+    fn times(block: &Option<crate::resources::Block>) -> Option<(String, String)> {
+        block.as_ref().map(|b| (b.start.0.timestamp().to_string(), b.end.0.timestamp().to_string()))
+    }
+
+    fn from_to(start: &str, end: &str) -> Option<(String, String)> {
+        Some((start.into(), end.into()))
+    }
+
+    #[tokio::test]
+    async fn a_new_schedule_is_a_revision_and_the_hal_is_woken_when_its_next_block_starts() {
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+        let mut live = engine.subscribe();
+
+        let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
+        let schedule = engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
+
+        assert_eq!(schedule.id, one());
+        assert_eq!(schedule.spec, bedtime);
+        assert_eq!(times(&schedule.status.running), None);
+        assert_eq!(times(&schedule.status.next), from_to("2030-01-07T21:00:00Z", "2030-01-08T07:00:00Z"));
+        assert_eq!(engine.schedules().unwrap(), std::slice::from_ref(&schedule));
+        assert_eq!(summaries(&engine), ["Activated", "Created schedule \"Bedtime\""]);
+        assert_eq!(mock.internet_off(), off(&[]), "nothing runs yet");
+        assert_eq!(mock.alarm(), wakes_at("2030-01-07T21:00:00Z"));
+        let home = engine.group(&GroupId::home()).unwrap();
+        assert_eq!(times(&home.status.next_block), times(&schedule.status.next));
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(announced.contains(&Changed::Schedule(schedule)), "{announced:?}");
+        assert!(announced.contains(&Changed::Group(home)), "{announced:?}");
+    }
+
+    #[tokio::test]
+    async fn while_a_block_runs_its_groups_internet_is_off_and_the_management_stays_reachable() {
+        let (engine, mock) = activated_at("2030-01-07T22:00:00Z").await;
+
+        let both = every_day("Bedtime", &[GroupId::home(), GroupId::visitors()], "21:00", "07:00");
+        let schedule = engine.create_schedule(&both, root_on_the_web()).await.unwrap();
+
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-08T07:00:00Z"), ("visitors", "2030-01-08T07:00:00Z")]));
+        assert_eq!(mock.reachability(), Some(nothing_routed(&[])), "reachability, management included, is untouched");
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T07:00:00Z"), "woken when it ends");
+        assert_eq!(times(&schedule.status.running), from_to("2030-01-07T21:00:00Z", "2030-01-08T07:00:00Z"));
+        let home = engine.group(&GroupId::home()).unwrap().status;
+        assert_eq!(home.access, crate::resources::Access::Limited);
+        assert_eq!(times(&home.limited_by), times(&schedule.status.running));
+        let untrusted = engine.group(&GroupId::untrusted()).unwrap().status;
+        assert_eq!(untrusted.access, crate::resources::Access::Free);
+    }
+
+    #[tokio::test]
+    async fn when_the_hals_alarm_goes_off_at_the_end_of_a_block_the_internet_is_back_on_and_clients_hear_it() {
+        let (engine, mock) = activated_at("2030-01-07T22:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+        let mut live = engine.subscribe();
+
+        clock_at(&engine, &mock, "2030-01-08T07:00:00Z").await;
+
+        assert_eq!(mock.internet_off(), off(&[]));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T21:00:00Z"), "the next start");
+        assert_eq!(engine.group(&GroupId::home()).unwrap().status.access, crate::resources::Access::Free);
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(announced.contains(&Changed::Group(engine.group(&GroupId::home()).unwrap())), "{announced:?}");
+        assert!(announced.contains(&Changed::Schedule(engine.schedule(&one()).unwrap())), "{announced:?}");
+        assert_eq!(summaries(&engine).len(), 2, "a block ending is no revision: nobody changed anything");
+
+        clock_at(&engine, &mock, "2030-01-08T21:00:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-09T07:00:00Z")]));
+    }
+
+    #[tokio::test]
+    async fn the_hal_is_handed_the_next_alarm_after_each_one_goes_off_even_when_it_is_the_same_time() {
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+        mock.clear_calls();
+
+        // A reading that changes nothing (the clock jumped a minute): the HAL may have dropped its
+        // alarm, so it gets it again.
+        clock_at(&engine, &mock, "2030-01-07T12:01:00Z").await;
+
+        assert_eq!(mock.calls(), vec![Call::ApplyAlarm(Alarm { wake_at: Some(Time(utc("2030-01-07T21:00:00Z"))) })]);
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_jumps_into_a_block_turns_the_internet_off_and_one_that_jumps_back_out_turns_it_on() {
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+
+        clock_at(&engine, &mock, "2030-01-10T02:00:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-10T07:00:00Z")]));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-10T07:00:00Z"));
+
+        clock_at(&engine, &mock, "2030-01-07T12:00:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[]));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-07T21:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn a_deactivated_schedule_turns_nothing_off_until_it_is_activated_again() {
+        let (engine, mock) = activated_at("2030-01-07T22:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+        let deactivate = ScheduleSpecPatch { active: Some(false), ..Default::default() };
+        let activate = ScheduleSpecPatch { active: Some(true), ..Default::default() };
+
+        let off_now = engine.update_schedule(&one(), &deactivate, root_on_the_web()).await.unwrap();
+        assert!(!off_now.spec.active);
+        assert_eq!((times(&off_now.status.running), times(&off_now.status.next)), (None, None));
+        assert_eq!(mock.internet_off(), off(&[]));
+        assert_eq!(mock.alarm(), Some(Alarm { wake_at: None }));
+        clock_at(&engine, &mock, "2030-01-08T22:00:00Z").await;
+        assert_eq!(mock.internet_off(), off(&[]), "not the next night either");
+
+        engine.update_schedule(&one(), &activate, root_on_the_web()).await.unwrap();
+        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-09T07:00:00Z")]));
+        assert_eq!(
+            summaries(&engine)[1..],
+            ["Created schedule \"Bedtime\"", "Deactivated schedule \"Bedtime\"", "Activated schedule \"Bedtime\""]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_schedule_is_changed_whole_field_by_field_and_a_change_that_changes_nothing_makes_no_revision() {
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+
+        let earlier = ScheduleSpecPatch {
+            blocks: Some(every_day("", &[], "11:00", "13:00").blocks),
+            groups: Some(vec![GroupId::untrusted()]),
+            ..Default::default()
+        };
+        let changed = engine.update_schedule(&one(), &earlier, root_on_the_web()).await.unwrap();
+        let same = ScheduleSpecPatch { name: Some("Bedtime".into()), ..Default::default() };
+        engine.update_schedule(&one(), &same, root_on_the_web()).await.unwrap();
+
+        assert_eq!(changed.spec.groups, vec![GroupId::untrusted()]);
+        assert_eq!(times(&changed.status.running), from_to("2030-01-07T11:00:00Z", "2030-01-07T13:00:00Z"));
+        assert_eq!(mock.internet_off(), off(&[("untrusted", "2030-01-07T13:00:00Z")]));
+        assert_eq!(summaries(&engine)[1..], ["Created schedule \"Bedtime\"", "Changed schedule \"Bedtime\""]);
+    }
+
+    #[tokio::test]
+    async fn a_schedule_that_can_not_be_made_is_refused_and_nothing_changes() {
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+
+        let nobody = every_day("Bedtime", &[], "21:00", "07:00");
+        let Err(Error::Refused(refusal)) = engine.create_schedule(&nobody, root_on_the_web()).await else {
+            panic!("a schedule with no group was made")
+        };
+        let Err(Error::Refused(missing)) =
+            engine.update_schedule(&ScheduleId("7".into()), &ScheduleSpecPatch::default(), root_on_the_web()).await
+        else {
+            panic!("schedule 7 was changed")
+        };
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_groups"));
+        assert_eq!((missing.kind, missing.code()), (RefusalKind::NotFound, "no_such_schedule"));
+        assert_eq!(missing.message(), "There is no schedule 7.");
+        assert_eq!(engine.schedules().unwrap(), []);
+        assert_eq!(summaries(&engine), ["Activated"]);
+        assert_eq!(mock.calls(), vec![], "the HAL was asked nothing");
+        assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_schedule_from_nobody_signed_in_is_refused() {
+        let (engine, _mock) = activated_at("2030-01-07T12:00:00Z").await;
+
+        let Err(Error::Refused(refusal)) =
+            engine.create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), None).await
+        else {
+            panic!("a schedule from nobody was made")
+        };
+
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotSignedIn, "not_signed_in"));
+        assert_eq!(engine.schedules().unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_schedule_turns_nothing_off_any_more_and_clients_hear_every_schedule_without_it() {
+        let (engine, mock) = activated_at("2030-01-07T22:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+        let homework = engine
+            .create_schedule(&every_day("Homework", &[GroupId::visitors()], "16:00", "18:00"), root_on_the_web())
+            .await
+            .unwrap();
+        let mut live = engine.subscribe();
+
+        engine.delete_schedule(&one(), root_on_the_web()).await.unwrap();
+
+        assert_eq!(engine.schedules().unwrap(), std::slice::from_ref(&homework));
+        assert_eq!(mock.internet_off(), off(&[]));
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T16:00:00Z"));
+        assert_eq!(summaries(&engine).last().unwrap(), "Deleted schedule \"Bedtime\"");
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(announced.contains(&Changed::Schedules(vec![homework])), "{announced:?}");
+        let Err(Error::Refused(gone)) = engine.delete_schedule(&one(), root_on_the_web()).await else {
+            panic!("deleted twice")
+        };
+        assert_eq!(gone.code(), "no_such_schedule");
+    }
+
+    #[tokio::test]
+    async fn schedules_survive_a_restart_and_a_block_that_runs_is_handed_to_the_hal_as_it_connects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            let mock = MockHal::new();
+            mock.set_time(utc("2030-01-07T12:00:00Z"));
+            engine.connected(mock, BOX.to_vec()).await.unwrap();
+            engine.save_password(PASSWORD).await.unwrap();
+            engine.activate(root_on_the_web()).await.unwrap();
+            let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
+            engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
+        }
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        assert_eq!(engine.schedules().unwrap().len(), 1, "known before any HAL connects");
+        let later = MockHal::new();
+        later.set_time(utc("2030-01-07T23:30:00Z"));
+        engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
+
+        assert_eq!(later.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
+        assert_eq!(later.alarm(), wakes_at("2030-01-08T07:00:00Z"));
+        let running = engine.schedule(&one()).unwrap().status.running;
+        assert_eq!(times(&running), from_to("2030-01-07T21:00:00Z", "2030-01-08T07:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn blocks_follow_the_time_zone_the_hals_clock_tells() {
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+        engine
+            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
+            .await
+            .unwrap();
+
+        // The box tells New York time from now on: 21:00 there is 02:00 UTC in winter.
+        let reading = ClockReading { now: Time(utc("2030-01-07T12:00:00Z")), zone: "America/New_York".into() };
+        engine.observed(Observation::clock(reading)).await.unwrap();
+
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T02:00:00Z"));
+        let next = engine.schedule(&one()).unwrap().status.next.unwrap();
+        assert_eq!(next.start.0.to_string(), "2030-01-07T21:00:00-05:00[America/New_York]");
     }
 }

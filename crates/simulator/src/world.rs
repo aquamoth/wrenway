@@ -6,8 +6,12 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use tokio::sync::broadcast;
-use wrenway_hal::{Dhcp, Lease, Networks, Observation, Presence, Reachability, Time, Upstream, UpstreamLease};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use tokio::sync::{Notify, broadcast};
+use wrenway_hal::{
+    Alarm, ClockReading, Dhcp, InternetOff, Lease, Networks, Observation, Presence, Reachability, Time, Upstream,
+    UpstreamLease,
+};
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
 /// old router and two more. The handshake names them, and a cable goes into one of these only.
@@ -18,6 +22,8 @@ pub struct World {
     inner: Mutex<Inner>,
     /// Observations as they happen, to every core that is observing.
     live: broadcast::Sender<Observation>,
+    /// Told whenever the alarm or the clock changes, so the alarm is set again (`run_alarm`).
+    rearm: Notify,
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +36,10 @@ struct Inner {
     /// The lease on each port with an upstream. A core that connects hears them first, with the
     /// times they were obtained and first reached the internet, so it picks the same WAN again.
     upstreams: BTreeMap<u32, UpstreamLease>,
+    /// The simulated clock: the OS's clock, moved by this much since someone set it.
+    offset: SignedDuration,
+    /// The box's time zone, by its IANA name: the OS's until someone sets another.
+    zone: String,
     /// The desired state the core last handed each area; `None` until it has.
     areas: Areas,
 }
@@ -40,11 +50,21 @@ pub struct Areas {
     pub networks: Option<Networks>,
     pub reachability: Option<Reachability>,
     pub dhcp: Option<Dhcp>,
+    pub internet_off: Option<InternetOff>,
+    // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
+    pub alarm: Option<Alarm>,
 }
 
 impl World {
     pub fn new() -> Self {
-        World { inner: Mutex::new(Inner::default()), live: broadcast::channel(256).0 }
+        // The box tells the time in the zone of the computer the simulator runs on, as a real box
+        // tells it in the zone its OS was set to.
+        let zone = TimeZone::system().iana_name().unwrap_or("UTC").to_string();
+        World {
+            inner: Mutex::new(Inner { zone, ..Inner::default() }),
+            live: broadcast::channel(256).0,
+            rearm: Notify::new(),
+        }
     }
 
     /// A device asked for an address and got a lease: a documentation address (RFC 5737), one per
@@ -89,14 +109,15 @@ impl World {
     /// it, with the internet as said here.
     pub fn upstream(&self, port: u32, internet: bool) -> Upstream {
         let mut inner = self.lock();
+        let now = inner.now();
         let lease = inner.upstreams.entry(port).or_insert_with(|| UpstreamLease {
             address: format!("198.51.100.{}", 100 + port),
             gateway: Some("198.51.100.1".into()),
-            obtained: now(),
+            obtained: Time(now),
             internet: false,
             reached_internet: None,
         });
-        set_internet(lease, internet);
+        set_internet(lease, internet, now);
         let upstream = Upstream { port, lease: Some(lease.clone()) };
         self.report(upstream)
     }
@@ -112,8 +133,9 @@ impl World {
     /// upstream, so there is no internet to come or go.
     pub fn internet(&self, port: u32, up: bool) -> Option<Upstream> {
         let mut inner = self.lock();
+        let now = inner.now();
         let lease = inner.upstreams.get_mut(&port)?;
-        set_internet(lease, up);
+        set_internet(lease, up, now);
         let upstream = Upstream { port, lease: Some(lease.clone()) };
         Some(self.report(upstream))
     }
@@ -133,6 +155,69 @@ impl World {
         (leases.chain(online).chain(upstreams).collect(), self.live.subscribe())
     }
 
+    // ---- the clock ----
+
+    /// The simulated clock now, and the box's time zone.
+    pub fn clock(&self) -> ClockReading {
+        self.lock().reading()
+    }
+
+    /// The clock jumps to `now`, when given, and runs on from there; the box tells the time in
+    /// `zone` from now on, when given. Either way the core hears the clock as it is now, at once, as
+    /// from a box whose clock NTP set. Refused when the zone isn't in the time zone database.
+    pub fn set_clock(&self, now: Option<Timestamp>, zone: Option<String>) -> Result<ClockReading, String> {
+        let mut inner = self.lock();
+        if let Some(zone) = zone {
+            TimeZone::get(&zone).map_err(|e| format!("{zone:?} isn't a time zone: {e}"))?;
+            inner.zone = zone;
+        }
+        if let Some(now) = now {
+            inner.offset = now.duration_since(Timestamp::now());
+        }
+        let reading = inner.reading();
+        let _ = self.live.send(Observation::clock(reading.clone()));
+        self.rearm.notify_one();
+        Ok(reading)
+    }
+
+    /// The core's alarm: the simulator wakes it once the clock reaches it.
+    pub fn handed_alarm(&self, desired: Alarm) {
+        self.lock().areas.alarm = Some(desired);
+        self.rearm.notify_one();
+    }
+
+    /// Wakes the core whenever the clock reaches the alarm it set, with a clock reading, and then
+    /// holds no alarm until the core sets another. A clock set past the alarm wakes it at once. It
+    /// runs for as long as the simulator does.
+    pub async fn run_alarm(&self) {
+        loop {
+            let wait = {
+                let mut inner = self.lock();
+                let alarm = inner.areas.alarm.as_ref().and_then(|a| a.wake_at);
+                match alarm {
+                    Some(at) if at.0 <= inner.now() => {
+                        let reading = inner.reading();
+                        println!("the alarm went off: {}", serde_json::to_string(&reading).unwrap_or_default());
+                        inner.areas.alarm = Some(Alarm { wake_at: None });
+                        let _ = self.live.send(Observation::clock(reading));
+                        continue;
+                    }
+                    Some(at) => Some(at.0.duration_since(inner.now()).unsigned_abs()),
+                    None => None,
+                }
+            };
+            match wait {
+                Some(wait) => {
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => {}
+                        () = self.rearm.notified() => {}
+                    }
+                }
+                None => self.rearm.notified().await,
+            }
+        }
+    }
+
     pub fn handed_networks(&self, desired: Networks) {
         self.lock().areas.networks = Some(desired);
     }
@@ -143,6 +228,10 @@ impl World {
 
     pub fn handed_dhcp(&self, desired: Dhcp) {
         self.lock().areas.dhcp = Some(desired);
+    }
+
+    pub fn handed_internet_off(&self, desired: InternetOff) {
+        self.lock().areas.internet_off = Some(desired);
     }
 
     pub fn areas(&self) -> Areas {
@@ -161,16 +250,23 @@ impl World {
     }
 }
 
-/// The internet comes through `lease`, or stops. The first time it comes through is kept for as
-/// long as the lease lasts.
-fn set_internet(lease: &mut UpstreamLease, up: bool) {
-    lease.internet = up;
-    if up && lease.reached_internet.is_none() {
-        lease.reached_internet = Some(now());
+impl Inner {
+    /// The simulated clock. The simulator stands in for the HAL, so it is the one part that reads
+    /// the OS's clock, moved by however much someone set it.
+    fn now(&self) -> Timestamp {
+        Timestamp::now().checked_add(self.offset).unwrap_or(Timestamp::MAX)
+    }
+
+    fn reading(&self) -> ClockReading {
+        ClockReading { now: Time(self.now()), zone: self.zone.clone() }
     }
 }
 
-/// The simulator stands in for the HAL, so its clock is the OS's, as in `SimHal::now`.
-fn now() -> Time {
-    Time(jiff::Timestamp::now())
+/// The internet comes through `lease`, or stops. The first time it comes through is kept for as
+/// long as the lease lasts.
+fn set_internet(lease: &mut UpstreamLease, up: bool, now: Timestamp) {
+    lease.internet = up;
+    if up && lease.reached_internet.is_none() {
+        lease.reached_internet = Some(Time(now));
+    }
 }
