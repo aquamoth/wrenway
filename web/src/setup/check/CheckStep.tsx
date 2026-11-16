@@ -26,15 +26,7 @@ export function CheckStep() {
   // "Checking…", so the page never claims there is no cable when nobody knows.
   if (!wan) return null
   const state = internetState(wan)
-  const content = (
-    <>
-      <span className="w-8 text-center text-2xl" aria-hidden="true">🌐</span>
-      <span className="min-w-0 flex-1">
-        <span className="block font-medium">Internet</span>
-        <span className={cx('block text-sm', state.color)}>{state.text}</span>
-      </span>
-    </>
-  )
+  const content = <RowContent icon="🌐" name="Internet" status={state.text} color={state.color} />
 
   return (
     <div className="py-3">
@@ -51,16 +43,25 @@ export function CheckStep() {
         <ul className="mt-3">
           {wan.status.other_routers.map((port) => (
             <li key={port} className={row}>
-              <span className="w-8 text-center text-2xl" aria-hidden="true">📦</span>
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">Port {port}</span>
-                <span className="block text-sm text-amber-700">Another router is handing out addresses on this port</span>
-              </span>
+              <RowContent icon="📦" name={`Port ${port}`} status="Another router is handing out addresses on this port" color="text-amber-700" />
             </li>
           ))}
         </ul>
       )}
       <WanSheet wan={wan} open={open} onClose={close} />
     </div>
+  )
+}
+
+/** A row's icon, name and status line, in the colour of its state. */
+function RowContent({ icon, name, status, color }: { icon: string; name: string; status: string; color: string }) {
+  return (
+    <>
+      <span className="w-8 text-center text-2xl" aria-hidden="true">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium">{name}</span>
+        <span className={cx('block text-sm', color)}>{status}</span>
+      </span>
+    </>
   )
 }

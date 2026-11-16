@@ -40,14 +40,13 @@ pub const CONTRACT_VERSION: u32 = 3;
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
 ///
-/// Every field but the contract version has a default, so that the handshake of a HAL built
-/// against another contract still reads, and the core can refuse that HAL by its version.
+/// Fields added since the first contract have a default, so that the handshake of a HAL built
+/// against an older contract still reads, and the core can refuse that HAL by its version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Handshake {
     // The version of this contract that the HAL was built against.
     pub contract_version: u32,
     // What the HAL is, for logs ("wrenway-simulator", a hardware model's HAL, …).
-    #[serde(default)]
     pub product: String,
     // The box's Ethernet ports, by the numbers printed on it, lowest first. Any of them can be the
     // WAN.

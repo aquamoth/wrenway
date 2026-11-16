@@ -4,7 +4,7 @@ use crate::{
     state::State,
 };
 
-use super::wan_port;
+use super::{other_routers, wan_port};
 
 /// The WANs as clients see them: one, on the port set by hand or else the one the WAN pick chose,
 /// with that port's lease and whether the internet comes through it now, the box's ports, and
@@ -16,7 +16,6 @@ pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
     let leases = ports.map(|p| &p.leases);
     let port = wan_port(state, leases);
     let wan_lease = port.and_then(|p| leases?.get(&p));
-    let other_routers = leases.map(|l| l.keys().copied().filter(|p| Some(*p) != port).collect());
     vec![Wan {
         id: WanId::first(),
         spec: WanSpec { port },
@@ -25,7 +24,7 @@ pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
             lease: wan_lease.map(|l| WanLease { address: l.address.clone(), gateway: l.gateway.clone() }),
             internet: wan_lease.is_some_and(|l| l.internet),
             ports: ports.map(|p| p.all.clone()).unwrap_or_default(),
-            other_routers: other_routers.unwrap_or_default(),
+            other_routers: other_routers(state, leases),
         },
     }]
 }

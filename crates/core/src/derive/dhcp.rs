@@ -1,15 +1,15 @@
 use wrenway_hal::Dhcp;
 
-use super::wan_port;
+use super::{other_routers, wan_port};
 use crate::{observations::Ports, state::State};
 
 /// The DHCP area: the appliance's DHCP server serves every port of the box except the WAN, where the
 /// appliance asks for an address itself, and any port where another router hands out addresses
-/// already (one with a lease that isn't the WAN), so that the household's devices never get two
-/// answers.
+/// already, so that the household's devices never get two answers.
 pub fn dhcp(state: &State, ports: &Ports) -> Dhcp {
     let wan = wan_port(state, Some(&ports.leases));
-    let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && !ports.leases.contains_key(p));
+    let others = other_routers(state, Some(&ports.leases));
+    let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && !others.contains(p));
     Dhcp { ports: served.collect() }
 }
 

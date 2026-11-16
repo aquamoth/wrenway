@@ -124,12 +124,7 @@ impl Engine {
             let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
             (wan, derive::desired(&state, &store.seen_devices()?, &ports.unwrap_or_default()))
         };
-        // The change is saved, which is what the client asked for. If the HAL can't take it now,
-        // it gets every area again when it reconnects.
-        if let Err(e) = hand_over(&mut conn, desired).await {
-            tracing::warn!("the HAL didn't take the change yet: {e}");
-        }
-        self.announce(Changed::Wan(wan.clone()));
+        self.saved(&mut conn, desired, Changed::Wan(wan.clone())).await;
         Ok(wan)
     }
 
@@ -153,13 +148,18 @@ impl Engine {
             let ports = self.ports().clone().unwrap_or_default();
             (derive::device(&state, &seen), derive::desired(&state, &store.seen_devices()?, &ports))
         };
-        // The change is saved, which is what the client asked for. If the HAL can't take it now,
-        // it gets every area again when it reconnects.
-        if let Err(e) = hand_over(&mut conn, desired).await {
+        self.saved(&mut conn, desired, Changed::Device(device.clone())).await;
+        Ok(device)
+    }
+
+    /// The end of every change people make, once it is saved: hands the HAL the areas that changed
+    /// and tells every live subscriber. The change is saved, which is what the client asked for, so a
+    /// HAL that can't take it now only gets a warning: it gets every area again when it reconnects.
+    async fn saved(&self, conn: &mut HalConnection, desired: Desired, changed: Changed) {
+        if let Err(e) = hand_over(conn, desired).await {
             tracing::warn!("the HAL didn't take the change yet: {e}");
         }
-        self.announce(Changed::Device(device.clone()));
-        Ok(device)
+        self.announce(changed);
     }
 
     /// A HAL connected, on a box with these ports, as its handshake named them: from now on it gets
@@ -169,6 +169,8 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         conn.hal = Some(hal);
         conn.handed = None;
+        // In order and each once, whatever the HAL sent, so that every list of ports the core
+        // derives from them (the WAN's, the DHCP area's) reads the same however a HAL wrote them.
         ports.sort_unstable();
         ports.dedup();
         let changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;

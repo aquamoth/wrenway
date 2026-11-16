@@ -1,7 +1,8 @@
 // The WAN in a bottom sheet, opened from the WAN row: the box's ports, where the owner makes any
-// port the WAN by hand (with a cable in it or not), and, once there is a lease, the WAN's address
-// and upstream gateway. A tap on a port applies at once, as every edit in a sheet does; the chosen
-// port is the one drawn in blue, and a port the appliance refused is outlined red.
+// port the WAN by hand (with a cable in it or not), and the WAN's address and upstream gateway. A
+// tap on a port applies at once, as every edit in a sheet does; the chosen port is the one drawn in
+// blue, and a port the appliance refused is outlined red. The details stay, as "—" with no lease,
+// so the sheet keeps its height and the ports never move under the owner's finger.
 import { useState } from 'react'
 import { api, type Wan } from '../../api/client'
 import { BottomSheet } from '../../ui/BottomSheet'
@@ -32,22 +33,18 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
           <Port key={port} port={port} chosen={port === wan.spec.port} refused={port === refused} onChoose={() => choose(port)} />
         ))}
       </div>
-      {lease && (
-        <>
-          <h3 className={heading}>Details</h3>
-          <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
-            {[
-              ['Address', lease.address],
-              ['Upstream gateway', lease.gateway ?? '—'],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-4 py-2">
-                <span className="text-slate-500">{k}</span>
-                <span className="truncate font-medium">{v}</span>
-              </div>
-            ))}
+      <h3 className={heading}>Details</h3>
+      <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
+        {[
+          ['Address', lease?.address ?? '—'],
+          ['Upstream gateway', lease?.gateway ?? '—'],
+        ].map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-4 py-2">
+            <span className="text-slate-500">{k}</span>
+            <span className="truncate font-medium">{v}</span>
           </div>
-        </>
-      )}
+        ))}
+      </div>
     </BottomSheet>
   )
 }
