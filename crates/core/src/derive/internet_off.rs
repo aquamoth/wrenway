@@ -38,8 +38,8 @@ pub fn internet_off(state: &State, now: Option<&Zoned>) -> InternetOff {
 mod tests {
     use super::*;
     use crate::{
-        derive::schedules::fixtures::{EVERY_DAY, block, spec, utc, with},
-        state::Day,
+        derive::schedules::fixtures::{EVERY_DAY, block, overridden, spec, utc, with},
+        state::{Day, OverrideKind},
     };
 
     fn until(civil: &str) -> Option<Time> {
@@ -79,6 +79,30 @@ mod tests {
         let off = internet_off(&state, Some(&utc("2030-01-07 17:00")));
 
         assert_eq!(off.groups, [InternetOffGroup { id: "home".into(), until: until("2030-01-07 18:45") }]);
+    }
+
+    #[test]
+    fn a_block_ended_early_turns_its_groups_internet_back_on_even_when_another_follows_on_later() {
+        let state = with(vec![
+            spec("Homework", &[GroupId::home()], vec![block(&[Day::Monday], "16:00", "18:00")]),
+            spec("Dinner", &[GroupId::home()], vec![block(&[Day::Monday], "18:00", "18:45")]),
+        ]);
+        assert_eq!(internet_off(&state, Some(&utc("2030-01-07 17:00"))).groups[0].until, until("2030-01-07 18:45"));
+
+        let ended = overridden(&state, "1", OverrideKind::End, "2030-01-07T16:00:00Z", "2030-01-07 17:00");
+
+        assert_eq!(internet_off(&ended, Some(&utc("2030-01-07 17:00"))), InternetOff::default());
+        let dinner = InternetOffGroup { id: "home".into(), until: until("2030-01-07 18:45") };
+        assert_eq!(internet_off(&ended, Some(&utc("2030-01-07 18:00"))).groups, [dinner], "Dinner runs as usual");
+    }
+
+    #[test]
+    fn a_skipped_block_turns_nothing_off() {
+        let state = with(vec![spec("Bedtime", &[GroupId::home()], vec![block(EVERY_DAY, "21:00", "07:00")])]);
+
+        let skipped = overridden(&state, "1", OverrideKind::Skip, "2030-01-07T21:00:00Z", "2030-01-07 20:00");
+
+        assert_eq!(internet_off(&skipped, Some(&utc("2030-01-07 23:00"))), InternetOff::default());
     }
 
     #[test]

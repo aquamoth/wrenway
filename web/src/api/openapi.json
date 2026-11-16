@@ -718,6 +718,67 @@
         }
       }
     },
+    "/api/v1/schedules/{id}/overrides": {
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Make an exception for one block of a schedule, without changing the schedule: skip a block that\nhasn't started, delay one by 30 minutes, or end the one that runs. The block is named by its\n`scheduled_start`, as the schedule's `status` gives it. The override applies at once, to every\naccess group the schedule covers, and once its block has passed it is simply over. Skipping a\nblock that is skipped already changes nothing. Every live subscriber hears the schedule, and the\naccess groups it changes.",
+        "operationId": "override_block",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The schedule's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewOverride"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The schedule, with the override made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It can't be made: the schedule has no such block running or to come (`no_such_block`), a skip names a block that has started (`block_running`), or an end one that hasn't (`block_not_running`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/setup": {
       "get": {
         "tags": [
@@ -1068,22 +1129,29 @@
       },
       "Block": {
         "type": "object",
-        "description": "One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the\nschedule's access groups is off. Blocks are worked out from the schedules and the time whenever\nthey are needed, never kept.",
+        "description": "One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the\nschedule's access groups is off. Blocks are worked out from the schedules, their overrides and\nthe time whenever they are needed, never kept.",
         "required": [
           "schedule",
           "start",
-          "end"
+          "end",
+          "scheduled_start"
         ],
         "properties": {
           "end": {
-            "$ref": "#/components/schemas/Moment"
+            "$ref": "#/components/schemas/Moment",
+            "description": "When it ends."
           },
           "schedule": {
             "$ref": "#/components/schemas/ScheduleId",
             "description": "The schedule it is a block of."
           },
+          "scheduled_start": {
+            "$ref": "#/components/schemas/Moment",
+            "description": "When it starts as scheduled: the same as `start` unless it was delayed. With the schedule,\nit names the block in an override (`POST /schedules/{id}/overrides`)."
+          },
           "start": {
-            "$ref": "#/components/schemas/Moment"
+            "$ref": "#/components/schemas/Moment",
+            "description": "When it starts, after any override: a delayed block starts later than scheduled."
           }
         }
       },
@@ -1875,6 +1943,26 @@
         },
         "additionalProperties": false
       },
+      "NewOverride": {
+        "type": "object",
+        "description": "An override of one block of a schedule: what to do to which block.",
+        "required": [
+          "kind",
+          "block"
+        ],
+        "properties": {
+          "block": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The block, by its `scheduled_start`: RFC 3339, with any offset.",
+            "example": "2030-01-07T21:00:00-05:00"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OverrideKind"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewSchedule": {
         "type": "object",
         "description": "A new schedule: its whole `spec`.",
@@ -1887,6 +1975,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "OverrideKind": {
+        "type": "string",
+        "description": "What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't\nrun. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now\nand starts again in 30 minutes; each delay adds 30 minutes more. `end`: the block that runs now\nends, and the internet is back on at once.",
+        "enum": [
+          "skip",
+          "delay",
+          "end"
+        ]
       },
       "Revision": {
         "type": "object",
@@ -1995,6 +2092,76 @@
           }
         }
       },
+      "ScheduleOverride": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The block doesn't run.",
+            "required": [
+              "block",
+              "kind"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "skip"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The block starts at `start` instead.",
+            "required": [
+              "block",
+              "start",
+              "kind"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "delay"
+                ]
+              },
+              "start": {
+                "$ref": "#/components/schemas/Moment"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The block was ended early, at `end`.",
+            "required": [
+              "block",
+              "end",
+              "kind"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "end": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "end"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "An override of one of a schedule's blocks, as clients see it: what it does to which block. The\nblock is named by its `scheduled_start`."
+      },
       "ScheduleSpec": {
         "type": "object",
         "description": "What people set for a schedule: recurring blocks of time during which its access groups'\ninternet is off. The appliance's management stays reachable, so a schedule never locks anyone\nout.",
@@ -2081,6 +2248,9 @@
       "ScheduleStatus": {
         "type": "object",
         "description": "What the appliance works out about a schedule, from its spec and the time by the appliance's\nclock. Only the appliance writes it. Both are null while the appliance can't tell the time: it\nhas not reached its hardware since it started.",
+        "required": [
+          "overrides"
+        ],
         "properties": {
           "next": {
             "oneOf": [
@@ -2092,6 +2262,13 @@
                 "type": "null"
               }
             ]
+          },
+          "overrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduleOverride"
+            },
+            "description": "The overrides made on its blocks that aren't over, earliest block first: each stays until\nits block, as scheduled, has ended."
           },
           "running": {
             "oneOf": [

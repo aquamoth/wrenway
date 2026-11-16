@@ -19,7 +19,9 @@ mod wans;
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
-pub use schedules::{BlockSpec, Day, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay};
+pub use schedules::{
+    BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
+};
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open};
 pub use wans::WanSpecPatch;
 
@@ -59,6 +61,11 @@ pub struct State {
     /// once, even in the middle of a block.
     #[serde(default)]
     pub schedules: BTreeMap<ScheduleId, ScheduleSpec>,
+    /// The overrides of the schedules' blocks (skip, delay, end). One whose block has passed is
+    /// simply over: it changes nothing any more, and it is dropped at the next change to the
+    /// schedules or their overrides (see [`crate::derive::lasting_overrides`]).
+    #[serde(default)]
+    pub overrides: Vec<Override>,
 }
 
 impl State {
