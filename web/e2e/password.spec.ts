@@ -177,7 +177,9 @@ test('the check page stays live once the password is saved, with no reload', asy
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
+  // One step at a time: a second Back pressed before the first has landed can be lost.
   await page.getByRole('button', { name: 'Back' }).click()
+  await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
   await page.getByRole('button', { name: 'Back' }).click()
   await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   await testbed.sim('upstream', '2', '--internet')

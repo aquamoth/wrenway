@@ -163,6 +163,30 @@ export interface paths {
         patch: operations["update_group"];
         trace?: never;
     };
+    "/api/v1/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the revisions, newest first: every change applied since Activate, which made revision 1,
+         *     each with when, who and a summary of what changed. This is the activity log. A revision holds the
+         *     appliance's whole state as anyone set it then, which stays in the appliance; the list doesn't
+         *     carry it.
+         * @description It answers at most 100, the newest. When it answers a full page, `before` with the id of the
+         *     last one lists the 100 before that, and so on, until a page has fewer.
+         */
+        get: operations["list_revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/setup": {
         parameters: {
             query?: never;
@@ -348,6 +372,29 @@ export interface components {
                 id: components["schemas"]["GroupId"];
                 spec: components["schemas"]["GroupSpec"];
                 status: components["schemas"]["GroupStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Revision: {
+            items: {
+                id: components["schemas"]["RevisionId"];
+                status: components["schemas"]["RevisionStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
+             *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
+             *     stays in the store (a rollback returns to it); clients see what happened.
+             *
+             *     It has no `spec`: nobody sets a revision, the appliance records it.
+             */
+            item: {
+                id: components["schemas"]["RevisionId"];
+                status: components["schemas"]["RevisionStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -552,6 +599,10 @@ export interface components {
          * @example 1
          */
         RevisionId: string;
+        /** @description Revisions, newest first. */
+        RevisionList: {
+            items: components["schemas"]["Revision"][];
+        };
         RevisionStatus: {
             /**
              * Format: date-time
@@ -581,6 +632,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Wan"] & {
             /** @enum {string} */
             topic: "wans";
+        }) | (components["schemas"]["CollectionEvent_Revision"] & {
+            /** @enum {string} */
+            topic: "revisions";
         });
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
@@ -636,7 +690,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans";
+        Topic: "devices" | "groups" | "wans" | "revisions";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -1121,6 +1175,41 @@ export interface operations {
             };
             /** @description The change can't be made, such as an empty name, or a new name for a group that keeps its own */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_revisions: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Only the revisions older than this one, by its id: to go further back, the id of the last
+                 *     revision of the page before.
+                 * @example 101
+                 */
+                before?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionList"];
+                };
+            };
+            /** @description `before` isn't a revision's id */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
