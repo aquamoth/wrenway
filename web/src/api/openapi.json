@@ -854,15 +854,12 @@
         "description": "A change to a device's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
           "group": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/GroupId",
-                "description": "The access group to move it to, by its id. The built-in groups are `home`, `visitors`,\n`untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes\nonly where the device will be once the appliance is activated."
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The access group to move it to, by its id. The built-in groups are `home`, `visitors`,\n`untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes\nonly where the device will be once the appliance is activated.",
+            "example": "home"
           },
           "name": {
             "type": [
@@ -935,7 +932,7 @@
       },
       "GroupId": {
         "type": "string",
-        "description": "An access group's id: a short, stable string of the appliance's own, such as `untrusted`.\n\nIt is a string, not a fixed list, because owners will create access groups of their own. The\nfour built in have the ids below. A device points at its access group by this id\n([`super::DeviceSpec::group`]), so renaming a group never touches its devices.",
+        "description": "An access group's id: a short, stable string of the appliance's own. The built-in groups are\n`home`, `visitors`, `untrusted` and `black_hole`.",
         "example": "untrusted"
       },
       "NewAccount": {

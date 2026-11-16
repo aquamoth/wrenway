@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-/// An access group's id: a short, stable string of the appliance's own, such as `untrusted`.
-///
-/// It is a string, not a fixed list, because owners will create access groups of their own. The
-/// four built in have the ids below. A device points at its access group by this id
-/// ([`super::DeviceSpec::group`]), so renaming a group never touches its devices.
+/// An access group's id: a short, stable string of the appliance's own. The built-in groups are
+/// `home`, `visitors`, `untrusted` and `black_hole`.
+//
+// (A `//` comment, so it stays out of the OpenAPI document.) It is a string, not a fixed list,
+// because owners will create access groups of their own, with ids of their own. A device points at
+// its access group by this id (`DeviceSpec::group`), so renaming a group never touches its devices.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(transparent)]
 #[schema(value_type = String, example = "untrusted")]
@@ -42,5 +43,17 @@ impl GroupId {
     /// far they are the only ones; groups that owners create join them later.
     pub fn built_in() -> [GroupId; 4] {
         [GroupId::home(), GroupId::visitors(), GroupId::untrusted(), GroupId::black_hole()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_access_groups_are_home_visitors_untrusted_and_the_black_hole() {
+        let ids = GroupId::built_in().map(|g| g.0);
+
+        assert_eq!(ids, ["home", "visitors", "untrusted", "black_hole"]);
     }
 }

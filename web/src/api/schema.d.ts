@@ -297,7 +297,13 @@ export interface components {
         };
         /** @description A change to a device's spec, as a client writes it. A field left out stays as it is. */
         DeviceSpecPatch: {
-            group?: components["schemas"]["GroupId"] | null;
+            /**
+             * @description The access group to move it to, by its id. The built-in groups are `home`, `visitors`,
+             *     `untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes
+             *     only where the device will be once the appliance is activated.
+             * @example home
+             */
+            group?: string | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
         };
@@ -333,11 +339,8 @@ export interface components {
             spec: components["schemas"]["DeviceSpecPatch"];
         };
         /**
-         * @description An access group's id: a short, stable string of the appliance's own, such as `untrusted`.
-         *
-         *     It is a string, not a fixed list, because owners will create access groups of their own. The
-         *     four built in have the ids below. A device points at its access group by this id
-         *     ([`super::DeviceSpec::group`]), so renaming a group never touches its devices.
+         * @description An access group's id: a short, stable string of the appliance's own. The built-in groups are
+         *     `home`, `visitors`, `untrusted` and `black_hole`.
          * @example untrusted
          */
         GroupId: string;

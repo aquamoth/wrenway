@@ -35,8 +35,9 @@ pub struct DeviceSpecPatch {
     /// The access group to move it to, by its id. The built-in groups are `home`, `visitors`,
     /// `untrusted` and `black_hole`. Nothing is routed until Activate, so before it a move changes
     /// only where the device will be once the appliance is activated.
+    // Shown as a plain string, so the description above stays with it in the generated client.
     #[serde(default)]
-    #[schema(example = "home")]
+    #[schema(value_type = Option<String>, example = "home")]
     pub group: Option<GroupId>,
 }
 
@@ -109,13 +110,6 @@ mod tests {
             let moved = move_to(group.clone()).apply_to(&spec(), &GroupId::built_in()).unwrap();
             assert_eq!(moved, DeviceSpec { name: "tablet".into(), group });
         }
-    }
-
-    #[test]
-    fn the_built_in_access_groups_are_home_visitors_untrusted_and_the_black_hole() {
-        let ids = GroupId::built_in().map(|g| g.0);
-
-        assert_eq!(ids, ["home", "visitors", "untrusted", "black_hole"]);
     }
 
     #[test]
