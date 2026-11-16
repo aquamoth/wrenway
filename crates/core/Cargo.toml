@@ -1,0 +1,34 @@
+[package]
+name = "wrenway-core"
+description = "The core: decides everything, keeps the store, serves the REST API and the web UI, and hands the HAL its desired state."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wrenway-core"
+path = "src/main.rs"
+
+[dependencies]
+wrenway-hal.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+
+[dev-dependencies]
+wrenway-hal = { workspace = true, features = ["mock"] }
+reqwest.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true

@@ -1,0 +1,22 @@
+//! The core: it decides everything. It keeps the store, derives every resource's status and the
+//! desired state of each HAL area, hands that to the HAL, and serves the REST API.
+//!
+//! The parts, each a module:
+//!
+//! - [`state`]: the state model, everything anyone set (pure).
+//! - [`observations`]: what the HAL reported, as the store keeps it.
+//! - [`derive`]: state and observations in, resources and the HAL's desired state out (pure).
+//! - [`store`]: the store, behind a trait, with SQLite underneath.
+//! - [`engine`]: applies changes and observations, hands the HAL what changed, announces it live.
+//! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
+//! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document.
+
+pub mod api;
+pub mod derive;
+pub mod engine;
+pub mod hal_link;
+pub mod observations;
+pub mod refusal;
+pub mod resources;
+pub mod state;
+pub mod store;

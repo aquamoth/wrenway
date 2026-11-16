@@ -1,0 +1,439 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Wrenway",
+    "description": "The REST API of a Wrenway appliance. Every resource has a `spec` that clients write and a `status` that only the appliance writes. Live updates arrive over the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s.",
+    "version": "1"
+  },
+  "paths": {
+    "/api/v1/devices": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List the devices, in the order the appliance first saw them.",
+        "operationId": "list_devices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read one device.",
+        "operationId": "get_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Change what people set for a device, such as its name. It applies at once, and every live\nsubscriber hears the device as it is now.",
+        "operationId": "update_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The device, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The change can't be made, such as an empty name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Live updates: a WebSocket. Send `ClientMessage`s; receive `ServerMessage`s.",
+        "operationId": "events",
+        "responses": {
+          "101": {
+            "description": "Switching to the WebSocket protocol"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "description": "What the API answers when it says no: a stable code for programs and a message for people.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "invalid_name"
+          },
+          "message": {
+            "type": "string",
+            "example": "A device's name needs 1 to 64 characters."
+          }
+        }
+      },
+      "ClientMessage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Start receiving a topic: its current state first, then every change.",
+            "required": [
+              "topic",
+              "type"
+            ],
+            "properties": {
+              "topic": {
+                "$ref": "#/components/schemas/Topic"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "subscribe"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a client sends on the socket."
+      },
+      "CollectionEvent_Device": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A device: a phone, computer, TV or other thing of the household's that uses the network.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/DeviceId"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/DeviceSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/DeviceStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A device: a phone, computer, TV or other thing of the household's that uses the network.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/DeviceId"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/DeviceSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/DeviceStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "Device": {
+        "type": "object",
+        "description": "A device: a phone, computer, TV or other thing of the household's that uses the network.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/DeviceId"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/DeviceSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceStatus"
+          }
+        }
+      },
+      "DeviceId": {
+        "type": "string",
+        "description": "A device's id: the appliance's own, never a hardware address. It never changes.",
+        "example": "1"
+      },
+      "DeviceList": {
+        "type": "object",
+        "description": "Every device the appliance has seen.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            }
+          }
+        }
+      },
+      "DeviceSpec": {
+        "type": "object",
+        "description": "What people set for a device.",
+        "required": [
+          "name",
+          "group"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/GroupId",
+            "description": "The access group it is in."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name people know it by.",
+            "example": "Kitchen tablet"
+          }
+        }
+      },
+      "DeviceSpecPatch": {
+        "type": "object",
+        "description": "A change to a device's spec, as a client writes it. A field left out stays as it is.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name: 1 to 64 characters, without leading or trailing spaces."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceStatus": {
+        "type": "object",
+        "description": "What the appliance observes about a device. Only the appliance writes it.",
+        "required": [
+          "hardware_addresses",
+          "first_seen",
+          "last_seen"
+        ],
+        "properties": {
+          "first_seen": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the appliance first saw it."
+          },
+          "hardware_addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every hardware (MAC) address it has used, oldest first.",
+            "example": [
+              "02:00:00:00:00:01"
+            ]
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The latest name it gave for itself."
+          },
+          "ip_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its latest leased IPv4 address.",
+            "example": "192.0.2.10"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the appliance last saw it."
+          }
+        }
+      },
+      "DeviceUpdate": {
+        "type": "object",
+        "description": "A change to a device: the fields of its `spec` to change. Fields left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/DeviceSpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GroupId": {
+        "type": "string",
+        "description": "An access group's id: a short, stable string of the appliance's own, such as `untrusted`.",
+        "example": "untrusted"
+      },
+      "ServerMessage": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Device"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "devices"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "description": "What the server sends on the socket, by topic."
+      },
+      "Topic": {
+        "type": "string",
+        "description": "What can be subscribed to.",
+        "enum": [
+          "devices"
+        ]
+      }
+    }
+  }
+}

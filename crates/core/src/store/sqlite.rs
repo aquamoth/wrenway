@@ -1,0 +1,287 @@
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use wrenway_hal::Lease;
+
+use super::{Store, StoreError};
+use crate::{
+    observations::SeenDevice,
+    state::{DeviceId, State},
+};
+
+/// The schema, one migration per file, applied in order. `PRAGMA user_version` says how many a
+/// database has had. Add a file and a line at the end; never edit one that has shipped.
+const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_state_and_devices.sql")];
+
+/// The store on SQLite. One connection; the engine serialises the calls.
+pub struct SqliteStore {
+    db: Connection,
+}
+
+impl SqliteStore {
+    /// Opens the database file, creating it and its directory when missing, and brings its
+    /// schema up to date.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| StoreError(format!("{}: {e}", dir.display())))?;
+        }
+        Self::migrated(Connection::open(path)?)
+    }
+
+    /// A database in memory, gone when dropped. For tests.
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        Self::migrated(Connection::open_in_memory()?)
+    }
+
+    fn migrated(mut db: Connection) -> Result<Self, StoreError> {
+        db.pragma_update(None, "foreign_keys", true)?;
+        let applied: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let applied = usize::try_from(applied).unwrap_or(usize::MAX);
+        if applied > MIGRATIONS.len() {
+            return Err(StoreError(format!(
+                "the database has {applied} migrations, and this core knows only {}; it was written by a newer core",
+                MIGRATIONS.len()
+            )));
+        }
+        for (i, migration) in MIGRATIONS.iter().enumerate().skip(applied) {
+            let tx = db.transaction()?;
+            tx.execute_batch(migration)?;
+            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            tx.commit()?;
+        }
+        Ok(SqliteStore { db })
+    }
+
+    fn seen_device_by_rowid(&self, id: i64) -> Result<Option<SeenDevice>, StoreError> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices WHERE id = ?1",
+                [id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
+            )
+            .optional()?;
+        row.map(|row| self.seen_device_from(row)).transpose()
+    }
+
+    fn seen_device_from(
+        &self,
+        (id, ip_address, hostname, first_seen, last_seen): (i64, Option<String>, Option<String>, String, String),
+    ) -> Result<SeenDevice, StoreError> {
+        let mut addresses = self.db.prepare_cached(
+            "SELECT hardware_address FROM seen_hardware_addresses WHERE device_id = ?1 ORDER BY rowid",
+        )?;
+        let hardware_addresses = addresses.query_map([id], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(SeenDevice {
+            id: DeviceId(id.to_string()),
+            hardware_addresses,
+            ip_address,
+            hostname,
+            first_seen: timestamp(&first_seen)?,
+            last_seen: timestamp(&last_seen)?,
+        })
+    }
+}
+
+fn timestamp(text: &str) -> Result<jiff::Timestamp, StoreError> {
+    text.parse().map_err(|e| StoreError(format!("a saved time {text:?} doesn't read: {e}")))
+}
+
+impl Store for SqliteStore {
+    fn state(&self) -> Result<State, StoreError> {
+        let document: Option<String> =
+            self.db.query_row("SELECT document FROM state WHERE id = 1", [], |r| r.get(0)).optional()?;
+        match document {
+            Some(document) => Ok(serde_json::from_str(&document)?),
+            None => Ok(State::default()),
+        }
+    }
+
+    fn save_state(&mut self, state: &State) -> Result<(), StoreError> {
+        let document = serde_json::to_string(state)?;
+        self.db.execute(
+            "INSERT INTO state (id, document) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET document = excluded.document",
+            [document],
+        )?;
+        Ok(())
+    }
+
+    fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError> {
+        let mut rows =
+            self.db.prepare("SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices ORDER BY id")?;
+        let rows = rows
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().map(|row| self.seen_device_from(row)).collect()
+    }
+
+    fn seen_device(&self, id: &DeviceId) -> Result<Option<SeenDevice>, StoreError> {
+        match id.0.parse::<i64>() {
+            Ok(rowid) => self.seen_device_by_rowid(rowid),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
+        let address = lease.hardware_address.to_ascii_lowercase();
+        let at = at.to_string();
+        let tx = self.db.transaction()?;
+        let known: Option<i64> = tx
+            .query_row("SELECT device_id FROM seen_hardware_addresses WHERE hardware_address = ?1", [&address], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let id = match known {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE seen_devices
+                     SET ip_address = ?2, hostname = coalesce(?3, hostname), last_seen = ?4
+                     WHERE id = ?1",
+                    params![id, lease.ip_address, lease.hostname, at],
+                )?;
+                id
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO seen_devices (ip_address, hostname, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
+                    params![lease.ip_address, lease.hostname, at],
+                )?;
+                let id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO seen_hardware_addresses (hardware_address, device_id) VALUES (?1, ?2)",
+                    params![address, id],
+                )?;
+                id
+            }
+        };
+        tx.commit()?;
+        self.seen_device_by_rowid(id)?.ok_or_else(|| StoreError(format!("device {id} vanished")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{DeviceSpec, GroupId};
+
+    fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
+        Lease { hardware_address: mac.into(), ip_address: ip.into(), hostname: hostname.map(Into::into) }
+    }
+
+    fn at(text: &str) -> jiff::Timestamp {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_fresh_store_has_the_empty_state_and_no_devices() {
+        let store = SqliteStore::open_in_memory().unwrap();
+
+        assert_eq!(store.state().unwrap(), State::default());
+        assert_eq!(store.seen_devices().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn the_state_reads_back_as_it_was_saved() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let mut state = State::default();
+        state
+            .devices
+            .insert(DeviceId("1".into()), DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted() });
+
+        store.save_state(&state).unwrap();
+        store.save_state(&state).unwrap();
+
+        assert_eq!(store.state().unwrap(), state);
+    }
+
+    #[test]
+    fn a_lease_for_a_new_hardware_address_is_a_new_device_first_seen_then() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+
+        let seen = store
+            .record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"))
+            .unwrap();
+
+        assert_eq!(
+            seen,
+            SeenDevice {
+                id: seen.id.clone(),
+                hardware_addresses: vec!["02:00:00:00:00:01".into()],
+                ip_address: Some("192.0.2.10".into()),
+                hostname: Some("tablet".into()),
+                first_seen: at("2030-01-01T10:00:00Z"),
+                last_seen: at("2030-01-01T10:00:00Z"),
+            }
+        );
+        assert_eq!(store.seen_devices().unwrap(), vec![seen.clone()]);
+        assert_eq!(store.seen_device(&seen.id).unwrap(), Some(seen));
+    }
+
+    #[test]
+    fn a_lease_for_a_known_hardware_address_is_the_same_device_seen_again() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let first = store
+            .record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"))
+            .unwrap();
+
+        // Upper case is the same address; a lease without a hostname keeps the one it gave before.
+        let again = store
+            .record_lease(
+                &lease("02:00:00:00:00:01".to_uppercase().as_str(), "192.0.2.11", None),
+                at("2030-01-02T10:00:00Z"),
+            )
+            .unwrap();
+
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.first_seen, at("2030-01-01T10:00:00Z"));
+        assert_eq!(again.last_seen, at("2030-01-02T10:00:00Z"));
+        assert_eq!(again.ip_address.as_deref(), Some("192.0.2.11"));
+        assert_eq!(again.hostname.as_deref(), Some("tablet"));
+        assert_eq!(store.seen_devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn devices_are_listed_in_the_order_they_were_first_seen_each_with_an_id_of_its_own() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let a =
+            store.record_lease(&lease("02:00:00:00:00:02", "192.0.2.10", None), at("2030-01-01T10:00:00Z")).unwrap();
+        let b =
+            store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.11", None), at("2030-01-01T11:00:00Z")).unwrap();
+
+        assert_ne!(a.id, b.id);
+        let ids: Vec<_> = store.seen_devices().unwrap().into_iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec![a.id, b.id]);
+    }
+
+    #[test]
+    fn an_id_the_store_never_gave_is_no_device() {
+        let store = SqliteStore::open_in_memory().unwrap();
+
+        assert_eq!(store.seen_device(&DeviceId("42".into())).unwrap(), None);
+        assert_eq!(store.seen_device(&DeviceId("not-a-number".into())).unwrap(), None);
+    }
+
+    #[test]
+    fn everything_is_still_there_when_the_file_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deeper/store.sqlite");
+        let mut state = State::default();
+        let seen = {
+            let mut store = SqliteStore::open(&path).unwrap();
+            let seen = store
+                .record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"))
+                .unwrap();
+            state
+                .devices
+                .insert(seen.id.clone(), DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted() });
+            store.save_state(&state).unwrap();
+            seen
+        };
+
+        let store = SqliteStore::open(&path).unwrap();
+
+        assert_eq!(store.state().unwrap(), state);
+        assert_eq!(store.seen_devices().unwrap(), vec![seen]);
+    }
+}

@@ -1,9 +1,9 @@
 # The Rust side of Wrenway. See docs/development.md for the commands.
 [workspace]
 resolver = "3"
-members = ["crates/hal"]
+members = ["crates/hal", "crates/core"]
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner.
-default-members = ["crates/hal"]
+default-members = ["crates/hal", "crates/core"]
 
 [workspace.package]
 version = "0.1.0"

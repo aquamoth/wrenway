@@ -1,0 +1,71 @@
+//! `/api/v1/devices`: the household's devices.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use serde::{Deserialize, Serialize};
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use super::error::{ApiError, Json, Path, Rejection};
+use crate::{
+    engine::Engine,
+    resources::Device,
+    state::{DeviceId, DeviceSpecPatch},
+};
+
+pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
+    OpenApiRouter::new().routes(routes!(list_devices)).routes(routes!(get_device, update_device))
+}
+
+/// Every device the appliance has seen.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DeviceList {
+    pub items: Vec<Device>,
+}
+
+/// A change to a device: the fields of its `spec` to change. Fields left out stay as they are.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceUpdate {
+    pub spec: DeviceSpecPatch,
+}
+
+/// List the devices, in the order the appliance first saw them.
+#[utoipa::path(get, path = "/devices", tag = "devices", responses((status = 200, body = DeviceList)))]
+async fn list_devices(State(engine): State<Arc<Engine>>) -> Result<Json<DeviceList>, Rejection> {
+    Ok(Json(DeviceList { items: engine.devices()? }))
+}
+
+/// Read one device.
+#[utoipa::path(
+    get,
+    path = "/devices/{id}",
+    tag = "devices",
+    params(("id" = String, Path, description = "The device's id")),
+    responses((status = 200, body = Device), (status = 404, body = ApiError))
+)]
+async fn get_device(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<Json<Device>, Rejection> {
+    Ok(Json(engine.device(&DeviceId(id))?))
+}
+
+/// Change what people set for a device, such as its name. It applies at once, and every live
+/// subscriber hears the device as it is now.
+#[utoipa::path(
+    patch,
+    path = "/devices/{id}",
+    tag = "devices",
+    params(("id" = String, Path, description = "The device's id")),
+    request_body = DeviceUpdate,
+    responses(
+        (status = 200, description = "The device, changed", body = Device),
+        (status = 404, body = ApiError),
+        (status = 422, description = "The change can't be made, such as an empty name", body = ApiError)
+    )
+)]
+async fn update_device(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    Json(update): Json<DeviceUpdate>,
+) -> Result<Json<Device>, Rejection> {
+    Ok(Json(engine.update_device(&DeviceId(id), &update.spec).await?))
+}
