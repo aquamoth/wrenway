@@ -25,7 +25,7 @@ use crate::{
     observations::{PortLeases, Ports},
     refusal::Refusal,
     resources::{Account, Device, Setup, Wan, WanId},
-    state::{self, AccountId, DeviceId, DeviceSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
+    state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, Role, SetupSpecPatch, WanSpecPatch},
     store::{Store, StoreError},
 };
 
@@ -146,7 +146,7 @@ impl Engine {
             let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
             let mut state = store.state()?;
             let current = derive::device(&state, &seen);
-            let spec = patch.apply_to(&current.spec)?;
+            let spec = patch.apply_to(&current.spec, &GroupId::built_in())?;
             // Nothing to save when the patch sets nothing, or it is already what people set. A device
             // still on its default spec gets it saved, so a name given to it stays when its hostname
             // changes.
@@ -471,7 +471,7 @@ mod tests {
     }
 
     fn rename(name: &str) -> DeviceSpecPatch {
-        DeviceSpecPatch { name: Some(name.into()) }
+        DeviceSpecPatch { name: Some(name.into()), ..Default::default() }
     }
 
     #[tokio::test]
@@ -644,6 +644,77 @@ mod tests {
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!(refusal.kind, RefusalKind::Invalid);
         assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
+        assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    // ---- a device's access group ----
+
+    fn move_to(group: GroupId) -> DeviceSpecPatch {
+        DeviceSpecPatch { group: Some(group), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_device_moved_to_another_group_is_there_and_it_is_announced() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        let moved = engine.update_device(&id, &move_to(GroupId::visitors())).await.unwrap();
+
+        assert_eq!(moved.spec.group, GroupId::visitors());
+        assert_eq!(moved.spec.name, "tablet");
+        assert_eq!(engine.device(&id).unwrap(), moved);
+        assert_eq!(live.try_recv().unwrap(), Changed::Device(moved));
+    }
+
+    #[tokio::test]
+    async fn before_activate_a_device_moved_out_of_untrusted_stays_black_holed() {
+        let (engine, mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+        let [tablet, laptop] = [0, 1].map(|i| engine.devices().unwrap()[i].id.clone());
+        let handed = mock.calls();
+
+        engine.update_device(&tablet, &move_to(GroupId::home())).await.unwrap();
+        engine.update_device(&laptop, &move_to(GroupId::visitors())).await.unwrap();
+
+        assert_eq!(mock.calls(), handed, "nothing is routed until Activate, so the HAL is handed nothing new");
+        assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:01", "02:00:00:00:00:02"]);
+    }
+
+    #[tokio::test]
+    async fn names_and_groups_survive_a_restart_of_the_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let id = {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+            engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+            let id = engine.devices().unwrap()[0].id.clone();
+            engine.update_device(&id, &rename("Kitchen tablet")).await.unwrap();
+            engine.update_device(&id, &move_to(GroupId::black_hole())).await.unwrap();
+            id
+        };
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+
+        let spec = engine.device(&id).unwrap().spec;
+        assert_eq!((spec.name.as_str(), spec.group), ("Kitchen tablet", GroupId::black_hole()));
+    }
+
+    #[tokio::test]
+    async fn a_group_that_does_not_exist_is_refused_and_nothing_changes() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let id = engine.devices().unwrap()[0].id.clone();
+        let mut live = engine.subscribe();
+
+        let err = engine.update_device(&id, &move_to(GroupId("garage".into()))).await.unwrap_err();
+
+        let Error::Refused(refusal) = err else { panic!("{err:?}") };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_group"));
+        assert_eq!(engine.device(&id).unwrap().spec.group, GroupId::untrusted());
         assert!(live.try_recv().is_err(), "nothing was announced");
     }
 

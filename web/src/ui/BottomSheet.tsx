@@ -2,10 +2,18 @@
 // dimmed backdrop. There is no close ✕: the drag handle, a tap on the backdrop or Esc dismisses
 // it. It slides up in 0.3 s and down in 0.2 s, and only the backdrop fades. Edits inside apply as
 // they are made, so dismissing never loses anything.
+//
+// Its actions, if it has any, are in an action bar pinned under its content. An action that leaves
+// dismisses the sheet, and takes effect once the sheet has slid away, so nothing changes under the
+// slide.
 import { useEffect, useState, type ReactNode } from 'react'
+import { ActionBar, type Action } from './ActionBar'
 import { cx } from './cx'
 
-export function BottomSheet({ open, onClose, label, children }: { open: boolean; onClose: () => void; label: string; children: ReactNode }) {
+/** How long the sheet takes to slide away, in milliseconds. */
+const SLIDE_AWAY = 200
+
+export function BottomSheet({ open, onClose, label, actions, children }: { open: boolean; onClose: () => void; label: string; actions?: Action[]; children: ReactNode }) {
   const [mounted, setMounted] = useState(open)
   const [shown, setShown] = useState(false)
 
@@ -21,7 +29,7 @@ export function BottomSheet({ open, onClose, label, children }: { open: boolean;
       }
     }
     setShown(false)
-    const gone = setTimeout(() => setMounted(false), 200)
+    const gone = setTimeout(() => setMounted(false), SLIDE_AWAY)
     return () => clearTimeout(gone)
   }, [open])
 
@@ -32,6 +40,11 @@ export function BottomSheet({ open, onClose, label, children }: { open: boolean;
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
+  const leave = (action: Action) => {
+    onClose()
+    if (action.onClick) setTimeout(action.onClick, SLIDE_AWAY)
+  }
+
   if (!mounted) return null
   return (
     <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={label}>
@@ -40,7 +53,12 @@ export function BottomSheet({ open, onClose, label, children }: { open: boolean;
         <button type="button" aria-label="Dismiss" onClick={onClose} className="mx-auto flex h-7 w-20 shrink-0 items-center justify-center">
           <span className="h-1.5 w-10 rounded-full bg-slate-300" />
         </button>
-        <div className="overflow-y-auto px-5 pb-8">{children}</div>
+        <div className={cx('overflow-y-auto px-5', actions ? 'pb-4' : 'pb-8')}>{children}</div>
+        {actions && (
+          <div className="px-5 pt-2 pb-6">
+            <ActionBar actions={actions.map((a) => (a.leaves ? { ...a, onClick: () => leave(a) } : a))} />
+          </div>
+        )}
       </div>
     </div>
   )
