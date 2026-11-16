@@ -140,7 +140,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.activate()
-  const activated = { networks: { wan: 1 }, reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [] }, dhcp: { ports: [2, 3, 4] } }
+  const activated = { networks: { wan: 1 }, reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [] }, dhcp: { ports: [2, 3, 4] }, internet_off: { groups: [] }, alarm: { wake_at: null } }
   await expect.poll(() => areas(testbed)).toEqual(activated)
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
@@ -161,5 +161,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     networks: { wan: 1 },
     reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }), black_hole: [] },
     dhcp: { ports: [2, 3, 4] },
+    internet_off: { groups: [] },
+    alarm: { wake_at: null },
   })
 })

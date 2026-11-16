@@ -22,6 +22,8 @@ test('a device reported from the command line is in Untrusted, and the simulator
       black_hole: ['02:00:00:00:00:0a'],
     },
     dhcp: { ports: [1, 2, 3, 4] },
+    internet_off: { groups: [] },
+    alarm: { wake_at: null },
   })
 })
 
