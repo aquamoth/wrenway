@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::{Extension, extract::State};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::error::{ApiError, Json, Path, Rejection};
 use crate::{
     engine::Engine,
-    resources::{Wan, WanId},
+    resources::{Author, Wan, WanId},
     state::WanSpecPatch,
 };
 
@@ -66,7 +66,8 @@ async fn get_wan(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> R
 async fn update_wan(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
+    by: Option<Extension<Author>>,
     Json(update): Json<WanUpdate>,
 ) -> Result<Json<Wan>, Rejection> {
-    Ok(Json(engine.update_wan(&WanId(id), &update.spec).await?))
+    Ok(Json(engine.update_wan(&WanId(id), &update.spec, by.map(|Extension(author)| author)).await?))
 }

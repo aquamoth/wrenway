@@ -59,6 +59,13 @@ test('the simulator refuses a hardware address that is not one', async ({ testbe
   await expect(testbed.sim('lease', 'not-an-address')).rejects.toThrow(/InvalidHardwareAddress/)
 })
 
+test('the simulator refuses to take a device off the network that never asked for an address', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('leave', '02:00:00:00:00:09')).rejects.toThrow(/NoSuchDevice/)
+  await expect(testbed.sim('leave', 'not-an-address')).rejects.toThrow(/InvalidHardwareAddress/)
+})
+
 test('the core refuses a HAL of another contract version, and stops with exit code 3', async ({ testbed }) => {
   await testbed.startSimulator(['--contract-version', '999'])
 

@@ -145,3 +145,12 @@ async fn subscribers_hear_a_wan_set_by_hand() {
 
     assert_eq!(live.next().await, json!({ "topic": "wans", "kind": "changed", "item": wan }));
 }
+
+#[tokio::test]
+async fn once_activated_the_signed_in_owner_still_sets_the_wan_by_hand() {
+    let core = TestCore::activated().await;
+
+    let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
+
+    assert_eq!((status, &wan["spec"]), (200, &json!({ "port": 3 })));
+}

@@ -14,6 +14,11 @@ export const api = createClient<paths>({ headers: { 'Wrenway-Anti-Forgery': '1' 
 
 export type Schemas = components['schemas']
 export type Device = Schemas['Device']
+export type Group = Schemas['Group']
+export type Access = Schemas['Access']
 export type Setup = Schemas['Setup']
 export type Step = Schemas['Step']
 export type Wan = Schemas['Wan']
+
+/** The longest name a device or an access group can have, in characters, as the appliance takes it (`MAX_NAME` in crates/core/src/state/mod.rs). */
+export const MAX_NAME = 64

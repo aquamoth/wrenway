@@ -117,6 +117,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the access groups, in the order they are offered: the built-in ones are Home, Visitors,
+         *     Untrusted and the Black hole.
+         */
+        get: operations["list_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one access group. */
+        get: operations["get_group"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every
+         *     group is built in, so this is always refused: groups of an owner's own come in a later build.
+         */
+        delete: operations["delete_group"];
+        options?: never;
+        head?: never;
+        /**
+         * Change what people set for an access group, such as its name. It applies at once, and every
+         *     live subscriber hears the group as it is now. Visitors and Untrusted keep their names
+         *     (`status.fixed`): for them only the name they have is taken.
+         */
+        patch: operations["update_group"];
+        trace?: never;
+    };
     "/api/v1/setup": {
         parameters: {
             query?: never;
@@ -203,6 +249,12 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description Whether anything stops an access group's network access right now, as the appliance works it
+         *     out, so that every client shows the same.
+         * @enum {string}
+         */
+        Access: "free";
         /** @description Someone who signs in to the appliance. This build has only the root account, the owner's. */
         Account: {
             id: components["schemas"]["AccountId"];
@@ -274,6 +326,28 @@ export interface components {
                 id: components["schemas"]["DeviceId"];
                 spec: components["schemas"]["DeviceSpec"];
                 status: components["schemas"]["DeviceStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Group: {
+            items: {
+                id: components["schemas"]["GroupId"];
+                spec: components["schemas"]["GroupSpec"];
+                status: components["schemas"]["GroupStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description An access group: a named set of devices that share the same network rules. Every device is in
+             *     exactly one.
+             */
+            item: {
+                id: components["schemas"]["GroupId"];
+                spec: components["schemas"]["GroupSpec"];
+                status: components["schemas"]["GroupStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -363,10 +437,24 @@ export interface components {
              * @description When the appliance last saw it.
              */
             last_seen: string;
+            /**
+             * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
+             *     reach its hardware, since then it sees nothing.
+             */
+            online: boolean;
         };
         /** @description A change to a device: the fields of its `spec` to change. Fields left out stay as they are. */
         DeviceUpdate: {
             spec: components["schemas"]["DeviceSpecPatch"];
+        };
+        /**
+         * @description An access group: a named set of devices that share the same network rules. Every device is in
+         *     exactly one.
+         */
+        Group: {
+            id: components["schemas"]["GroupId"];
+            spec: components["schemas"]["GroupSpec"];
+            status: components["schemas"]["GroupStatus"];
         };
         /**
          * @description An access group's id: a short, stable string of the appliance's own. The built-in groups are
@@ -374,6 +462,48 @@ export interface components {
          * @example untrusted
          */
         GroupId: string;
+        /** @description Every access group. */
+        GroupList: {
+            items: components["schemas"]["Group"][];
+        };
+        /** @description What people set for an access group. */
+        GroupSpec: {
+            /**
+             * @description The name people know it by.
+             * @example Home
+             */
+            name: string;
+        };
+        /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
+        GroupSpecPatch: {
+            /**
+             * @description A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted
+             *     keep their names: for them only the name they have is taken.
+             */
+            name?: string | null;
+        };
+        /** @description What the appliance works out about an access group. Only the appliance writes it. */
+        GroupStatus: {
+            /** @description Whether anything stops its devices' network access right now. */
+            access: components["schemas"]["Access"];
+            /**
+             * @description Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it
+             *     can't be deleted.
+             */
+            built_in: boolean;
+            /**
+             * @description Its name and its rules are the appliance's own (Visitors and Untrusted): it can't be renamed
+             *     or given other rules.
+             */
+            fixed: boolean;
+        };
+        /**
+         * @description A change to an access group: the fields of its `spec` to change. Fields left out stay as they
+         *     are.
+         */
+        GroupUpdate: {
+            spec: components["schemas"]["GroupSpecPatch"];
+        };
         /** @description The root account to create, with its password. */
         NewAccount: {
             spec: components["schemas"]["NewAccountSpec"];
@@ -425,6 +555,9 @@ export interface components {
         ServerMessage: (components["schemas"]["CollectionEvent_Device"] & {
             /** @enum {string} */
             topic: "devices";
+        }) | (components["schemas"]["CollectionEvent_Group"] & {
+            /** @enum {string} */
+            topic: "groups";
         }) | (components["schemas"]["CollectionEvent_Wan"] & {
             /** @enum {string} */
             topic: "wans";
@@ -483,7 +616,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "wans";
+        Topic: "devices" | "groups" | "wans";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -843,6 +976,137 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_groups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupList"];
+                };
+            };
+        };
+    };
+    get_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The access group's id, such as `home` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The access group's id, such as `home` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A built-in group can't be deleted */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The access group's id, such as `home` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupUpdate"];
+            };
+        };
+        responses: {
+            /** @description The access group, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The change can't be made, such as an empty name, or a new name for a group that keeps its own */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

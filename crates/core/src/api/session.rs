@@ -65,7 +65,10 @@ const BEFORE_SIGN_IN: &[(Method, &str)] = &[(Method::POST, "/api/v1/accounts/{id
 ///   [`BEFORE_SIGN_IN`], and one without is refused with 401 `not_signed_in`.
 /// - A signed-in request carries its [`Author`] to the handler, as an extension of the request:
 ///   the account, through the web UI (a session cookie is only ever a browser's). A change that
-///   becomes a revision records it as who made it.
+///   becomes a revision records it as who made it. A handler that changes something takes it as a
+///   parameter `by: Option<Extension<Author>>` (absent when nobody is signed in, as before the
+///   password exists) and hands the engine `by.map(|Extension(author)| author)`: the author itself,
+///   unwrapped from axum's `Extension`, or `None`.
 pub(super) async fn guard(
     State(engine): State<Arc<Engine>>,
     mut request: Request,

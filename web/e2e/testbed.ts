@@ -150,6 +150,30 @@ export class Testbed {
     if (status !== 201) throw new Error(`activating answered ${status}`)
   }
 
+  /**
+   * A device on the network: it asks the simulator for an address as `hostname`, and once the core
+   * lists it, it is moved to the access group `group` (by id, such as `home`) unless it stays in
+   * Untrusted, where every new device lands. Resolves with the device's id. Moving needs a session
+   * once the password is saved: call `savePassword` or `activate` first. This is how a test starts
+   * from an appliance with devices in groups: `await testbed.activate()`, then
+   * `await testbed.device('02:00:00:00:00:01', 'tablet', 'home')`.
+   */
+  async device(hardwareAddress: string, hostname: string, group?: string): Promise<string> {
+    await this.sim('lease', hardwareAddress, '--hostname', hostname)
+    let id: string | undefined
+    await until(`the core to list ${hardwareAddress}`, async () => {
+      const { body } = await this.get('/api/v1/devices')
+      const items = (body as { items?: { id: string; status: { hardware_addresses: string[] } }[] }).items ?? []
+      id = items.find((d) => d.status.hardware_addresses.includes(hardwareAddress))?.id
+      return id !== undefined
+    })
+    if (group) {
+      const { status } = await this.request('PATCH', `/api/v1/devices/${id}`, { spec: { group } })
+      if (status !== 200) throw new Error(`moving ${hostname} to ${group} answered ${status}`)
+    }
+    return id!
+  }
+
   /** Signs the testbed's own requests in with `PASSWORD`, when a page saved it rather than `savePassword`. */
   async signIn() {
     this.session = await this.newSession()

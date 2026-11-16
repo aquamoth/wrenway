@@ -13,6 +13,9 @@ pub struct Device {
 /// What the appliance observes about a device. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct DeviceStatus {
+    /// Whether it is on the network now, as the appliance sees it. False while the appliance can't
+    /// reach its hardware, since then it sees nothing.
+    pub online: bool,
     /// Every hardware (MAC) address it has used, oldest first.
     #[schema(example = json!(["02:00:00:00:00:01"]))]
     pub hardware_addresses: Vec<String>,

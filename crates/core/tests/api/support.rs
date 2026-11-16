@@ -102,6 +102,10 @@ impl TestCore {
         self.client.post(path, body).await
     }
 
+    pub async fn delete(&self, path: &str) -> (u16, Value) {
+        self.client.delete(path).await
+    }
+
     pub async fn live(&self) -> Live {
         self.client.live().await
     }
@@ -180,6 +184,10 @@ impl Client {
 
     pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
         answer(self.write(Method::POST, path).json(&body).send().await.unwrap()).await
+    }
+
+    pub async fn delete(&self, path: &str) -> (u16, Value) {
+        answer(self.write(Method::DELETE, path).send().await.unwrap()).await
     }
 
     /// A request with this browser's session cookie, if it has one, and nothing else.

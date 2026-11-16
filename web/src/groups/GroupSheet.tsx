@@ -1,0 +1,66 @@
+// One access group in a bottom sheet, grown from the group page of prototype/daily-phone-ui (variant
+// A): its head (icon and name, renamed in place unless the appliance keeps the name fixed), a word on
+// what the group is for, and its devices, each opening its own sheet over this one. Each part is a
+// component of its own, in the order the sheet shows them; a control for the group goes in under
+// the head, and a section of its own (such as its schedules) above its devices.
+import { api, MAX_NAME, type Group } from '../api/client'
+import { useLive } from '../api/live'
+import type { SheetProps } from '../daily/sheets'
+import { DeviceList } from '../devices/DeviceList'
+import { BottomSheet } from '../ui/BottomSheet'
+import { InlineField } from '../ui/InlineField'
+import { Section } from '../ui/Section'
+import { useGroup } from './live'
+import { lookOf } from './look'
+
+export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
+  const group = useGroup(id)
+  if (!group) return null
+  return (
+    <BottomSheet open={open} onClose={onClose} label={group.spec.name}>
+      <GroupHead group={group} />
+      <GroupAbout group={group} />
+      <GroupDevices group={group} />
+    </BottomSheet>
+  )
+}
+
+/** The group's icon and name: an inline field, or a plain heading for a group whose name is fixed. */
+function GroupHead({ group }: { group: Group }) {
+  const rename = async (name: string) => {
+    const { error } = await api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { name } } })
+    return !error
+  }
+  return (
+    <div className="flex items-center gap-3">
+      <span className="text-4xl" aria-hidden="true">{lookOf(group.id).icon}</span>
+      {group.status.fixed ? (
+        <h2 className="min-w-0 flex-1 truncate px-3 text-xl font-semibold">{group.spec.name}</h2>
+      ) : (
+        <InlineField label="Name" value={group.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
+      )}
+    </div>
+  )
+}
+
+/** What the group is for, where the web UI has words for it, and for a fixed group, that it is. */
+function GroupAbout({ group }: { group: Group }) {
+  const { about } = lookOf(group.id)
+  if (!about && !group.status.fixed) return null
+  return (
+    <p className="mt-4 rounded-2xl bg-white p-4 text-sm text-slate-600 shadow-sm">
+      {about}
+      {group.status.fixed && ' Built in: its name and rules are fixed.'}
+    </p>
+  )
+}
+
+/** Every device in the group, live. */
+function GroupDevices({ group }: { group: Group }) {
+  const devices = useLive('devices')?.filter((d) => d.spec.group === group.id)
+  return (
+    <Section title="Devices">
+      <DeviceList devices={devices} empty="No devices." />
+    </Section>
+  )
+}

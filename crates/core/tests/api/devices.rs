@@ -25,6 +25,7 @@ async fn a_reported_device_is_listed_in_untrusted() {
             "id": id,
             "spec": { "name": "tablet", "group": "untrusted" },
             "status": {
+                "online": false,
                 "hardware_addresses": ["02:00:00:00:00:01"],
                 "ip_address": "192.0.2.10",
                 "hostname": "tablet",
@@ -131,4 +132,15 @@ async fn names_and_groups_survive_a_restart_of_the_core() {
     let restarted = TestCore::start_on(&db).await;
 
     assert_eq!(restarted.get(&path).await, (200, moved));
+}
+
+#[tokio::test]
+async fn once_activated_a_rename_and_a_move_by_the_signed_in_owner_are_made() {
+    let core = TestCore::activated().await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+
+    let (status, changed) = core.patch(&path, json!({ "spec": { "name": "Kitchen tablet", "group": "home" } })).await;
+
+    assert_eq!((status, &changed["spec"]), (200, &json!({ "name": "Kitchen tablet", "group": "home" })));
 }

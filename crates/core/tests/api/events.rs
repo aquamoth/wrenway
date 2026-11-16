@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use wrenway_hal::{Observation, Presence};
+
 use crate::support::TestCore;
 
 #[tokio::test]
@@ -40,6 +42,23 @@ async fn a_rename_reaches_every_open_subscription() {
 
     for live in [&mut first, &mut second] {
         assert_eq!(live.next().await, json!({ "topic": "devices", "kind": "changed", "item": renamed }));
+    }
+}
+
+#[tokio::test]
+async fn a_device_coming_onto_the_network_and_leaving_it_arrives_on_an_open_subscription() {
+    let core = TestCore::start().await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let mut live = core.live().await;
+    live.subscribe("devices").await;
+    assert_eq!(live.next().await["items"][0]["status"]["online"], json!(false));
+
+    for online in [true, false] {
+        core.mock.report(Observation::presence(Presence { hardware_address: "02:00:00:00:00:01".into(), online }));
+
+        let message = live.next().await;
+        assert_eq!((&message["kind"], &message["item"]["id"]), (&json!("changed"), &device["id"]));
+        assert_eq!(message["item"]["status"]["online"], json!(online));
     }
 }
 

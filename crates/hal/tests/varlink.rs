@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, CONTRACT_VERSION, Dhcp, Hal, Lease, Networks, Observation, Reachability, Time, Upstream,
+    AccessGroup, CONTRACT_VERSION, Dhcp, Hal, Lease, Networks, Observation, Presence, Reachability, Time, Upstream,
     UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
@@ -187,6 +187,20 @@ async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
 
     assert_eq!(stream.next().await, Some(leased));
     assert_eq!(stream.next().await, Some(pulled));
+}
+
+#[tokio::test]
+async fn a_device_coming_and_going_crosses_the_socket() {
+    let presence = |online| Observation::presence(Presence { hardware_address: "02:00:00:00:00:01".into(), online });
+    let mock = MockHal::new();
+    mock.report(presence(true));
+    mock.report(presence(false));
+    let served = Served::start(mock);
+
+    let mut stream = served.client().observe().await.unwrap();
+
+    assert_eq!(stream.next().await, Some(presence(true)));
+    assert_eq!(stream.next().await, Some(presence(false)));
 }
 
 #[tokio::test]

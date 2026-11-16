@@ -5,6 +5,7 @@
 mod accounts;
 mod devices;
 mod dhcp;
+mod groups;
 mod networks;
 mod reachability;
 mod setup;
@@ -13,6 +14,7 @@ mod wans;
 pub use accounts::account;
 pub use devices::{device, devices};
 pub use dhcp::dhcp;
+pub use groups::{group, groups};
 pub use networks::networks;
 pub use reachability::reachability;
 pub use setup::setup;

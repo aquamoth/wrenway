@@ -9,8 +9,7 @@
 import { useCallback, useRef, useState } from 'react'
 import type { Device } from '../../api/client'
 import { useLive } from '../../api/live'
-import { group as groupOf } from '../../pages/devices/groups'
-import { cx } from '../../ui/cx'
+import { GroupPill } from '../../groups/GroupPill'
 import { StepActions, type StepProps } from '../step'
 import { DeviceSheet } from './DeviceSheet'
 
@@ -38,15 +37,11 @@ export function DevicesStep({ next }: StepProps) {
 }
 
 function DeviceRow({ device, onOpen }: { device: Device; onOpen: () => void }) {
-  const group = groupOf(device.spec.group)
   return (
     <button type="button" onClick={onOpen} className="flex min-h-14 w-full items-center gap-3 py-2 text-left active:bg-slate-50">
       <span className="w-8 text-center text-2xl" aria-hidden="true">❔</span>
       <span className="min-w-0 flex-1 truncate font-medium">{device.spec.name}</span>
-      <span className={cx('shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap', group?.pill ?? 'bg-slate-100 text-slate-600')}>
-        {group && <span aria-hidden="true">{group.icon} </span>}
-        {group?.name ?? device.spec.group}
-      </span>
+      <GroupPill id={device.spec.group} />
       <span className="text-xl text-slate-300" aria-hidden="true">›</span>
     </button>
   )

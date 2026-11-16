@@ -72,7 +72,8 @@ Every action has two separate properties, and each decides one thing:
 
 - No close ✕. The drag handle, a tap on the backdrop or Esc dismisses the sheet.
 - Edits apply as they are made, so dismissing never loses anything and there is no Save.
-- The head is the item's icon and its name as an inline field.
+- The head is the item's icon and its name as an inline field, or plain text when the name can't be changed (a built-in group whose name is fixed).
+- A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc dismisses only the top one.
 - The action bar follows the rules above. A leaving action takes effect once the sheet has slid away, so its content never changes during the slide.
 
 ## Fields

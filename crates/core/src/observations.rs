@@ -2,7 +2,7 @@
 //! keeps them in memory while one HAL is connected. None of it is part of the state model or of a
 //! revision.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wrenway_hal::UpstreamLease;
 
@@ -23,6 +23,20 @@ pub struct SeenDevice {
     /// When the appliance last saw it, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
 }
+
+impl SeenDevice {
+    /// Whether the HAL sees the device on the network now: any of its hardware addresses is online.
+    pub fn is_online(&self, online: &Online) -> bool {
+        self.hardware_addresses.iter().any(|a| online.contains(a))
+    }
+}
+
+/// The hardware addresses the HAL sees on the network now, lowercase: the devices that are online.
+///
+/// This is live state, like [`Ports`]: the engine keeps it in memory for as long as one HAL is
+/// connected, never in the store, and the next HAL reports it afresh. While no HAL is connected it
+/// is empty, since nothing is seen.
+pub type Online = BTreeSet<String>;
 
 /// The lease on each port of the appliance that has one, by port number: what each port sees
 /// upstream, as the HAL reported it, with the HAL's times. A port with a lease is a candidate for

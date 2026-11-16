@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::{Extension, extract::State};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::error::{ApiError, Json, Path, Rejection};
 use crate::{
     engine::Engine,
-    resources::Device,
+    resources::{Author, Device},
     state::{DeviceId, DeviceSpecPatch},
 };
 
@@ -65,7 +65,8 @@ async fn get_device(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -
 async fn update_device(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
+    by: Option<Extension<Author>>,
     Json(update): Json<DeviceUpdate>,
 ) -> Result<Json<Device>, Rejection> {
-    Ok(Json(engine.update_device(&DeviceId(id), &update.spec).await?))
+    Ok(Json(engine.update_device(&DeviceId(id), &update.spec, by.map(|Extension(author)| author)).await?))
 }

@@ -132,3 +132,14 @@ async fn a_patch_that_sets_nothing_changes_nothing() {
     assert_eq!(core.anonymous().sign_in(PASSWORD).await.0, 204, "the password is unchanged");
     assert_eq!(core.patch("/api/v1/accounts/nobody", json!({ "spec": {} })).await.0, 404);
 }
+
+#[tokio::test]
+async fn once_activated_the_signed_in_owner_still_changes_the_password() {
+    let core = TestCore::activated().await;
+
+    let answer =
+        core.patch("/api/v1/accounts/root", json!({ "spec": { "password": "harbor-violet-quartz-meadow-208" } })).await;
+
+    assert_eq!(answer, (200, root()));
+    assert_eq!(core.anonymous().sign_in("harbor-violet-quartz-meadow-208").await.0, 204);
+}

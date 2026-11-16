@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use super::checked_name;
+use crate::refusal::Refusal;
+
 /// An access group's id: a short, stable string of the appliance's own. The built-in groups are
 /// `home`, `visitors`, `untrusted` and `black_hole`.
 //
@@ -45,6 +48,31 @@ impl GroupId {
         [GroupId::home(), GroupId::visitors(), GroupId::untrusted(), GroupId::black_hole()]
     }
 
+    /// Whether every appliance has this group from the start. A built-in group can't be deleted.
+    pub fn is_built_in(&self) -> bool {
+        GroupId::built_in().contains(self)
+    }
+
+    /// Whether this group's name and rules are the appliance's own: Visitors and Untrusted, which
+    /// `CONTEXT.md` says "can't be deleted, renamed or given other rules". Such a group can't be
+    /// renamed. The other built-in groups, Home and the Black hole, can't be deleted, but their names
+    /// can change.
+    pub fn is_fixed(&self) -> bool {
+        matches!(self.0.as_str(), "visitors" | "untrusted")
+    }
+
+    /// The spec of a built-in group that nobody changed; `None` for any other id.
+    pub fn default_spec(&self) -> Option<GroupSpec> {
+        let name = match self.0.as_str() {
+            "home" => "Home",
+            "visitors" => "Visitors",
+            "untrusted" => "Untrusted",
+            "black_hole" => "Black hole",
+            _ => return None,
+        };
+        Some(GroupSpec { name: name.into() })
+    }
+
     /// What this group's devices may reach once the appliance is activated. `None` for the Black
     /// hole, whose devices reach nothing (all they send is logged and dropped), and for an id that
     /// names no group, so that a device the appliance can't place is never routed.
@@ -70,6 +98,48 @@ impl GroupId {
     }
 }
 
+/// What people set for an access group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct GroupSpec {
+    /// The name people know it by.
+    #[schema(example = "Home")]
+    pub name: String,
+}
+
+/// A change to an access group's spec, as a client writes it. A field left out stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupSpecPatch {
+    /// A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted
+    /// keep their names: for them only the name they have is taken.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl GroupSpec {
+    /// What changed from `before` to this spec, as a revision's summary says it.
+    pub fn summary_since(&self, before: &GroupSpec) -> String {
+        format!("Renamed access group \"{}\" to \"{}\"", before.name, self.name)
+    }
+}
+
+impl GroupSpecPatch {
+    /// The spec of group `id` with this change made, or why it can't be.
+    pub fn apply_to(&self, id: &GroupId, spec: &GroupSpec) -> Result<GroupSpec, Refusal> {
+        let mut spec = spec.clone();
+        if let Some(name) = &self.name {
+            let name = checked_name(name, "An access group's")?;
+            // A fixed group's own name is taken, so that a client may send a group's whole spec back
+            // with one field changed.
+            if id.is_fixed() && name != spec.name {
+                return Err(Refusal::invalid("fixed_group", format!("{} is built in: it keeps its name.", spec.name)));
+            }
+            spec.name = name;
+        }
+        Ok(spec)
+    }
+}
+
 /// What the devices of an access group may reach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reach {
@@ -85,6 +155,7 @@ pub struct Reach {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{refusal::RefusalKind, state::MAX_NAME};
 
     #[test]
     fn the_built_in_access_groups_are_home_visitors_untrusted_and_the_black_hole() {
@@ -103,5 +174,60 @@ mod tests {
         assert_eq!(GroupId::untrusted().reach(), Some(internet_only));
         assert_eq!(GroupId::black_hole().reach(), None);
         assert_eq!(GroupId("garage".into()).reach(), None, "a group that doesn't exist routes nothing");
+    }
+
+    fn rename(name: &str) -> GroupSpecPatch {
+        GroupSpecPatch { name: Some(name.into()) }
+    }
+
+    fn home() -> GroupSpec {
+        GroupSpec { name: "Home".into() }
+    }
+
+    #[test]
+    fn home_can_be_renamed_and_the_new_name_is_trimmed() {
+        let renamed = rename("  Family ").apply_to(&GroupId::home(), &home()).unwrap();
+
+        assert_eq!(renamed, GroupSpec { name: "Family".into() });
+    }
+
+    #[test]
+    fn an_empty_or_too_long_group_name_is_refused() {
+        for name in ["", "  ", &"x".repeat(MAX_NAME + 1)] {
+            let refusal = rename(name).apply_to(&GroupId::home(), &home()).unwrap_err();
+            assert_eq!(refusal.code(), "invalid_name", "for {name:?}");
+            assert_eq!(refusal.message(), "An access group's name needs 1 to 64 characters.");
+        }
+    }
+
+    #[test]
+    fn visitors_and_untrusted_keep_their_names() {
+        for id in [GroupId::visitors(), GroupId::untrusted()] {
+            let spec = id.default_spec().unwrap();
+
+            let refusal = rename("Guests").apply_to(&id, &spec).unwrap_err();
+
+            assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "fixed_group"), "for {id}");
+            assert_eq!(refusal.message(), format!("{} is built in: it keeps its name.", spec.name));
+        }
+    }
+
+    #[test]
+    fn a_fixed_group_takes_its_own_name_so_a_patch_may_carry_it() {
+        let untrusted = GroupId::untrusted().default_spec().unwrap();
+
+        assert_eq!(rename(" Untrusted ").apply_to(&GroupId::untrusted(), &untrusted), Ok(untrusted));
+    }
+
+    #[test]
+    fn the_black_hole_can_be_renamed_like_home() {
+        let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &GroupId::black_hole().default_spec().unwrap());
+
+        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into() }));
+    }
+
+    #[test]
+    fn a_patch_without_a_name_leaves_the_spec_of_any_group() {
+        assert_eq!(GroupSpecPatch::default().apply_to(&GroupId::untrusted(), &home()), Ok(home()));
     }
 }

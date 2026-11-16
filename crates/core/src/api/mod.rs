@@ -17,6 +17,7 @@ mod accounts;
 mod devices;
 mod error;
 pub mod events;
+mod groups;
 mod session;
 mod setup;
 mod wans;
@@ -74,6 +75,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(setup::routes())
         .merge(accounts::routes())
         .merge(devices::routes())
+        .merge(groups::routes())
         .merge(wans::routes())
         .merge(events::routes())
 }

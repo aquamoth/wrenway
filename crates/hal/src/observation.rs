@@ -16,6 +16,9 @@ pub struct Observation {
     // modem, or another router), or none, and whether the internet comes through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Upstream>,
+    // A device came onto the network, or left it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<Presence>,
 }
 
 impl Observation {
@@ -26,6 +29,22 @@ impl Observation {
     pub fn upstream(upstream: Upstream) -> Self {
         Observation { upstream: Some(upstream), ..Observation::default() }
     }
+
+    pub fn presence(presence: Presence) -> Self {
+        Observation { presence: Some(presence), ..Observation::default() }
+    }
+}
+
+/// Whether a device is on the network now, as the HAL sees it (on Linux, its neighbour table). The
+/// HAL reports it when it changes, and at the start of the stream for every device it sees now; a
+/// device it has never reported is not on the network. A lease alone says nothing about it: a
+/// device keeps its lease for hours after it leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Presence {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // Whether it is on the network now.
+    pub online: bool,
 }
 
 /// What one port sees upstream, as it is now. Every port of the appliance listens for an upstream
