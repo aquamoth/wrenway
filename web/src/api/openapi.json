@@ -2092,6 +2092,76 @@
           }
         }
       },
+      "ScheduleOverride": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The block doesn't run.",
+            "required": [
+              "block",
+              "kind"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "skip"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The block starts at `start` instead.",
+            "required": [
+              "block",
+              "start",
+              "kind"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "delay"
+                ]
+              },
+              "start": {
+                "$ref": "#/components/schemas/Moment"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The block was ended early, at `end`.",
+            "required": [
+              "block",
+              "end",
+              "kind"
+            ],
+            "properties": {
+              "block": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "end": {
+                "$ref": "#/components/schemas/Moment"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "end"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "An override of one of a schedule's blocks, as clients see it: what it does to which block. The\nblock is named by its `scheduled_start`."
+      },
       "ScheduleSpec": {
         "type": "object",
         "description": "What people set for a schedule: recurring blocks of time during which its access groups'\ninternet is off. The appliance's management stays reachable, so a schedule never locks anyone\nout.",
@@ -2178,6 +2248,9 @@
       "ScheduleStatus": {
         "type": "object",
         "description": "What the appliance works out about a schedule, from its spec and the time by the appliance's\nclock. Only the appliance writes it. Both are null while the appliance can't tell the time: it\nhas not reached its hardware since it started.",
+        "required": [
+          "overrides"
+        ],
         "properties": {
           "next": {
             "oneOf": [
@@ -2189,6 +2262,13 @@
                 "type": "null"
               }
             ]
+          },
+          "overrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduleOverride"
+            },
+            "description": "The overrides made on its blocks that aren't over, earliest block first: each stays until\nits block, as scheduled, has ended."
           },
           "running": {
             "oneOf": [

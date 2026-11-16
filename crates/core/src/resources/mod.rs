@@ -14,6 +14,6 @@ pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
-pub use schedules::{Block, Moment, Schedule, ScheduleStatus};
+pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};

@@ -37,6 +37,7 @@ async fn a_schedule_is_created_listed_and_read_by_its_id_with_its_next_block() {
         "status": {
             "running": null,
             "next": block("2030-01-01T16:00:00+00:00", "2030-01-01T18:00:00+00:00"),
+            "overrides": [],
         },
     });
     assert_eq!((status, &created), (201, &expected));
@@ -121,7 +122,7 @@ async fn deactivating_a_schedule_turns_its_internet_off_back_on_until_it_is_acti
 
     let (status, deactivated) = core.patch("/api/v1/schedules/1", json!({ "spec": { "active": false } })).await;
     assert_eq!((status, &deactivated["spec"]["active"]), (200, &json!(false)));
-    assert_eq!(deactivated["status"], json!({ "running": null, "next": null }));
+    assert_eq!(deactivated["status"], json!({ "running": null, "next": null, "overrides": [] }));
     assert_eq!(core.mock.internet_off(), off(&[]));
 
     let (_, activated) = core.patch("/api/v1/schedules/1", json!({ "spec": { "active": true } })).await;
@@ -226,6 +227,15 @@ async fn an_override_names_a_block_by_its_scheduled_start_and_the_schedule_and_i
 
     let (_, skipped) = override_one(&core, "skip", "2030-01-01T23:00:00+00:00").await;
     assert_eq!(skipped["status"]["next"], block("2030-01-02T23:00:00+00:00", "2030-01-03T01:00:00+00:00"));
+    // Each override a client made can be read back until its block has ended.
+    assert_eq!(
+        skipped["status"]["overrides"],
+        json!([
+            { "kind": "end", "block": "2029-12-31T23:00:00+00:00", "end": "2030-01-01T00:00:00+00:00" },
+            { "kind": "delay", "block": "2030-01-01T23:00:00+00:00", "start": "2030-01-01T23:30:00+00:00" },
+            { "kind": "skip", "block": "2030-01-01T23:00:00+00:00" },
+        ])
+    );
     let (_, revisions) = core.get("/api/v1/revisions").await;
     let summaries: Vec<&str> =
         revisions["items"].as_array().unwrap().iter().map(|r| r["status"]["summary"].as_str().unwrap()).collect();

@@ -1,6 +1,10 @@
 //! Derivation: pure functions from the state and the observations to every resource as clients
 //! see it, and to the desired state of each HAL area. No I/O, and time is an input when a rule
 //! needs it, so everything here is a plain unit test.
+//!
+//! One kind of change is checked here rather than in `state`: an override of a schedule's block
+//! ([`with_override`]), since whether it can be made depends on the blocks, which only derivation
+//! works out.
 
 mod accounts;
 mod alarm;

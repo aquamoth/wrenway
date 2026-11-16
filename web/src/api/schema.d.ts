@@ -804,6 +804,25 @@ export interface components {
             items: components["schemas"]["Schedule"][];
         };
         /**
+         * @description An override of one of a schedule's blocks, as clients see it: what it does to which block. The
+         *     block is named by its `scheduled_start`.
+         */
+        ScheduleOverride: {
+            block: components["schemas"]["Moment"];
+            /** @enum {string} */
+            kind: "skip";
+        } | {
+            block: components["schemas"]["Moment"];
+            /** @enum {string} */
+            kind: "delay";
+            start: components["schemas"]["Moment"];
+        } | {
+            block: components["schemas"]["Moment"];
+            end: components["schemas"]["Moment"];
+            /** @enum {string} */
+            kind: "end";
+        };
+        /**
          * @description What people set for a schedule: recurring blocks of time during which its access groups'
          *     internet is off. The appliance's management stays reachable, so a schedule never locks anyone
          *     out.
@@ -856,6 +875,11 @@ export interface components {
          */
         ScheduleStatus: {
             next?: components["schemas"]["Block"] | null;
+            /**
+             * @description The overrides made on its blocks that aren't over, earliest block first: each stays until
+             *     its block, as scheduled, has ended.
+             */
+            overrides: components["schemas"]["ScheduleOverride"][];
             running?: components["schemas"]["Block"] | null;
         };
         /** @description A change to a schedule: the fields of its `spec` to change. Fields left out stay as they are. */

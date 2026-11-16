@@ -13,10 +13,15 @@ export function OverrideButtons({ schedule }: { schedule: Schedule }) {
   const [busy, setBusy] = useState(false)
   const { running, next } = schedule.status
   if (!schedule.spec.active) return null
+  // A refusal needs no words of its own: it comes from a block that started or ended meanwhile, and
+  // the buttons have changed to what can be done now by the time it arrives.
   const make = async (kind: OverrideKind, block: Block) => {
     setBusy(true)
-    await api.POST('/api/v1/schedules/{id}/overrides', { params: { path: { id: schedule.id } }, body: { kind, block: block.scheduled_start } })
-    setBusy(false)
+    try {
+      await api.POST('/api/v1/schedules/{id}/overrides', { params: { path: { id: schedule.id } }, body: { kind, block: block.scheduled_start } })
+    } finally {
+      setBusy(false)
+    }
   }
   const offers: [string, OverrideKind, Block][] =
     running ? [['End now', 'end', running], ['+30 min online', 'delay', running]]

@@ -20,6 +20,22 @@ pub struct ScheduleStatus {
     pub running: Option<Block>,
     /// The next block to start; null while the schedule is deactivated.
     pub next: Option<Block>,
+    /// The overrides made on its blocks that aren't over, earliest block first: each stays until
+    /// its block, as scheduled, has ended.
+    pub overrides: Vec<ScheduleOverride>,
+}
+
+/// An override of one of a schedule's blocks, as clients see it: what it does to which block. The
+/// block is named by its `scheduled_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleOverride {
+    /// The block doesn't run.
+    Skip { block: Moment },
+    /// The block starts at `start` instead.
+    Delay { block: Moment, start: Moment },
+    /// The block was ended early, at `end`.
+    End { block: Moment, end: Moment },
 }
 
 /// One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the

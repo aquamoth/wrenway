@@ -257,6 +257,24 @@ pub enum BlockChange {
     End { at: jiff::Timestamp },
 }
 
+impl Override {
+    /// Whether it changes the block of schedule `id` that starts at `block` as scheduled.
+    pub fn is_on(&self, id: &ScheduleId, block: jiff::Timestamp) -> bool {
+        self.schedule == *id && self.block == block
+    }
+}
+
+impl BlockChange {
+    /// Which kind of override makes this change.
+    pub fn kind(&self) -> OverrideKind {
+        match self {
+            BlockChange::Skip => OverrideKind::Skip,
+            BlockChange::Delay { .. } => OverrideKind::Delay,
+            BlockChange::End { .. } => OverrideKind::End,
+        }
+    }
+}
+
 /// What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
 /// run. `delay`: a block that hasn't started starts 30 minutes later, and one that runs stops now
 /// and starts again in 30 minutes; each delay adds 30 minutes more. `end`: the block that runs now

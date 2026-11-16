@@ -314,6 +314,9 @@ impl Engine {
     ) -> Result<Schedule, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
+        if !before.schedules.contains_key(id) {
+            return Err(no_schedule(id).into());
+        }
         let now = read_clock(&conn).await.or_else(|| self.now());
         let Some((state, summary)) = derive::with_override(&before, id, kind, block, now.as_ref())? else {
             return self.schedule(id);
