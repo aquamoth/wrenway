@@ -78,7 +78,7 @@ test('saving the password signs this browser in with a cookie that is HttpOnly, 
 
   await page.getByRole('button', { name: 'Next', exact: true }).click()
 
-  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   expect(await page.context().cookies()).toEqual([
     expect.objectContaining({ name: '__Host-wrenway-session', httpOnly: true, secure: true, sameSite: 'Strict' }),
   ])
@@ -92,12 +92,12 @@ test('after a restart of the core the wizard resumes at its step, the session is
   await toPasswordStep(page)
   const password = await page.getByLabel('Admin password').inputValue()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   await testbed.restartCore()
   await page.reload()
 
-  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   // Another browser has no session: it gets the sign-in page, which takes only the password.
   const other = await testbed.phone()
@@ -111,7 +111,7 @@ test('after a restart of the core the wizard resumes at its step, the session is
   await expect(field).toHaveAttribute('aria-invalid', 'true')
   await field.fill(password)
   await other.getByRole('button', { name: 'Sign in' }).click()
-  await expect(other.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(other.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 })
 
 test('Back and Forward move the wizard, it resumes where it was, and the password step changes the password', async ({ testbed }) => {
@@ -124,7 +124,7 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await expect(page.getByRole('button', { name: 'Forward' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Forward' })).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Back' }).click()
@@ -138,7 +138,7 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await expect(page.getByText('No internet cable')).toBeVisible()
   await page.getByRole('button', { name: 'Forward' }).click()
   await page.getByRole('button', { name: 'Forward' }).click()
-  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   // Back on the password step, the saved password isn't shown again; a new one replaces it.
   await page.getByRole('button', { name: 'Back' }).click()
@@ -147,13 +147,13 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await page.getByRole('button', { name: 'New password' }).click()
   const changed = await field.inputValue()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   const other = await testbed.phone()
   await other.goto('/')
   await other.getByLabel('Admin password').fill(changed)
   await other.getByRole('button', { name: 'Sign in' }).click()
-  await expect(other.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(other.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 })
 
 test('a test can open a phone that is signed in already', async ({ testbed }) => {
@@ -175,7 +175,7 @@ test('the check page stays live once the password is saved, with no reload', asy
   // Its live updates opened before the password existed, so without the session cookie.
   await toPasswordStep(page)
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Back' }).click()
   await page.getByRole('button', { name: 'Back' }).click()
