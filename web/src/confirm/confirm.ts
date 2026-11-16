@@ -7,9 +7,12 @@
 // the change didn't cut this browser off, so the page confirms the window, by its id. Should the
 // change have cut it off, the socket can't reconnect, nothing is confirmed, and the change reverts.
 //
-// Only the page that made the change confirms it: every other one only shows the banner. The window
-// it opened is kept for this tab (sessionStorage), so a page reloaded meanwhile still confirms it,
-// once its first snapshot arrives (`ConfirmOnLoad`).
+// Only the page that made a risky change confirms: every other one only shows the banner. A risky
+// change made while a window is open joins it, and the change answers that window, so the page
+// confirms the whole window, every change in it alike: they are confirmed or reverted together. A
+// change that isn't risky (a rename) joins an open window too, but the page that made it confirms
+// nothing. The window is kept for this tab (sessionStorage), so a page reloaded meanwhile still
+// confirms it, once its first snapshot arrives (`ConfirmOnLoad`).
 import { useEffect, useRef } from 'react'
 import { api } from '../api/client'
 import { reconnected, useLive } from '../api/live'
