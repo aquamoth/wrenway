@@ -137,6 +137,7 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   await expect(page.getByText('No internet cable')).toBeVisible()
   await page.getByRole('button', { name: 'Forward' }).click()
+  await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
   await page.getByRole('button', { name: 'Forward' }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
