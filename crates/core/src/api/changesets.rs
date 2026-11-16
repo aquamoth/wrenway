@@ -32,10 +32,11 @@ pub struct NewChangeset {
 
 /// Preview a changeset: what applying it would do now, worked out without saving anything. It
 /// answers what its revision would say, every device, access group, WAN and schedule it would
-/// change as it would be before and after, and what it may cut off (`warnings`), each of which makes
-/// it risky. It is refused as applying it would be. Nothing is kept on the appliance: the answer's
-/// `spec` is the changeset with the revision it was previewed against as its `base`, and applying
-/// that is refused with 409 `changed_since_preview` once anything it touches has changed since.
+/// change as it would be before and after, why it is risky (`warnings`), and the confirm window it
+/// would join (`joins`), since every change made while one is open joins it. It is refused as
+/// applying it would be. Nothing is kept on the appliance: the answer's `spec` is the changeset with
+/// the revision it was previewed against as its `base`, and applying that is refused with 409
+/// `changed_since_preview` once anything it touches has changed since.
 #[utoipa::path(
     post,
     path = "/changesets/preview",
@@ -45,7 +46,7 @@ pub struct NewChangeset {
         (status = 200, description = "What it would do", body = Preview),
         (status = 404, description = "An operation names something there isn't, or `base` is no revision", body = ApiError),
         (status = 409, description = "Something it touches changed since `base` (`changed_since_preview`)", body = ApiError),
-        (status = 422, description = "It couldn't be applied now: an operation can't be made (the refusal says which), or a change is pending (`change_pending`)", body = ApiError)
+        (status = 422, description = "An operation can't be made; the refusal says which", body = ApiError)
     )
 )]
 async fn preview(State(engine): State<Arc<Engine>>, Json(new): Json<NewChangeset>) -> Result<Json<Preview>, Rejection> {
@@ -58,21 +59,22 @@ async fn preview(State(engine): State<Arc<Engine>>, Json(new): Json<NewChangeset
 /// or none, saved as one revision. Each is the same change as its single write (`update_device` is
 /// `PATCH /devices/{id}`). Every live subscriber hears each item that changed.
 ///
-/// A risky changeset (its preview says so) is applied at once and answers the confirm window it is
-/// pending in: unless the client confirms it (`POST /changesets/pending/confirm`) before the
-/// window's deadline, 90 seconds by the appliance's clock, it reverts, and the revert is a revision
-/// of its own.
+/// A risky changeset (its preview says so) is applied at once and opens the confirm window; one
+/// applied while a window is open joins it, risky or not, and restarts its 90 seconds. Either way it
+/// answers that window at `status.pending`: unless a client confirms it
+/// (`POST /changesets/pending/confirm`) before the window's deadline, by the appliance's clock, every
+/// change in it reverts, and the revert is a revision of its own.
 #[utoipa::path(
     post,
     path = "/changesets",
     tag = "changesets",
     request_body = NewChangeset,
     responses(
-        (status = 201, description = "Applied: the revision it made, and the confirm window when it is risky", body = AppliedChangeset),
+        (status = 201, description = "Applied: the revision it made, and the confirm window it is pending in, if any", body = AppliedChangeset),
         (status = 200, description = "It changes nothing, so nothing was saved", body = AppliedChangeset),
         (status = 404, description = "An operation names something there isn't, or `base` is no revision", body = ApiError),
-        (status = 409, description = "Something it touches changed since `base`, the revision it was previewed against (`changed_since_preview`): preview it again", body = ApiError),
-        (status = 422, description = "An operation can't be made (the refusal says which), a change is pending, or the appliance can't reach its hardware", body = ApiError)
+        (status = 409, description = "Something it touches changed since `base`, the revision it was previewed against (`changed_since_preview`): preview it again. Or it came after the open confirm window's deadline, which reverted just then (`reverted`)", body = ApiError),
+        (status = 422, description = "An operation can't be made (the refusal says which), or the appliance can't reach its hardware", body = ApiError)
     )
 )]
 async fn apply(
@@ -97,7 +99,8 @@ pub struct Confirm {
 }
 
 /// Read the confirm window, while one is open: a risky change was applied, and reverts at its
-/// `deadline` unless the client that made it confirms. The live topic `confirm_window` follows it.
+/// `deadline` unless the client that made it confirms. Every change made while it is open joins it
+/// and moves the deadline, and they revert together. The live topic `confirm_window` follows it.
 #[utoipa::path(
     get,
     path = "/changesets/pending",

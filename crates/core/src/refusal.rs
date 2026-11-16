@@ -15,7 +15,7 @@ pub enum RefusalKind {
     NotFound,
     /// The request is understood, but its values can't be used (422).
     Invalid,
-    /// What the request would create exists already (409).
+    /// What the request would create exists already, or what it was made on changed meanwhile (409).
     Conflict,
     /// The password given isn't the account's (401).
     WrongPassword,

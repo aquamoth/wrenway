@@ -7,8 +7,9 @@ use crate::{
 };
 
 /// The confirm window: a risky change was applied at once, and it reverts unless the client that
-/// made it confirms before the deadline. While it is open, every client shows a warning. There is
-/// at most one at a time.
+/// made it confirms before the deadline. Every change made while it is open joins it, risky or not,
+/// and restarts the 90 seconds: they are confirmed or reverted together. While it is open, every
+/// client shows a warning. There is at most one at a time.
 ///
 /// It has no `spec`: nobody sets it, a risky change opens it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -25,8 +26,8 @@ pub struct ConfirmWindowStatus {
     pub revisions: Vec<Revision>,
     /// The revision a revert returns to: the last one confirmed.
     pub reverts_to: RevisionId,
-    /// When it reverts unless it is confirmed, by the appliance's clock: 90 seconds after the change
-    /// was made.
+    /// When every change in it reverts unless it is confirmed, by the appliance's clock: 90 seconds
+    /// after the latest of them was made.
     pub deadline: Moment,
 }
 
@@ -57,8 +58,9 @@ pub struct AppliedStatus {
     /// The revision it made: one, for all of its operations. Null when it changed nothing, and
     /// before Activate, when nothing is a revision.
     pub revision: Option<Revision>,
-    /// The confirm window it is pending in, when it is risky: it reverts at the window's
-    /// `deadline` unless the client confirms it (`POST /changesets/pending/confirm`).
+    /// The confirm window it is pending in: the one it opened, when it is risky, or the one that was
+    /// open already, which it joined. Every change in it reverts at the window's `deadline` unless a
+    /// client confirms it (`POST /changesets/pending/confirm`). Null when it isn't pending.
     pub pending: Option<ConfirmWindow>,
 }
 
@@ -82,9 +84,13 @@ pub struct PreviewStatus {
     /// (`cuts_your_management_access`), it changes the WAN (`wan`), or it changes an access group's
     /// management access (`management_access`). Empty when it is not risky.
     pub warnings: Vec<Warning>,
-    /// Whether it is a risky change: applied, it opens the confirm window, and it reverts 90 seconds
-    /// later by the appliance's clock unless the client confirms it.
+    /// Whether it is a risky change by itself: applied, it opens the confirm window (or joins the one
+    /// open), and it reverts 90 seconds later by the appliance's clock unless the client confirms it.
     pub risky: bool,
+    /// The confirm window open now, which it would join when applied, risky or not: it would then be
+    /// confirmed or reverted together with the changes already in it, and restart its 90 seconds.
+    /// Null while none is open, and when it changes nothing.
+    pub joins: Option<ConfirmWindow>,
 }
 
 /// One item a changeset would change, before and after.

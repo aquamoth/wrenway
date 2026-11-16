@@ -54,7 +54,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 
 1. The image boots closed, as at first boot: a static ruleset in the image is loaded before any interface comes up, so nothing is routed.
 2. systemd starts the HAL and the core.
-3. The core reads the last confirmed revision from the store and hands every area to the HAL. A revision that was still pending when the appliance stopped is reverted.
+3. The core reads the last confirmed revision from the store and hands every area to the HAL. The revisions still pending when the appliance stopped are reverted, together.
 4. The HAL converges the OS and starts the OS components the core names.
 
 An update's health check counts a boot as good only once the core has converged, so an update whose core won't start falls back by itself.

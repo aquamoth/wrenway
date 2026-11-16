@@ -176,8 +176,11 @@ impl Store for SqliteStore {
             WindowAfter::Unchanged => {}
             WindowAfter::Pending { deadline } => {
                 let reverts_to = before.ok_or_else(|| StoreError("a pending revision with none before it".into()))?;
+                // A window that is open already keeps the revision it reverts to, so every change
+                // in it reverts together; only its deadline moves.
                 tx.execute(
-                    "INSERT INTO confirm_window (id, reverts_to, deadline) VALUES (1, ?1, ?2)",
+                    "INSERT INTO confirm_window (id, reverts_to, deadline) VALUES (1, ?1, ?2)
+                     ON CONFLICT (id) DO UPDATE SET deadline = excluded.deadline",
                     params![reverts_to, deadline.to_string()],
                 )?;
             }
@@ -198,6 +201,12 @@ impl Store for SqliteStore {
         let before = before.and_then(|id| i64::try_from(id.0).ok()).unwrap_or(i64::MAX);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.select_revisions("WHERE id < ?1 ORDER BY id DESC LIMIT ?2", params![before, limit])
+    }
+
+    fn revisions_after(&self, id: RevisionId) -> Result<Vec<Revision>, StoreError> {
+        // Past the largest number SQLite has, there is none after it.
+        let Ok(id) = i64::try_from(id.0) else { return Ok(vec![]) };
+        self.select_revisions("WHERE id > ?1 ORDER BY id", [id])
     }
 
     fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError> {
@@ -505,6 +514,21 @@ mod tests {
     }
 
     #[test]
+    fn the_revisions_after_one_come_oldest_first_however_many_there_are() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        for n in 1..=150 {
+            store
+                .save_revision(&activated(), &made("2030-01-01T10:00:00Z", &n.to_string()), WindowAfter::Unchanged)
+                .unwrap();
+        }
+        let ids = |list: Vec<Revision>| list.into_iter().map(|r| r.id.0).collect::<Vec<_>>();
+
+        assert_eq!(ids(store.revisions_after(RevisionId(1)).unwrap()), (2..=150).collect::<Vec<_>>());
+        assert_eq!(store.revisions_after(RevisionId(149)).unwrap()[0].status.summary, "150");
+        assert_eq!(ids(store.revisions_after(RevisionId(150)).unwrap()), Vec::<u64>::new());
+    }
+
+    #[test]
     fn a_revision_is_one_row_with_the_whole_state_and_no_session_or_anything_observed() {
         let mut store = SqliteStore::open_in_memory().unwrap();
         let seen = store
@@ -641,6 +665,31 @@ mod tests {
         assert_eq!(store.revisions().unwrap()[2], revert, "it reads back with no author");
         assert_eq!(store.state().unwrap(), activated());
         assert_eq!(store.window().unwrap(), None);
+    }
+
+    #[test]
+    fn a_pending_revision_saved_while_the_window_is_open_joins_it_and_restarts_its_deadline() {
+        let (mut store, moved) = with_revision_1();
+        let pending = WindowAfter::Pending { deadline: at("2030-01-01T11:01:30Z") };
+        store.save_revision(&moved, &made("2030-01-01T11:00:00Z", "Set the WAN to port 4"), pending).unwrap();
+        let mut moved_again = moved.clone();
+        moved_again.wan_port = Some(3);
+
+        let joined = store
+            .save_revision(
+                &moved_again,
+                &made("2030-01-01T11:01:00Z", "Set the WAN to port 3"),
+                WindowAfter::Pending { deadline: at("2030-01-01T11:02:30Z") },
+            )
+            .unwrap();
+
+        assert_eq!(joined.id, RevisionId(3));
+        assert_eq!(store.state().unwrap(), moved_again);
+        assert_eq!(
+            store.window().unwrap(),
+            Some(Window { reverts_to: RevisionId(1), deadline: at("2030-01-01T11:02:30Z") }),
+            "it still reverts to the last confirmed revision"
+        );
     }
 
     #[test]
