@@ -55,8 +55,7 @@ enum Command {
     /// A cable to an upstream (a modem, or another router) goes into a port, and its DHCP server
     /// gives the appliance a lease, which the simulator reports to the core.
     Upstream {
-        /// The port, by its number on the box, from 1.
-        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        /// The port, by its number on the box, from 1 to 154.
         port: u32,
         /// The internet comes through it at once.
         #[arg(long)]
@@ -64,23 +63,21 @@ enum Command {
     },
     /// The cable on a port is pulled: its upstream and its lease are gone.
     Unplug {
-        /// The port, by its number on the box, from 1.
-        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        /// The port, by its number on the box, from 1 to 154.
         port: u32,
     },
     /// The internet beyond a port's upstream comes up or goes down.
     Internet {
-        /// The port, by its number on the box, from 1.
-        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        /// The port, by its number on the box, from 1 to 154.
         port: u32,
-        state: Updown,
+        state: UpOrDown,
     },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet).
     Show,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
-enum Updown {
+enum UpOrDown {
     Up,
     Down,
 }
@@ -125,7 +122,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Internet { port, state } => {
             let mut conn = control::connect(&cli.control).await?;
-            print_upstream(conn.internet(port, matches!(state, Updown::Up)).await)
+            print_upstream(conn.internet(port, matches!(state, UpOrDown::Up)).await)
         }
         Command::Show => {
             let mut conn = control::connect(&cli.control).await?;

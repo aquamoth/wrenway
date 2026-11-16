@@ -14,7 +14,7 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
         <span className="text-4xl" aria-hidden="true">🌐</span>
         <h2 className="text-xl font-semibold">Internet</h2>
       </div>
-      <p className={cx('mt-2 text-sm', state.ok ? 'text-emerald-700' : 'text-amber-700')}>{state.text}</p>
+      <p className={cx('mt-2 text-sm', state.color)}>{state.text}</p>
       <h3 className="mt-6 mb-2 px-1 text-xs font-bold tracking-wide text-slate-500 uppercase">Details</h3>
       <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
         {[

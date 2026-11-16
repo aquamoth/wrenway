@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 use wrenway_core::{api, engine::Engine, hal_link, store::SqliteStore};
-use wrenway_hal::{Lease, Observation, Upstream, UpstreamLease, mock::MockHal};
+use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
 
 pub struct TestCore {
     pub mock: Arc<MockHal>,
@@ -66,11 +66,17 @@ impl TestCore {
     }
 
     /// The HAL reports that `port` sees an upstream that gave the appliance a lease, with the
-    /// internet coming through it or not.
+    /// internet coming through it or not. Both date from one moment by the HAL's clock.
     pub fn report_upstream(&self, port: u32, internet: bool) {
-        let lease =
-            UpstreamLease { address: format!("198.51.100.{}", 100 + port), gateway: Some("198.51.100.1".into()) };
-        self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease), internet }));
+        let now = Time("2030-01-01T00:00:00Z".parse().unwrap());
+        let lease = UpstreamLease {
+            address: format!("198.51.100.{}", 100 + port),
+            gateway: Some("198.51.100.1".into()),
+            obtained: now,
+            internet,
+            reached_internet: internet.then_some(now),
+        };
+        self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease) }));
     }
 
     /// `GET path`, again and again until its answer passes `check`, and that answer.

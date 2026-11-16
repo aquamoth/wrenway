@@ -34,6 +34,9 @@ pub struct WanSpec {
 /// What the appliance observes on its WAN. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct WanStatus {
+    /// True while the appliance can't tell yet what its ports see, such as while its HAL starts;
+    /// `lease` and `internet` then say nothing.
+    pub checking: bool,
     /// The lease an upstream DHCP server (a modem, or another router) gave the appliance on the WAN
     /// port. Null while there is none.
     pub lease: Option<WanLease>,

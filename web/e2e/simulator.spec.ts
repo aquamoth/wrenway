@@ -22,10 +22,13 @@ test('the core hands the simulator a networks state that names the WAN port', as
   await expect.poll(networks).toEqual({ wan: null })
 
   const reported = JSON.parse(await testbed.sim('upstream', '2'))
-  expect(reported).toEqual({ port: 2, lease: { address: '198.51.100.102', gateway: '198.51.100.1' }, internet: false })
+  expect(reported).toEqual({
+    port: 2,
+    lease: { address: '198.51.100.102', gateway: '198.51.100.1', obtained: expect.any(String), internet: false },
+  })
   await expect.poll(networks).toEqual({ wan: 2 })
 
-  expect(JSON.parse(await testbed.sim('unplug', '2'))).toEqual({ port: 2, internet: false })
+  expect(JSON.parse(await testbed.sim('unplug', '2'))).toEqual({ port: 2 })
   await expect.poll(networks).toEqual({ wan: null })
 })
 

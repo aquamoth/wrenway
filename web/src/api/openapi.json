@@ -678,9 +678,14 @@
         "type": "object",
         "description": "What the appliance observes on its WAN. Only the appliance writes it.",
         "required": [
+          "checking",
           "internet"
         ],
         "properties": {
+          "checking": {
+            "type": "boolean",
+            "description": "True while the appliance can't tell yet what its ports see, such as while its HAL starts;\n`lease` and `internet` then say nothing."
+          },
           "internet": {
             "type": "boolean",
             "description": "Whether the internet check passes over the WAN: DNS resolves and HTTPS opens."

@@ -275,6 +275,11 @@ export interface components {
         };
         /** @description What the appliance observes on its WAN. Only the appliance writes it. */
         WanStatus: {
+            /**
+             * @description True while the appliance can't tell yet what its ports see, such as while its HAL starts;
+             *     `lease` and `internet` then say nothing.
+             */
+            checking: boolean;
             /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
             internet: boolean;
             lease?: components["schemas"]["WanLease"] | null;

@@ -10,7 +10,7 @@ async fn with_no_lease_on_any_port_the_one_wan_is_on_no_port() {
         core.get("/api/v1/wans").await,
         (
             200,
-            json!({ "items": [{ "id": "1", "spec": { "port": null }, "status": { "lease": null, "internet": false } }] })
+            json!({ "items": [{ "id": "1", "spec": { "port": null }, "status": { "checking": false, "lease": null, "internet": false } }] })
         )
     );
 }
@@ -27,7 +27,11 @@ async fn the_port_with_a_lease_is_the_wan_with_its_lease_and_internet_in_status(
         json!({ "items": [{
             "id": "1",
             "spec": { "port": 2 },
-            "status": { "lease": { "address": "198.51.100.102", "gateway": "198.51.100.1" }, "internet": true },
+            "status": {
+                "checking": false,
+                "lease": { "address": "198.51.100.102", "gateway": "198.51.100.1" },
+                "internet": true,
+            },
         }]})
     );
 }

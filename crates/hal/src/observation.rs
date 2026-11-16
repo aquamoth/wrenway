@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::Time;
+
 /// Something the HAL saw happen, unasked, on the observation stream.
 ///
 /// Exactly one field is set, and its name says what kind of thing happened. (Varlink's interface
@@ -29,6 +31,9 @@ impl Observation {
 /// What one port sees upstream, as it is now. Every port of the appliance listens for an upstream
 /// DHCP server at the same time, so no port waits for another. A new report for a port replaces
 /// the one before it.
+///
+/// The times in it are the HAL's, from when things happened, not from when the core hears of them:
+/// a core that connects later, or again, hears the same times and so picks the same WAN.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Upstream {
     // The port, by the number printed on the box, from 1.
@@ -37,12 +42,10 @@ pub struct Upstream {
     // hands out addresses: no cable, the cable was pulled, or the far end is a device, not a router.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<UpstreamLease>,
-    // Whether the internet check passes over this port: DNS resolves and HTTPS opens to the host
-    // of the release manifest. Always false without a lease.
-    pub internet: bool,
 }
 
-/// A lease an upstream DHCP server gave the appliance on one of its ports (DHCPv4).
+/// A lease an upstream DHCP server gave the appliance on one of its ports (DHCPv4), and whether the
+/// internet comes through it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct UpstreamLease {
     // The IPv4 address leased to the appliance.
@@ -50,6 +53,15 @@ pub struct UpstreamLease {
     // The gateway (router) the lease names, if it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway: Option<String>,
+    // When the appliance got this lease, by the HAL's clock. A renewal of the same lease keeps it.
+    pub obtained: Time,
+    // Whether the internet check passes over this lease now: DNS resolves and HTTPS opens to the
+    // host of the release manifest.
+    pub internet: bool,
+    // When the internet check first passed over this lease, by the HAL's clock; absent until it
+    // has. It stays for as long as the lease lasts, even while the internet is down again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached_internet: Option<Time>,
 }
 
 /// A lease the appliance's DHCP server handed a device.

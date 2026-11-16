@@ -21,19 +21,19 @@ impl PortsInterface {
     /// gives the appliance a lease. `internet` (false when left out): whether the internet comes
     /// through it.
     async fn upstream(&self, port: u32, internet: Option<bool>) -> Result<Reported, PortsError> {
-        valid(port)?;
+        check_port(port)?;
         Ok(self.reported(self.0.upstream(port, internet.unwrap_or(false))))
     }
 
     /// The cable on this port is pulled.
     async fn unplug(&self, port: u32) -> Result<Reported, PortsError> {
-        valid(port)?;
+        check_port(port)?;
         Ok(self.reported(self.0.unplug(port)))
     }
 
     /// The internet beyond this port's upstream comes up or goes down.
     async fn internet(&self, port: u32, up: bool) -> Result<Reported, PortsError> {
-        valid(port)?;
+        check_port(port)?;
         let upstream = self.0.internet(port, up).ok_or(PortsError::NoUpstream { port })?;
         Ok(self.reported(upstream))
     }
@@ -53,15 +53,18 @@ pub trait PortsProxy {
     async fn internet(&mut self, port: u32, up: bool) -> zlink::Result<Result<Reported, PortsError>>;
 }
 
-/// Ports are numbered as printed on the box, from 1.
-fn valid(port: u32) -> Result<(), PortsError> {
-    if port == 0 { Err(PortsError::InvalidPort { port }) } else { Ok(()) }
+/// The ports the simulator knows: numbered as printed on a box, from 1, and few enough that each
+/// gets a documentation address of its own (198.51.100.101 to .254).
+const PORTS: std::ops::RangeInclusive<u32> = 1..=154;
+
+fn check_port(port: u32) -> Result<(), PortsError> {
+    if PORTS.contains(&port) { Ok(()) } else { Err(PortsError::InvalidPort { port }) }
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
 #[zlink(interface = "org.wrenway.simulator.Ports")]
 pub enum PortsError {
-    /// Ports are numbered from 1.
+    /// The simulator numbers ports from 1 to 154.
     InvalidPort { port: u32 },
     /// The port has no upstream, so there is no internet beyond it to come up or go down.
     NoUpstream { port: u32 },

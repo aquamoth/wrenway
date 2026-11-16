@@ -19,6 +19,7 @@
 pub mod areas;
 mod error;
 mod observation;
+mod time;
 pub mod varlink;
 
 #[cfg(feature = "mock")]
@@ -27,6 +28,7 @@ pub mod mock;
 pub use areas::{Networks, Reachability};
 pub use error::HalError;
 pub use observation::{Lease, Observation, Upstream, UpstreamLease};
+pub use time::Time;
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;

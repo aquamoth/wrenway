@@ -21,7 +21,8 @@ export function CheckStep() {
     if (!hasDetails) setOpen(false)
   }, [hasDetails])
 
-  // Nothing until the appliance has said what it sees, so the page never claims "no cable" early.
+  // Nothing until the first answer arrives; until the appliance can see its ports, it says
+  // "Checking…", so the page never claims there is no cable when nobody knows.
   if (!wan) return null
   const state = internetState(wan)
   const row = 'flex min-h-14 w-full items-center gap-3 py-2 text-left'
@@ -30,7 +31,7 @@ export function CheckStep() {
       <span className="w-8 text-center text-2xl" aria-hidden="true">🌐</span>
       <span className="min-w-0 flex-1">
         <span className="block font-medium">Internet</span>
-        <span className={cx('block text-sm', state.ok ? 'text-emerald-700' : 'text-amber-700')}>{state.text}</span>
+        <span className={cx('block text-sm', state.color)}>{state.text}</span>
       </span>
     </>
   )
@@ -45,11 +46,7 @@ export function CheckStep() {
       ) : (
         <div className={row}>{content}</div>
       )}
-      {!state.ok && (
-        <div className="mt-3 rounded-2xl bg-blue-50 p-4 text-center font-semibold text-blue-900">
-          {wan.status.lease ? 'The internet cable is in, but no internet comes through' : 'Plug the internet cable into a free port'}
-        </div>
-      )}
+      {state.hint && <div className="mt-3 rounded-2xl bg-blue-50 p-4 text-center font-semibold text-blue-900">{state.hint}</div>}
       <WanSheet wan={wan} open={open} onClose={close} />
     </div>
   )

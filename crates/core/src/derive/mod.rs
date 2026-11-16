@@ -15,7 +15,7 @@ pub use wans::wans;
 use wrenway_hal::{Networks, Reachability};
 
 use crate::{
-    observations::{SeenDevice, SeenUpstream},
+    observations::{PortLeases, SeenDevice},
     state::State,
 };
 
@@ -26,6 +26,6 @@ pub struct Desired {
     pub reachability: Reachability,
 }
 
-pub fn desired(_state: &State, seen: &[SeenDevice], upstreams: &[SeenUpstream]) -> Desired {
-    Desired { networks: networks(upstreams), reachability: reachability(seen) }
+pub fn desired(_state: &State, seen: &[SeenDevice], leases: &PortLeases) -> Desired {
+    Desired { networks: networks(leases), reachability: reachability(seen) }
 }

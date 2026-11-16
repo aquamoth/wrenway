@@ -68,3 +68,34 @@ test('the WAN row names its port, and shows its address and upstream gateway onl
   await expect(sheet.getByText('198.51.100.102', { exact: true })).toBeVisible()
   await expect(sheet.getByText('198.51.100.1', { exact: true })).toBeVisible()
 })
+
+test('until the core reaches the HAL, the check says it is checking, never that there is no cable', async ({ testbed, page }) => {
+  await testbed.startCore()
+  await page.goto('/')
+  await expect(page.getByText('Checking…')).toBeVisible()
+  await expect(page.getByText('No internet cable')).toHaveCount(0)
+  await expect(page.getByText('Plug the internet cable into a free port')).toHaveCount(0)
+
+  await testbed.startSimulator()
+
+  await expect(page.getByText('No internet cable')).toBeVisible()
+  await expect(page.getByText('Checking…')).toHaveCount(0)
+})
+
+test('a restart of the core keeps the WAN when no cable moved', async ({ testbed, page, request }) => {
+  await testbed.start()
+  await page.goto('/')
+  // An old router on port 1 got its lease first; the modem on port 2 reached the internet first.
+  await testbed.sim('upstream', '1')
+  await testbed.sim('upstream', '2', '--internet')
+  await testbed.sim('internet', '1', 'up')
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+
+  await testbed.restartCore()
+
+  // The new core picks the same port again from what the simulator reports, times included.
+  const wanPort = async () => (await (await request.get(`${testbed.coreUrl}/api/v1/wans`)).json()).items[0].spec.port
+  await expect.poll(wanPort).toBe(2)
+  await page.reload()
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+})

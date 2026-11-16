@@ -1,10 +1,13 @@
 //! The simulated world: what the simulator has reported and what the core has handed it. It only
 //! knows what some test has needed so far.
 
-use std::sync::{Mutex, MutexGuard};
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard},
+};
 
 use tokio::sync::broadcast;
-use wrenway_hal::{Lease, Networks, Observation, Reachability, Upstream, UpstreamLease};
+use wrenway_hal::{Lease, Networks, Observation, Reachability, Time, Upstream, UpstreamLease};
 
 #[derive(Debug)]
 pub struct World {
@@ -17,9 +20,9 @@ pub struct World {
 struct Inner {
     /// Every lease handed out so far. A core that connects hears them first.
     leases: Vec<Lease>,
-    /// The ports with an upstream that gave the appliance a lease, in the order they got it. A
-    /// core that connects hears them in that order, so it sees the same port get its lease first.
-    upstreams: Vec<Upstream>,
+    /// The lease on each port with an upstream. A core that connects hears them first, with the
+    /// times they were obtained and first reached the internet, so it picks the same WAN again.
+    upstreams: BTreeMap<u32, UpstreamLease>,
     /// The desired state the core last handed each area; `None` until it has.
     areas: Areas,
 }
@@ -53,34 +56,36 @@ impl World {
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,
     /// with the internet coming through it or not. Port N gets the documentation address
-    /// 198.51.100.(100 + N), with 198.51.100.1 as its gateway. A port that has an upstream already
-    /// keeps its place in the order, and the internet as said here.
+    /// 198.51.100.(100 + N), with 198.51.100.1 as its gateway. A port that has a lease already keeps
+    /// it, with the internet as said here.
     pub fn upstream(&self, port: u32, internet: bool) -> Upstream {
-        let lease =
-            UpstreamLease { address: format!("198.51.100.{}", 100 + port), gateway: Some("198.51.100.1".into()) };
-        let upstream = Upstream { port, lease: Some(lease), internet };
         let mut inner = self.lock();
-        match inner.upstreams.iter_mut().find(|u| u.port == port) {
-            Some(known) => *known = upstream.clone(),
-            None => inner.upstreams.push(upstream.clone()),
-        }
+        let lease = inner.upstreams.entry(port).or_insert_with(|| UpstreamLease {
+            address: format!("198.51.100.{}", 100 + port),
+            gateway: Some("198.51.100.1".into()),
+            obtained: now(),
+            internet: false,
+            reached_internet: None,
+        });
+        set_internet(lease, internet);
+        let upstream = Upstream { port, lease: Some(lease.clone()) };
         self.report(upstream)
     }
 
     /// The cable on `port` was pulled: whatever was upstream there is gone.
     pub fn unplug(&self, port: u32) -> Upstream {
         let mut inner = self.lock();
-        inner.upstreams.retain(|u| u.port != port);
-        self.report(Upstream { port, lease: None, internet: false })
+        inner.upstreams.remove(&port);
+        self.report(Upstream { port, lease: None })
     }
 
     /// The internet beyond the upstream on `port` came up or went down. `None`: the port has no
     /// upstream, so there is no internet to come or go.
     pub fn internet(&self, port: u32, up: bool) -> Option<Upstream> {
         let mut inner = self.lock();
-        let known = inner.upstreams.iter_mut().find(|u| u.port == port)?;
-        known.internet = up;
-        let upstream = known.clone();
+        let lease = inner.upstreams.get_mut(&port)?;
+        set_internet(lease, up);
+        let upstream = Upstream { port, lease: Some(lease.clone()) };
         Some(self.report(upstream))
     }
 
@@ -88,7 +93,10 @@ impl World {
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();
         let leases = inner.leases.iter().cloned().map(Observation::lease);
-        let upstreams = inner.upstreams.iter().cloned().map(Observation::upstream);
+        let upstreams = inner
+            .upstreams
+            .iter()
+            .map(|(port, lease)| Observation::upstream(Upstream { port: *port, lease: Some(lease.clone()) }));
         (leases.chain(upstreams).collect(), self.live.subscribe())
     }
 
@@ -114,4 +122,18 @@ impl World {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+/// The internet comes through `lease`, or stops. The first time it comes through is kept for as
+/// long as the lease lasts.
+fn set_internet(lease: &mut UpstreamLease, up: bool) {
+    lease.internet = up;
+    if up && lease.reached_internet.is_none() {
+        lease.reached_internet = Some(now());
+    }
+}
+
+/// The simulator stands in for the HAL, so its clock is the OS's, as in `SimHal::now`.
+fn now() -> Time {
+    Time(jiff::Timestamp::now())
 }
