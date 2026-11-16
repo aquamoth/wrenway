@@ -1,0 +1,123 @@
+# Development
+
+How to build, run and test Wrenway on your own computer, with no hardware and no VM. Everything here runs on Linux; Windows comes later. The design behind it is in [`blueprint.md`](blueprint.md) and [`design/`](design/); the words are in [`CONTEXT.md`](../CONTEXT.md).
+
+## What is where
+
+| Path | What it is |
+| --- | --- |
+| `crates/hal` | `wrenway-hal`: the HAL contract. The area types, the `Hal` trait, the Varlink socket between the core and a HAL (`VarlinkHal` for the core, `HalServer` for a HAL program), and the mock HAL (feature `mock`). |
+| `crates/core` | `wrenway-core`: the core, a library and the `wrenway-core` program. One module per part: `state`, `derive`, `store`, `engine`, `hal_link`, `api`. |
+| `crates/simulator` | `wrenway-simulator`: the hardware simulator, the `wrenway-sim` program. Development only, never in an image. |
+| `web` | The web UI: React, Vite, Tailwind and pnpm. `src/api/` holds the generated client and the live hook, `src/pages/` one folder per page, `src/ui/` the shared controls, `e2e/` the Playwright tests. |
+| `xtask` | The test runner: `cargo xtask test`. |
+
+## Once, on a new computer
+
+You need Rust (stable, through rustup), Node 22 or later and pnpm. Then, from the repository root:
+
+```sh
+pnpm --dir web install
+pnpm --dir web exec playwright install chromium
+```
+
+`varlinkctl` (part of systemd) is handy for talking to the sockets by hand, but nothing needs it.
+
+## Run it
+
+Three terminals, from the repository root. The order doesn't matter: the core waits for a HAL, and the web UI reconnects to the core.
+
+```sh
+cargo run -p wrenway-simulator     # 1. the hardware simulator, on the HAL's socket
+cargo run -p wrenway-core          # 2. the core: store, REST API, live updates
+pnpm --dir web dev                 # 3. the web UI with hot reload: http://localhost:5173
+```
+
+- The core listens on `http://127.0.0.1:8780`. The Vite dev server forwards `/api`, the WebSocket at `/api/v1/events` included, to it. To use a core elsewhere: `WRENWAY_CORE=http://127.0.0.1:9000 pnpm --dir web dev`.
+- Open the web UI at phone width (the browser's device mode). `pnpm --dir web dev --host` lets a phone on your network open it too.
+- The store is `~/.local/state/wrenway/store.sqlite` (`$XDG_STATE_HOME/wrenway/` if that is set). Stop the core and delete the file to start over.
+- The sockets are `$XDG_RUNTIME_DIR/wrenway/hal.sock` (the HAL's) and `$XDG_RUNTIME_DIR/wrenway/simulator.sock` (the simulator's control socket). A socket path must be shorter than 108 bytes.
+- To run a second set side by side, give each program its own paths and port: `wrenway-core --db FILE --hal SOCKET --listen ADDRESS`, `wrenway-sim --socket SOCKET --control SOCKET`. `--help` on each lists the options.
+
+The core exits with 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the port), 2 when its command line is wrong, and 3 when it refuses the HAL because the HAL speaks another contract version.
+
+## The hardware simulator's command line
+
+With the simulator running, from another terminal:
+
+```sh
+cargo run -q -p wrenway-simulator -- lease 02:00:00:00:00:01 --hostname tablet   # a device asks for an address
+cargo run -q -p wrenway-simulator -- show                                        # what the core handed each area
+```
+
+| Command | What it does |
+| --- | --- |
+| `wrenway-sim` or `wrenway-sim run` | Runs the simulator. It prints each desired state the core hands it, and each observation it reports. |
+| `wrenway-sim run --contract-version N` | Answers the handshake with contract version N, to see a core refuse a HAL it doesn't support. |
+| `wrenway-sim lease HARDWARE_ADDRESS [--hostname NAME] [--ip ADDRESS]` | A device asks for an address (DHCPv4) and gets a lease, which the simulator reports to the core. It prints the lease as JSON. Without `--ip` it gets the next free address from `192.0.2.100` up. |
+| `wrenway-sim show` | Prints, as JSON, the desired state the core last handed each area (`null` when it hasn't yet). Until Activate, every device is in `reachability.black_hole`. |
+
+After a `cargo build`, `target/debug/wrenway-sim` is the same program without cargo in front. Every subcommand exits with 0 when it worked, 1 when it didn't (the reason is on stderr), and 2 when its command line is wrong. A core that connects to the simulator later still hears every lease handed out so far.
+
+The subcommands are thin clients of the control socket, so an agent can call it directly with any Varlink client:
+
+```sh
+varlinkctl call "unix:$XDG_RUNTIME_DIR/wrenway/simulator.sock" org.wrenway.simulator.Devices.Lease '{"hardware_address":"02:00:00:00:00:01","hostname":"tablet"}'
+varlinkctl introspect "unix:$XDG_RUNTIME_DIR/wrenway/simulator.sock" org.wrenway.simulator.Devices
+varlinkctl introspect "unix:$XDG_RUNTIME_DIR/wrenway/hal.sock" org.wrenway.hal.Reachability
+```
+
+## The REST API and the generated client
+
+The OpenAPI document is generated from the Rust code (`utoipa`, next to each handler) and served by the core at `/api/v1/openapi.json`. The web UI's types and client are generated from it. After changing the API in Rust:
+
+```sh
+pnpm --dir web gen:api
+```
+
+It writes `web/src/api/openapi.json` and `web/src/api/schema.d.ts`; commit both. Never edit them by hand. When they are out of date, the Rust test `the_web_uis_copy_of_the_openapi_document_is_up_to_date` and `pnpm --dir web check:api` fail.
+
+## Tests
+
+Every test command exits with 0 only when everything passed, and leaves its results in `test-results/` (ignored by git).
+
+| Command | What it runs | Results |
+| --- | --- | --- |
+| `cargo xtask test` | Every suite below, in order | `test-results/summary.json` (which suites passed), and each suite's log |
+| `cargo xtask test lint` | `cargo fmt --check`, and clippy with warnings as errors | `test-results/lint.log` |
+| `cargo xtask test rust` | `cargo test --workspace`: unit tests with the mock HAL, store tests on in-memory SQLite, socket tests, API tests | `test-results/rust.log` |
+| `cargo xtask test web` | `pnpm install`, `check:api`, `typecheck` and `build` of the web UI | `test-results/web.log` |
+| `cargo xtask test e2e` | Playwright at phone width against the real core on the hardware simulator | `test-results/e2e.log`, and `test-results/e2e/`: `junit.xml`, `report/` (open `index.html`), `artifacts/` (each test's core and simulator logs, store, and a trace when it failed) |
+
+Several suites at once: `cargo xtask test lint rust`.
+
+While working, run single tests directly. These print to the terminal only, except Playwright, which still writes `test-results/e2e/`:
+
+```sh
+cargo test -p wrenway-core engine                    # tests whose name contains "engine"
+cargo test -p wrenway-core --test api devices        # the API tests of one resource
+pnpm --dir web typecheck
+pnpm --dir web test:e2e e2e/devices.spec.ts          # builds the Rust programs first
+```
+
+`pnpm --dir web test:e2e` builds the core and the simulator, starts Vite once, and gives each test a fresh simulator and core of its own, on free ports and temporary sockets, so several checkouts can run it at the same time.
+
+## Conventions this build set
+
+Later slices follow these, so the parts keep fitting together.
+
+**Where things go**
+
+- A REST resource is a file in `crates/core/src/api/`, with its handlers and a `routes()` merged in `api/mod.rs`. Its type, as clients see it, is in `resources/`; what people set is in `state/`; how its `status` is worked out is in `derive/`. Its tests are a module in `crates/core/tests/api/`.
+- A live topic is a variant of `Topic` and `ServerMessage` in `api/events.rs`. Every topic sends `snapshot` (all items) first and then `changed` (one item as it is now), so the web UI's one hook, `useLive(topic)`, serves them all.
+- A HAL area is a file in `crates/hal/src/areas/`, a method `apply_<area>` on `Hal`, an interface in `crates/hal/src/varlink/server/`, a call in `varlink/client.rs`, and a `Call` in the mock. Its desired state is worked out in `crates/core/src/derive/<area>.rs` and added to `Desired`. The simulator records it in `world.rs` and shows it in `Areas`.
+- A simulator command is a method on an interface in `crates/simulator/src/control/` (one file per group of commands) and a subcommand in its `main.rs`. It gains a command only when a test needs it.
+- A page of the web UI is a folder in `web/src/pages/` and an entry in `PAGES` in `App.tsx`. The tab bar appears once there are two pages.
+
+**Rules**
+
+- The core never reads the time from its OS: it asks the HAL (`Hal::now`). Clippy refuses `SystemTime::now`, `jiff::Timestamp::now` and `jiff::Zoned::now` in the core (`crates/core/clippy.toml`), and SQL never uses SQLite's own clock.
+- A resource is `{ "id", "spec", "status" }`; a collection is `{ "items": [...] }`. JSON fields are `snake_case`. A `PATCH` takes the fields of `spec` to change and refuses any other field. A refusal is `{ "code", "message" }`, with 404 when the thing doesn't exist and 422 when the change can't be made.
+- The store's schema changes only by a new file in `crates/core/src/store/migrations/`, added at the end of `MIGRATIONS`. A new field of the state document needs `#[serde(default)]`.
+- Each HAL call takes the whole desired state of one area. An observation is a struct with one optional field per kind. On types that cross the HAL's socket, comment fields with `//`, not `///` (zlink 0.9 puts field doc comments where `varlinkctl` can't parse the description).
+- Tests check external behaviour only: what a module returns, what the API answers, what the HAL was handed, what the page shows. Store tests run on SQLite, never a hand-written mock of it.
