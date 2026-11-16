@@ -243,9 +243,10 @@ export interface paths {
          *     revision, so that it can be undone the same way. Everything anyone set returns to what it was
          *     then, the accounts' passwords included; who is signed in, and what the appliance only observes,
          *     stays as it is.
-         * @description It is a risky change: it is applied at once and answers the confirm window it opens. Unless the
-         *     client confirms it (`POST /changesets/pending/confirm`) before the window's deadline, 90 seconds
-         *     by the appliance's clock, it reverts, and the revert is a revision of its own.
+         * @description It is a risky change: it is applied at once and answers the confirm window it opens, or joins
+         *     when one is open already. Unless the client confirms the window (`POST
+         *     /changesets/pending/confirm`) before its deadline, 90 seconds after the window's latest change by
+         *     the appliance's clock, every change in it reverts, and the revert is a revision of its own.
          */
         post: operations["roll_back"];
         delete?: never;
@@ -1708,7 +1709,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Rolled back: the new revision, pending in the confirm window */
+            /** @description Rolled back: the new revision, pending in the confirm window it opened or joined */
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -1735,7 +1736,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It can't be rolled back now: the appliance is as it was then already, a change is pending, or the appliance can't reach its hardware */
+            /** @description It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware */
             422: {
                 headers: {
                     [name: string]: unknown;

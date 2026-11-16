@@ -16,8 +16,6 @@ pub struct Change<'a> {
     pub after: &'a State,
     /// It is a rollback: it returns the appliance to an earlier revision.
     pub rollback: bool,
-    /// A confirm window is open: a risky change is pending.
-    pub pending: bool,
 }
 
 /// What the rules say about a change that may be made.
@@ -30,17 +28,10 @@ pub enum Verdict {
     Risky,
 }
 
-/// Whether `change` may be made, and whether it is risky.
+/// Whether `change` may be made, and whether it is risky. Nothing is refused for being made while a
+/// confirm window is open: the engine has every change made then join the window, risky or not.
 pub fn check(change: &Change) -> Result<Verdict, Refusal> {
-    let Change { before, after, rollback, pending } = *change;
-    // One risky change at a time: until it is confirmed or reverted, nothing else is changed, so that
-    // a revert returns to a state somebody confirmed. (Later, changes join the open window instead.)
-    if pending {
-        return Err(Refusal::invalid(
-            "change_pending",
-            "A change is waiting to be confirmed. Try again once it is confirmed or reverted.",
-        ));
-    }
+    let Change { before, after, rollback } = *change;
     // Before Activate nothing is routed, so nothing can cut anyone off, and there is no history to
     // revert to.
     if !before.activated {
@@ -60,10 +51,7 @@ fn management(state: &State) -> Vec<(GroupId, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        refusal::RefusalKind,
-        state::{GroupId, GroupSpec},
-    };
+    use crate::state::{GroupId, GroupSpec};
 
     fn activated() -> State {
         State { activated: true, wan_port: Some(2), ..State::default() }
@@ -79,7 +67,7 @@ mod tests {
     }
 
     fn change<'a>(before: &'a State, after: &'a State) -> Change<'a> {
-        Change { before, after, rollback: false, pending: false }
+        Change { before, after, rollback: false }
     }
 
     #[test]
@@ -117,15 +105,5 @@ mod tests {
         let renamed = with_home(|home| home.name = "Family".into());
 
         assert_eq!(check(&Change { rollback: true, ..change(&before, &renamed) }), Ok(Verdict::Risky));
-    }
-
-    #[test]
-    fn while_a_change_is_pending_no_other_change_is_made() {
-        let before = activated();
-        let moved = State { wan_port: Some(4), ..activated() };
-
-        let refused = check(&Change { pending: true, ..change(&before, &moved) }).unwrap_err();
-
-        assert_eq!((refused.kind, refused.code()), (RefusalKind::Invalid, "change_pending"));
     }
 }

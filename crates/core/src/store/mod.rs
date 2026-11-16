@@ -55,9 +55,9 @@ pub struct Window {
 pub enum WindowAfter {
     /// Nothing: it stays as it is, open or not.
     Unchanged,
-    /// The revision is a risky change, pending until `deadline`: it opens the window, which reverts
-    /// to the revision before it. (Only when no window is open: while one is, the engine makes no
-    /// change.)
+    /// The revision is pending until `deadline`. With no window open it opens one, which reverts to
+    /// the revision before it. With one open it joins it: the window still reverts to the revision
+    /// it did, so every change in it reverts together, and its deadline moves to `deadline`.
     Pending { deadline: jiff::Timestamp },
     /// The revision is a revert: it closes the window.
     Closed,
@@ -89,6 +89,9 @@ pub trait Store: Send {
     /// The newest revisions, newest first: at most `limit`, and with `before`, only those older than
     /// that one. Each comes with when, who and its summary, without the state it holds.
     fn latest_revisions(&self, before: Option<RevisionId>, limit: usize) -> Result<Vec<Revision>, StoreError>;
+    /// Every revision after `id`, oldest first, each without the state it holds: those in a confirm
+    /// window that reverts to `id`.
+    fn revisions_after(&self, id: RevisionId) -> Result<Vec<Revision>, StoreError>;
     /// The whole state a revision holds, exactly as it was saved; `None` for a revision there isn't.
     fn revision_state(&self, id: RevisionId) -> Result<Option<State>, StoreError>;
 

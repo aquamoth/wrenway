@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::support::{PASSWORD, TestCore};
+use crate::support::{Client, Live, PASSWORD, TestCore};
 
 const TABLET: &str = "02:00:00:00:00:01";
 
@@ -145,16 +145,120 @@ async fn a_change_to_the_wan_or_to_a_groups_management_access_goes_through_the_w
 }
 
 #[tokio::test]
-async fn while_a_change_is_pending_another_is_refused_and_a_fixed_groups_management_access_never_changes() {
+async fn a_fixed_groups_management_access_never_changes() {
     let core = TestCore::activated().await;
-    core.patch("/api/v1/wans/1", json!({ "spec": { "port": 4 } })).await;
 
-    let (status, refused) = core.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
-    let (fixed, _) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "management": true } })).await;
+    let (status, refused) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "management": true } })).await;
 
-    assert_eq!((status, refused["code"].as_str()), (422, Some("change_pending")));
-    assert_eq!(fixed, 422);
-    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["name"], "Home");
+    assert_eq!((status, refused["code"].as_str()), (422, Some("fixed_group")));
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+}
+
+/// Another browser, signed in with a session of its own.
+async fn another_client(core: &TestCore) -> Client {
+    let mut other = core.anonymous();
+    assert_eq!(other.sign_in(PASSWORD).await.0, 204);
+    other
+}
+
+/// Both clients' live sockets, each subscribed to `topic`, with its snapshot read.
+async fn both_following(first: &Client, second: &Client, topic: &str) -> [Live; 2] {
+    let mut both = [first.live().await, second.live().await];
+    for live in &mut both {
+        live.subscribe(topic).await;
+        live.next().await;
+    }
+    both
+}
+
+/// The window after the rollback to revision 1 (revision 3) was joined by Home renamed "Family"
+/// (revision 4) at 00:01:00, from another client.
+fn joined_window() -> Value {
+    json!({
+        "id": "3",
+        "status": {
+            "revisions": [
+                by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1"),
+                by_root("4", "2030-01-01T00:01:00Z", "Renamed access group \"Home\" to \"Family\"")
+            ],
+            "reverts_to": "2",
+            "deadline": "2030-01-01T00:02:30+00:00"
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_change_another_client_makes_while_one_is_pending_joins_the_window_and_a_confirm_keeps_both() {
+    let core = TestCore::activated().await;
+    let tablet = with_the_tablet_at_home(&core).await;
+    let other = another_client(&core).await;
+    assert_eq!(core.post("/api/v1/revisions/1/rollback", json!({})).await.0, 201);
+    let mut live = both_following(&core.client, &other, "confirm_window").await;
+    core.mock.set_time("2030-01-01T00:01:00Z".parse().unwrap());
+
+    let (status, home) = other.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
+
+    assert_eq!((status, &home["spec"]["name"]), (200, &json!("Family")), "applied at once, not refused");
+    for live in &mut live {
+        assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "changed", "item": joined_window() }));
+    }
+    assert_eq!(other.get("/api/v1/changesets/pending").await, (200, joined_window()));
+
+    // The client that made the rollback confirms the window it was answered, and every change in it stays.
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3" })).await.0, 204);
+
+    for live in &mut live {
+        assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] }));
+    }
+    core.mock.jump_to("2030-01-01T00:05:00Z".parse().unwrap());
+    let (_, revisions) = other.get("/api/v1/revisions").await;
+    assert_eq!(
+        revisions["items"][0]["status"]["summary"], "Renamed access group \"Home\" to \"Family\"",
+        "nothing reverted"
+    );
+    assert_eq!(other.get("/api/v1/groups/home").await.1["spec"]["name"], "Family");
+    assert_eq!(other.get(&tablet).await.1["spec"]["group"], "untrusted");
+}
+
+#[tokio::test]
+async fn with_no_confirm_every_change_in_the_window_reverts_together_at_its_last_deadline_and_both_clients_hear_one_revert()
+ {
+    let core = TestCore::activated().await;
+    let tablet = with_the_tablet_at_home(&core).await;
+    let other = another_client(&core).await;
+    core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    core.mock.set_time("2030-01-01T00:01:00Z".parse().unwrap());
+    other.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
+    let [mut first, mut second] = both_following(&core.client, &other, "revisions").await;
+    for live in [&mut first, &mut second] {
+        live.subscribe("confirm_window").await;
+        live.next().await;
+    }
+
+    // The rollback's own deadline passes: the rename restarted the 90 seconds.
+    core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
+    assert!(first.is_quiet().await && second.is_quiet().await, "nothing reverts yet");
+    assert_eq!(core.get("/api/v1/changesets/pending").await, (200, joined_window()));
+
+    core.mock.jump_to("2030-01-01T00:02:30Z".parse().unwrap());
+
+    let revert = json!({
+        "id": "5",
+        "status": {
+            "made_at": "2030-01-01T00:02:30Z",
+            "made_by": null,
+            "summary": "Reverted revisions 3 and 4: nobody confirmed them"
+        }
+    });
+    for live in [&mut first, &mut second] {
+        let heard = [live.next().await, live.next().await];
+        assert!(heard.contains(&json!({ "topic": "revisions", "kind": "changed", "item": revert })), "{heard:?}");
+        assert!(heard.contains(&json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] })), "{heard:?}");
+        assert!(live.is_quiet().await, "one revert, for both changes");
+    }
+    assert_eq!(other.get("/api/v1/groups/home").await.1["spec"]["name"], "Home");
+    assert_eq!(other.get(&tablet).await.1["spec"]["group"], "home");
+    assert_eq!(routed(&core), in_group("home"));
 }
 
 #[tokio::test]
