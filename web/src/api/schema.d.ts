@@ -157,8 +157,8 @@ export interface paths {
         head?: never;
         /**
          * Change what people set for an access group, such as its name. It applies at once, and every
-         *     live subscriber hears the group as it is now. Visitors, Untrusted and the Black hole keep their
-         *     names (`status.fixed`).
+         *     live subscriber hears the group as it is now. Visitors and Untrusted keep their names
+         *     (`status.fixed`): for them only the name they have is taken.
          */
         patch: operations["update_group"];
         trace?: never;
@@ -477,8 +477,8 @@ export interface components {
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
             /**
-             * @description A new name: 1 to 64 characters, without leading or trailing spaces. Visitors, Untrusted and
-             *     the Black hole keep their names.
+             * @description A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted
+             *     keep their names: for them only the name they have is taken.
              */
             name?: string | null;
         };
@@ -492,8 +492,8 @@ export interface components {
              */
             built_in: boolean;
             /**
-             * @description Its name and its rules are the appliance's own (Visitors, Untrusted and the Black hole): it
-             *     can't be renamed or given other rules.
+             * @description Its name and its rules are the appliance's own (Visitors and Untrusted): it can't be renamed
+             *     or given other rules.
              */
             fixed: boolean;
         };

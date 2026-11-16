@@ -2,12 +2,13 @@
 // its head (icon, name as an inline field, and the access group it is in), a word on what that group
 // means for it where that matters, and what the appliance knows about it. Each part is a component
 // of its own, in the order the sheet shows them; a control for the device goes in under the head.
-import { api, type Device, type Group } from '../api/client'
+import { api, MAX_NAME, type Device, type Group } from '../api/client'
 import { useLive } from '../api/live'
 import type { SheetProps } from '../daily/sheets'
 import { useGroup } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { BottomSheet } from '../ui/BottomSheet'
+import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 
@@ -18,7 +19,7 @@ export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) 
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name}>
       <DeviceHead device={device} group={group} />
-      {group && <DeviceNotice group={group} />}
+      <DeviceNotice group={device.spec.group} />
       <DeviceDetails device={device} />
     </BottomSheet>
   )
@@ -34,7 +35,7 @@ function DeviceHead({ device, group }: { device: Device; group: Group | undefine
     <div>
       <div className="flex items-center gap-3">
         <span className="text-4xl" aria-hidden="true">❔</span>
-        <InlineField label="Name" value={device.spec.name} save={rename} maxLength={64} className="min-w-0 flex-1" />
+        <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
       <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-600">
         <span aria-hidden="true">{lookOf(device.spec.group).icon}</span>
@@ -44,13 +45,11 @@ function DeviceHead({ device, group }: { device: Device; group: Group | undefine
   )
 }
 
-/** What being in Untrusted or the Black hole means for the device; nothing for any other group. */
-function DeviceNotice({ group }: { group: Group }) {
-  if (group.id === 'untrusted')
-    return <p className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm">The appliance doesn't recognise this device. It can't reach anything at home while you decide.</p>
-  if (group.id === 'black_hole')
-    return <p className="mt-4 rounded-2xl bg-slate-900 p-4 text-sm text-white">Looks online to itself. Every packet is logged and dropped.</p>
-  return null
+/** What being in its access group means for the device, where the web UI has words for it (Untrusted, the Black hole). */
+function DeviceNotice({ group }: { group: string }) {
+  const { forDevice } = lookOf(group)
+  if (!forDevice) return null
+  return <p className={cx('mt-4 rounded-2xl p-4 text-sm', forDevice.note)}>{forDevice.text}</p>
 }
 
 /** What the appliance knows about the device. */

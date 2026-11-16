@@ -24,6 +24,13 @@ pub struct SeenDevice {
     pub last_seen: jiff::Timestamp,
 }
 
+impl SeenDevice {
+    /// Whether the HAL sees the device on the network now: any of its hardware addresses is online.
+    pub fn is_online(&self, online: &Online) -> bool {
+        self.hardware_addresses.iter().any(|a| online.contains(a))
+    }
+}
+
 /// The hardware addresses the HAL sees on the network now, lowercase: the devices that are online.
 ///
 /// This is live state, like [`Ports`]: the engine keeps it in memory for as long as one HAL is

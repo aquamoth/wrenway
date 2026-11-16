@@ -4,7 +4,7 @@
 //!
 //! History starts at Activate ([`Engine::activate`]), which saves revision 1. The wizard's saves
 //! before it are not revisions; from Activate on, every change people make is one, the way
-//! [`Engine::stamp`] says. The confirm window joins here in a later slice.
+//! [`Engine::commit`] says. The confirm window joins here in a later slice.
 //!
 //! Four locks, for four jobs:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
@@ -24,7 +24,7 @@ use wrenway_hal::{Hal, HalError, Observation};
 use crate::{
     credentials,
     derive::{self, Desired},
-    observations::{Online, PortLeases, Ports, SeenDevice},
+    observations::{Online, PortLeases, Ports},
     refusal::Refusal,
     resources::{Account, Author, Device, Group, Revision, RevisionStatus, Setup, Wan, WanId},
     state::{self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Role, SetupSpecPatch, WanSpecPatch},
@@ -125,26 +125,22 @@ impl Engine {
     /// change is saved before this returns, so it survives a restart.
     pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch, by: Option<Author>) -> Result<Wan, Error> {
         let mut conn = self.connection.lock().await;
-        let stamp = self.stamp(&conn, by).await?;
-        let (wan, desired) = {
-            let mut store = self.store();
-            let mut state = store.state()?;
-            let ports = self.ports().clone();
-            let current = find_wan(derive::wans(&state, ports.as_ref()), id)?;
-            let by_hand = patch.apply_to(state.wan_port, ports.as_ref().map(|p| p.all.as_slice()))?;
-            // Nothing to save when it is already the choice. The port the appliance picked by
-            // itself is saved when it is chosen by hand, so it no longer moves.
-            if by_hand == state.wan_port {
-                return Ok(current);
-            }
-            state.wan_port = by_hand;
-            let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
-            save_change(&mut **store, &state, stamp, || match wan.spec.port {
-                Some(port) => format!("Set the WAN to port {port}"),
-                None => "Set no WAN".into(),
-            })?;
-            (wan, derive::desired(&state, &store.seen_devices()?, &ports.unwrap_or_default()))
+        let mut state = self.store().state()?;
+        let ports = self.ports().clone();
+        let current = find_wan(derive::wans(&state, ports.as_ref()), id)?;
+        let by_hand = patch.apply_to(state.wan_port, ports.as_ref().map(|p| p.all.as_slice()))?;
+        // Nothing to save when it is already the choice. The port the appliance picked by itself is
+        // saved when it is chosen by hand, so it no longer moves.
+        if by_hand == state.wan_port {
+            return Ok(current);
+        }
+        state.wan_port = by_hand;
+        let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
+        let summary = match wan.spec.port {
+            Some(port) => format!("Set the WAN to port {port}"),
+            None => "Set no WAN".into(),
         };
+        let desired = self.commit(&conn, by, &state, summary).await?;
         self.saved(&mut conn, desired, Changed::Wan(wan.clone())).await;
         Ok(wan)
     }
@@ -157,26 +153,24 @@ impl Engine {
         by: Option<Author>,
     ) -> Result<Device, Error> {
         let mut conn = self.connection.lock().await;
-        let stamp = self.stamp(&conn, by).await?;
-        let (device, desired) = {
-            let mut store = self.store();
-            let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
-            let mut state = store.state()?;
-            let current = derive::device(&state, &seen, &self.online());
-            let spec = patch.apply_to(&current.spec, &GroupId::built_in())?;
-            // Nothing to save when it is what the device has already. Except that a name given to a
-            // device still on its default spec is saved, even when it is the name it shows, so that
-            // it stays when the device's hostname changes.
-            let named = patch.name.is_some() && !state.devices.contains_key(id);
-            if spec == current.spec && !named {
-                return Ok(current);
-            }
-            state.devices.insert(id.clone(), spec.clone());
-            let group = derive::group(&state, &spec.group).map_or_else(|| spec.group.to_string(), |g| g.spec.name);
-            save_change(&mut **store, &state, stamp, || spec.summary_since(&current.spec, &group))?;
-            let ports = self.ports().clone().unwrap_or_default();
-            (derive::device(&state, &seen, &self.online()), derive::desired(&state, &store.seen_devices()?, &ports))
+        let (seen, mut state) = {
+            let store = self.store();
+            (store.seen_device(id)?.ok_or_else(|| no_device(id))?, store.state()?)
         };
+        let current = derive::device(&state, &seen, &self.online());
+        let spec = patch.apply_to(&current.spec, &GroupId::built_in())?;
+        // Nothing to save when it is what the device has already. Except that a name given to a
+        // device still on its default spec is saved, even when it is the name it shows, so that it
+        // stays when the device's hostname changes.
+        let named = patch.name.is_some() && !state.devices.contains_key(id);
+        if spec == current.spec && !named {
+            return Ok(current);
+        }
+        let group = derive::group(&state, &spec.group).map_or_else(|| spec.group.to_string(), |g| g.spec.name);
+        let summary = spec.summary_since(&current.spec, &group);
+        state.devices.insert(id.clone(), spec);
+        let desired = self.commit(&conn, by, &state, summary).await?;
+        let device = derive::device(&state, &seen, &self.online());
         self.saved(&mut conn, desired, Changed::Device(device.clone())).await;
         Ok(device)
     }
@@ -194,20 +188,16 @@ impl Engine {
     /// this returns.
     pub async fn update_group(&self, id: &GroupId, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
         let mut conn = self.connection.lock().await;
-        let stamp = self.stamp(&conn, by).await?;
-        let (group, desired) = {
-            let mut store = self.store();
-            let mut state = store.state()?;
-            let current = derive::group(&state, id).ok_or_else(|| no_group(id))?;
-            let spec = patch.apply_to(id, &current.spec)?;
-            if spec == current.spec {
-                return Ok(current);
-            }
-            state.groups.insert(id.clone(), spec.clone());
-            save_change(&mut **store, &state, stamp, || spec.summary_since(&current.spec))?;
-            let group = derive::group(&state, id).ok_or_else(|| no_group(id))?;
-            (group, derive::desired(&state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
-        };
+        let mut state = self.store().state()?;
+        let current = derive::group(&state, id).ok_or_else(|| no_group(id))?;
+        let spec = patch.apply_to(id, &current.spec)?;
+        if spec == current.spec {
+            return Ok(current);
+        }
+        let summary = spec.summary_since(&current.spec);
+        state.groups.insert(id.clone(), spec);
+        let desired = self.commit(&conn, by, &state, summary).await?;
+        let group = derive::group(&state, id).ok_or_else(|| no_group(id))?;
         self.saved(&mut conn, desired, Changed::Group(group.clone())).await;
         Ok(group)
     }
@@ -252,13 +242,13 @@ impl Engine {
     /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
     /// that connects later gets it.
     ///
-    /// From then on every change people make is a revision too (see [`Engine::stamp`]).
+    /// From then on every change people make is a revision too (see [`Engine::commit`]).
     pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
         let mut conn = self.connection.lock().await;
         state::check_activate(&self.store().state()?)?;
         // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
         // fixed.
-        let Stamp { made_at, made_by } = stamp(&conn, by, "it can't be activated").await?;
+        let Stamp { made_at, made_by } = stamp_revision(&conn, by, "it can't be activated").await?;
         let (revision, desired) = {
             let mut store = self.store();
             let mut state = store.state()?;
@@ -306,16 +296,11 @@ impl Engine {
         }
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
-        let stamp = self.stamp(&conn, by).await?;
-        let (account, desired) = {
-            let mut store = self.store();
-            let mut state = store.state()?;
-            let saved = state.accounts.get_mut(id).ok_or_else(|| no_account(id))?;
-            saved.password_hash = hash;
-            let account = derive::account(id, saved);
-            save_change(&mut **store, &state, stamp, || format!("Changed the password of {id}"))?;
-            (account, derive::desired(&state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
-        };
+        let mut state = self.store().state()?;
+        let saved = state.accounts.get_mut(id).ok_or_else(|| no_account(id))?;
+        saved.password_hash = hash;
+        let account = derive::account(id, saved);
+        let desired = self.commit(&conn, by, &state, format!("Changed the password of {id}")).await?;
         hand_over_saved(&mut conn, desired).await;
         Ok(account)
     }
@@ -384,21 +369,44 @@ impl Engine {
             .expect("checking never panics")
     }
 
-    /// How a change people make is kept: the one rule for every change, from a rename to a new
-    /// password. Asked under the connection lock, before the store is locked, since the time comes
-    /// from the HAL.
+    /// Saves a change people made: `state` is the whole state with the change made, and `summary`
+    /// says what changed. This is the one way every change is saved, from a rename to a new
+    /// password, so every kind of change becomes a revision the same way. It answers what the HAL
+    /// should be handed now, for [`Engine::saved`].
     ///
-    /// - Before Activate: `None`. The change is saved as the current state, and is no revision:
-    ///   history starts at Activate.
-    /// - From Activate on: when, by the HAL's clock, and who makes it (`by`). The change is saved as
-    ///   a revision too, with a summary of what changed ([`save_change`]). A change from nobody
-    ///   signed in is refused then, and so is one while no HAL is connected, since there is no clock
-    ///   to stamp it with.
-    async fn stamp(&self, conn: &HalConnection, by: Option<Author>) -> Result<Option<Stamp>, Error> {
-        if !self.store().state()?.activated {
-            return Ok(None);
+    /// Called under the connection lock, once the change is checked and known to change something:
+    /// a change that can't be made, or makes no difference, is answered before this, without the
+    /// HAL's clock. Nothing else changes the state while the connection lock is held, so the state
+    /// read for the check is still the current one here.
+    ///
+    /// - Before Activate, the state is saved as it is, and is no revision: history starts at
+    ///   Activate.
+    /// - From Activate on, it is saved as a revision too, stamped with the time by the HAL's clock
+    ///   and who made it (`by`). A change from nobody signed in is refused then, and so is one while
+    ///   no HAL is connected, since there is no clock to stamp it with.
+    async fn commit(
+        &self,
+        conn: &HalConnection,
+        by: Option<Author>,
+        state: &state::State,
+        summary: String,
+    ) -> Result<Desired, Error> {
+        // The time is asked of the HAL while the store is not locked: the store's lock is never held
+        // while the engine waits on the HAL. (`activated` is read in a statement of its own, so the
+        // lock taken to read it is let go before the wait.)
+        let activated = self.store().state()?.activated;
+        let stamp = match activated {
+            true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
+            false => None,
+        };
+        let mut store = self.store();
+        match stamp {
+            None => store.save_state(state)?,
+            Some(Stamp { made_at, made_by }) => {
+                store.save_revision(state, &RevisionStatus { made_at, made_by, summary })?;
+            }
         }
-        Ok(Some(stamp(conn, by, "nothing can be changed").await?))
+        Ok(derive::desired(state, &store.seen_devices()?, &self.ports().clone().unwrap_or_default()))
     }
 
     /// The end of every change people make, once it is saved: hands the HAL the areas that changed
@@ -427,7 +435,8 @@ impl Engine {
         Ok(())
     }
 
-    /// The HAL went away. Changes are still saved, and handed over when one connects again. What
+    /// The HAL went away. Before Activate, changes are still saved, and handed over when one connects
+    /// again; from Activate on, a change waits for it, since its revision needs the HAL's clock. What
     /// it saw is forgotten: the WAN is being checked, and no device is seen on the network, until a
     /// HAL reports again.
     pub async fn disconnected(&self) {
@@ -512,10 +521,9 @@ impl Engine {
         let before = online.clone();
         change(&mut online);
         let (state, seen) = (state?, seen?);
-        let on = |set: &Online, device: &SeenDevice| device.hardware_addresses.iter().any(|a| set.contains(a));
         Ok(seen
             .iter()
-            .filter(|device| on(&before, device) != on(&online, device))
+            .filter(|device| device.is_online(&before) != device.is_online(&online))
             .map(|device| Changed::Device(derive::device(&state, device, &online)))
             .collect())
     }
@@ -563,7 +571,7 @@ struct Stamp {
 /// Stamps a change that becomes a revision: now, by the HAL's clock, and `by`. Refused when nobody
 /// is signed in (`by` is `None`), and while no HAL is connected, since then there is no clock. `what`
 /// ends that refusal's message, after "so": "it can't be activated".
-async fn stamp(conn: &HalConnection, by: Option<Author>, what: &str) -> Result<Stamp, Error> {
+async fn stamp_revision(conn: &HalConnection, by: Option<Author>, what: &str) -> Result<Stamp, Error> {
     let made_by = by.ok_or_else(Refusal::not_signed_in)?;
     let hal = conn.hal.clone().ok_or_else(|| {
         Refusal::invalid(
@@ -572,23 +580,6 @@ async fn stamp(conn: &HalConnection, by: Option<Author>, what: &str) -> Result<S
         )
     })?;
     Ok(Stamp { made_at: hal.now().await?, made_by })
-}
-
-/// Saves a change people made to the state, as [`Engine::stamp`] decided: as the current state
-/// alone when it has no stamp, before Activate; from Activate on as a revision too, with the summary
-/// `summary` gives. Either way it is saved in one go.
-fn save_change(
-    store: &mut dyn Store,
-    state: &state::State,
-    stamp: Option<Stamp>,
-    summary: impl FnOnce() -> String,
-) -> Result<(), StoreError> {
-    match stamp {
-        None => store.save_state(state),
-        Some(Stamp { made_at, made_by }) => {
-            store.save_revision(state, &RevisionStatus { made_at, made_by, summary: summary() }).map(drop)
-        }
-    }
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
@@ -1648,6 +1639,29 @@ mod tests {
 
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_hal"));
         assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Home");
+        assert_eq!(summaries(&engine), ["Activated"]);
+    }
+
+    #[tokio::test]
+    async fn while_no_hal_is_connected_a_change_is_checked_first_and_one_that_changes_nothing_is_answered() {
+        let (engine, _mock, tablet) = activated_with_a_tablet().await;
+        engine.disconnected().await;
+
+        let unchanged = engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web()).await.unwrap();
+        let Err(Error::Refused(missing)) =
+            engine.update_device(&DeviceId("7".into()), &rename("Kitchen tablet"), root_on_the_web()).await
+        else {
+            panic!("device 7 was changed")
+        };
+        let Err(Error::Refused(empty)) =
+            engine.update_group(&GroupId::home(), &rename_group(" "), root_on_the_web()).await
+        else {
+            panic!("the empty name was taken")
+        };
+
+        assert_eq!(unchanged.spec.name, "tablet");
+        assert_eq!((missing.kind, missing.code()), (RefusalKind::NotFound, "no_such_device"));
+        assert_eq!((empty.kind, empty.code()), (RefusalKind::Invalid, "invalid_name"));
         assert_eq!(summaries(&engine), ["Activated"]);
     }
 

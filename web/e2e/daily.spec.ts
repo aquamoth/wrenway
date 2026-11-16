@@ -61,6 +61,12 @@ test('the Home tab counts the devices and who is online, and names the untrusted
   await expect(sheet.getByRole('button', { name: /tablet/ })).toBeVisible()
   await expect(sheet.getByRole('button', { name: /laptop/ })).toContainText('Offline')
 
+  // A device in the Black hole is off the network for good: Home doesn't count it.
+  await testbed.device('02:00:00:00:00:03', 'stranger', 'black_hole')
+  await expect(page.getByRole('button', { name: /untrusted device/ })).toContainText('2 untrusted devices')
+  await expect(devicesCard).toContainText('2 devices')
+  await expect(devicesCard).toContainText('1 online')
+
   // The devices card goes to the Devices tab.
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()

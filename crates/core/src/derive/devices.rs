@@ -11,7 +11,7 @@ pub fn device(state: &State, seen: &SeenDevice, online: &Online) -> Device {
         id: seen.id.clone(),
         spec: spec(state, seen),
         status: DeviceStatus {
-            online: seen.hardware_addresses.iter().any(|a| online.contains(a)),
+            online: seen.is_online(online),
             hardware_addresses: seen.hardware_addresses.clone(),
             ip_address: seen.ip_address.clone(),
             hostname: seen.hostname.clone(),

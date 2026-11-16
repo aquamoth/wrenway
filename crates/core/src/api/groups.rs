@@ -51,8 +51,8 @@ async fn get_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) ->
 }
 
 /// Change what people set for an access group, such as its name. It applies at once, and every
-/// live subscriber hears the group as it is now. Visitors, Untrusted and the Black hole keep their
-/// names (`status.fixed`).
+/// live subscriber hears the group as it is now. Visitors and Untrusted keep their names
+/// (`status.fixed`): for them only the name they have is taken.
 #[utoipa::path(
     patch,
     path = "/groups/{id}",

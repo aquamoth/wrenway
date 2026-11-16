@@ -6,7 +6,7 @@
 // primary button, here Done), and a choice the appliance refused is outlined red. Done dismisses the
 // sheet.
 import { useState } from 'react'
-import { api, type Device } from '../../api/client'
+import { api, MAX_NAME, type Device } from '../../api/client'
 import { useGroups } from '../../groups/live'
 import { lookOf } from '../../groups/look'
 import { BottomSheet } from '../../ui/BottomSheet'
@@ -30,7 +30,7 @@ export function DeviceSheet({ device, open, onClose }: { device: Device; open: b
     <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={[{ label: 'Done', primary: true, leaves: true }]}>
       <div className="flex items-center gap-3">
         <span className="text-4xl" aria-hidden="true">❔</span>
-        <InlineField label="Name" value={device.spec.name} save={rename} maxLength={64} className="min-w-0 flex-1" />
+        <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
       <div role="radiogroup" aria-label="Access group" className="mt-4 grid grid-cols-2 gap-2">
         {groups?.map((g) => {

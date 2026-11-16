@@ -8,6 +8,7 @@ import { useOpenSheet } from '../../daily/sheets'
 import { AccessLine } from '../../groups/access'
 import { GroupSheet } from '../../groups/GroupSheet'
 import { lookOf } from '../../groups/look'
+import { plural } from '../../ui/plural'
 
 export function GroupCard({ group, devices }: { group: Group; devices: number }) {
   const openSheet = useOpenSheet()
@@ -22,7 +23,7 @@ export function GroupCard({ group, devices }: { group: Group; devices: number })
         >
           <span className="block truncate font-semibold">{group.spec.name}</span>
           <span className="block text-xs text-slate-500">
-            {devices} device{devices === 1 ? '' : 's'}
+            {plural(devices, 'device')}
           </span>
         </button>
       </div>

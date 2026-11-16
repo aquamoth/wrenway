@@ -17,8 +17,8 @@ pub struct GroupStatus {
     /// Every appliance has it from the start (Home, Visitors, Untrusted and the Black hole): it
     /// can't be deleted.
     pub built_in: bool,
-    /// Its name and its rules are the appliance's own (Visitors, Untrusted and the Black hole): it
-    /// can't be renamed or given other rules.
+    /// Its name and its rules are the appliance's own (Visitors and Untrusted): it can't be renamed
+    /// or given other rules.
     pub fixed: bool,
     /// Whether anything stops its devices' network access right now.
     pub access: Access,

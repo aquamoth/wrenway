@@ -53,12 +53,12 @@ impl GroupId {
         GroupId::built_in().contains(self)
     }
 
-    /// Whether this group's name and rules are the appliance's own: Visitors, Untrusted and the
-    /// Black hole, whose names are words of the domain (`CONTEXT.md`) and whose rules never change.
-    /// Such a group can't be renamed. Home is built in too, but its name is a placeholder the
-    /// owner may change.
+    /// Whether this group's name and rules are the appliance's own: Visitors and Untrusted, which
+    /// `CONTEXT.md` says "can't be deleted, renamed or given other rules". Such a group can't be
+    /// renamed. The other built-in groups, Home and the Black hole, can't be deleted, but their names
+    /// can change.
     pub fn is_fixed(&self) -> bool {
-        matches!(self.0.as_str(), "visitors" | "untrusted" | "black_hole")
+        matches!(self.0.as_str(), "visitors" | "untrusted")
     }
 
     /// The spec of a built-in group that nobody changed; `None` for any other id.
@@ -110,8 +110,8 @@ pub struct GroupSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GroupSpecPatch {
-    /// A new name: 1 to 64 characters, without leading or trailing spaces. Visitors, Untrusted and
-    /// the Black hole keep their names.
+    /// A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted
+    /// keep their names: for them only the name they have is taken.
     #[serde(default)]
     pub name: Option<String>,
 }
@@ -128,10 +128,13 @@ impl GroupSpecPatch {
     pub fn apply_to(&self, id: &GroupId, spec: &GroupSpec) -> Result<GroupSpec, Refusal> {
         let mut spec = spec.clone();
         if let Some(name) = &self.name {
-            if id.is_fixed() {
+            let name = checked_name(name, "An access group's")?;
+            // A fixed group's own name is taken, so that a client may send a group's whole spec back
+            // with one field changed.
+            if id.is_fixed() && name != spec.name {
                 return Err(Refusal::invalid("fixed_group", format!("{} is built in: it keeps its name.", spec.name)));
             }
-            spec.name = checked_name(name, "An access group's")?;
+            spec.name = name;
         }
         Ok(spec)
     }
@@ -198,8 +201,8 @@ mod tests {
     }
 
     #[test]
-    fn visitors_untrusted_and_the_black_hole_keep_their_names() {
-        for id in [GroupId::visitors(), GroupId::untrusted(), GroupId::black_hole()] {
+    fn visitors_and_untrusted_keep_their_names() {
+        for id in [GroupId::visitors(), GroupId::untrusted()] {
             let spec = id.default_spec().unwrap();
 
             let refusal = rename("Guests").apply_to(&id, &spec).unwrap_err();
@@ -207,6 +210,20 @@ mod tests {
             assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "fixed_group"), "for {id}");
             assert_eq!(refusal.message(), format!("{} is built in: it keeps its name.", spec.name));
         }
+    }
+
+    #[test]
+    fn a_fixed_group_takes_its_own_name_so_a_patch_may_carry_it() {
+        let untrusted = GroupId::untrusted().default_spec().unwrap();
+
+        assert_eq!(rename(" Untrusted ").apply_to(&GroupId::untrusted(), &untrusted), Ok(untrusted));
+    }
+
+    #[test]
+    fn the_black_hole_can_be_renamed_like_home() {
+        let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &GroupId::black_hole().default_spec().unwrap());
+
+        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into() }));
     }
 
     #[test]

@@ -36,14 +36,14 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_appliance_has_the_four_built_in_groups_and_only_home_is_not_fixed() {
+    fn a_fresh_appliance_has_the_four_built_in_groups_and_only_visitors_and_untrusted_are_fixed() {
         assert_eq!(
             groups(&State::default()),
             vec![
                 named("home", "Home", false),
                 named("visitors", "Visitors", true),
                 named("untrusted", "Untrusted", true),
-                named("black_hole", "Black hole", true),
+                named("black_hole", "Black hole", false),
             ]
         );
     }

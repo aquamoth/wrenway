@@ -12,7 +12,11 @@ export type SheetProps = { open: boolean; onClose: () => void }
 
 type Draw = (sheet: SheetProps) => ReactNode
 
-const OpenSheet = createContext<(draw: Draw) => void>(() => {})
+// Outside a SheetHost nothing could draw the sheet, so opening one there is a mistake in the code, and
+// says so rather than doing nothing.
+const OpenSheet = createContext<(draw: Draw) => void>(() => {
+  throw new Error('A sheet was opened outside a SheetHost: the daily view (daily/Daily.tsx) holds one.')
+})
 
 /** Opens a sheet over everything on screen, the sheets already open included. */
 export const useOpenSheet = () => useContext(OpenSheet)

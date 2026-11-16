@@ -18,7 +18,7 @@ async fn the_built_in_access_groups_are_listed_in_the_order_they_are_offered() {
         group("home", "Home", false),
         group("visitors", "Visitors", true),
         group("untrusted", "Untrusted", true),
-        group("black_hole", "Black hole", true),
+        group("black_hole", "Black hole", false),
     ]});
     assert_eq!(core.get("/api/v1/groups").await, (200, expected));
 }
@@ -44,7 +44,7 @@ async fn home_is_renamed_in_place_and_the_new_name_stays() {
 }
 
 #[tokio::test]
-async fn visitors_untrusted_and_the_black_hole_keep_their_names() {
+async fn visitors_and_untrusted_keep_their_names() {
     let core = TestCore::start().await;
 
     let (status, error) = core.patch("/api/v1/groups/visitors", json!({ "spec": { "name": "Guests" } })).await;

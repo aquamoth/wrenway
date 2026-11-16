@@ -429,7 +429,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "Change what people set for an access group, such as its name. It applies at once, and every\nlive subscriber hears the group as it is now. Visitors, Untrusted and the Black hole keep their\nnames (`status.fixed`).",
+        "summary": "Change what people set for an access group, such as its name. It applies at once, and every\nlive subscriber hears the group as it is now. Visitors and Untrusted keep their names\n(`status.fixed`): for them only the name they have is taken.",
         "operationId": "update_group",
         "parameters": [
           {
@@ -1303,7 +1303,7 @@
               "string",
               "null"
             ],
-            "description": "A new name: 1 to 64 characters, without leading or trailing spaces. Visitors, Untrusted and\nthe Black hole keep their names."
+            "description": "A new name: 1 to 64 characters, without leading or trailing spaces. Visitors and Untrusted\nkeep their names: for them only the name they have is taken."
           }
         },
         "additionalProperties": false
@@ -1327,7 +1327,7 @@
           },
           "fixed": {
             "type": "boolean",
-            "description": "Its name and its rules are the appliance's own (Visitors, Untrusted and the Black hole): it\ncan't be renamed or given other rules."
+            "description": "Its name and its rules are the appliance's own (Visitors and Untrusted): it can't be renamed\nor given other rules."
           }
         }
       },
