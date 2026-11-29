@@ -27,7 +27,8 @@ pub struct WifiUpdate {
 
 /// Read the household's Wi-Fi: its name and its password, to share them, and the access points that
 /// serve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access
-/// point is trusted, which brings it in with a suggested name and password.
+/// point is trusted and isn't in the Black hole, which brings it in with a suggested name and
+/// password. Once it is in, it stays.
 #[utoipa::path(
     get,
     path = "/wifi",

@@ -4,7 +4,7 @@ use crate::state::{InfrastructureId, WifiSpec};
 
 /// The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
 /// path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
-/// point is trusted.
+/// point is trusted and isn't in the Black hole. Once it is in, it stays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Wifi {
     pub spec: WifiSpec,

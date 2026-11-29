@@ -21,13 +21,17 @@ type Field = keyof Schemas['WifiSpecPatch']
 export function WifiStep({ next }: StepProps) {
   const wifi = useLive('wifi')?.[0]
   const found = useLive('infrastructure')
-  const [refused, setRefused] = useState<Record<Field, boolean>>({ name: false, password: false })
+  // What each field needs, while the appliance refuses what was typed in it.
+  const [needs, setNeeds] = useState<Record<Field, string | null>>({ name: null, password: null })
   const [copied, setCopied] = useState(false)
 
   const change = async (spec: Schemas['WifiSpecPatch']) => {
     const { error } = await api.PATCH('/api/v1/wifi', { body: { spec } })
-    for (const field of Object.keys(spec) as Field[]) setRefused((r) => ({ ...r, [field]: !!error }))
-    if (spec.password !== undefined) setCopied(false)
+    if (spec.name !== undefined) setNeeds((n) => ({ ...n, name: error ? 'a shorter name' : null }))
+    if (spec.password !== undefined) {
+      setNeeds((n) => ({ ...n, password: error ? passwordNeeds(spec.password ?? '') : null }))
+      setCopied(false)
+    }
     return !error
   }
   const suggest = async (field: Field) => {
@@ -36,13 +40,13 @@ export function WifiStep({ next }: StepProps) {
   }
 
   const byHand = (wifi?.status.access_points ?? []).map((id) => found?.find((item) => item.id === id)?.spec.name).filter((name) => name !== undefined)
-  const label = refused.name
-    ? 'Next · needs a shorter name'
-    : refused.password ? `Next · needs ${MIN_WIFI_PASSWORD} to ${MAX_WIFI_PASSWORD} characters` : 'Next'
+  const needed = needs.name ?? needs.password
+  const label = needed ? `Next · needs ${needed}` : 'Next'
 
   return (
     <div>
-      {wifi && (
+      {/* Drawn once both have arrived, so the request to set them by hand is there from the start. */}
+      {wifi && found && (
         <>
           <div className="text-sm font-semibold text-slate-500">Wi-Fi name</div>
           <p className="text-sm text-slate-500">What everyone sees in their list of Wi-Fi networks.</p>
@@ -73,16 +77,24 @@ export function WifiStep({ next }: StepProps) {
               )}
             </div>
           </div>
-          {byHand.length > 0 && (
-            <p className="mt-6 text-slate-600">
-              The router can't change {list(byHand)}: set the same name and password on {byHand.length > 1 ? 'each of them' : 'it'} by hand.
-            </p>
-          )}
+          <p className="mt-6 text-slate-600">
+            {byHand.length > 0
+              ? `The router can't change ${list(byHand)}: set the same name and password on ${byHand.length > 1 ? 'each of them' : 'it'} by hand.`
+              : "The router can't change an access point set up by hand: set the same name and password on each one you trust."}
+          </p>
         </>
       )}
-      <StepActions actions={[{ label, primary: true, leaves: true, disabled: refused.name || refused.password, onClick: () => void next() }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, disabled: needed !== null, onClick: () => void next() }]} />
     </div>
   )
+}
+
+/** What a password the appliance refused needs, in the words of a button: the right length, or plain characters. */
+function passwordNeeds(password: string): string {
+  const length = password.length
+  return length < MIN_WIFI_PASSWORD || length > MAX_WIFI_PASSWORD
+    ? `${MIN_WIFI_PASSWORD} to ${MAX_WIFI_PASSWORD} characters`
+    : 'letters without accents'
 }
 
 /** Names in a sentence: `a`, `a or b`, `a, b or c`. */

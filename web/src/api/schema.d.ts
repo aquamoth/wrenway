@@ -640,7 +640,8 @@ export interface paths {
         /**
          * Read the household's Wi-Fi: its name and its password, to share them, and the access points that
          *     serve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access
-         *     point is trusted, which brings it in with a suggested name and password.
+         *     point is trusted and isn't in the Black hole, which brings it in with a suggested name and
+         *     password. Once it is in, it stays.
          */
         get: operations["get_wifi"];
         put?: never;
@@ -1013,7 +1014,7 @@ export interface components {
             /**
              * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
              *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
-             *     point is trusted.
+             *     point is trusted and isn't in the Black hole. Once it is in, it stays.
              */
             item: {
                 spec: components["schemas"]["WifiSpec"];
@@ -1931,7 +1932,7 @@ export interface components {
         /**
          * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
          *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
-         *     point is trusted.
+         *     point is trusted and isn't in the Black hole. Once it is in, it stays.
          */
         Wifi: {
             spec: components["schemas"]["WifiSpec"];

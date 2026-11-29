@@ -4936,9 +4936,8 @@ mod tests {
             [Changed::Infrastructure(trusted.unwrap()), Changed::Wifi(Some(wifi.clone())), Changed::Setup(setup)],
             "clients hear the access point, the Wi-Fi and the wizard's new step"
         );
-        // Saved once: every read, and a restart, shows the same suggestion.
-        assert_eq!(engine.wifi().unwrap(), Some(wifi.clone()));
-        assert_eq!(engine.store().state().unwrap().wifi, Some(wifi.spec));
+        // Saved once: every read shows the same suggestion (a restart too: the API tests).
+        assert_eq!(engine.wifi().unwrap(), Some(wifi));
     }
 
     #[tokio::test]

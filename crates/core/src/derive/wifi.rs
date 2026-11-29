@@ -36,7 +36,7 @@ mod tests {
             kind,
             hardware_address: format!("02:00:00:00:00:2{id}"),
             ip_address: format!("192.0.2.2{id}"),
-            name: Some(format!("unit-{id}")),
+            name: Some(format!("ap-{id}")),
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
@@ -44,7 +44,7 @@ mod tests {
     }
 
     fn set(state: &mut State, id: &str, group: GroupId, trusted: bool) {
-        let intent = InfrastructureIntent { name: format!("unit-{id}"), group, trusted };
+        let intent = InfrastructureIntent { name: format!("ap-{id}"), group, trusted };
         state.infrastructure.insert(InfrastructureId(id.into()), intent);
     }
 

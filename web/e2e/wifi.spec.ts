@@ -94,6 +94,9 @@ test('the name and password are edited in place and saved, a password the applia
   await expect(button(page, 'Next · needs 8 to 63 characters')).toBeDisabled()
   await expect(password).toHaveAttribute('aria-invalid', 'true')
   expect((await wifi(testbed)).spec.password).not.toBe('short')
+  await password.fill('pässword with accent')
+  await password.press('Enter')
+  await expect(button(page, 'Next · needs letters without accents')).toBeDisabled()
   await password.fill('our own long words')
   await password.press('Enter')
   await expect(button(page, 'Next')).toBeEnabled()
@@ -140,8 +143,8 @@ test('once it has appeared the Wi-Fi step stays, going back, with its access poi
 
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
   await expect(field(page, 'Wi-Fi name')).toHaveValue(saved.name)
-  // It serves nobody now, so there is nothing to set by hand.
-  await expect(page.getByText("The router can't change")).toHaveCount(0)
+  // It serves nobody now, so the page names none, and still asks for the same on any trusted later.
+  await expect(page.getByText("The router can't change an access point set up by hand: set the same name and password on each one you trust.")).toBeVisible()
   await testbed.restartCore()
   await page.reload()
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()

@@ -57,13 +57,13 @@ pub struct WizardPlace {
 
 impl WizardPlace {
     /// The wizard at `step`, or why it can't be there: no step after the admin password before
-    /// the password is saved, and no step the wizard doesn't have now (see [`steps`]). The furthest
+    /// the password is saved, and not the Wi-Fi step before the wizard has it (see [`steps`]). The furthest
     /// step only ever grows.
     pub fn moved_to(self, step: Step, state: &State) -> Result<WizardPlace, Refusal> {
         if step > Step::Password && !state.password_saved() {
             return Err(Refusal::invalid("needs_password", "The admin password comes first: save it to go on."));
         }
-        if !steps(state).contains(&step) {
+        if step == Step::Wifi && state.wifi.is_none() {
             return Err(Refusal::invalid(
                 "no_wifi",
                 "There is no Wi-Fi to set up yet: the Wi-Fi step comes once an access point is trusted.",

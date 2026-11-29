@@ -1586,7 +1586,7 @@
         "tags": [
           "wifi"
         ],
-        "summary": "Read the household's Wi-Fi: its name and its password, to share them, and the access points that\nserve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted, which brings it in with a suggested name and password.",
+        "summary": "Read the household's Wi-Fi: its name and its password, to share them, and the access points that\nserve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole, which brings it in with a suggested name and\npassword. Once it is in, it stays.",
         "operationId": "get_wifi",
         "responses": {
           "200": {
@@ -2676,7 +2676,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted.",
+                  "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole. Once it is in, it stays.",
                   "required": [
                     "spec",
                     "status"
@@ -2709,7 +2709,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted.",
+                "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole. Once it is in, it stays.",
                 "required": [
                   "spec",
                   "status"
@@ -4886,7 +4886,7 @@
       },
       "Wifi": {
         "type": "object",
-        "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted.",
+        "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted and isn't in the Black hole. Once it is in, it stays.",
         "required": [
           "spec",
           "status"
