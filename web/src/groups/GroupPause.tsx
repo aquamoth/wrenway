@@ -4,18 +4,12 @@
 // message over the screen, and the button stays as it was.
 import { api, type Group } from '../api/client'
 import { PauseButton } from '../ui/PauseButton'
-import { useRefusal } from '../ui/Refusal'
+import { refuse } from '../ui/Refusal'
 
 export function GroupPause({ group, wide }: { group: Group; wide?: boolean }) {
-  const { note, refuse } = useRefusal()
   const setPaused = async (paused: boolean) => {
     const { error } = await api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { paused } } })
     if (error) refuse(error.message)
   }
-  return (
-    <>
-      <PauseButton paused={group.spec.paused} name={group.spec.name} setPaused={setPaused} wide={wide} />
-      {note}
-    </>
-  )
+  return <PauseButton paused={group.spec.paused} name={group.spec.name} setPaused={setPaused} wide={wide} />
 }

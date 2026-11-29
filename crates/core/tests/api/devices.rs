@@ -251,7 +251,7 @@ async fn pausing_or_moving_the_device_the_request_comes_from_is_refused_with_a_m
             422,
             json!({
                 "code": "cuts_your_own_access",
-                "message": "\"tablet\" is the device you are using: moving it to Visitors could cut you off, so you \
+                "message": "\"tablet\" is the device you are using: moving it to access group \"Visitors\" could cut you off, so you \
                             can't move it."
             })
         )

@@ -68,7 +68,7 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     if is.group != was.group {
         let to = derive::group(after, &is.group, None).map_or(is.group.0.clone(), |group| group.spec.name);
         return Err(locked_out(format!(
-            "\"{name}\" is the device you are using: moving it to {to} could cut you off, so you can't move it."
+            "\"{name}\" is the device you are using: moving it to access group \"{to}\" could cut you off, so you can't move it."
         )));
     }
     if is.paused && !was.paused {
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(
             check(&Change { caller: Some(&caller), ..change(&at_home, &visitors) }),
             locked_out(
-                "\"device-1\" is the device you are using: moving it to Visitors could cut you off, so you can't move it."
+                "\"device-1\" is the device you are using: moving it to access group \"Visitors\" could cut you off, so you can't move it."
             )
         );
     }

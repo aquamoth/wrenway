@@ -13,12 +13,11 @@ import { AccessDot } from '../groups/access'
 import { useGroups } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { cx } from '../ui/cx'
-import { useRefusal } from '../ui/Refusal'
+import { refuse } from '../ui/Refusal'
 
 export function GroupChooser({ device }: { device: Device }) {
   const groups = useGroups()
   const [refused, setRefused] = useState<string | null>(null)
-  const { note, refuse } = useRefusal()
   const moveTo = async (group: string) => {
     setRefused(null)
     try {
@@ -32,33 +31,30 @@ export function GroupChooser({ device }: { device: Device }) {
     }
   }
   return (
-    <>
-      <div role="radiogroup" aria-label="Access group" className="mt-4 grid grid-cols-2 gap-2">
-        {groups?.map((g) => {
-          const chosen = g.id === device.spec.group
-          return (
-            <button
-              key={g.id}
-              type="button"
-              role="radio"
-              aria-checked={chosen}
-              onClick={(e) => {
-                e.currentTarget.blur()
-                if (!chosen) void moveTo(g.id)
-              }}
-              className={cx(
-                'flex min-h-14 items-center gap-2 rounded-xl bg-white px-3 text-left font-semibold shadow-sm ring-2',
-                chosen ? 'text-blue-700 ring-blue-600' : g.id === refused ? 'ring-red-500' : 'ring-transparent',
-              )}
-            >
-              <span className="text-xl" aria-hidden="true">{lookOf(g.id).icon}</span>
-              {g.spec.name}
-              {g.status.access !== 'free' && <AccessDot group={g} />}
-            </button>
-          )
-        })}
-      </div>
-      {note}
-    </>
+    <div role="radiogroup" aria-label="Access group" className="mt-4 grid grid-cols-2 gap-2">
+      {groups?.map((g) => {
+        const chosen = g.id === device.spec.group
+        return (
+          <button
+            key={g.id}
+            type="button"
+            role="radio"
+            aria-checked={chosen}
+            onClick={(e) => {
+              e.currentTarget.blur()
+              if (!chosen) void moveTo(g.id)
+            }}
+            className={cx(
+              'flex min-h-14 items-center gap-2 rounded-xl bg-white px-3 text-left font-semibold shadow-sm ring-2',
+              chosen ? 'text-blue-700 ring-blue-600' : g.id === refused ? 'ring-red-500' : 'ring-transparent',
+            )}
+          >
+            <span className="text-xl" aria-hidden="true">{lookOf(g.id).icon}</span>
+            {g.spec.name}
+            {g.status.access !== 'free' && <AccessDot group={g} />}
+          </button>
+        )
+      })}
+    </div>
   )
 }

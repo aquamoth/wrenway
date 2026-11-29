@@ -5,17 +5,20 @@
 // own. It is a risky change: it reverts in 90 seconds unless this page confirms it, which it does by
 // itself once it reaches the appliance again under the new state (confirm/confirm.ts). While another
 // change is pending, the rollback joins its confirm window, and the page confirms that whole window.
-// Rolling back leaves the sheet, and the history under it shows the rollback at its top.
+// Rolling back leaves the sheet, and the history under it shows the rollback at its top; a rollback
+// the appliance refuses, such as one that would move the device this page is on, shows why.
 import { api } from '../api/client'
 import { useLive } from '../api/live'
 import { confirmWhenReconnected } from '../confirm/confirm'
 import type { SheetProps } from '../daily/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
+import { refuse } from '../ui/Refusal'
 import { madeWhenBy } from './RevisionRow'
 
 async function rollBack(id: string) {
-  const { data } = await api.POST('/api/v1/revisions/{id}/rollback', { params: { path: { id } } })
+  const { data, error } = await api.POST('/api/v1/revisions/{id}/rollback', { params: { path: { id } } })
+  if (error) refuse(error.message)
   if (data) await confirmWhenReconnected(data.id)
 }
 

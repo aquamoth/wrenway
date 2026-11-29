@@ -16,11 +16,22 @@ import { Daily } from './daily/Daily'
 import { FirstBoot } from './setup/FirstBoot'
 import { TakeOverPage } from './setup/takeover/TakeOverPage'
 import { SignInPage } from './signin/SignInPage'
+import { RefusalNote } from './ui/Refusal'
 
 /** What the appliance said about this browser: nothing yet, sign in first, or where setup is. */
 type Gate = { kind: 'asking' } | { kind: 'sign-in' } | { kind: 'in'; setup: Setup }
 
 export function App() {
+  return (
+    <>
+      <Gated />
+      <RefusalNote />
+    </>
+  )
+}
+
+/** The page the appliance's answer about this browser calls for. */
+function Gated() {
   const [gate, setGate] = useState<Gate>({ kind: 'asking' })
   // Whether this page has driven setup since it loaded: once another device takes it over, the page
   // says setup moved, rather than only asking to sign in.

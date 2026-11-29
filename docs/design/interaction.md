@@ -87,7 +87,7 @@ Every action has two separate properties, and each decides one thing:
 
 ## Refusal
 
-**Refusal**: when the appliance refuses a change a control made at once (a pause button, a group's choice on a device's sheet), the page shows the refusal's message as the appliance wrote it, such as "\"tablet\" is the device you are using: pausing it would cut you off, so you can't pause it.". It is a strip over the bottom of the screen, over an open sheet too, and takes no room: nothing under it moves when it comes or goes, and taps go through it. It is red-tinted (it says no), goes by itself after a few seconds, and the next refusal takes its place. The control keeps the state the appliance has; a group's choice that was refused is outlined red as well. A control whose change has a place of its own for words, such as a sheet's primary button ("Create · …"), keeps them there instead.
+**Refusal**: when the appliance refuses a change a control made at once (a pause button, a group's choice on a device's sheet, a sheet's action that leaves, such as Roll back), the page shows the refusal's message as the appliance wrote it, such as "\"tablet\" is the device you are using: pausing it would cut you off, so you can't pause it.". It is a strip over the bottom of the screen, over an open sheet too, and takes no room: nothing under it moves when it comes or goes, and taps go through it. It is red-tinted (it says no), there is one per page, it goes by itself after a few seconds, and the next refusal, from whichever control, takes its place. The control keeps the state the appliance has; a group's choice that was refused is outlined red as well. A control whose change has a place of its own for words, such as a sheet's primary button ("Create · …"), keeps them there instead.
 
 ## Fields
 
@@ -105,6 +105,7 @@ Every action has two separate properties, and each decides one thing:
 
 - Green: fine, current, done. Orange: needs attention. Red: severe, act soon. Severity is carried by the colour of the existing value, such as the installed firmware version, never by an extra badge.
 - Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate.
+- A **refusal** is tinted red: pale, with dark red words, since it says no.
 - The one exception is the **pause button** of an access group or a device, as on `prototype/daily-phone-ui` (variant A): filled green while access runs and red while it is paused. Its colour is its state, its label names what a tap does (Pause, Resume), and it keeps its size whichever it says. It is neither a primary nor a text button, so several can share a screen, one on each group's card.
 
 ## Motion and focus

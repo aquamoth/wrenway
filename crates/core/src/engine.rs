@@ -784,12 +784,13 @@ impl Engine {
         // The time is asked of the HAL while the store is not locked: the store's lock is never held
         // while the engine waits on the HAL. (The state and the window are read in a statement of
         // their own, so the lock taken to read them is let go before the wait.)
-        let (before, window, seen) = {
+        let (before, window, caller) = {
             let store = self.store();
-            (store.state()?, store.window()?, store.seen_devices()?)
+            let caller = caller.map(|id| store.seen_device(id)).transpose()?.flatten();
+            (store.state()?, store.window()?, caller)
         };
-        let caller = seen.iter().find(|seen| Some(&seen.id) == caller);
-        let verdict = rules::check(&rules::Change { before: &before, after: state, rollback, caller })?;
+        let verdict =
+            rules::check(&rules::Change { before: &before, after: state, rollback, caller: caller.as_ref() })?;
         let stamp = match before.activated {
             true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
             false => None,
