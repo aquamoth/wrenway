@@ -20,7 +20,7 @@
 //! `jobs` topic. What it finds is observed, not set: the switches and access points, and the devices
 //! with a fixed address, go in the store as observations, like a lease.
 //!
-//! Five locks, for five purposes:
+//! Its locks, each for its own purpose:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
 //!   at a time and areas reach the HAL in the order they were decided;
 //! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
@@ -29,7 +29,10 @@
 //!   and the last reading of the HAL's clock, which is live state kept in memory, never in the
 //!   store (see [`Ports`] and [`Online`]). When `store` is needed too, it is taken first; these
 //!   three are never held together;
-//! - `jobs` (a plain lock) guards the jobs, held only to read or change them, never with another.
+//! - `jobs` (a plain lock) guards the jobs, held only to read or change them, never with another;
+//! - `checks` (a plain lock) guards how the latest check of each switch and access point went, live
+//!   state kept in memory (see [`Checks`]). When `store` is needed too, it is taken first; it is never
+//!   held with `ports`, `online`, `clock` or `jobs`.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -51,10 +54,10 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, ClockReading, Hal, HalError, Observation};
 
 use crate::{
-    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_schedule},
+    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule},
     credentials,
     derive::{self, Desired},
-    observations::{Online, PortLeases, Ports, SeenDevice},
+    observations::{Checks, Online, PortLeases, Ports, SeenDevice, SeenInfrastructure},
     refusal::Refusal,
     resources::{
         Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
@@ -64,8 +67,8 @@ use crate::{
     rules::{self, Verdict},
     scan::{Found, Scanner},
     state::{
-        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, OverrideKind, Role,
-        ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
+        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
+        OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
     },
     store::{Store, StoreError, WindowAfter},
 };
@@ -84,6 +87,9 @@ pub enum Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed {
     Device(Device),
+    /// Every device, as they are now: after one is gone, so that clients drop it (a scan found it as a
+    /// switch or an access point, which is no device).
+    Devices(Vec<Device>),
     Group(Group),
     Wan(Wan),
     /// A new revision: every change people make from Activate on is one (see [`Engine::commit`]).
@@ -96,7 +102,8 @@ pub enum Changed {
     /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
     /// appliance was activated.
     Setup(Setup),
-    /// A switch or an access point as it is now: a scan found it.
+    /// A switch or an access point as it is now: a scan found it, people changed it, or the appliance
+    /// checked it.
     Infrastructure(Infrastructure),
     /// A job as it is now: it started, went on, or ended.
     Job(Job),
@@ -131,6 +138,9 @@ pub struct Engine {
     /// The jobs since the core started: kept in memory only, since what a job did is kept where it
     /// belongs (see [`MOST_JOBS`]).
     jobs: Mutex<Jobs>,
+    /// How the latest check of each switch and access point went, since the core started: live state,
+    /// in memory only (see [`Checks`]).
+    checks: Mutex<Checks>,
 }
 
 /// The jobs the engine keeps: the newest, at most [`MOST_JOBS`], oldest first.
@@ -190,6 +200,7 @@ impl Engine {
             hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
             scanner,
             jobs: Mutex::new(Jobs::default()),
+            checks: Mutex::new(Checks::new()),
         })
     }
 
@@ -239,7 +250,7 @@ impl Engine {
         let before = self.store().state()?;
         let ports = self.ports().clone();
         let operation = Operation::UpdateWan { id: id.clone(), spec: patch.clone() };
-        let context = changeset::Context { seen: &[], ports: ports.as_ref(), now: None };
+        let context = changeset::Context { ports: ports.as_ref(), ..Default::default() };
         let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return Ok(find_wan(derive::wans(&before, ports.as_ref()), id)?);
         };
@@ -265,7 +276,7 @@ impl Engine {
             (store.seen_devices()?, store.state()?)
         };
         let operation = Operation::UpdateDevice { id: id.clone(), spec: patch.clone() };
-        let context = changeset::Context { seen: &seen, ports: None, now: None };
+        let context = changeset::Context { seen: &seen, ..Default::default() };
         let made = operation.apply(&before, &context)?;
         let seen = seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_device(id))?;
         let Some(Made { state, summary }) = made else {
@@ -299,7 +310,7 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
         let operation = Operation::UpdateGroup { id: id.clone(), spec: patch.clone() };
-        let context = changeset::Context { seen: &[], ports: None, now: None };
+        let context = changeset::Context::default();
         let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return Ok(derive::group(&before, id, self.now().as_ref()).ok_or_else(|| no_group(id))?);
         };
@@ -335,7 +346,7 @@ impl Engine {
         let before = self.store().state()?;
         let id = ScheduleId::next(before.schedules.keys());
         let operation = Operation::CreateSchedule { spec: spec.clone() };
-        let context = changeset::Context { seen: &[], ports: None, now: None };
+        let context = changeset::Context::default();
         let Made { state, summary } =
             operation.apply(&before, &context)?.expect("a new schedule always changes the state");
         self.commit(&mut conn, by, &state, summary).await?;
@@ -355,7 +366,7 @@ impl Engine {
         let before = self.store().state()?;
         let operation = Operation::UpdateSchedule { id: id.clone(), spec: patch.clone() };
         let now = self.now();
-        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let context = changeset::Context { now: now.as_ref(), ..Default::default() };
         let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
         };
@@ -370,7 +381,7 @@ impl Engine {
         let before = self.store().state()?;
         let operation = Operation::DeleteSchedule { id: id.clone() };
         let now = self.now();
-        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let context = changeset::Context { now: now.as_ref(), ..Default::default() };
         let Made { state, summary } =
             operation.apply(&before, &context)?.expect("deleting a schedule always changes the state");
         self.commit(&mut conn, by, &state, summary).await?;
@@ -393,7 +404,7 @@ impl Engine {
         let before = self.store().state()?;
         let operation = Operation::OverrideBlock { id: id.clone(), kind, block };
         let now = read_clock(&conn).await.or_else(|| self.now());
-        let context = changeset::Context { seen: &[], ports: None, now: now.as_ref() };
+        let context = changeset::Context { now: now.as_ref(), ..Default::default() };
         let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
         };
@@ -489,15 +500,15 @@ impl Engine {
             true => self.store().latest_revisions(None, 1)?.pop(),
             false => None,
         };
-        // The devices and WANs that changed; the access groups and schedules follow, with the HAL's
-        // clock read afresh, as after any change to the schedules.
-        let devices_and_wans: Vec<Changed> = self
+        // The devices, WANs, switches and access points that changed; the access groups and schedules
+        // follow, with the HAL's clock read afresh, as after any change to the schedules.
+        let items: Vec<Changed> = self
             .state_changed(before, &state)?
             .into_iter()
-            .filter(|changed| matches!(changed, Changed::Device(_) | Changed::Wan(_)))
+            .filter(|changed| matches!(changed, Changed::Device(_) | Changed::Wan(_) | Changed::Infrastructure(_)))
             .collect();
         self.schedule_saved(&mut conn, before, &state).await;
-        self.announce_all(devices_and_wans);
+        self.announce_all(items);
         let pending = self
             .confirm_window()?
             .filter(|window| revision.as_ref().is_some_and(|r| window.status.revisions.contains(r)));
@@ -508,12 +519,77 @@ impl Engine {
 
     /// Every switch and access point a scan has found, in the order first found.
     pub fn infrastructure(&self) -> Result<Vec<Infrastructure>, Error> {
-        Ok(derive::infrastructure(&self.store().seen_infrastructure()?))
+        let (state, seen) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure()?)
+        };
+        Ok(derive::infrastructure(&state, &seen, &self.checks()))
     }
 
     pub fn infrastructure_item(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
+        let (state, seen) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?)
+        };
+        Ok(derive::infrastructure_item(&state, &seen, &self.checks()))
+    }
+
+    /// Changes what people set for a switch or an access point: its name, its access group (the Black
+    /// hole, or out of it), and whether it is trusted, which is refused until its latest check has
+    /// passed ([`Engine::check`]). The change is saved before this returns, the HAL is handed what
+    /// follows (a switch in the Black hole is black-holed), and clients hear the item as it is now.
+    pub async fn update_infrastructure(
+        &self,
+        id: &InfrastructureId,
+        patch: &InfrastructureSpecPatch,
+        by: Option<Author>,
+    ) -> Result<Infrastructure, Error> {
+        let mut conn = self.connection.lock().await;
+        let (seen, before) = {
+            let store = self.store();
+            (store.seen_infrastructure()?, store.state()?)
+        };
+        let checks = self.checks().clone();
+        let operation = Operation::UpdateInfrastructure { id: id.clone(), spec: patch.clone() };
+        let context = changeset::Context { infrastructure: &seen, checks: Some(&checks), ..Default::default() };
+        let made = operation.apply(&before, &context)?;
+        let seen = seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_infrastructure(id))?;
+        let Some(Made { state, summary }) = made else {
+            return Ok(derive::infrastructure_item(&before, seen, &checks));
+        };
+        // It places no device, so it hands the rules no caller.
+        let desired = self.commit(&mut conn, by, &state, summary).await?;
+        let item = derive::infrastructure_item(&state, seen, &checks);
+        self.saved(&mut conn, desired, Changed::Infrastructure(item.clone())).await;
+        Ok(item)
+    }
+
+    /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
+    /// address (where a scan found it, or its latest lease since), as the scan reads each address,
+    /// waiting as briefly for each answer. It passes when it answers with the hardware address the scan
+    /// found it by, so that it is that item and not something else that took its address. How it went is kept in memory (see
+    /// [`Checks`]), and clients hear the item with it. It needs no HAL and changes no state, so it is
+    /// a short request rather than a job: one address, read in a second or two at most.
+    pub async fn check(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
         let seen = self.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
-        Ok(derive::infrastructure_item(&seen))
+        let passed = match (&self.scanner, seen.ip_address.parse()) {
+            (Some(scanner), Ok(address)) => {
+                scanner.read(address).await.is_some_and(|found| found.hardware_address == seen.hardware_address)
+            }
+            _ => false,
+        };
+        // Kept and told under the connection lock (not held for the read itself, which may take a
+        // second), so that clients never hear the item as it was before a change made meanwhile.
+        let _conn = self.connection.lock().await;
+        let seen = self.store().seen_infrastructure_item(id)?.unwrap_or(seen);
+        let state = self.store().state()?;
+        let item = {
+            let mut checks = self.checks();
+            checks.insert(id.clone(), passed);
+            derive::infrastructure_item(&state, &seen, &checks)
+        };
+        self.announce(Changed::Infrastructure(item.clone()));
+        Ok(item)
     }
 
     /// Every job since the core started, at most [`MOST_JOBS`] of the newest, oldest first.
@@ -606,14 +682,28 @@ impl Engine {
     /// Keeps what a scan found, stamped `at`, and tells clients: a switch or an access point as
     /// infrastructure, anything else as a device. A new device is placed at the HAL at once, in
     /// Untrusted (black-holed until Activate), by its hardware address, as one that asked for an
-    /// address would be.
+    /// address would be; so is a switch or an access point, by its access group (Untrusted until
+    /// someone moves it). One that asked for an address is no device from then on, and clients hear
+    /// every device without it.
     async fn found(&self, found: &Found, at: jiff::Timestamp) -> Result<Recorded, Error> {
+        let mut conn = self.connection.lock().await;
         if let Some(kind) = found.kind {
-            let seen = self.store().record_infrastructure(found, kind, at)?;
-            self.announce(Changed::Infrastructure(derive::infrastructure_item(&seen)));
+            let (seen, gone, state) = {
+                let mut store = self.store();
+                let devices = store.seen_devices()?.len();
+                let seen = store.record_infrastructure(found, kind, at)?;
+                (seen, store.seen_devices()?.len() < devices, store.state()?)
+            };
+            let item = derive::infrastructure_item(&state, &seen, &self.checks());
+            // It is placed at the HAL by its access group.
+            hand_over_saved(&mut conn, self.desired()?).await;
+            // A device that asked for an address and is this item is a device no more.
+            if gone {
+                self.announce(Changed::Devices(self.devices()?));
+            }
+            self.announce(Changed::Infrastructure(item));
             return Ok(Recorded::Infrastructure(seen.id));
         }
-        let mut conn = self.connection.lock().await;
         let (seen, new) = self.store().record_found_device(found, at)?;
         if new {
             let device = derive::device(&self.store().state()?, &seen, &self.online());
@@ -643,12 +733,15 @@ impl Engine {
     /// What a changeset is worked out on: the current state, the revision it is (`None` before
     /// Activate), and what the appliance observes now.
     fn current(&self) -> Result<Current, Error> {
+        let checks = self.checks().clone();
         let store = self.store();
         Ok(Current {
             state: store.state()?,
             revision: store.latest_revisions(None, 1)?.pop().map(|r| r.id),
             seen: store.seen_devices()?,
             ports: self.ports().clone(),
+            infrastructure: store.seen_infrastructure()?,
+            checks,
         })
     }
 
@@ -715,7 +808,8 @@ impl Engine {
                 store.save_wizard_place(&place)?;
             }
             let ports = self.ports().clone().unwrap_or_default();
-            let desired = derive::desired(&state, &seen, &ports, self.now().as_ref(), None);
+            let desired =
+                derive::desired(&state, &seen, &store.seen_infrastructure()?, &ports, self.now().as_ref(), None);
             (derive::setup(&state, &place), desired, before, state)
         };
         // Clients hear of both devices and of setup. The first device's live sockets, their session
@@ -771,7 +865,17 @@ impl Engine {
             // Announced once saved, as `commit` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
             self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
-            (revision, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref(), None))
+            (
+                revision,
+                derive::desired(
+                    &state,
+                    &store.seen_devices()?,
+                    &store.seen_infrastructure()?,
+                    &ports,
+                    self.now().as_ref(),
+                    None,
+                ),
+            )
         };
         hand_over_saved(&mut conn, desired).await;
         Ok(revision)
@@ -876,7 +980,8 @@ impl Engine {
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root, caller.map(|device| &device.id))?;
             let ports = self.ports().clone().unwrap_or_default();
-            let desired = derive::desired(&state, &seen, &ports, self.now().as_ref(), None);
+            let desired =
+                derive::desired(&state, &seen, &store.seen_infrastructure()?, &ports, self.now().as_ref(), None);
             let setup = derive::setup(&state, &store.wizard_place()?);
             (account, token, desired, before, state, setup)
         };
@@ -1009,7 +1114,14 @@ impl Engine {
         }
         let ports = self.ports().clone().unwrap_or_default();
         let deadline = store.window()?.map(|w| w.deadline);
-        Ok(derive::desired(state, &store.seen_devices()?, &ports, self.now().as_ref(), deadline))
+        Ok(derive::desired(
+            state,
+            &store.seen_devices()?,
+            &store.seen_infrastructure()?,
+            &ports,
+            self.now().as_ref(),
+            deadline,
+        ))
     }
 
     // ---- rollback and the confirm window ----
@@ -1147,9 +1259,14 @@ impl Engine {
     }
 
     /// What clients must hear when the whole state changed from `before` to `after` at once, as with
-    /// a rollback or a revert: every device, access group, WAN and schedule that isn't as it was.
+    /// a rollback or a revert: every device, access group, WAN, schedule, switch and access point that
+    /// isn't as it was.
     fn state_changed(&self, before: &state::State, after: &state::State) -> Result<Vec<Changed>, Error> {
-        let seen = self.store().seen_devices()?;
+        let (seen, infrastructure) = {
+            let store = self.store();
+            (store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let checks = self.checks().clone();
         let online = self.online().clone();
         let ports = self.ports().clone();
         let now = self.now();
@@ -1162,6 +1279,13 @@ impl Engine {
         let wans_before = derive::wans(before, ports.as_ref());
         changed.extend(
             derive::wans(after, ports.as_ref()).into_iter().filter(|wan| !wans_before.contains(wan)).map(Changed::Wan),
+        );
+        let infrastructure_before = derive::infrastructure(before, &infrastructure, &checks);
+        changed.extend(
+            derive::infrastructure(after, &infrastructure, &checks)
+                .into_iter()
+                .filter(|item| !infrastructure_before.contains(item))
+                .map(Changed::Infrastructure),
         );
         changed.extend(differences((before, now.as_ref()), (after, now.as_ref())));
         Ok(changed)
@@ -1263,7 +1387,21 @@ impl Engine {
             let now = hal.now().await?.now.0;
             let mut store = self.store();
             let seen = store.record_lease(lease, now)?;
-            changed.push(Changed::Device(derive::device(&store.state()?, &seen, &self.online())));
+            // A switch or an access point that asked for an address is no device: its lease is where it
+            // is now, which its check reads.
+            if store.seen_device(&seen.id)?.is_some() {
+                changed.push(Changed::Device(derive::device(&store.state()?, &seen, &self.online())));
+            } else if let Some(item) = store
+                .seen_infrastructure()?
+                .into_iter()
+                .find(|item| seen.hardware_addresses.contains(&item.hardware_address))
+            {
+                changed.push(Changed::Infrastructure(derive::infrastructure_item(
+                    &store.state()?,
+                    &item,
+                    &self.checks(),
+                )));
+            }
         }
         if let Some(presence) = observation.presence {
             // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
@@ -1338,7 +1476,14 @@ impl Engine {
         let store = self.store();
         let ports = self.ports().clone().unwrap_or_default();
         let deadline = store.window()?.map(|w| w.deadline);
-        Ok(derive::desired(&store.state()?, &store.seen_devices()?, &ports, self.now().as_ref(), deadline))
+        Ok(derive::desired(
+            &store.state()?,
+            &store.seen_devices()?,
+            &store.seen_infrastructure()?,
+            &ports,
+            self.now().as_ref(),
+            deadline,
+        ))
     }
 
     /// The last reading of the HAL's clock, in the appliance's time zone; `None` while nobody can
@@ -1378,6 +1523,11 @@ impl Engine {
         // Every change to it is one whole call, so a poisoned lock is still safe to use.
         self.ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn checks(&self) -> MutexGuard<'_, Checks> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.checks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 /// What the scan kept of one thing it found.
@@ -1394,10 +1544,6 @@ fn percent(progress: &Progress) -> u64 {
     }
 }
 
-fn no_infrastructure(id: &InfrastructureId) -> Refusal {
-    Refusal::not_found("no_such_infrastructure", format!("There is no switch or access point {id}."))
-}
-
 fn no_job(id: &JobId) -> Refusal {
     Refusal::not_found("no_such_job", format!("There is no job {id}."))
 }
@@ -1409,6 +1555,8 @@ struct Current {
     revision: Option<RevisionId>,
     seen: Vec<SeenDevice>,
     ports: Option<Ports>,
+    infrastructure: Vec<SeenInfrastructure>,
+    checks: Checks,
 }
 
 impl Current {
@@ -1419,7 +1567,13 @@ impl Current {
 
     /// What the operations read besides the state, with `now`, the time they are worked out at.
     fn context<'a>(&'a self, now: Option<&'a Zoned>) -> changeset::Context<'a> {
-        changeset::Context { seen: &self.seen, ports: self.ports.as_ref(), now }
+        changeset::Context {
+            seen: &self.seen,
+            ports: self.ports.as_ref(),
+            now,
+            infrastructure: &self.infrastructure,
+            checks: Some(&self.checks),
+        }
     }
 }
 
@@ -4499,5 +4653,166 @@ mod tests {
         let Err(Error::Refused(refusal)) = engine.scan(root()).await else { panic!("refused") };
 
         assert_eq!(refusal.code(), "no_hal");
+    }
+
+    // ---- switches and access points: hand setup, the check, trust and the Black hole ----
+
+    /// An engine whose scan found the switch `hall-switch` at `192.0.2.21` (`02:00:00:00:00:15`),
+    /// which answers its check, and the switch itself as clients see it.
+    async fn with_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
+        let (engine, mock) = scanning(vec![answering(21, 2, false, "hall-switch")]).await;
+        let job = engine.scan(root()).await.unwrap();
+        ended(&engine, &job.id).await;
+        let switch = engine.infrastructure().unwrap().pop().unwrap();
+        (engine, mock, switch)
+    }
+
+    fn infrastructure_patch(
+        name: Option<&str>,
+        group: Option<GroupId>,
+        trusted: Option<bool>,
+    ) -> InfrastructureSpecPatch {
+        InfrastructureSpecPatch { name: name.map(Into::into), group, trusted }
+    }
+
+    #[tokio::test]
+    async fn a_switch_the_scan_found_is_in_untrusted_and_placed_there_at_the_hal_before_activate_too() {
+        let (_engine, mock, switch) = with_a_switch().await;
+
+        assert_eq!(switch.spec.group, GroupId::untrusted());
+        assert!(!switch.spec.trusted);
+        assert_eq!(switch.status.check, crate::resources::Check::Unchecked);
+        let reach = mock.reachability().unwrap();
+        assert_eq!((reach.groups, reach.black_hole), (routed(&[], &[], &["02:00:00:00:00:15"]), vec![]));
+    }
+
+    #[tokio::test]
+    async fn trust_is_refused_until_the_check_has_passed_and_then_makes_it_reported() {
+        let (engine, _mock, switch) = with_a_switch().await;
+        let trust = infrastructure_patch(None, None, Some(true));
+
+        let Err(Error::Refused(refusal)) = engine.update_infrastructure(&switch.id, &trust, None).await else {
+            panic!("refused")
+        };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "not_checked"));
+        assert!(!engine.infrastructure_item(&switch.id).unwrap().spec.trusted);
+
+        let mut live = engine.subscribe();
+        let checked = engine.check(&switch.id).await.unwrap();
+
+        assert_eq!(checked.status.check, crate::resources::Check::Passed);
+        assert_eq!(live.try_recv().unwrap(), Changed::Infrastructure(checked.clone()), "clients hear it");
+        let trusted = engine.update_infrastructure(&switch.id, &trust, None).await.unwrap();
+        assert!(trusted.spec.trusted);
+        assert_eq!(engine.infrastructure_item(&switch.id).unwrap(), trusted);
+        assert_eq!(live.try_recv().unwrap(), Changed::Infrastructure(trusted));
+    }
+
+    #[tokio::test]
+    async fn a_check_fails_when_nothing_answers_at_its_address_or_something_else_does() {
+        let (engine, _mock, switch) = with_a_switch().await;
+        let at = "2030-01-01T00:00:00Z".parse().unwrap();
+        let elsewhere = |mac: &str, ip: [u8; 4]| crate::scan::Found {
+            ip_address: ip.into(),
+            hardware_address: mac.into(),
+            kind: Some(state::InfrastructureKind::AccessPoint),
+            name: None,
+            model: None,
+        };
+        // An access point that no longer answers at 192.0.2.30, and one whose address the switch took.
+        let gone = engine.store().record_infrastructure(
+            &elsewhere("02:00:00:00:00:30", [192, 0, 2, 30]),
+            state::InfrastructureKind::AccessPoint,
+            at,
+        );
+        let moved = engine.store().record_infrastructure(
+            &elsewhere("02:00:00:00:00:31", [192, 0, 2, 21]),
+            state::InfrastructureKind::AccessPoint,
+            at,
+        );
+
+        for item in [gone.unwrap(), moved.unwrap()] {
+            let checked = engine.check(&item.id).await.unwrap();
+            assert_eq!(checked.status.check, crate::resources::Check::Failed, "{}", item.hardware_address);
+            let trust = infrastructure_patch(None, None, Some(true));
+            let refused = engine.update_infrastructure(&item.id, &trust, None).await;
+            assert!(matches!(refused, Err(Error::Refused(r)) if r.code() == "not_checked"));
+        }
+        assert_eq!(engine.check(&switch.id).await.unwrap().status.check, crate::resources::Check::Passed);
+        let Err(Error::Refused(refusal)) = engine.check(&InfrastructureId("9".into())).await else { panic!() };
+        assert_eq!(refusal.code(), "no_such_infrastructure");
+    }
+
+    #[tokio::test]
+    async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_which_black_holes_it_at_the_hal() {
+        let (engine, mock, switch) = with_a_switch().await;
+
+        let named = infrastructure_patch(Some("Hall switch"), None, None);
+        assert_eq!(engine.update_infrastructure(&switch.id, &named, None).await.unwrap().spec.name, "Hall switch");
+        let holed = infrastructure_patch(None, Some(GroupId::black_hole()), None);
+        let holed = engine.update_infrastructure(&switch.id, &holed, None).await.unwrap();
+
+        assert_eq!(holed.spec.group, GroupId::black_hole());
+        let reach = mock.reachability().unwrap();
+        assert_eq!((reach.groups, reach.black_hole), (routed(&[], &[], &[]), vec!["02:00:00:00:00:15".to_string()]));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+
+        let out = infrastructure_patch(None, Some(GroupId::untrusted()), None);
+        engine.update_infrastructure(&switch.id, &out, None).await.unwrap();
+        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:15"]));
+        assert_eq!(engine.infrastructure_item(&switch.id).unwrap().spec.name, "Hall switch");
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_rollback_brings_back_what_it_was() {
+        let (engine, _mock, switch) = with_a_switch().await;
+        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.activate(root()).await.unwrap();
+        engine.check(&switch.id).await.unwrap();
+
+        let both = infrastructure_patch(Some("Hall switch"), None, Some(true));
+        engine.update_infrastructure(&switch.id, &both, root()).await.unwrap();
+
+        assert_eq!(
+            summaries(&engine).last().unwrap(),
+            "Renamed switch \"hall-switch\" to \"Hall switch\" and trusted it"
+        );
+        let mut live = engine.subscribe();
+        engine.roll_back(RevisionId(1), root(), None).await.unwrap();
+        let item = engine.infrastructure_item(&switch.id).unwrap();
+        assert_eq!((item.spec.name.as_str(), item.spec.trusted), ("hall-switch", false));
+        let mut heard = Vec::new();
+        while let Ok(changed) = live.try_recv() {
+            heard.push(changed);
+        }
+        assert!(heard.contains(&Changed::Infrastructure(item)), "clients hear it as it is again");
+    }
+
+    #[tokio::test]
+    async fn an_access_point_that_asked_for_an_address_is_no_device_once_the_scan_finds_it_as_one() {
+        let (engine, mock) = scanning(vec![answering(22, 78, true, "attic-ap")]).await;
+        engine.observed(lease("02:00:00:00:00:16", "attic-ap")).await.unwrap();
+        assert_eq!(engine.devices().unwrap().len(), 1);
+        let mut live = engine.subscribe();
+
+        let job = engine.scan(root()).await.unwrap();
+        ended(&engine, &job.id).await;
+
+        assert_eq!(engine.devices().unwrap(), vec![]);
+        assert_eq!(engine.infrastructure().unwrap().len(), 1);
+        let mut heard = Vec::new();
+        while let Ok(changed) = live.try_recv() {
+            heard.push(changed);
+        }
+        assert!(heard.contains(&Changed::Devices(vec![])), "clients drop it from the devices");
+        // At the HAL it is placed once, as infrastructure, in Untrusted: no longer black-holed.
+        let reach = mock.reachability().unwrap();
+        assert_eq!((reach.groups, reach.black_hole), (routed(&[], &[], &["02:00:00:00:00:16"]), vec![]));
+        // Its next lease is no device's either: it is where the access point is now.
+        let mut live = engine.subscribe();
+        engine.observed(lease("02:00:00:00:00:16", "attic-ap")).await.unwrap();
+        let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("clients hear the access point") };
+        assert_eq!(item.status.ip_address, "192.0.2.10");
+        assert_eq!(engine.devices().unwrap(), vec![]);
     }
 }

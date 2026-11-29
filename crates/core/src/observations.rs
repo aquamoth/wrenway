@@ -33,7 +33,8 @@ pub struct SeenInfrastructure {
     pub kind: InfrastructureKind,
     /// Its hardware address, lowercase.
     pub hardware_address: String,
-    /// The address the scan last found it at.
+    /// Where it was last found: by a scan, or by its latest lease since, for one that asks for an
+    /// address.
     pub ip_address: String,
     /// The latest name it gave for itself (`sysName`).
     pub name: Option<String>,
@@ -77,3 +78,11 @@ pub struct Ports {
     /// The lease on each port that has one.
     pub leases: PortLeases,
 }
+
+/// Whether the appliance's latest check of each switch and access point passed, by its id: one it
+/// hasn't checked since the core started has no entry.
+///
+/// This is live state, like [`Online`]: what the appliance read just now, kept in memory, never in
+/// the store. A check that passed lets the owner trust the item; once trusted, it stays trusted (that
+/// is in the state document), and after a restart it is simply not checked yet.
+pub type Checks = BTreeMap<InfrastructureId, bool>;

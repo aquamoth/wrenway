@@ -20,7 +20,9 @@ mod wans;
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
-pub use infrastructure::{InfrastructureId, InfrastructureKind, InfrastructureSpec};
+pub use infrastructure::{
+    InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch,
+};
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
@@ -74,6 +76,11 @@ pub struct State {
     /// device the appliance can tell, and from Activate on, when first boot is over.
     #[serde(default)]
     pub driving_setup: Option<DeviceId>,
+    /// The switches and access points someone set something for: a name, an access group, trust. One
+    /// that a scan found and nobody touched has no entry here, and has the default spec: the name it
+    /// gave for itself, in Untrusted, not trusted (see [`crate::derive::infrastructure_spec`]).
+    #[serde(default)]
+    pub infrastructure: BTreeMap<InfrastructureId, InfrastructureIntent>,
 }
 
 impl State {

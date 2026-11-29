@@ -61,13 +61,27 @@ impl SqliteStore {
         Ok(SqliteStore { db })
     }
 
-    fn seen_device_by_rowid(&self, id: i64) -> Result<Option<SeenDevice>, StoreError> {
-        Ok(self.select_seen_devices("WHERE id = ?1", [id])?.into_iter().next())
+    /// The device the store keeps as `id`, as it recorded it: one whose hardware address is a switch's
+    /// or an access point's too.
+    fn recorded_device(&self, id: i64) -> Result<SeenDevice, StoreError> {
+        let sql = "SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices WHERE id = ?1";
+        let row = self.db.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        self.seen_device_from(row)
     }
 
-    /// The seen devices whose rows match `tail`, the end of the query (`WHERE …`, `ORDER BY …`).
-    fn select_seen_devices(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
-        let sql = format!("SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices {tail}");
+    /// The seen devices whose rows match `filter` (an SQL condition), in the order they were first
+    /// seen: devices only, so none of them has a hardware address a scan found as a switch's or an
+    /// access point's (see [`Store::seen_devices`]).
+    fn select_seen_devices(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
+        let sql = format!(
+            "SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices
+             WHERE id NOT IN (
+                 SELECT device_id FROM seen_hardware_addresses
+                 WHERE hardware_address IN (SELECT hardware_address FROM seen_infrastructure)
+             )
+             AND ({filter})
+             ORDER BY id"
+        );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
             .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
@@ -358,12 +372,12 @@ impl Store for SqliteStore {
     }
 
     fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError> {
-        self.select_seen_devices("ORDER BY id", [])
+        self.select_seen_devices("TRUE", [])
     }
 
     fn seen_device(&self, id: &DeviceId) -> Result<Option<SeenDevice>, StoreError> {
         match id.0.parse::<i64>() {
-            Ok(rowid) => self.seen_device_by_rowid(rowid),
+            Ok(rowid) => Ok(self.select_seen_devices("id = ?1", [rowid])?.into_iter().next()),
             Err(_) => Ok(None),
         }
     }
@@ -371,7 +385,7 @@ impl Store for SqliteStore {
     fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError> {
         // Compared as times, not as text: RFC 3339 text with and without fractions of a second
         // doesn't sort in time order.
-        let holders = self.select_seen_devices("WHERE ip_address = ?1", [ip_address])?;
+        let holders = self.select_seen_devices("ip_address = ?1", [ip_address])?;
         Ok(holders.into_iter().max_by_key(|d| d.last_seen))
     }
 
@@ -391,8 +405,13 @@ impl Store for SqliteStore {
             }
             None => insert_device(&tx, &address, &lease.ip_address, lease.hostname.as_deref(), &at)?,
         };
+        // A switch or an access point that asks for an address is where its lease is now.
+        tx.execute(
+            "UPDATE seen_infrastructure SET ip_address = ?2 WHERE hardware_address = ?1",
+            params![address, lease.ip_address],
+        )?;
         tx.commit()?;
-        self.seen_device_by_rowid(id)?.ok_or_else(|| StoreError(format!("device {id} vanished")))
+        self.recorded_device(id)
     }
 
     fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError> {
@@ -406,7 +425,7 @@ impl Store for SqliteStore {
             }
         };
         tx.commit()?;
-        let seen = self.seen_device_by_rowid(id)?.ok_or_else(|| StoreError(format!("device {id} vanished")))?;
+        let seen = self.recorded_device(id)?;
         Ok((seen, new))
     }
 
@@ -680,6 +699,36 @@ mod tests {
         assert_eq!(store.seen_infrastructure_item(&access_point.id).unwrap(), Some(access_point));
         assert_eq!(store.seen_infrastructure_item(&InfrastructureId("42".into())).unwrap(), None);
         assert_eq!(store.seen_devices().unwrap(), vec![], "a switch is no device");
+    }
+
+    #[test]
+    fn an_access_point_that_asked_for_an_address_is_no_device_once_a_scan_found_it_as_one() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let tablet = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", None), at("2030-01-01T10:00:00Z"));
+        let tablet = tablet.unwrap();
+        let leased = store
+            .record_lease(&lease("02:00:00:00:00:22", "192.0.2.22", Some("attic-ap")), at("2030-01-01T10:00:00Z"))
+            .unwrap();
+        assert_eq!(store.seen_devices().unwrap(), vec![tablet.clone(), leased.clone()]);
+
+        store
+            .record_infrastructure(
+                &found("02:00:00:00:00:22", "192.0.2.22", Some("attic-ap"), None),
+                InfrastructureKind::AccessPoint,
+                at("2030-01-01T11:00:00Z"),
+            )
+            .unwrap();
+
+        assert_eq!(store.seen_devices().unwrap(), vec![tablet], "only the tablet is a device");
+        assert_eq!(store.seen_device(&leased.id).unwrap(), None);
+        assert_eq!(store.seen_device_at("192.0.2.22").unwrap(), None);
+        // Its next lease is still recorded, as the access point's.
+        let again = store
+            .record_lease(&lease("02:00:00:00:00:22", "192.0.2.23", Some("attic-ap")), at("2030-01-01T12:00:00Z"))
+            .unwrap();
+        assert_eq!((again.id, again.ip_address.as_deref()), (leased.id, Some("192.0.2.23")));
+        assert_eq!(store.seen_devices().unwrap().len(), 1);
+        assert_eq!(store.seen_infrastructure().unwrap()[0].ip_address, "192.0.2.23", "where its lease is now");
     }
 
     #[test]

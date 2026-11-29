@@ -51,7 +51,8 @@ fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
             "create_schedule",
             "update_schedule",
             "delete_schedule",
-            "override_block"
+            "override_block",
+            "update_infrastructure"
         ]
     );
 }

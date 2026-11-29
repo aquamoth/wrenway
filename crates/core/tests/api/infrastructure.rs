@@ -39,12 +39,13 @@ async fn a_scan_answers_202_with_a_job_and_lists_the_switches_and_access_points_
         switch,
         &json!({
             "id": switch["id"],
-            "spec": { "kind": "switch", "name": "hall-switch" },
+            "spec": { "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": false },
             "status": {
                 "model": "Example GS-8",
                 "hardware_address": "02:00:00:00:00:21",
                 "ip_address": "127.0.5.2",
                 "adoptable": false,
+                "check": "unchecked",
                 "first_seen": switch["status"]["first_seen"],
                 "last_seen": switch["status"]["last_seen"],
             }
@@ -156,4 +157,162 @@ async fn once_the_password_exists_a_scan_needs_a_session() {
 
     assert_eq!((status, refusal["code"].as_str()), (401, Some("not_signed_in")));
     assert_eq!(core.get("/api/v1/jobs").await.1, json!({ "items": [] }));
+}
+
+/// The switch the scan found, as the API lists it, and its path.
+async fn scanned_switch(core: &mut TestCore) -> (Value, String) {
+    core.answering("127.0.5.2", Kind::Switch, "02:00:00:00:00:21", "hall-switch", "Example GS-8").await;
+    core.scanned().await;
+    let switch = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
+    let path = format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap());
+    (switch, path)
+}
+
+#[tokio::test]
+async fn trust_is_refused_until_the_appliance_has_read_the_switch_over_snmp_and_then_makes_it_reported() {
+    let mut core = TestCore::signed_in().await;
+    let (switch, path) = scanned_switch(&mut core).await;
+
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_checked")));
+    assert_eq!(core.get(&path).await.1, switch, "nothing changed");
+
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));
+    assert_eq!(core.get(&path).await.1, checked);
+
+    let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        trusted["spec"],
+        json!({ "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": true })
+    );
+}
+
+#[tokio::test]
+async fn the_check_of_a_switch_that_no_longer_answers_fails() {
+    let mut core = TestCore::signed_in().await;
+    let (_, path) = scanned_switch(&mut core).await;
+    assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
+
+    core.stop_answering();
+
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")));
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_checked")), "the latest check counts");
+    let (status, refusal) = core.post("/api/v1/infrastructure/9/check", json!({})).await;
+    assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_infrastructure")));
+}
+
+#[tokio::test]
+async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_which_black_holes_it_at_the_hal() {
+    let mut core = TestCore::signed_in().await;
+    let (_, path) = scanned_switch(&mut core).await;
+    // In Untrusted, it is placed there at the HAL before Activate too.
+    assert_eq!(core.mock.reachability().unwrap().groups[2].devices, ["02:00:00:00:00:21"]);
+
+    let (status, named) = core.patch(&path, json!({ "spec": { "name": "Hall switch" } })).await;
+    assert_eq!((status, &named["spec"]["name"]), (200, &json!("Hall switch")));
+    let (status, holed) = core.patch(&path, json!({ "spec": { "group": "black_hole" } })).await;
+    assert_eq!((status, &holed["spec"]["group"]), (200, &json!("black_hole")));
+
+    let reachability = core.mock.reachability().unwrap();
+    assert_eq!(reachability.black_hole, ["02:00:00:00:00:21"]);
+    assert!(reachability.groups.iter().all(|group| group.devices.is_empty()));
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "kind": "access_point" } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_request")), "its kind is the scan's");
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "name": " " } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_name")));
+}
+
+#[tokio::test]
+async fn names_trust_and_the_black_hole_survive_a_restart_of_the_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    let (switch, access_point) = {
+        let mut core = TestCore::start_on(&db).await;
+        core.answering("127.0.5.2", Kind::Switch, "02:00:00:00:00:21", "hall-switch", "Example GS-8").await;
+        core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
+        core.scanned().await;
+        let items = core.get("/api/v1/infrastructure").await.1["items"].clone();
+        let path = |name: &str| {
+            let item = items.as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
+            format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap())
+        };
+        let (switch, access_point) = (path("hall-switch"), path("attic-ap"));
+        core.post(&format!("{access_point}/check"), json!({})).await;
+        core.patch(&access_point, json!({ "spec": { "name": "Attic", "trusted": true } })).await;
+        core.patch(&switch, json!({ "spec": { "group": "black_hole" } })).await;
+        (core.get(&switch).await.1, core.get(&access_point).await.1)
+    };
+
+    let core = TestCore::start_on(&db).await;
+
+    let path = |item: &Value| format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
+    assert_eq!(core.get(&path(&switch)).await.1["spec"], switch["spec"]);
+    assert_eq!(
+        core.get(&path(&access_point)).await.1["spec"],
+        json!({ "kind": "access_point", "name": "Attic", "group": "untrusted", "trusted": true })
+    );
+    assert_eq!(
+        core.get(&path(&access_point)).await.1["status"]["check"],
+        "unchecked",
+        "checks are kept only while it runs"
+    );
+    assert_eq!(core.mock.reachability().unwrap().black_hole, ["02:00:00:00:00:21"]);
+}
+
+#[tokio::test]
+async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_changeset_previews_and_makes_it() {
+    let mut core = TestCore::activated().await;
+    let (switch, path) = scanned_switch(&mut core).await;
+    let id = switch["id"].as_str().unwrap();
+    let operations = json!([{ "op": "update_infrastructure", "id": id, "spec": { "group": "black_hole" } }]);
+
+    let (status, preview) =
+        core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["status"]["summary"], "Moved switch \"hall-switch\" to Black hole");
+    let diff = &preview["status"]["diff"];
+    assert_eq!(diff.as_array().unwrap().len(), 1);
+    assert_eq!((&diff[0]["resource"], &diff[0]["id"]), (&json!("infrastructure"), &json!(id)));
+    assert_eq!(diff[0]["after"]["spec"]["group"], "black_hole");
+    assert_eq!(core.get(&path).await.1, switch, "a preview changes nothing");
+
+    let (status, applied) = core.post("/api/v1/changesets", json!({ "spec": preview["spec"] })).await;
+    assert_eq!(status, 201, "{applied}");
+    assert_eq!(core.get(&path).await.1["spec"]["group"], "black_hole");
+    assert_eq!(core.mock.reachability().unwrap().black_hole, ["02:00:00:00:00:21"]);
+
+    core.patch(&path, json!({ "spec": { "name": "Hall switch" } })).await;
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    let summaries: Vec<&str> =
+        revisions["items"].as_array().unwrap().iter().map(|r| r["status"]["summary"].as_str().unwrap()).collect();
+    assert_eq!(
+        summaries,
+        [
+            "Renamed switch \"hall-switch\" to \"Hall switch\"",
+            "Moved switch \"hall-switch\" to Black hole",
+            "Activated"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_access_point_that_asked_for_an_address_is_listed_only_as_infrastructure_once_a_scan_finds_it() {
+    let mut core = TestCore::signed_in().await;
+    core.report_lease("02:00:00:00:00:22", "attic-ap").await;
+    core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
+
+    core.scanned().await;
+
+    assert_eq!(core.get("/api/v1/devices").await.1, json!({ "items": [] }));
+    assert_eq!(names(&core.get("/api/v1/infrastructure").await.1), ["attic-ap"]);
+    // At the HAL it is placed once, as infrastructure, in Untrusted.
+    let reachability = core.mock.reachability().unwrap();
+    assert_eq!(
+        (reachability.groups[2].devices.clone(), reachability.black_hole),
+        (vec!["02:00:00:00:00:22".to_string()], vec![])
+    );
 }

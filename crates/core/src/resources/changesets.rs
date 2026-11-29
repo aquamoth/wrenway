@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Device, Group, Moment, Revision, RevisionId, Schedule, Wan, WanId};
+use super::{Device, Group, Infrastructure, Moment, Revision, RevisionId, Schedule, Wan, WanId};
 use crate::{
     changeset::Operation,
-    state::{DeviceId, GroupId, ScheduleId},
+    state::{DeviceId, GroupId, InfrastructureId, ScheduleId},
 };
 
 /// The confirm window: a risky change was applied at once, and it reverts unless the client that
@@ -122,6 +122,13 @@ pub enum Difference {
         id: ScheduleId,
         before: Option<Schedule>,
         after: Option<Schedule>,
+    },
+    /// A switch or an access point.
+    Infrastructure {
+        #[schema(value_type = String)]
+        id: InfrastructureId,
+        before: Infrastructure,
+        after: Infrastructure,
     },
 }
 

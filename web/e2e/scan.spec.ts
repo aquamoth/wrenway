@@ -49,12 +49,12 @@ test('a scan lists the switches and access points that answer, and scanning agai
   await button(page, 'Scan').click()
 
   await expect(page.getByText('hall-switch')).toBeVisible()
-  await expect(page.getByText('Example GS-8')).toBeVisible()
+  await expect(page.getByRole('button', { name: /hall-switch/ })).toContainText('Needs setting up by hand')
   await expect(button(page, 'Scan again')).toBeVisible()
   // Only switches and access points are listed here.
   await expect(page.getByText('office-printer')).toHaveCount(0)
   const { body } = await testbed.get('/api/v1/infrastructure')
-  expect(body).toEqual({ items: [expect.objectContaining({ spec: { kind: 'switch', name: 'hall-switch' } })] })
+  expect(body).toEqual({ items: [expect.objectContaining({ spec: { kind: 'switch', name: 'hall-switch', group: 'untrusted', trusted: false } })] })
   expect((body as { items: { status: { adoptable: boolean } }[] }).items[0].status.adoptable).toBe(false)
 
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')

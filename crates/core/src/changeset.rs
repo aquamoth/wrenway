@@ -18,12 +18,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     derive,
-    observations::{Online, Ports, SeenDevice},
+    observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
     refusal::Refusal,
     resources::{Difference, RevisionId, Wan, WanId},
     state::{
-        DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, Override, OverrideKind, ScheduleId, ScheduleSpec,
-        ScheduleSpecPatch, State, WanSpecPatch,
+        DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch, Override,
+        OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch,
     },
 };
 
@@ -72,10 +72,16 @@ pub enum Operation {
         #[schema(value_type = String, format = DateTime, example = "2030-01-07T21:00:00-05:00")]
         block: jiff::Timestamp,
     },
+    /// Change a switch or an access point, as `PATCH /infrastructure/{id}` does.
+    UpdateInfrastructure {
+        #[schema(value_type = String, example = "1")]
+        id: InfrastructureId,
+        spec: InfrastructureSpecPatch,
+    },
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Context<'a> {
     /// Every device the HAL has reported: a device that nobody changed has its default spec.
     pub seen: &'a [SeenDevice],
@@ -83,6 +89,11 @@ pub struct Context<'a> {
     pub ports: Option<&'a Ports>,
     /// The HAL's clock, in the appliance's time zone; `None` while nobody can tell the time.
     pub now: Option<&'a Zoned>,
+    /// Every switch and access point a scan found: one that nobody changed has its default spec.
+    pub infrastructure: &'a [SeenInfrastructure],
+    /// How the appliance's latest check of each switch and access point went: one is trusted only
+    /// once its check has passed.
+    pub checks: Option<&'a Checks>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -172,6 +183,22 @@ impl Operation {
                 after = overridden;
                 summary
             }
+            Operation::UpdateInfrastructure { id, spec: patch } => {
+                let seen =
+                    context.infrastructure.iter().find(|seen| seen.id == *id).ok_or_else(|| no_infrastructure(id))?;
+                let current = derive::infrastructure_spec(state, seen);
+                let checked = context.checks.and_then(|checks| checks.get(id)).copied().unwrap_or(false);
+                let spec = patch.apply_to(&current, &GroupId::built_in(), checked)?;
+                // A name given to one still on its default spec is saved, as a device's is, so that it
+                // stays when it names itself otherwise.
+                let named = patch.name.is_some() && !state.infrastructure.contains_key(id);
+                if spec == current && !named {
+                    return Ok(None);
+                }
+                let summary = spec.summary_since(&current, &group_name(state, &spec.group));
+                after.infrastructure.insert(id.clone(), spec.intent());
+                summary
+            }
         };
         Ok(Some(Made { state: after, summary }))
     }
@@ -194,12 +221,12 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
     Ok((after != *state).then(|| Made { state: after, summary: summaries.join("; ") }))
 }
 
-/// Every device, access group, WAN and schedule that differs from `before` to `after`, as clients
-/// would see it then: what people set, and what the appliance works out from it at `context.now`,
-/// with what it observes (`online`) as it is now. In the order the API lists them: devices, access
-/// groups, WANs, schedules.
+/// Every device, access group, WAN, schedule, switch and access point that differs from `before` to
+/// `after`, as clients would see it then: what people set, and what the appliance works out from it
+/// at `context.now`, with what it observes (`online`) as it is now. In the order the API lists them:
+/// devices, access groups, WANs, schedules, switches and access points.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now } = *context;
+    let Context { seen, ports, now, infrastructure, checks } = *context;
     let devices = changed(derive::devices(before, seen, online), derive::devices(after, seen, online));
     let groups = changed(derive::groups(before, now), derive::groups(after, now));
     let wans = changed(derive::wans(before, ports), derive::wans(after, ports));
@@ -216,12 +243,22 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
         let (before, after) = (derive::schedule(before, id, now), derive::schedule(after, id, now));
         (before != after).then(|| Difference::Schedules { id: id.clone(), before, after })
     }));
+    let checks = checks.cloned().unwrap_or_default();
+    let infrastructure = changed(
+        derive::infrastructure(before, infrastructure, &checks),
+        derive::infrastructure(after, infrastructure, &checks),
+    );
+    diff.extend(infrastructure.map(|(before, after)| Difference::Infrastructure {
+        id: after.id.clone(),
+        before,
+        after,
+    }));
     diff
 }
 
 /// The items that differ, before and after, of two lists of the same items in the same order (every
-/// device the appliance has seen, the built-in access groups, the WAN): they never come or go with a
-/// change people make.
+/// device the appliance has seen, the built-in access groups, the WAN, every switch and access point
+/// a scan found): they never come or go with a change people make.
 fn changed<T: PartialEq>(before: Vec<T>, after: Vec<T>) -> impl Iterator<Item = (T, T)> {
     before.into_iter().zip(after).filter(|(before, after)| before != after)
 }
@@ -266,6 +303,7 @@ enum Touched {
     Schedule(ScheduleId),
     /// The ids the schedules take: a new schedule gets the next one.
     ScheduleIds,
+    Infrastructure(InfrastructureId),
 }
 
 impl Operation {
@@ -278,6 +316,7 @@ impl Operation {
             Operation::UpdateSchedule { id, .. }
             | Operation::DeleteSchedule { id }
             | Operation::OverrideBlock { id, .. } => Touched::Schedule(id.clone()),
+            Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
         }
     }
 }
@@ -294,6 +333,7 @@ impl Touched {
             Touched::Wan => a.wan_port == b.wan_port,
             Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
+            Touched::Infrastructure(id) => a.infrastructure.get(id) == b.infrastructure.get(id),
         }
     }
 
@@ -305,6 +345,7 @@ impl Touched {
             Touched::Wan => "the WAN".into(),
             Touched::Schedule(id) => format!("schedule {id}"),
             Touched::ScheduleIds => "the schedules".into(),
+            Touched::Infrastructure(id) => format!("switch or access point {id}"),
         }
     }
 }
@@ -330,4 +371,8 @@ pub(crate) fn no_group(id: &GroupId) -> Refusal {
 
 pub(crate) fn no_schedule(id: &ScheduleId) -> Refusal {
     Refusal::not_found("no_such_schedule", format!("There is no schedule {id}."))
+}
+
+pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
+    Refusal::not_found("no_such_infrastructure", format!("There is no switch or access point {id}."))
 }

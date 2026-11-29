@@ -234,6 +234,12 @@ impl Scanner {
         Scanner { range, reader: Arc::new(Snmp { port, wait: Snmp::WAIT }) }
     }
 
+    /// What answers at `address`, read as the sweep reads each address; `None` when nothing does, or
+    /// it gave no hardware address.
+    pub async fn read(&self, address: Ipv4Addr) -> Option<Found> {
+        self.reader.read(address).await.and_then(|reading| classify(address, &reading))
+    }
+
     /// Every address of the range read, [`AT_ONCE`] at a time, each as soon as it is done: what was
     /// found there, or `None`. There are as many as the range has hosts.
     pub fn sweep(&self) -> impl Stream<Item = Option<Found>> + Send + use<> {
