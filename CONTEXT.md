@@ -87,11 +87,11 @@ A switch or access point whose model is on the supported list, so the appliance 
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
-A switch or access point the appliance doesn't configure. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
+A switch or access point the appliance doesn't configure: the owner set it up by hand, the appliance checked that it can read it, and the owner trusted it. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 _Avoid_: unmanaged, unsupported
 
 **Scan**:
-Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN's addresses. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure; anything else becomes a device in Untrusted.
+Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN's addresses. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
 _Avoid_: search, network discovery (as a feature name)
 
 **Attachment point**:
