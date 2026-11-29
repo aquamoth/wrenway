@@ -12,7 +12,7 @@ import { FamilyTab } from '../pages/family/FamilyTab'
 import { NetworkTab } from '../pages/network/NetworkTab'
 import { DevicesTab } from '../pages/devices/DevicesTab'
 import { ConfirmBanner } from '../confirm/ConfirmBanner'
-import { ConfirmOnLoad } from '../confirm/confirm'
+import { ConfirmWhenReached } from '../confirm/confirm'
 import { cx } from '../ui/cx'
 import { SheetHost } from './sheets'
 import type { TabId, TabProps } from './tab'
@@ -39,7 +39,7 @@ export function Daily() {
   return (
     <SheetHost>
       <ConfirmBanner />
-      <ConfirmOnLoad />
+      <ConfirmWhenReached />
       <div className="min-h-dvh">
         <main className="pt-safe mx-auto w-full max-w-3xl px-4 pb-28">
           <Page go={go} />

@@ -5,8 +5,8 @@
 //
 // One socket is shared by the whole page. It opens with the first subscriber, subscribes to every
 // topic in use, and reconnects by itself, getting each topic's state again when it does.
-// `reconnected(topic)` makes it reconnect on purpose: after a risky change, a new connection that
-// gets through proves this browser still reaches the appliance under the new state.
+// `probe(topic)` opens a connection of its own beside it: a new connection that gets through proves
+// this browser still reaches the appliance, as the confirm window asks after a risky change.
 // `onSignedOut(listener)` hears when the appliance closes the socket because its session ended, as
 // at a takeover of setup (close code `SESSION_ENDED`).
 import { useSyncExternalStore } from 'react'
@@ -34,8 +34,6 @@ class LiveSocket {
   /** Each topic's items, in the server's order; `undefined` until its first snapshot. */
   private items = new Map<Topic, Item[]>()
   private listeners = new Map<Topic, Set<() => void>>()
-  /** Who waits for a topic's next snapshot. */
-  private waiting: { topic: Topic; resolve: (items: Item[]) => void }[] = []
   /** Who hears that this browser's session ended. */
   private signedOut = new Set<() => void>()
 
@@ -61,27 +59,9 @@ class LiveSocket {
     return this.items.get(topic)
   }
 
-  /** Closes the socket and opens a new one, and gives the first snapshot of `topic` the new one gets. */
-  reconnected(topic: Topic): Promise<Item[]> {
-    return new Promise((resolve) => {
-      // Subscribed while it waits, so the new socket asks for the topic.
-      const stop = this.subscribe(topic, () => {})
-      this.waiting.push({ topic, resolve: (items) => (stop(), resolve(items)) })
-      if (this.retry) clearTimeout(this.retry)
-      const old = this.socket
-      if (old) {
-        // Nothing more from the old socket counts, and its closing starts no retry.
-        old.onmessage = old.onclose = null
-        old.close()
-      }
-      this.connect()
-    })
-  }
-
   private connect() {
     this.retry = null
-    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/events`
-    const socket = new WebSocket(url)
+    const socket = new WebSocket(eventsUrl())
     this.socket = socket
     socket.onopen = () => {
       this.failures = 0
@@ -105,9 +85,6 @@ class LiveSocket {
     const { topic } = message
     if (message.kind === 'snapshot') {
       this.items.set(topic, message.items)
-      const waiting = this.waiting.filter((w) => w.topic === topic)
-      this.waiting = this.waiting.filter((w) => w.topic !== topic)
-      for (const w of waiting) w.resolve(message.items)
     } else {
       const current = this.items.get(topic) ?? []
       const at = current.findIndex((i) => idOf(i) === idOf(message.item))
@@ -119,6 +96,13 @@ class LiveSocket {
 
 const live = new LiveSocket()
 
+function eventsUrl() {
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/events`
+}
+
+/** How long a probe waits to get through before it counts as cut off. */
+const PROBE_WITHIN = 5000
+
 /** A topic's items, live. `undefined` until the server has sent them the first time. */
 export function useLive<T extends Topic>(topic: T): ItemOf<T>[] | undefined {
   return useSyncExternalStore(
@@ -128,11 +112,28 @@ export function useLive<T extends Topic>(topic: T): ItemOf<T>[] | undefined {
 }
 
 /**
- * Closes the live socket and opens a new one, and gives the first snapshot of `topic` the new one
- * receives: once it arrives, this browser has reached the appliance again over a new connection.
+ * Opens a connection of its own to the appliance, beside the page's live socket, and gives the first
+ * snapshot of `topic` it receives, then closes it; `null` when it can't get through. A new connection
+ * that gets through proves this browser reaches the appliance as it is now: one opened before a
+ * change may outlast it even where the change refuses new ones.
  */
-export function reconnected<T extends Topic>(topic: T): Promise<ItemOf<T>[]> {
-  return live.reconnected(topic) as Promise<ItemOf<T>[]>
+export function probe<T extends Topic>(topic: T): Promise<ItemOf<T>[] | null> {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(eventsUrl())
+    const finish = (items: ItemOf<T>[] | null) => {
+      clearTimeout(timeout)
+      socket.onopen = socket.onmessage = socket.onclose = null
+      socket.close()
+      resolve(items)
+    }
+    const timeout = setTimeout(() => finish(null), PROBE_WITHIN)
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'subscribe', topic }))
+    socket.onmessage = (event) => {
+      const message = JSON.parse(event.data) as Message
+      if (message.topic === topic && message.kind === 'snapshot') finish(message.items as ItemOf<T>[])
+    }
+    socket.onclose = () => finish(null)
+  })
 }
 
 /** Calls `listener` whenever the appliance says this browser's session ended. Gives the call that stops it. */

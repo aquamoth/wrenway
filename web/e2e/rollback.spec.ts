@@ -1,9 +1,11 @@
 // Rollback and the confirm window at phone width, on the simulator's clock. A revision's own sheet,
 // opened from its row in History, rolls back to it: the appliance returns to that revision in every
 // area, as a new revision, and the change is risky. It is pending for 90 seconds by the HAL's clock
-// and reverts unless the page that made it confirms, which it does by itself once its live socket
-// reconnects under the new state. Meanwhile every signed-in page shows a banner; a revert is a
-// revision of its own, and every page hears it.
+// and reverts unless a signed-in page confirms it, which every page does by itself once a new
+// connection of its own gets through to the appliance under the new state: any device that still
+// reaches the management will do. Meanwhile every signed-in page shows a banner; a revert is a
+// revision of its own, and every page hears it. To keep a window open, a test cuts its pages off
+// (`cutOff`): their live sockets stay, but no new connection gets through.
 //
 // 2030-01-07 is a Monday. A fresh simulator tells UTC (the testbed starts it so).
 import type { Page } from '@playwright/test'
@@ -46,7 +48,33 @@ async function openHistory(page: Page) {
   return page.getByRole('dialog', { name: 'History' }).getByRole('listitem')
 }
 
-/** Rolls back to revision `id` through the API, as a script would: no page confirms it. Gives the window it opened. */
+/**
+ * A signed-in phone on the Home tab whose new connections get through only while `link.through`
+ * says so: set it to false, and every new connection the page opens is closed at once, as if a change
+ * had cut this browser off from the appliance; the live socket it has stays. `link.refused` counts
+ * them.
+ */
+async function phoneThatCanBeCutOff(testbed: Testbed) {
+  const page = await testbed.phone({ signedIn: true })
+  const link = { through: true, refused: 0 }
+  await page.routeWebSocket(/\/api\/v1\/events$/, (socket) => {
+    if (link.through) return socket.connectToServer()
+    link.refused++
+    void socket.close()
+  })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  return { page, link }
+}
+
+/** A signed-in phone on the Home tab, cut off from new connections already: it confirms nothing. */
+async function cutOff(testbed: Testbed) {
+  const { page, link } = await phoneThatCanBeCutOff(testbed)
+  link.through = false
+  return { page, link }
+}
+
+/** Rolls back to revision `id` through the API, as a script would. Gives the window it opened. */
 async function rollBackByScript(testbed: Testbed, id: string): Promise<Window> {
   const { status, body } = await testbed.request('POST', `/api/v1/revisions/${id}/rollback`)
   expect(status).toBe(201)
@@ -89,7 +117,7 @@ test('while a change is pending every signed-in page shows the banner without mo
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
-  const [page, other] = [await onHome(testbed), await onHome(testbed)]
+  const [{ page }, { page: other }] = [await cutOff(testbed), await cutOff(testbed)]
   // A control above anything the rollback itself changes on the Home tab.
   const card = page.getByRole('main').getByRole('button', { name: /^1 device/ })
   const before = await card.boundingBox()
@@ -119,11 +147,12 @@ test('a change pending when the core stops is reverted when it starts', async ({
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
-  const page = await onHome(testbed)
+  const { page, link } = await cutOff(testbed)
   await rollBackByScript(testbed, '1')
   await expect(page.getByRole('alert')).toContainText('Rolled back to revision 1')
 
   await testbed.restartCore()
+  link.through = true
   await page.reload()
 
   const rows = await openHistory(page)
@@ -137,7 +166,7 @@ test('when the simulator reconnects it is handed the running revision again, and
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
-  const page = await onHome(testbed)
+  const { page } = await cutOff(testbed)
   const { status: { deadline } } = await rollBackByScript(testbed, '1')
 
   await testbed.restartSimulator()
@@ -159,24 +188,6 @@ test('when the simulator reconnects it is handed the running revision again, and
 async function newest(testbed: Testbed) {
   const { body } = await testbed.get('/api/v1/revisions')
   return (body as { items: { status: { summary: string } }[] }).items[0].status.summary
-}
-
-/**
- * A signed-in phone on the Home tab whose live socket gets through only while `link.through` says
- * so: set it to false, and every new connection the page opens is closed at once, as if a change
- * had cut this browser off from the appliance. `link.refused` counts them.
- */
-async function phoneThatCanBeCutOff(testbed: Testbed) {
-  const page = await testbed.phone({ signedIn: true })
-  const link = { through: true, refused: 0 }
-  await page.routeWebSocket(/\/api\/v1\/events$/, (socket) => {
-    if (link.through) return socket.connectToServer()
-    link.refused++
-    void socket.close()
-  })
-  await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
-  return { page, link }
 }
 
 /** Rolls back to revision 1 from the page's History, with the page cut off from then on. */
@@ -208,7 +219,7 @@ test('a page the change cuts off confirms nothing, and the rollback reverts', as
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
 })
 
-test('a page that comes back while the change it made is pending confirms it as it loads', async ({ testbed }) => {
+test('a page that loads while a change is pending confirms it', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
@@ -247,7 +258,7 @@ test('a change made on a page while one is pending joins it: every page\'s banne
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
   const tablet = await testbed.device(TABLET, 'tablet', 'home')
-  const [page, other] = [await onHome(testbed), await onHome(testbed)]
+  const [{ page }, { page: other }] = [await cutOff(testbed), await cutOff(testbed)]
   const first = await rollBackByScript(testbed, '1')
   await expect(other.getByRole('alert')).toHaveText(`⚠️ Reverts at ${first.status.deadline.slice(11, 19)} unless confirmed: Rolled back to revision 1`)
   await testbed.sim('clock', '2030-01-07T12:01:00Z')
@@ -291,32 +302,39 @@ test('a change made on a page while one is pending joins it: every page\'s banne
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
 })
 
-test('a rollback from a page while a change is pending joins the window, and that page confirms every change in it', async ({ testbed }) => {
+test('a change a page made is confirmed by another device\'s page that reaches the appliance, though the change cut the first off', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
-  await testbed.request('PATCH', '/api/v1/groups/home', { spec: { name: 'Family' } })
-  const page = await onHome(testbed)
-  // A script rolls back to revision 1, and nobody confirms it.
-  await rollBackByScript(testbed, '1')
-  await expect(page.getByRole('alert')).toContainText('Rolled back to revision 1')
+  const { page, link } = await phoneThatCanBeCutOff(testbed)
+  const other = await onHome(testbed)
 
-  // On the page, roll back to revision 2: the tablet in Home, and Home named Home.
-  const rows = await openHistory(page)
-  await expect(rows).toHaveText([/^Rolled back to revision 1/, /^Renamed access group/, /^Moved device "tablet" to Home/, /^Activated/])
-  await rows.nth(2).getByRole('button').click()
-  await page.getByRole('dialog', { name: 'Revision 2' }).getByRole('button', { name: 'Roll back to revision 2' }).click()
+  // The page that rolls back is cut off by it; the other one still gets through.
+  await rollBackAndGetCutOff(page, link)
 
-  // The page confirms the window its rollback joined: the script's rollback and its own stay.
-  await expect(rows.first()).toHaveText(/^Rolled back to revision 2/)
+  await expect.poll(() => newest(testbed)).toBe('Rolled back to revision 1')
   await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
-  await expect(page.getByRole('alert')).toBeHidden()
-  await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
-
-  // Long past both deadlines by the simulator's clock, nothing reverts.
+  for (const p of [page, other]) await expect(p.getByRole('alert')).toBeHidden()
+  // Long past the deadline by the simulator's clock, nothing reverts: the appliance can still be managed.
   await testbed.sim('clock', '2030-01-07T12:10:00Z')
   await testbed.device('02:00:00:00:00:02', 'laptop')
-  expect(await newest(testbed)).toBe('Rolled back to revision 2')
-  expect(await groupOf(testbed, TABLET)).toBe('home')
+  expect(await newest(testbed)).toBe('Rolled back to revision 1')
+  expect(await groupOf(testbed, TABLET)).toBe('untrusted')
+})
+
+test('a change made by a script is confirmed by any signed-in page that reaches the appliance', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  const page = await onHome(testbed)
+
+  await rollBackByScript(testbed, '1')
+
+  await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
+  await expect(page.getByRole('alert')).toBeHidden()
+  await testbed.sim('clock', '2030-01-07T12:10:00Z')
+  await testbed.device('02:00:00:00:00:02', 'laptop')
+  expect(await newest(testbed)).toBe('Rolled back to revision 1')
 })

@@ -165,7 +165,7 @@ A change that may cut someone off from the appliance's management: a rollback, t
 _Avoid_: dangerous change, unsafe change
 
 **Confirm window**:
-The time, 90 seconds by the appliance's clock, during which a risky change is pending. The client that made it confirms it by itself once it reaches the appliance again under the new state; if nobody confirms, the change reverts, and the revert is a revision of its own. Every change made while it is open joins it, whoever makes it and whether or not it is risky, and restarts the 90 seconds; the changes in it are confirmed or reverted together, all or none. Every client shows a warning banner while it is open.
+The time, 90 seconds by the appliance's clock, during which a risky change is pending. Any client that reaches the appliance under the new state confirms it by itself, whichever device made the change: it is enough that some device can still manage the appliance; if nobody confirms, the change reverts, and the revert is a revision of its own. Every change made while it is open joins it, whoever makes it and whether or not it is risky, and restarts the 90 seconds; the changes in it are confirmed or reverted together, all or none. Every client shows a warning banner while it is open.
 _Avoid_: grace period, timeout, trial
 
 **Fallback**:
