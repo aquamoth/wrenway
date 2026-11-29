@@ -51,7 +51,7 @@ Notes on the nouns:
 
 - **Writes and actions go over HTTP:** `POST`, `PATCH` and `DELETE`. Each request gets one clear answer, which matters when a connection drops during a Wi-Fi rename or a confirm window.
 - **Reads go over HTTP `GET`, or by subscribing on the WebSocket** at `/api/v1/events`. A subscription sends the current state and then every change, so the web UI never polls. Events the appliance only observes (a new device, an access point going offline, a confirm window running out) arrive on the same socket.
-- **Long actions are jobs.** Scan, adopt, a link test, a firmware update, and later backup and restore all answer `202` with a job; its progress arrives on the socket.
+- **Long actions are jobs.** Scan, adopt, a link test, a firmware update, and later backup and restore all answer `202` with a job; its progress arrives on the socket. A scan is `POST /infrastructure/scan`; while one runs, starting another answers that one. Jobs are kept only while the appliance runs: what a job did is kept where it belongs, such as the switches and access points a scan found in `infrastructure`, and the devices with a fixed address it found in `devices`.
 - **Authentication:** browsers use their session cookie (HttpOnly, Secure, SameSite=Strict) plus an anti-forgery header. Agents, the CLI and apps use bearer tokens.
 - **Errors per request:** "not allowed for a manager", "would cut your own access", "changed since your preview" and the like map onto HTTP status codes.
 

@@ -29,7 +29,7 @@ use crate::state::InfrastructureKind;
 /// How many addresses are read at once.
 const AT_ONCE: usize = 64;
 
-/// The most rows of the interface table read from one unit.
+/// The most rows of the interface table read from one address.
 const MOST_INTERFACES: usize = 64;
 
 /// A range of IPv4 addresses, written as a network: `192.0.2.0/24`.

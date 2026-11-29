@@ -4352,7 +4352,7 @@ mod tests {
         }
     }
 
-    /// What a unit answers at `192.0.2.N`: it bridges (`services` 2) or not, with a Wi-Fi radio or
+    /// What answers at `192.0.2.N`: it bridges (`services` 2) or not, with a Wi-Fi radio or
     /// not, named `name`, with the hardware address `02:00:00:00:00:N`.
     fn answering(n: u8, services: i64, wifi: bool, name: &str) -> (std::net::Ipv4Addr, crate::scan::Reading) {
         use crate::scan::{Interface, Reading};

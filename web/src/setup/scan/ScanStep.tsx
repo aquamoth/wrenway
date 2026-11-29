@@ -1,8 +1,9 @@
 // The scan step, grown from the scan page on prototype/first-boot-journey: Scan, or Skip. A scan is
 // a job of the appliance's; the switches and access points it finds appear as they are found, and
 // the button that started it says how far it has come instead of a line of its own. Once a scan has
-// run, Next goes on and Scan again looks again, for gear connected since. Nothing is adoptable in
-// this build, so every unit found is set up by hand, from its bottom sheet (a later slice).
+// run, Next goes on and Scan again looks again, for anything connected since. Nothing is adoptable in
+// this build, so every switch and access point found is set up by hand, from its bottom sheet (a
+// later slice).
 import { useLive } from '../../api/live'
 import { InfrastructureRow } from '../../infrastructure/InfrastructureRow'
 import { scanAction, useScan } from '../../infrastructure/scan'
