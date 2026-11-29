@@ -467,7 +467,7 @@ async fn a_changeset_that_cuts_the_callers_own_management_access_says_so_to_that
 }
 
 #[tokio::test]
-async fn a_changeset_or_a_rollback_that_pauses_or_moves_the_callers_device_is_refused_for_that_caller_alone() {
+async fn a_changeset_that_pauses_or_moves_the_callers_device_is_refused_for_that_caller_alone() {
     let core = TestCore::activated().await;
     let on_the_tablet = on_the_tablet_at_home(&core).await;
     let pause_home = changeset(json!([
@@ -483,11 +483,22 @@ async fn a_changeset_or_a_rollback_that_pauses_or_moves_the_callers_device_is_re
     assert_eq!(on_the_tablet.post("/api/v1/changesets/preview", pause_home.clone()).await, (422, refusal.clone()));
     assert_eq!(on_the_tablet.post("/api/v1/changesets", pause_home.clone()).await, (422, refusal));
     assert_eq!(core.get("/api/v1/groups/visitors").await.1["spec"]["paused"], false, "all or none");
-    // At revision 1 nobody had moved the tablet yet: it was in Untrusted.
-    let (status, rollback) = on_the_tablet.post("/api/v1/revisions/1/rollback", json!({})).await;
-    assert_eq!((status, &rollback["code"]), (422, &json!("cuts_your_own_access")));
 
     assert_eq!(core.post("/api/v1/changesets", pause_home).await.0, 201, "from no device");
+}
+
+/// A rollback returns to a setup that worked once, so it may move or pause the caller's own device:
+/// it goes through the confirm window, as every rollback does, and reverts unless confirmed.
+#[tokio::test]
+async fn a_rollback_that_moves_the_callers_device_is_made_and_pending() {
+    let core = TestCore::activated().await;
+    let on_the_tablet = on_the_tablet_at_home(&core).await;
+
+    // At revision 1 nobody had moved the tablet yet: it was in Untrusted.
+    let (status, window) = on_the_tablet.post("/api/v1/revisions/1/rollback", json!({})).await;
+
+    assert_eq!((status, &window["status"]["reverts_to"]), (201, &json!("2")), "{window}");
+    assert_eq!(routed(&core), in_group("untrusted"));
 }
 
 #[tokio::test]

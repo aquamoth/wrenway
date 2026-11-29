@@ -54,15 +54,18 @@ pub fn check(change: &Change) -> Result<Verdict, Refusal> {
 
 /// The lockout rules: nobody moves the device they are using to another access group, pauses it, or
 /// pauses the access group it is in. Each is refused outright, with a message for people
-/// (`cuts_your_own_access`, 422), whatever the change is (a single write, a changeset or a rollback)
-/// and before Activate too: the device driving setup has Home's access whatever its group then, but
+/// (`cuts_your_own_access`, 422), whether it is a single write or a changeset, and before Activate too: the device driving setup has Home's access whatever its group then, but
 /// would be cut off from Activate on. Plain rules, with no exception for a move that would leave the
 /// device its access: other changes that may cut it off, such as turning off its group's management
 /// access, are risky instead (see [`warnings`]). From no device the appliance can tell (`caller` is
 /// `None`), nothing is refused for this.
+///
+/// A rollback is never refused for it: it returns the appliance to a revision that worked, so it may
+/// move or pause the caller's own device too. It is risky like every rollback, so if it does cut the
+/// caller off, it reverts unless confirmed within the confirm window.
 fn lockout(change: &Change) -> Result<(), Refusal> {
-    let Change { before, after, caller, .. } = *change;
-    let Some(device) = caller else { return Ok(()) };
+    let Change { before, after, caller, rollback } = *change;
+    let Some(device) = caller.filter(|_| !rollback) else { return Ok(()) };
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
     let name = &was.name;
     if is.group != was.group {
@@ -456,16 +459,15 @@ mod tests {
     }
 
     #[test]
-    fn a_rollback_that_would_move_the_callers_device_is_refused_too() {
+    fn a_rollback_that_would_move_the_callers_device_is_not_refused_but_risky() {
         let caller = seen("1");
         let at_home = with_device(activated(), "1", GroupId::home(), false);
         // In the revision rolled back to, nobody had moved the device yet: it was in Untrusted.
         let earlier = activated();
 
-        let refusal =
-            check(&Change { caller: Some(&caller), rollback: true, ..change(&at_home, &earlier) }).unwrap_err();
+        let verdict = check(&Change { caller: Some(&caller), rollback: true, ..change(&at_home, &earlier) });
 
-        assert_eq!(refusal.code(), "cuts_your_own_access");
+        assert_eq!(verdict, Ok(Verdict::Risky));
     }
 
     // ---- the claim ----

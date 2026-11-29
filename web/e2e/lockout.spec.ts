@@ -71,7 +71,7 @@ test('on the tablet, pausing or moving the tablet and pausing Home are refused w
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reachability.paused).toEqual([LAPTOP])
 })
 
-test('on the tablet, a rollback that would move the tablet back to Untrusted is refused with the appliance’s message', async ({ testbed }) => {
+test('on the tablet, a rollback that moves the tablet back to Untrusted is made, through the confirm window', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   // At revision 1, Activate, nobody had moved the tablet yet: it was in Untrusted.
@@ -85,9 +85,8 @@ test('on the tablet, a rollback that would move the tablet back to Untrusted is 
   await rows.last().getByRole('button').click()
   await page.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back to revision 1' }).click()
 
-  await expect(refusal(page, 'moving it')).toHaveText(
-    '"tablet" is the device you are using: moving it to access group "Untrusted" could cut you off, so you can\'t move it.',
-  )
-  await expect(rows, 'nothing was rolled back').toHaveText([/^Moved device "tablet" to Home/, /^Activated/])
-  expect((await testbed.get('/api/v1/changesets/pending')).status, 'nothing is pending').toBe(404)
+  // A setup that worked once: the appliance makes it, and the page confirms it once it reconnects.
+  await expect(rows).toHaveText([/^Rolled back to revision 1/, /^Moved device "tablet" to Home/, /^Activated/])
+  await expect(refusal(page, 'moving it')).toHaveCount(0)
+  await expect.poll(async () => JSON.parse(await testbed.sim('show')).rate_limits.groups[0].devices).toEqual([TABLET])
 })

@@ -4097,11 +4097,10 @@ mod tests {
             refused(engine.update_group(&GroupId::home(), &pause_group(true), root_on_the_web(), Some(&tablet)).await),
             refused(engine.preview(&pause_home_too, Some(&tablet)).await),
             refused(engine.apply(&pause_home_too, root_on_the_web(), Some(&tablet)).await),
-            refused(engine.roll_back(RevisionId(1), root_on_the_web(), Some(&tablet)).await),
         ]
         .map(|refusal| refusal.code());
 
-        assert_eq!(codes, ["cuts_your_own_access"; 5]);
+        assert_eq!(codes, ["cuts_your_own_access"; 4]);
         assert_eq!(summaries(&engine), before, "nothing changed");
         assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
     }
