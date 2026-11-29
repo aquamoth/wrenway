@@ -37,7 +37,9 @@ impl SnmpInterface {
     /// Something with a fixed address on the network, at `ip_address` on the computer's loopback,
     /// starts answering SNMP there, as a `kind` (`switch`, `access_point` or `printer`) of `model`
     /// named `name`, with the hardware address `hardware_address`, does. It never asks the appliance
-    /// for an address, so only a scan finds it. It answers until the simulator stops.
+    /// for an address, so only a scan finds it; it is on the network, so the simulator reports it
+    /// online. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the simulator
+    /// stops.
     async fn answer(
         &self,
         kind: String,

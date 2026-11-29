@@ -211,7 +211,8 @@ export class Testbed {
   /**
    * Something with a fixed address that answers SNMP from `ipAddress` on the computer's loopback, as
    * a `kind` of `model` named `name`, with the hardware address `hardwareAddress`, does
-   * (`wrenway-sim snmp`). It never asks for an address, so only a scan finds it. The core's scan reads
+   * (`wrenway-sim snmp`). It never asks for an address, so only a scan finds it, but the core hears it
+   * online until `testbed.sim('leave', hardwareAddress)` unplugs it. The core's scan reads
    * `127.0.3.0/24`, its default: `await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21',
    * 'hall-switch', 'Example GS-8')`.
    */

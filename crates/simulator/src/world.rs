@@ -56,8 +56,9 @@ struct Inner {
     /// The port of each device's browser that has one, by the device's hardware address: what
     /// `browse` opened for it.
     browsers: BTreeMap<String, u16>,
-    /// What answers SNMP on the network, in the order it started to.
-    snmp: Vec<Answering>,
+    /// What answers SNMP on the network, in the order it started to, each with the task that answers
+    /// for it.
+    snmp: Vec<(Answering, tokio::task::JoinHandle<()>)>,
 }
 
 /// Why a device has no browser.
@@ -119,17 +120,32 @@ impl World {
         lease
     }
 
-    /// The device with this hardware address left the network: it is offline. It keeps its lease, as
-    /// a real device does for hours, and comes back by asking for an address again. `None` when no
-    /// device with that address ever asked for one.
-    pub fn leave(&self, hardware_address: String) -> Option<Presence> {
-        let mut inner = self.lock();
-        if !inner.leases.iter().any(|l| l.hardware_address == hardware_address) {
-            return None;
-        }
-        let presence = Presence { hardware_address, online: false };
-        if inner.online.remove(&presence.hardware_address) {
-            let _ = self.live.send(Observation::presence(presence.clone()));
+    /// The device, switch, access point or printer with this hardware address left the network: it is
+    /// offline. A device keeps its lease, as a real device does for hours, and comes back by asking
+    /// for an address again; something that answered SNMP stops answering, as when it is unplugged,
+    /// and comes back when told to answer again. `None` when nothing with that address ever asked for
+    /// an address or answers SNMP.
+    pub async fn leave(&self, hardware_address: String) -> Option<Presence> {
+        let (presence, stopped) = {
+            let mut inner = self.lock();
+            let leased = inner.leases.iter().any(|l| l.hardware_address == hardware_address);
+            let (stopped, answering) = std::mem::take(&mut inner.snmp)
+                .into_iter()
+                .partition::<Vec<_>, _>(|(answering, _)| answering.hardware_address == hardware_address);
+            inner.snmp = answering;
+            if !leased && stopped.is_empty() {
+                return None;
+            }
+            let presence = Presence { hardware_address, online: false };
+            if inner.online.remove(&presence.hardware_address) {
+                let _ = self.live.send(Observation::presence(presence.clone()));
+            }
+            (presence, stopped)
+        };
+        // Its socket is closed once the task has stopped, so it can answer there again at once.
+        for (_, agent) in stopped {
+            agent.abort();
+            let _ = agent.await;
         }
         Some(presence)
     }
@@ -155,10 +171,11 @@ impl World {
     }
 
     /// Something with a fixed address starts answering SNMP at `address` on the computer's loopback,
-    /// on the simulator's SNMP port, as `kind` says. It reports nothing to the
-    /// core: it never asks for an address, so only a scan finds it. It answers until the simulator
-    /// stops. A socket can be bound to any address of `127.0.0.0/8` on Linux, so no setup and no
-    /// privileges are needed.
+    /// on the simulator's SNMP port, as `kind` says. It never asks for an address, so only a scan
+    /// finds it, but it is on the network: the core hears that it is online, as a HAL sees any
+    /// hardware address on the network. It answers until it leaves (`leave`) or the simulator stops.
+    /// A socket can be bound to any address of `127.0.0.0/8` on Linux, so no setup and no privileges
+    /// are needed.
     pub async fn answer_snmp(
         &self,
         kind: wrenway_snmp::Kind,
@@ -170,22 +187,26 @@ impl World {
         let bytes: Vec<u8> = hardware_address.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
         let bytes: [u8; 6] = bytes.try_into().map_err(|_| std::io::Error::other("a hardware address of six bytes"))?;
         let socket = tokio::net::UdpSocket::bind((address, self.snmp_port)).await?;
-        tokio::spawn(wrenway_snmp::Agent::answering_as(kind, bytes, &name, &model).serve(socket));
+        let agent = tokio::spawn(wrenway_snmp::Agent::answering_as(kind, bytes, &name, &model).serve(socket));
         let answering = Answering {
             kind: kind.name().to_string(),
             ip_address: address.to_string(),
             port: self.snmp_port,
-            hardware_address,
+            hardware_address: hardware_address.clone(),
             name,
             model,
         };
-        self.lock().snmp.push(answering.clone());
+        let mut inner = self.lock();
+        inner.snmp.push((answering.clone(), agent));
+        if inner.online.insert(hardware_address.clone()) {
+            let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
+        }
         Ok(answering)
     }
 
     /// What answers SNMP on the network.
     pub fn answering_snmp(&self) -> Vec<Answering> {
-        self.lock().snmp.clone()
+        self.lock().snmp.iter().map(|(answering, _)| answering.clone()).collect()
     }
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,

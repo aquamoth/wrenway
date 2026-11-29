@@ -65,11 +65,26 @@ test('the simulator refuses a hardware address that is not one', async ({ testbe
   await expect(testbed.sim('lease', 'not-an-address')).rejects.toThrow(/InvalidHardwareAddress/)
 })
 
-test('the simulator refuses to take a device off the network that never asked for an address', async ({ testbed }) => {
+test('the simulator refuses to take a device off the network that never asked for an address or answers SNMP', async ({ testbed }) => {
   await testbed.start()
 
   await expect(testbed.sim('leave', '02:00:00:00:00:09')).rejects.toThrow(/NoSuchDevice/)
   await expect(testbed.sim('leave', 'not-an-address')).rejects.toThrow(/InvalidHardwareAddress/)
+})
+
+test('a switch that answers SNMP is on the network until it leaves, and answers again once told to', async ({ testbed }) => {
+  await testbed.start()
+  const answering = async () => JSON.parse(await testbed.sim('show')).snmp
+
+  await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
+  expect(await answering()).toEqual([expect.objectContaining({ hardware_address: '02:00:00:00:00:21', name: 'hall-switch' })])
+
+  expect(JSON.parse(await testbed.sim('leave', '02:00:00:00:00:21'))).toEqual({ hardware_address: '02:00:00:00:00:21', online: false })
+  expect(await answering()).toEqual([])
+
+  // Its address is free again, so it can answer there again.
+  await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
+  expect(await answering()).toHaveLength(1)
 })
 
 test('the core refuses a HAL of another contract version, and stops with exit code 3', async ({ testbed }) => {
