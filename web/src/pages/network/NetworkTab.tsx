@@ -24,7 +24,7 @@ export function NetworkTab() {
   const wifi = useLive('wifi')?.[0]
   const reached = useReachable()
   const known = (reach: Reach): Reach => (reached ? reach : 'unknown')
-  const units = (infrastructure ?? []).filter(listed)
+  const listed = (infrastructure ?? []).filter(isListed)
 
   return (
     <div>
@@ -33,9 +33,9 @@ export function NetworkTab() {
       {wan && infrastructure && (
         <ul aria-labelledby={heading} className="divide-y divide-slate-100 rounded-2xl bg-white px-3 py-1 shadow-sm">
           <ReachableRow icon="🌐" name="Internet" reach={known(internet(wan))} />
-          <ReachableRow icon="📦" name="Router" reach={reached ? 'reachable' : 'unreachable'} />
-          {units.map((unit) => (
-            <ReachableRow key={unit.id} icon={ICON[unit.spec.kind]} name={unit.spec.name} reach={known(unit.status.online ? 'reachable' : 'unreachable')} />
+          <ReachableRow icon="📦" name="Router" reach={reach(reached)} />
+          {listed.map((item) => (
+            <ReachableRow key={item.id} icon={ICON[item.spec.kind]} name={item.spec.name} reach={known(reach(item.status.online))} />
           ))}
         </ul>
       )}
@@ -45,10 +45,12 @@ export function NetworkTab() {
 }
 
 /** A switch or an access point the tab lists: one the owner trusted, unless it is in the Black hole. */
-const listed = (unit: Infrastructure) => unit.spec.trusted && unit.spec.group !== 'black_hole'
+const isListed = (item: Infrastructure) => item.spec.trusted && item.spec.group !== 'black_hole'
 
 /** Whether the internet is reachable: the WAN has a lease, and the internet comes through it. */
 function internet(wan: Wan): Reach {
   if (wan.status.checking) return 'unknown'
-  return wan.status.lease && wan.status.internet ? 'reachable' : 'unreachable'
+  return reach(!!wan.status.lease && wan.status.internet)
 }
+
+const reach = (reachable: boolean): Reach => (reachable ? 'reachable' : 'unreachable')

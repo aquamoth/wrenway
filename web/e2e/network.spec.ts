@@ -15,7 +15,7 @@ const wifiSection = (page: Page) => page.getByRole('region', { name: 'Wi-Fi' })
 type Item = { id: string; spec: { name: string } }
 
 /**
- * Has the core scan the network and find whatever answers, then checks and trusts each unit named in
+ * Has the core scan the network and find whatever answers, then checks and trusts each one named in
  * `trust`, as its sheet does, and moves each named in `blackHole` to the Black hole. Needs a session.
  */
 async function scanAndTrust(testbed: Testbed, trust: string[], blackHole: string[] = []) {
@@ -39,7 +39,7 @@ async function networkTab(testbed: Testbed): Promise<Page> {
   return page
 }
 
-test('the tab lists the internet, the router and each trusted switch and access point, and a unit leaving and coming back shows live', async ({ testbed }) => {
+test('the tab lists the internet, the router and each trusted switch and access point, and one leaving and coming back shows live', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '2', '--internet')
   await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')

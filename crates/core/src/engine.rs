@@ -631,6 +631,8 @@ impl Engine {
         let _conn = self.connection.lock().await;
         let seen = self.store().seen_infrastructure_item(id)?.unwrap_or(seen);
         let state = self.store().state()?;
+        // Changed and read again in two steps, which is safe under the connection lock: nothing else
+        // changes the checks meanwhile.
         self.checks().insert(id.clone(), passed);
         let (checks, online) = self.checks_and_online();
         let item = derive::infrastructure_item(&state, &seen, &checks, &online);

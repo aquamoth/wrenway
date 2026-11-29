@@ -34,7 +34,7 @@ Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.
 
 ## Principles
 
-1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on.
+1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on, unless its state is what the list is for (the Network tab, which says what is reachable).
 2. **State lives in the control.** A control shows its own state (a version in red, a button that says what it needs). No added status line appears or disappears and moves the layout.
 3. **Plain words.** Labels are verbs that name the result ("Scan", "Update to 0.9.1", "Replace its settings"). "Next" only when the action is just moving on. No "OK", no "Submit".
 
