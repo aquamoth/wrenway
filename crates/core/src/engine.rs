@@ -54,7 +54,7 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, ClockReading, Hal, HalError, Observation};
 
 use crate::{
-    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule},
+    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
     credentials,
     derive::{self, Desired},
     observations::{Checks, Online, PortLeases, Ports, SeenDevice, SeenInfrastructure},
@@ -62,13 +62,13 @@ use crate::{
     resources::{
         Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
         Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, Revision,
-        RevisionId, RevisionStatus, ScanResult, Schedule, Setup, Wan, WanId,
+        RevisionId, RevisionStatus, ScanResult, Schedule, Setup, Wan, WanId, Wifi,
     },
     rules::{self, Verdict},
     scan::{Found, Scanner},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
-        OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
+        OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
     },
     store::{Store, StoreError, WindowAfter},
 };
@@ -107,6 +107,9 @@ pub enum Changed {
     Infrastructure(Infrastructure),
     /// A job as it is now: it started, went on, or ended.
     Job(Job),
+    /// The household's Wi-Fi as it is now: people changed it, the first trusted access point brought
+    /// it in, an access point that serves it came or went, or `None` once a rollback took it away.
+    Wifi(Option<Wifi>),
 }
 
 /// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
@@ -500,12 +503,22 @@ impl Engine {
             true => self.store().latest_revisions(None, 1)?.pop(),
             false => None,
         };
-        // The devices, WANs, switches and access points that changed; the access groups and schedules
-        // follow, with the HAL's clock read afresh, as after any change to the schedules.
+        // The devices, WANs, switches and access points, the Wi-Fi and the wizard's steps that changed;
+        // the access groups and schedules follow, with the HAL's clock read afresh, as after any change
+        // to the schedules.
         let items: Vec<Changed> = self
             .state_changed(before, &state)?
             .into_iter()
-            .filter(|changed| matches!(changed, Changed::Device(_) | Changed::Wan(_) | Changed::Infrastructure(_)))
+            .filter(|changed| {
+                matches!(
+                    changed,
+                    Changed::Device(_)
+                        | Changed::Wan(_)
+                        | Changed::Infrastructure(_)
+                        | Changed::Wifi(_)
+                        | Changed::Setup(_)
+                )
+            })
             .collect();
         self.schedule_saved(&mut conn, before, &state).await;
         self.announce_all(items);
@@ -537,7 +550,9 @@ impl Engine {
     /// Changes what people set for a switch or an access point: its name, its access group (the Black
     /// hole, or out of it), and whether it is trusted, which is refused until its latest check has
     /// passed ([`Engine::check`]). The change is saved before this returns, the HAL is handed what
-    /// follows (a switch in the Black hole is black-holed), and clients hear the item as it is now.
+    /// follows (a switch in the Black hole is black-holed), and clients hear the item as it is now,
+    /// and the Wi-Fi when its access points changed: the first access point trusted brings it in, with
+    /// the wizard's Wi-Fi step, which they hear in `setup`.
     pub async fn update_infrastructure(
         &self,
         id: &InfrastructureId,
@@ -560,8 +575,38 @@ impl Engine {
         // It places no device, so it hands the rules no caller.
         let desired = self.commit(&mut conn, by, &state, summary).await?;
         let item = derive::infrastructure_item(&state, seen, &checks);
-        self.saved(&mut conn, desired, Changed::Infrastructure(item.clone())).await;
+        let changed = self.state_changed(&before, &state)?;
+        hand_over_saved(&mut conn, desired).await;
+        self.announce_all(changed);
         Ok(item)
+    }
+
+    // ---- the household's Wi-Fi ----
+
+    /// The household's Wi-Fi, or `None` while the appliance has none to configure.
+    pub fn wifi(&self) -> Result<Option<Wifi>, Error> {
+        let store = self.store();
+        Ok(derive::wifi(&store.state()?, &store.seen_infrastructure()?))
+    }
+
+    /// Changes the household's Wi-Fi: its name, its password, or both. Refused while there is none
+    /// (404 `no_wifi`). It is saved the one way every change is ([`Engine::commit`]), a revision from
+    /// Activate on, and clients hear the Wi-Fi as it is now. Nothing reaches the HAL: the access points
+    /// that serve it are set up by hand, and the owner sets the same on each.
+    pub async fn update_wifi(&self, patch: &WifiSpecPatch, by: Option<Author>) -> Result<Wifi, Error> {
+        let mut conn = self.connection.lock().await;
+        let (before, seen) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure()?)
+        };
+        let made = Operation::UpdateWifi { spec: patch.clone() }.apply(&before, &changeset::Context::default())?;
+        let Some(Made { state, summary }) = made else {
+            return derive::wifi(&before, &seen).ok_or_else(|| no_wifi().into());
+        };
+        let desired = self.commit(&mut conn, by, &state, summary).await?;
+        let wifi = derive::wifi(&state, &seen).ok_or_else(no_wifi)?;
+        self.saved(&mut conn, desired, Changed::Wifi(Some(wifi.clone()))).await;
+        Ok(wifi)
     }
 
     /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
@@ -770,7 +815,7 @@ impl Engine {
         state::check_wizard_open(&state)?;
         let mut place = store.wizard_place()?;
         if let Some(step) = patch.step {
-            place = place.moved_to(step, state.password_saved())?;
+            place = place.moved_to(step, &state)?;
             store.save_wizard_place(&place)?;
         }
         let setup = derive::setup(&state, &place);
@@ -1260,7 +1305,7 @@ impl Engine {
 
     /// What clients must hear when the whole state changed from `before` to `after` at once, as with
     /// a rollback or a revert: every device, access group, WAN, schedule, switch and access point that
-    /// isn't as it was.
+    /// isn't as it was, the Wi-Fi when it isn't, and `setup` when the wizard's steps aren't.
     fn state_changed(&self, before: &state::State, after: &state::State) -> Result<Vec<Changed>, Error> {
         let (seen, infrastructure) = {
             let store = self.store();
@@ -1287,6 +1332,14 @@ impl Engine {
                 .filter(|item| !infrastructure_before.contains(item))
                 .map(Changed::Infrastructure),
         );
+        let wifi = derive::wifi(after, &infrastructure);
+        if derive::wifi(before, &infrastructure) != wifi {
+            changed.push(Changed::Wifi(wifi));
+        }
+        // The Wi-Fi brings in the wizard's step for it (or a rollback takes both away).
+        if state::steps(before) != state::steps(after) {
+            changed.push(Changed::Setup(derive::setup(after, &self.store().wizard_place()?)));
+        }
         changed.extend(differences((before, now.as_ref()), (after, now.as_ref())));
         Ok(changed)
     }
@@ -4814,5 +4867,161 @@ mod tests {
         let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("clients hear the access point") };
         assert_eq!(item.status.ip_address, "192.0.2.10");
         assert_eq!(engine.devices().unwrap(), vec![]);
+    }
+
+    // ---- the household's Wi-Fi ----
+
+    /// An engine whose scan found the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
+    /// `attic-ap` (`02:00:00:00:00:16`), both checked and neither trusted, with the admin password
+    /// saved, and the access point as clients see it.
+    async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
+        let (engine, mock) =
+            scanning(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
+        let job = engine.scan(root()).await.unwrap();
+        ended(&engine, &job.id).await;
+        engine.save_password(PASSWORD, None).await.unwrap();
+        for item in engine.infrastructure().unwrap() {
+            engine.check(&item.id).await.unwrap();
+        }
+        let access_point = engine.infrastructure().unwrap().into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
+        (engine, mock, access_point)
+    }
+
+    fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
+        WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into) }
+    }
+
+    #[tokio::test]
+    async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wifi_step() {
+        let (engine, _mock, _) = with_an_access_point().await;
+        let switch = engine.infrastructure().unwrap().into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
+
+        engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
+
+        assert_eq!(engine.wifi().unwrap(), None, "a switch serves no Wi-Fi");
+        assert!(!engine.setup().unwrap().status.steps.contains(&Step::Wifi));
+        let Err(Error::Refused(refusal)) = engine.update_wifi(&wifi_patch(Some("Attic Loft"), None), None).await else {
+            panic!("refused")
+        };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotFound, "no_wifi"));
+        let Err(Error::Refused(refusal)) = engine.update_setup(&SetupSpecPatch { step: Some(Step::Wifi) }) else {
+            panic!("refused")
+        };
+        assert_eq!(refusal.code(), "no_wifi");
+    }
+
+    #[tokio::test]
+    async fn trusting_the_first_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wizard_its_step() {
+        let (engine, _mock, access_point) = with_an_access_point().await;
+        let mut live = engine.subscribe();
+
+        let trusted =
+            engine.update_infrastructure(&access_point.id, &infrastructure_patch(None, None, Some(true)), None).await;
+
+        let wifi = engine.wifi().unwrap().expect("the Wi-Fi is in");
+        assert_eq!(wifi.status.access_points, std::slice::from_ref(&access_point.id));
+        let suggested = &wifi.spec;
+        assert_eq!(
+            wifi_patch(Some(&suggested.name), Some(&suggested.password)).apply_to(suggested),
+            Ok(suggested.clone())
+        );
+        let setup = engine.setup().unwrap();
+        assert_eq!(
+            setup.status.steps,
+            [Step::Check, Step::Password, Step::Scan, Step::Wifi, Step::Devices, Step::Ready]
+        );
+        let heard: Vec<Changed> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert_eq!(
+            heard,
+            [Changed::Infrastructure(trusted.unwrap()), Changed::Wifi(Some(wifi.clone())), Changed::Setup(setup)],
+            "clients hear the access point, the Wi-Fi and the wizard's new step"
+        );
+        // Saved once: every read, and a restart, shows the same suggestion.
+        assert_eq!(engine.wifi().unwrap(), Some(wifi.clone()));
+        assert_eq!(engine.store().state().unwrap().wifi, Some(wifi.spec));
+    }
+
+    #[tokio::test]
+    async fn once_the_wifi_is_in_it_stays_with_its_step_and_its_suggestion_through_the_black_hole_and_back() {
+        let (engine, _mock, access_point) = with_an_access_point().await;
+        let trust = infrastructure_patch(None, None, Some(true));
+        engine.update_infrastructure(&access_point.id, &trust, None).await.unwrap();
+        let spec = engine.wifi().unwrap().unwrap().spec;
+        let mut live = engine.subscribe();
+
+        let holed = infrastructure_patch(None, Some(GroupId::black_hole()), None);
+        engine.update_infrastructure(&access_point.id, &holed, None).await.unwrap();
+
+        let wifi = engine.wifi().unwrap().unwrap();
+        assert_eq!((&wifi.spec, wifi.status.access_points.len()), (&spec, 0), "it serves nobody now, and stays");
+        assert!(engine.setup().unwrap().status.steps.contains(&Step::Wifi));
+        let heard: Vec<Changed> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        assert!(heard.contains(&Changed::Wifi(Some(wifi))), "clients hear which access points serve it");
+        assert!(!heard.iter().any(|changed| matches!(changed, Changed::Setup(_))), "the steps stay as they were");
+
+        engine
+            .update_infrastructure(
+                &access_point.id,
+                &infrastructure_patch(None, Some(GroupId::untrusted()), None),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(engine.wifi().unwrap().unwrap().spec, spec, "the suggestion is made once");
+    }
+
+    #[tokio::test]
+    async fn the_wifi_is_renamed_and_given_a_new_password_and_clients_hear_it() {
+        let (engine, mock, access_point) = with_an_access_point().await;
+        engine
+            .update_infrastructure(&access_point.id, &infrastructure_patch(None, None, Some(true)), None)
+            .await
+            .unwrap();
+        let calls = mock.calls().len();
+        let mut live = engine.subscribe();
+
+        let changed =
+            engine.update_wifi(&wifi_patch(Some(" Attic Loft "), Some("my own words here")), None).await.unwrap();
+
+        assert_eq!(changed.spec, state::WifiSpec { name: "Attic Loft".into(), password: "my own words here".into() });
+        assert_eq!(engine.wifi().unwrap(), Some(changed.clone()));
+        assert_eq!(live.try_recv().unwrap(), Changed::Wifi(Some(changed.clone())));
+        assert_eq!(mock.calls().len(), calls, "the router can't change an access point set up by hand");
+        let same = engine.update_wifi(&wifi_patch(Some("Attic Loft"), None), None).await.unwrap();
+        assert_eq!(same, changed);
+        assert!(live.try_recv().is_err(), "a change that changes nothing is not announced");
+        let Err(Error::Refused(refusal)) = engine.update_wifi(&wifi_patch(None, Some("short")), None).await else {
+            panic!("refused")
+        };
+        assert_eq!(refusal.code(), "invalid_wifi_password");
+        assert_eq!(engine.wifi().unwrap(), Some(changed));
+    }
+
+    #[tokio::test]
+    async fn after_activate_a_change_to_the_wifi_is_a_revision_that_never_says_the_password() {
+        let (engine, _mock, access_point) = with_an_access_point().await;
+        engine
+            .update_infrastructure(&access_point.id, &infrastructure_patch(None, None, Some(true)), None)
+            .await
+            .unwrap();
+        engine.activate(root()).await.unwrap();
+
+        engine.update_wifi(&wifi_patch(Some("Attic Loft"), Some("secret words here")), root()).await.unwrap();
+        engine.update_wifi(&wifi_patch(None, Some("other secret words")), root()).await.unwrap();
+
+        assert_eq!(
+            summaries(&engine),
+            ["Activated", "Renamed the Wi-Fi to \"Attic Loft\" and changed its password", "Changed the Wi-Fi password"]
+        );
+        let preview = engine
+            .preview(&changeset(serde_json::json!([{ "op": "update_wifi", "spec": { "name": "Cellar" } }])), None)
+            .await
+            .unwrap();
+        let [Difference::Wifi { before: Some(before), after: Some(after) }] = preview.status.diff.as_slice() else {
+            panic!("{:?}", preview.status.diff)
+        };
+        assert_eq!((before.spec.name.as_str(), after.spec.name.as_str()), ("Attic Loft", "Cellar"));
+        assert_eq!(preview.status.summary.as_deref(), Some("Renamed the Wi-Fi to \"Cellar\""));
+        assert!(!preview.status.risky);
     }
 }

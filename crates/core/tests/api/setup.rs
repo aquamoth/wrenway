@@ -6,6 +6,7 @@ fn setup(step: &str, password_saved: bool, furthest_step: &str) -> serde_json::V
     json!({
         "spec": { "step": step },
         "status": {
+            "steps": ["check", "password", "scan", "devices", "ready"],
             "password_saved": password_saved,
             "furthest_step": furthest_step,
             "activated": false,

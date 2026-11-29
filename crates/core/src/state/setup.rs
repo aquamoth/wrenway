@@ -21,10 +21,26 @@ pub enum Step {
     Password,
     /// The scan for switches and access points, or skipping it.
     Scan,
+    /// The household's Wi-Fi: its name and password. The wizard has it only once there is Wi-Fi to
+    /// configure (see [`steps`]), and from then on for good.
+    Wifi,
     /// Every device the appliance knows, each renamed and placed in its access group.
     Devices,
     /// What was set, before Activate.
     Ready,
+}
+
+impl Step {
+    /// Every step there is, in the wizard's order.
+    const ALL: [Step; 6] = [Step::Check, Step::Password, Step::Scan, Step::Wifi, Step::Devices, Step::Ready];
+}
+
+/// The steps the wizard has now, in its order: every one, but the Wi-Fi only once the appliance has
+/// Wi-Fi to configure. That is once the Wi-Fi exists in the state, which the first trusted access
+/// point brings in; it stays when the access point goes to the Black hole, when the owner goes back,
+/// and after a restart, so a step that has appeared never vanishes.
+pub fn steps(state: &State) -> Vec<Step> {
+    Step::ALL.into_iter().filter(|step| *step != Step::Wifi || state.wifi.is_some()).collect()
 }
 
 /// The wizard's place: the step it shows, and the furthest step it has been on, which Forward
@@ -41,10 +57,17 @@ pub struct WizardPlace {
 
 impl WizardPlace {
     /// The wizard at `step`, or why it can't be there: no step after the admin password before
-    /// the password is saved. The furthest step only ever grows.
-    pub fn moved_to(self, step: Step, password_saved: bool) -> Result<WizardPlace, Refusal> {
-        if step > Step::Password && !password_saved {
+    /// the password is saved, and no step the wizard doesn't have now (see [`steps`]). The furthest
+    /// step only ever grows.
+    pub fn moved_to(self, step: Step, state: &State) -> Result<WizardPlace, Refusal> {
+        if step > Step::Password && !state.password_saved() {
             return Err(Refusal::invalid("needs_password", "The admin password comes first: save it to go on."));
+        }
+        if !steps(state).contains(&step) {
+            return Err(Refusal::invalid(
+                "no_wifi",
+                "There is no Wi-Fi to set up yet: the Wi-Fi step comes once an access point is trusted.",
+            ));
         }
         Ok(WizardPlace { step, furthest_step: self.furthest_step.max(step) })
     }
@@ -91,11 +114,44 @@ mod tests {
     use super::*;
     use crate::{
         refusal::RefusalKind,
-        state::{Account, AccountId, Role},
+        state::{Account, AccountId, Role, WifiSpec},
     };
 
     fn root() -> Account {
         Account { role: Role::Owner, password_hash: "$argon2id$v=19$not-a-real-hash".into() }
+    }
+
+    /// The state once the admin password is saved.
+    fn saved() -> State {
+        State { accounts: [(AccountId::root(), root())].into(), ..State::default() }
+    }
+
+    /// [`saved`], with the household's Wi-Fi.
+    fn with_wifi() -> State {
+        let wifi = WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into() };
+        State { wifi: Some(wifi), ..saved() }
+    }
+
+    #[test]
+    fn without_wifi_to_configure_the_wizard_has_no_wifi_step_and_with_it_the_step_is_between_scan_and_devices() {
+        use Step::*;
+        assert_eq!(steps(&saved()), [Check, Password, Scan, Devices, Ready]);
+        assert_eq!(steps(&with_wifi()), [Check, Password, Scan, Wifi, Devices, Ready]);
+    }
+
+    #[test]
+    fn the_wizard_goes_to_the_wifi_step_only_once_it_has_one() {
+        let refusal = WizardPlace::default().moved_to(Step::Wifi, &saved()).unwrap_err();
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_wifi"));
+        assert_eq!(
+            refusal.message(),
+            "There is no Wi-Fi to set up yet: the Wi-Fi step comes once an access point is trusted."
+        );
+
+        let on = WizardPlace::default().moved_to(Step::Wifi, &with_wifi()).unwrap();
+        assert_eq!(on, WizardPlace { step: Step::Wifi, furthest_step: Step::Wifi });
+        let refusal = WizardPlace::default().moved_to(Step::Wifi, &State { accounts: [].into(), ..with_wifi() });
+        assert_eq!(refusal.unwrap_err().code(), "needs_password", "it comes after the password too");
     }
 
     #[test]
@@ -105,11 +161,11 @@ mod tests {
 
     #[test]
     fn no_step_after_the_password_before_it_is_saved() {
-        let refusal = WizardPlace::default().moved_to(Step::Ready, false).unwrap_err();
+        let refusal = WizardPlace::default().moved_to(Step::Ready, &State::default()).unwrap_err();
 
         assert_eq!(refusal.code(), "needs_password");
-        assert!(WizardPlace::default().moved_to(Step::Password, false).is_ok());
-        assert!(WizardPlace::default().moved_to(Step::Check, false).is_ok());
+        assert!(WizardPlace::default().moved_to(Step::Password, &State::default()).is_ok());
+        assert!(WizardPlace::default().moved_to(Step::Check, &State::default()).is_ok());
     }
 
     #[test]
@@ -146,18 +202,18 @@ mod tests {
     fn the_scan_comes_after_the_password_and_before_the_devices_and_needs_the_password() {
         assert!(Step::Password < Step::Scan && Step::Scan < Step::Devices);
 
-        let refusal = WizardPlace::default().moved_to(Step::Scan, false).unwrap_err();
+        let refusal = WizardPlace::default().moved_to(Step::Scan, &State::default()).unwrap_err();
         assert_eq!(refusal.code(), "needs_password");
-        assert!(WizardPlace::default().moved_to(Step::Scan, true).is_ok());
+        assert!(WizardPlace::default().moved_to(Step::Scan, &saved()).is_ok());
     }
 
     #[test]
     fn the_devices_step_comes_after_the_password_and_before_ready_and_needs_the_password() {
         assert!(Step::Password < Step::Devices && Step::Devices < Step::Ready);
 
-        let refusal = WizardPlace::default().moved_to(Step::Devices, false).unwrap_err();
+        let refusal = WizardPlace::default().moved_to(Step::Devices, &State::default()).unwrap_err();
         assert_eq!(refusal.code(), "needs_password");
-        assert!(WizardPlace::default().moved_to(Step::Devices, true).is_ok());
+        assert!(WizardPlace::default().moved_to(Step::Devices, &saved()).is_ok());
     }
 
     #[test]
@@ -169,11 +225,11 @@ mod tests {
 
     #[test]
     fn going_back_keeps_the_furthest_step() {
-        let ready = WizardPlace::default().moved_to(Step::Ready, true).unwrap();
+        let ready = WizardPlace::default().moved_to(Step::Ready, &saved()).unwrap();
 
         assert_eq!(ready, WizardPlace { step: Step::Ready, furthest_step: Step::Ready });
         assert_eq!(
-            ready.moved_to(Step::Password, true).unwrap(),
+            ready.moved_to(Step::Password, &saved()).unwrap(),
             WizardPlace { step: Step::Password, furthest_step: Step::Ready }
         );
     }

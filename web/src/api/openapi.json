@@ -1580,6 +1580,105 @@
           }
         }
       }
+    },
+    "/api/v1/wifi": {
+      "get": {
+        "tags": [
+          "wifi"
+        ],
+        "summary": "Read the household's Wi-Fi: its name and its password, to share them, and the access points that\nserve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted, which brings it in with a suggested name and password.",
+        "operationId": "get_wifi",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wifi"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no Wi-Fi to configure yet (`no_wifi`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "wifi"
+        ],
+        "summary": "Change the household's Wi-Fi: its name, its password, or both. It applies at once, and every live\nsubscriber hears it. The access points that serve it are set up by hand, so the router can't change\nthem: set the same name and password on each of them.",
+        "operationId": "update_wifi",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WifiUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The Wi-Fi, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wifi"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no Wi-Fi to configure yet (`no_wifi`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wifi/suggestion": {
+      "get": {
+        "tags": [
+          "wifi"
+        ],
+        "summary": "A fresh suggestion of a name and a password, each new with every request, for a client that offers\nanother one: nothing is saved until it is sent back with `PATCH /wifi`.",
+        "operationId": "suggestion",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WifiSpec"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2563,6 +2662,78 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_Wifi": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted.",
+                  "required": [
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "spec": {
+                      "$ref": "#/components/schemas/WifiSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/WifiStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted.",
+                "required": [
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "spec": {
+                    "$ref": "#/components/schemas/WifiSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/WifiStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "Confirm": {
         "type": "object",
         "description": "A confirm: the window it confirms, by its id.",
@@ -2935,6 +3106,41 @@
                 "type": "string",
                 "enum": [
                   "infrastructure"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The household's Wi-Fi, which has no id: brought in by the first trusted access point (`before`\nis null), changed, or gone again with a rollback (`after` is null).",
+            "required": [
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Wifi"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "before": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Wifi"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "wifi"
                 ]
               }
             }
@@ -3640,6 +3846,25 @@
                 "$ref": "#/components/schemas/InfrastructureSpecPatch"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Change the household's Wi-Fi, as `PATCH /wifi` does.",
+            "required": [
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_wifi"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/WifiSpecPatch"
+              }
+            }
           }
         ],
         "description": "One change in a changeset: what one single write does, with what it names (the path's id) and\nwhat it sends (its body)."
@@ -3682,7 +3907,7 @@
             "items": {
               "$ref": "#/components/schemas/Difference"
             },
-            "description": "Every device, access group, WAN and schedule it would change, as clients would see it before\nand after: what people set, and what the appliance works out from it, such as an access\ngroup's next block once a schedule covers it."
+            "description": "Every device, access group, WAN, schedule, switch and access point, and the Wi-Fi, that it\nwould change, as clients would see it before and after: what people set, and what the\nappliance works out from it, such as an access group's next block once a schedule covers it."
           },
           "joins": {
             "oneOf": [
@@ -4264,6 +4489,27 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Wifi"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "wifi"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "What the server sends on the socket, by topic."
@@ -4319,6 +4565,7 @@
         "type": "object",
         "description": "What the appliance knows about setup. Only the appliance writes it.",
         "required": [
+          "steps",
           "password_saved",
           "furthest_step",
           "activated",
@@ -4352,6 +4599,13 @@
           "password_saved": {
             "type": "boolean",
             "description": "Whether the admin password is saved, which creates the root account. From then on every\nrequest needs a session."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            },
+            "description": "The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is\nWi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from\nthen on for good; a step not listed can't be moved to."
           }
         }
       },
@@ -4389,6 +4643,7 @@
           "check",
           "password",
           "scan",
+          "wifi",
           "devices",
           "ready"
         ]
@@ -4431,7 +4686,8 @@
           "confirm_window",
           "setup",
           "infrastructure",
-          "jobs"
+          "jobs",
+          "wifi"
         ]
       },
       "Via": {
@@ -4627,6 +4883,93 @@
             "example": "Turns off management access for access group \"Home\": its devices would no longer reach this appliance's web UI and API."
           }
         }
+      },
+      "Wifi": {
+        "type": "object",
+        "description": "The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its\npath names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access\npoint is trusted.",
+        "required": [
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/WifiSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WifiStatus"
+          }
+        }
+      },
+      "WifiSpec": {
+        "type": "object",
+        "description": "The household's Wi-Fi as people set it: what every device sees in its list of networks, and the\npassword it joins with. The password is a secret the owner must be able to read and share, so it\nis kept as it is, and any signed-in session reads it; it is never logged (its `Debug` hides it).",
+        "required": [
+          "name",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name every device sees in its list of Wi-Fi networks: 1 to 32 bytes, so 32 plain\ncharacters, fewer with accents or emoji.",
+            "example": "Copper Den"
+          },
+          "password": {
+            "type": "string",
+            "description": "The password every device joins with: 8 to 63 characters, each a letter without an accent, a\ndigit, a space or a punctuation mark (printable ASCII), as WPA2 and WPA3 take it.",
+            "example": "otter-maple-canyon-ember-4172"
+          }
+        }
+      },
+      "WifiSpecPatch": {
+        "type": "object",
+        "description": "A change to the Wi-Fi, as a client writes it. A field left out stays as it is.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name: 1 to 32 bytes, without leading or trailing spaces.",
+            "example": "Copper Den"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new password: 8 to 63 printable ASCII characters, kept exactly as written."
+          }
+        },
+        "additionalProperties": false
+      },
+      "WifiStatus": {
+        "type": "object",
+        "description": "What the appliance knows about the Wi-Fi. Only the appliance writes it.",
+        "required": [
+          "access_points"
+        ],
+        "properties": {
+          "access_points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InfrastructureId"
+            },
+            "description": "The access points that serve it, by their ids, in the order a scan first found them: every\ntrusted access point that isn't in the Black hole. Each is set up by hand, so the router can't\nchange its Wi-Fi: the owner sets this name and password on each of them."
+          }
+        }
+      },
+      "WifiUpdate": {
+        "type": "object",
+        "description": "A change to the Wi-Fi: the fields of its `spec` to change. Fields left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/WifiSpecPatch"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

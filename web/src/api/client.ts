@@ -28,6 +28,13 @@ export type Day = Schemas['Day']
 export type OverrideKind = Schemas['OverrideKind']
 export type Infrastructure = Schemas['Infrastructure']
 export type Job = Schemas['Job']
+export type Wifi = Schemas['Wifi']
 
 /** The longest name a device or an access group can have, in characters, as the appliance takes it (`MAX_NAME` in crates/core/src/state/mod.rs). */
 export const MAX_NAME = 64
+
+/** The most bytes a Wi-Fi name can have, so 32 plain characters (`MAX_WIFI_NAME` in crates/core/src/state/wifi.rs). */
+export const MAX_WIFI_NAME = 32
+/** The fewest and most characters a Wi-Fi password can have (`MIN_WIFI_PASSWORD` and `MAX_WIFI_PASSWORD` in crates/core/src/state/wifi.rs). */
+export const MIN_WIFI_PASSWORD = 8
+export const MAX_WIFI_PASSWORD = 63

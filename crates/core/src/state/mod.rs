@@ -16,6 +16,7 @@ mod infrastructure;
 mod schedules;
 mod setup;
 mod wans;
+mod wifi;
 
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
@@ -26,8 +27,9 @@ pub use infrastructure::{
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
-pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open};
+pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open, steps};
 pub use wans::WanSpecPatch;
+pub use wifi::{MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, WifiSpec, WifiSpecPatch};
 
 use std::collections::BTreeMap;
 
@@ -81,6 +83,12 @@ pub struct State {
     /// gave for itself, in Untrusted, not trusted (see [`crate::derive::infrastructure_spec`]).
     #[serde(default)]
     pub infrastructure: BTreeMap<InfrastructureId, InfrastructureIntent>,
+    /// The household's Wi-Fi: its name and password. `None` until the appliance has Wi-Fi to
+    /// configure, which in this build is the first access point the owner trusts, out of the Black
+    /// hole: that change brings it in with a suggestion (see [`WifiSpec::suggested`]). Once it is
+    /// here it stays, so the wizard's Wi-Fi step stays too.
+    #[serde(default)]
+    pub wifi: Option<WifiSpec>,
 }
 
 impl State {

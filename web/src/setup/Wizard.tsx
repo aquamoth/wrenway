@@ -14,8 +14,15 @@
 // The build fails while a step the core knows has no page here. A page gets `StepProps` and puts
 // its buttons in the action bar with `<StepActions>` (step.tsx); its Next calls `next()` once the
 // step's work is saved.
+//
+// **Which steps the wizard has** is the appliance's to say (`setup.status.steps`): the Wi-Fi step
+// only once there is Wi-Fi to configure, which trusting an access point on the scan step brings. The
+// wizard follows `setup` live for it, so the step (and its bar in the progress) appears as soon as
+// the access point is trusted. A step that has appeared never goes again, so the wizard has every
+// step either the page's copy of `setup` or the live one lists.
 import { useState, type ComponentType } from 'react'
 import { api, type Setup, type Step } from '../api/client'
+import { useLive } from '../api/live'
 import { cx } from '../ui/cx'
 import { CheckStep } from './check/CheckStep'
 import { DevicesStep } from './devices/DevicesStep'
@@ -23,6 +30,7 @@ import { PasswordStep } from './password/PasswordStep'
 import { ReadyStep } from './ready/ReadyStep'
 import { ScanStep } from './scan/ScanStep'
 import { ActionSlot, type StepProps } from './step'
+import { WifiStep } from './wifi/WifiStep'
 
 type StepPage = { id: Step; title: string; Page: ComponentType<StepProps> }
 
@@ -30,6 +38,7 @@ const STEPS = [
   { id: 'check', title: 'Checking your router', Page: CheckStep },
   { id: 'password', title: 'Admin password', Page: PasswordStep },
   { id: 'scan', title: 'Scan your network', Page: ScanStep },
+  { id: 'wifi', title: 'Your Wi-Fi', Page: WifiStep },
   { id: 'devices', title: 'Your devices', Page: DevicesStep },
   { id: 'ready', title: 'Ready', Page: ReadyStep },
 ] as const satisfies readonly StepPage[]
@@ -39,11 +48,14 @@ const everyStep: Exclude<Step, (typeof STEPS)[number]['id']> extends never ? tru
 void everyStep
 
 export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Setup) => void }) {
-  const at = Math.max(0, STEPS.findIndex((s) => s.id === setup.spec.step))
-  const furthest = STEPS.findIndex((s) => s.id === setup.status.furthest_step)
+  const live = useLive('setup')?.[0]
+  const has = new Set<Step>([...setup.status.steps, ...(live?.status.steps ?? [])])
+  const steps = STEPS.filter((s) => has.has(s.id))
+  const at = Math.max(0, steps.findIndex((s) => s.id === setup.spec.step))
+  const furthest = steps.findIndex((s) => s.id === setup.status.furthest_step)
   const [direction, setDirection] = useState<'next' | 'back'>('next')
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
-  const { title, Page } = STEPS[at]
+  const { title, Page } = steps[at]
 
   const refresh = async () => {
     const { data } = await api.GET('/api/v1/setup')
@@ -51,7 +63,7 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
   }
 
   const go = async (to: number) => {
-    const { data, error } = await api.PATCH('/api/v1/setup', { body: { spec: { step: STEPS[to].id } } })
+    const { data, error } = await api.PATCH('/api/v1/setup', { body: { spec: { step: steps[to].id } } })
     // Activated from another browser meanwhile: the wizard is gone, so leave it.
     if (error?.code === 'activated') await refresh()
     if (!data) return false
@@ -67,16 +79,16 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
         <div className="flex h-9 items-center">
           <div className="w-24">{at > 0 && <NavButton label="Back" text="‹ Back" onClick={() => go(at - 1)} />}</div>
           <div className="flex flex-1 justify-center gap-1.5" aria-hidden="true">
-            {STEPS.map((s, i) => <span key={s.id} className={cx('h-1.5 w-6 rounded-full', i <= at ? 'bg-blue-600' : 'bg-slate-200')} />)}
+            {steps.map((s, i) => <span key={s.id} className={cx('h-1.5 w-6 rounded-full', i <= at ? 'bg-blue-600' : 'bg-slate-200')} />)}
           </div>
           <div className="w-24 text-right">{at < furthest && <NavButton label="Forward" text="Forward ›" onClick={() => go(at + 1)} />}</div>
         </div>
         {/* Keyed by step, so each page slides in from the side it comes from; the action bar stays put. */}
-        <div key={STEPS[at].id} className={cx('flex flex-1 flex-col', direction === 'next' ? 'animate-page-next' : 'animate-page-back')}>
+        <div key={steps[at].id} className={cx('flex flex-1 flex-col', direction === 'next' ? 'animate-page-next' : 'animate-page-back')}>
           <h1 className="mt-8 text-center text-3xl font-bold">{title}</h1>
           <div className="mt-8 flex-1 pb-8">
             <ActionSlot.Provider value={bar}>
-              <Page setup={setup} next={() => go(Math.min(at + 1, STEPS.length - 1))} refresh={refresh} />
+              <Page setup={setup} next={() => go(Math.min(at + 1, steps.length - 1))} refresh={refresh} />
             </ActionSlot.Provider>
           </div>
         </div>

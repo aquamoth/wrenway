@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Device, Group, Infrastructure, Moment, Revision, RevisionId, Schedule, Wan, WanId};
+use super::{Device, Group, Infrastructure, Moment, Revision, RevisionId, Schedule, Wan, WanId, Wifi};
 use crate::{
     changeset::Operation,
     state::{DeviceId, GroupId, InfrastructureId, ScheduleId},
@@ -76,9 +76,9 @@ pub struct Preview {
 pub struct PreviewStatus {
     /// What its revision would say it did; null when it changes nothing.
     pub summary: Option<String>,
-    /// Every device, access group, WAN and schedule it would change, as clients would see it before
-    /// and after: what people set, and what the appliance works out from it, such as an access
-    /// group's next block once a schedule covers it.
+    /// Every device, access group, WAN, schedule, switch and access point, and the Wi-Fi, that it
+    /// would change, as clients would see it before and after: what people set, and what the
+    /// appliance works out from it, such as an access group's next block once a schedule covers it.
     pub diff: Vec<Difference>,
     /// Why it is risky, one warning per reason: it may cut the caller's own management access
     /// (`cuts_your_management_access`), it moves the caller's own device to another access group
@@ -130,6 +130,9 @@ pub enum Difference {
         before: Infrastructure,
         after: Infrastructure,
     },
+    /// The household's Wi-Fi, which has no id: brought in by the first trusted access point (`before`
+    /// is null), changed, or gone again with a rollback (`after` is null).
+    Wifi { before: Option<Wifi>, after: Option<Wifi> },
 }
 
 /// A reason a change is risky: something it may cut off from the appliance's management.

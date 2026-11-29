@@ -34,6 +34,7 @@ mod session;
 mod setup;
 mod system;
 mod wans;
+mod wifi;
 
 use std::sync::Arc;
 
@@ -96,6 +97,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(schedules::routes())
         .merge(infrastructure::routes())
         .merge(jobs::routes())
+        .merge(wifi::routes())
         .merge(events::routes())
 }
 

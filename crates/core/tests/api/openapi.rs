@@ -52,7 +52,8 @@ fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
             "update_schedule",
             "delete_schedule",
             "override_block",
-            "update_infrastructure"
+            "update_infrastructure",
+            "update_wifi"
         ]
     );
 }

@@ -13,6 +13,7 @@ mod schedules;
 mod setup;
 mod system;
 mod wans;
+mod wifi;
 
 pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use changesets::{
@@ -28,3 +29,4 @@ pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use system::{System, SystemStatus};
 pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
+pub use wifi::{Wifi, WifiStatus};
