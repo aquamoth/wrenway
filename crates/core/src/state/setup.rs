@@ -46,6 +46,12 @@ impl WizardPlace {
         }
         Ok(WizardPlace { step, furthest_step: self.furthest_step.max(step) })
     }
+
+    /// The wizard started again, as on a device that took setup over: at its first step, with
+    /// Forward still reaching as far as it went.
+    pub fn started_again(self) -> WizardPlace {
+        WizardPlace { step: Step::default(), ..self }
+    }
 }
 
 /// A change to the wizard's place, as a client writes it. A field left out stays as it is.
@@ -141,6 +147,13 @@ mod tests {
         let refusal = WizardPlace::default().moved_to(Step::Devices, false).unwrap_err();
         assert_eq!(refusal.code(), "needs_password");
         assert!(WizardPlace::default().moved_to(Step::Devices, true).is_ok());
+    }
+
+    #[test]
+    fn started_again_the_wizard_is_at_its_first_step_and_keeps_the_furthest() {
+        let ready = WizardPlace { step: Step::Devices, furthest_step: Step::Ready };
+
+        assert_eq!(ready.started_again(), WizardPlace { step: Step::Check, furthest_step: Step::Ready });
     }
 
     #[test]

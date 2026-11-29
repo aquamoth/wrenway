@@ -84,6 +84,9 @@ pub enum Changed {
     Schedules(Vec<Schedule>),
     /// The confirm window as it is now: open, or `None` once it is confirmed or reverted.
     ConfirmWindow(Option<ConfirmWindow>),
+    /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
+    /// appliance was activated.
+    Setup(Setup),
 }
 
 /// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
@@ -489,7 +492,65 @@ impl Engine {
             place = place.moved_to(step, state.password_saved())?;
             store.save_wizard_place(&place)?;
         }
-        Ok(derive::setup(&state, &place))
+        let setup = derive::setup(&state, &place);
+        self.announce(Changed::Setup(setup.clone()));
+        Ok(setup)
+    }
+
+    /// Takes setup for `caller`, the device the request comes from (`None` when the core can't
+    /// tell): the device that opens setup while nobody drives it, or a second device taking it over
+    /// from the one that does ([`rules::claim`]). Before the admin password exists anyone may; once
+    /// it exists the API lets only a signed-in browser ask, so a takeover needs the password.
+    ///
+    /// The device that drove setup goes back to Untrusted, loses its internet, and every session
+    /// started on it ends, so its browser is signed out and its live sockets close. The new one is
+    /// placed in Home and, once the password is saved, has the internet. After a takeover from
+    /// another device the wizard starts again at its first step, with everything saved kept and
+    /// Forward still reaching as far as it went; taking setup nobody drove keeps its place. Asked by
+    /// the device driving setup already, nothing changes. Refused once the appliance is activated.
+    pub async fn take_over(&self, caller: Option<&DeviceId>) -> Result<Setup, Error> {
+        let mut conn = self.connection.lock().await;
+        let (setup, desired, before, state) = {
+            let mut store = self.store();
+            let before = store.state()?;
+            state::check_wizard_open(&before)?;
+            let seen = store.seen_devices()?;
+            let state = rules::claim(&before, seen.iter().find(|seen| Some(&seen.id) == caller));
+            let mut place = store.wizard_place()?;
+            if state == before {
+                return Ok(derive::setup(&before, &place));
+            }
+            store.save_state(&state)?;
+            if let Some(first) = &before.driving_setup {
+                store.end_sessions_on(first)?;
+                place = place.started_again();
+                store.save_wizard_place(&place)?;
+            }
+            let ports = self.ports().clone().unwrap_or_default();
+            let desired = derive::desired(&state, &seen, &ports, self.now().as_ref(), None);
+            (derive::setup(&state, &place), desired, before, state)
+        };
+        // Clients hear of both devices and of setup. The first device's live sockets, their session
+        // ended, close on the first of these.
+        self.setup_saved(&mut conn, (&before, &state), desired, setup.clone()).await?;
+        Ok(setup)
+    }
+
+    /// What follows a change of the state saved in first boot that moves who drives setup (the
+    /// password saved, a takeover): like any change of the state, the HAL is handed what follows from
+    /// it, and clients hear every device that changed, then `setup` as it is now.
+    async fn setup_saved(
+        &self,
+        conn: &mut HalConnection,
+        (before, after): (&state::State, &state::State),
+        desired: Desired,
+        setup: Setup,
+    ) -> Result<(), Error> {
+        let changed = self.state_changed(before, after);
+        hand_over_saved(conn, desired).await;
+        self.announce_all(changed?);
+        self.announce(Changed::Setup(setup));
+        Ok(())
     }
 
     /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
@@ -521,6 +582,7 @@ impl Engine {
             let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
             // Announced once saved, as `commit` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
+            self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
             (revision, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref(), None))
         };
         hand_over_saved(&mut conn, desired).await;
@@ -577,7 +639,9 @@ impl Engine {
     }
 
     /// Signs in to an account with its password: a new session, whose token it answers with.
-    pub async fn sign_in(&self, id: &AccountId, password: &str) -> Result<String, Error> {
+    /// `device` is the device the request comes from, when the core can tell: the session is
+    /// started on it, and ends should another device take setup over from it.
+    pub async fn sign_in(&self, id: &AccountId, password: &str, device: Option<&DeviceId>) -> Result<String, Error> {
         let hash = {
             let state = self.store().state()?;
             let account = state.accounts.get(id).ok_or_else(|| no_account(id))?;
@@ -587,7 +651,7 @@ impl Engine {
             return Err(Refusal::wrong_password().into());
         }
         let (token, token_hash) = credentials::new_session();
-        self.store().add_session(&token_hash, id)?;
+        self.store().add_session(&token_hash, id, device)?;
         Ok(token)
     }
 
@@ -596,13 +660,14 @@ impl Engine {
     /// when the root account exists already: from then on its password is changed, not saved.
     ///
     /// `caller` is the device the request comes from, when the core can tell: it claims setup
-    /// ([`rules::claim`]). From now on it drives setup, is placed in Home, and alone has the
-    /// internet until Activate; clients hear of it.
+    /// ([`rules::claim`]), as a takeover would, and its session is started on it. From now on it
+    /// drives setup, is placed in Home, and alone has the internet until Activate; clients hear of
+    /// it. Saved from no device the core can tell, nobody drives setup.
     pub async fn save_password(&self, password: &str, caller: Option<&DeviceId>) -> Result<(Account, String), Error> {
         state::check_password(password)?;
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
-        let (account, token, desired, before, state) = {
+        let (account, token, desired, before, state, setup) = {
             let mut store = self.store();
             let before = store.state()?;
             let seen = store.seen_devices()?;
@@ -621,16 +686,14 @@ impl Engine {
             state.accounts.insert(root.clone(), saved);
             store.save_state(&state)?;
             let (token, token_hash) = credentials::new_session();
-            store.add_session(&token_hash, &root)?;
+            store.add_session(&token_hash, &root, caller.map(|device| &device.id))?;
             let ports = self.ports().clone().unwrap_or_default();
             let desired = derive::desired(&state, &seen, &ports, self.now().as_ref(), None);
-            (account, token, desired, before, state)
+            let setup = derive::setup(&state, &store.wizard_place()?);
+            (account, token, desired, before, state, setup)
         };
-        // Like any change of the state, the HAL is handed what follows from it, and clients hear
-        // of the device that claimed setup, now in Home.
-        let changed = self.state_changed(&before, &state);
-        hand_over_saved(&mut conn, desired).await;
-        self.announce_all(changed?);
+        // Clients hear of the device that claimed setup, now in Home.
+        self.setup_saved(&mut conn, (&before, &state), desired, setup).await?;
         Ok((account, token))
     }
 
@@ -2090,7 +2153,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_device_that_saves_the_password_is_announced_in_home_and_another_device_is_not() {
+    async fn the_device_that_saves_the_password_is_announced_in_home_with_setup_and_another_device_is_not() {
         let (engine, _mock) = connected_engine().await;
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
         engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
@@ -2100,7 +2163,9 @@ mod tests {
         engine.save_password(PASSWORD, Some(&tablet)).await.unwrap();
 
         let Ok(Changed::Device(device)) = live.try_recv() else { panic!("the tablet is announced") };
-        assert_eq!((device.id, device.spec.group), (tablet, GroupId::home()));
+        assert_eq!((device.id, device.spec.group), (tablet.clone(), GroupId::home()));
+        let Ok(Changed::Setup(setup)) = live.try_recv() else { panic!("then setup") };
+        assert_eq!((setup.status.password_saved, setup.status.driven_by), (true, Some(tablet)));
         assert!(live.try_recv().is_err(), "and nothing else");
     }
 
@@ -2367,7 +2432,7 @@ mod tests {
         let (engine, _mock, _tablet) = activated_with_a_tablet().await;
         let mut live = engine.subscribe();
 
-        engine.sign_in(&AccountId::root(), PASSWORD).await.unwrap();
+        engine.sign_in(&AccountId::root(), PASSWORD, None).await.unwrap();
         engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
         engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
         engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();

@@ -31,15 +31,15 @@ pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
 
 /// The access group the HAL is to treat a device as in: its own (the one someone placed it in, or
 /// Untrusted) once the appliance is activated. Until Activate nothing is routed and every device is
-/// black-holed (none), but for the device driving setup, which is in Home whatever its own group
-/// says: the claim gives it Home's access, the internet and the management, until Activate routes it
-/// as its group says. Every area that depends on a device's group places it by this, so they all
+/// black-holed (none), but for the device driving setup once the admin password is saved, which is
+/// in Home whatever its own group says: the claim gives it Home's access, the internet and the
+/// management, until Activate routes it as its group says. Every area that depends on a device's group places it by this, so they all
 /// agree.
 pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> Option<GroupId> {
     if state.activated {
         return Some(spec(state, seen).group);
     }
-    (state.driving_setup.as_ref() == Some(&seen.id)).then(GroupId::home)
+    (state.password_saved() && state.driving_setup.as_ref() == Some(&seen.id)).then(GroupId::home)
 }
 
 fn default_spec(seen: &SeenDevice) -> DeviceSpec {

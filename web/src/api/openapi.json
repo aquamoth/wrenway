@@ -1064,7 +1064,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Read where first boot is: the wizard's step, whether the admin password is saved, and whether\nthe appliance is activated.",
+        "summary": "Read where first boot is: the wizard's step, whether the admin password is saved, whether the\nappliance is activated, and which device drives setup.",
         "operationId": "get_setup",
         "responses": {
           "200": {
@@ -1148,6 +1148,37 @@
           },
           "422": {
             "description": "It can't be activated now: the admin password isn't saved yet, or the appliance can't reach its hardware",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup/takeover": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Take setup over: from now on the device this request comes from drives setup. One device drives\nit at a time. Before the admin password exists anyone may take it; once it exists this needs a\nsession, so a second device signs in with the password first. The device that drove setup goes\nback to Untrusted, loses its internet and is signed out, and its live sockets close; this one is\nplaced in Home and, once the password is saved, alone has the internet until Activate. After a\ntakeover from another device the wizard starts again at its first step, with everything saved\nkept. Asked from the device driving setup already, nothing changes.",
+        "operationId": "take_over",
+        "responses": {
+          "200": {
+            "description": "Setup, driven from this device (or by nobody, from a device the appliance can't tell)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Setup"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The appliance is activated: first boot is over",
             "content": {
               "application/json": {
                 "schema": {
@@ -1933,6 +1964,78 @@
                   },
                   "status": {
                     "$ref": "#/components/schemas/ScheduleStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_Setup": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:\nits path names it.",
+                  "required": [
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "spec": {
+                      "$ref": "#/components/schemas/SetupSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/SetupStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:\nits path names it.",
+                "required": [
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "spec": {
+                    "$ref": "#/components/schemas/SetupSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/SetupStatus"
                   }
                 }
               },
@@ -3294,6 +3397,27 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Setup"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "setup"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "What the server sends on the socket, by topic."
@@ -3352,7 +3476,8 @@
           "password_saved",
           "furthest_step",
           "activated",
-          "driven_by"
+          "driven_by",
+          "driven_by_this_device"
         ],
         "properties": {
           "activated": {
@@ -3363,12 +3488,16 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DeviceId",
-                "description": "The device driving setup, by its id: the one the admin password was saved from. Until\nActivate it alone is routed, in Home, with the internet; every other device stays\nblack-holed. `null` before the password is saved, when it was saved from no device the\nappliance can tell, and once the appliance is activated."
+                "description": "The device driving setup, by its id: the one that opened setup while nobody drove it, took it\nover (`POST /api/v1/setup/takeover`) or saved the admin password, whichever came last. Once\nthe password is saved and until Activate it alone is routed, in Home, with the internet;\nevery other device stays black-holed. `null` while nobody drives setup (it was last taken\nfrom no device the appliance can tell, or by nobody yet), and once the appliance is activated."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "driven_by_this_device": {
+            "type": "boolean",
+            "description": "Whether the device the request (or the live socket) comes from is the one driving setup."
           },
           "furthest_step": {
             "$ref": "#/components/schemas/Step",
@@ -3426,7 +3555,8 @@
           "wans",
           "revisions",
           "schedules",
-          "confirm_window"
+          "confirm_window",
+          "setup"
         ]
       },
       "Via": {

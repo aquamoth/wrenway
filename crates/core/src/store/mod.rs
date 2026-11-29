@@ -112,8 +112,16 @@ pub trait Store: Send {
 
     // ---- sessions: who is signed in ----
 
-    /// Keeps a new session of `account`, by its token's hash.
-    fn add_session(&mut self, token_hash: &str, account: &AccountId) -> Result<(), StoreError>;
+    /// Keeps a new session of `account`, by its token's hash, started on `device` (`None` when the
+    /// appliance couldn't tell which device the request came from).
+    fn add_session(
+        &mut self,
+        token_hash: &str,
+        account: &AccountId,
+        device: Option<&DeviceId>,
+    ) -> Result<(), StoreError>;
+    /// Ends every session started on `device`: their browsers are signed out.
+    fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError>;
     /// The account whose session has this token hash, if there is one.
     fn session_account(&self, token_hash: &str) -> Result<Option<AccountId>, StoreError>;
 

@@ -14,9 +14,10 @@
 //! - kept 400 days, the longest a browser keeps a cookie (see [`MAX_AGE`]), and set again with
 //!   every answer, so a session in use never runs out.
 //!
-//! A session has no end of its own on the appliance yet: it lasts until it is ended, which only
-//! later slices do (a takeover, signing out). How long a session may last is a later decision; if it
-//! gets a limit, the time comes from the HAL's clock, like every time the core uses.
+//! A session has no end of its own on the appliance yet: it lasts until it is ended. So far only a
+//! takeover of setup ends sessions: those started on the device that drove it (a session remembers
+//! the device it was started on); signing out comes later. How long a session may last is a later
+//! decision; if it gets a limit, the time comes from the HAL's clock, like every time the core uses.
 
 use std::sync::Arc;
 

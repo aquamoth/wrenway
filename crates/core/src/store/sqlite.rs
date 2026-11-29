@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_setup_and_sessions.sql"),
     include_str!("migrations/0003_revisions.sql"),
     include_str!("migrations/0004_confirm_window.sql"),
+    include_str!("migrations/0005_session_device.sql"),
 ];
 
 /// The store on SQLite. One connection; the engine serialises the calls.
@@ -258,9 +259,21 @@ impl Store for SqliteStore {
         Ok(())
     }
 
-    fn add_session(&mut self, token_hash: &str, account: &AccountId) -> Result<(), StoreError> {
-        self.db
-            .execute("INSERT INTO sessions (token_hash, account) VALUES (?1, ?2)", params![token_hash, account.0])?;
+    fn add_session(
+        &mut self,
+        token_hash: &str,
+        account: &AccountId,
+        device: Option<&DeviceId>,
+    ) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT INTO sessions (token_hash, account, device) VALUES (?1, ?2, ?3)",
+            params![token_hash, account.0, device.map(|d| &d.0)],
+        )?;
+        Ok(())
+    }
+
+    fn end_sessions_on(&mut self, device: &DeviceId) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM sessions WHERE device = ?1", [&device.0])?;
         Ok(())
     }
 
@@ -563,7 +576,7 @@ mod tests {
         let seen = store
             .record_lease(&lease("02:00:00:00:4f:21", "192.0.2.77", Some("android-7f3a")), at("2030-01-01T09:30:00Z"))
             .unwrap();
-        store.add_session("session-hash-5e1d", &AccountId::root()).unwrap();
+        store.add_session("session-hash-5e1d", &AccountId::root(), None).unwrap();
         let mut state = activated();
         state
             .devices
@@ -801,10 +814,26 @@ mod tests {
     fn a_session_is_found_by_its_token_hash_and_only_by_it() {
         let mut store = SqliteStore::open_in_memory().unwrap();
 
-        store.add_session("hash-1", &AccountId::root()).unwrap();
+        store.add_session("hash-1", &AccountId::root(), None).unwrap();
 
         assert_eq!(store.session_account("hash-1").unwrap(), Some(AccountId::root()));
         assert_eq!(store.session_account("hash-2").unwrap(), None);
+    }
+
+    #[test]
+    fn ending_the_sessions_started_on_a_device_ends_those_alone() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let (tablet, laptop) = (DeviceId("1".into()), DeviceId("2".into()));
+        store.add_session("on-the-tablet", &AccountId::root(), Some(&tablet)).unwrap();
+        store.add_session("on-the-tablet-too", &AccountId::root(), Some(&tablet)).unwrap();
+        store.add_session("on-the-laptop", &AccountId::root(), Some(&laptop)).unwrap();
+        store.add_session("on-no-device", &AccountId::root(), None).unwrap();
+
+        store.end_sessions_on(&tablet).unwrap();
+
+        let signed_in = |hash| store.session_account(hash).unwrap().is_some();
+        assert!(!signed_in("on-the-tablet") && !signed_in("on-the-tablet-too"));
+        assert!(signed_in("on-the-laptop") && signed_in("on-no-device"));
     }
 
     #[test]
@@ -823,7 +852,7 @@ mod tests {
             );
             store.save_state(&state).unwrap();
             store.save_wizard_place(&WizardPlace { step: Step::Ready, furthest_step: Step::Ready }).unwrap();
-            store.add_session("hash-1", &AccountId::root()).unwrap();
+            store.add_session("hash-1", &AccountId::root(), None).unwrap();
             seen
         };
 

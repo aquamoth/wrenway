@@ -13,6 +13,7 @@ pub fn setup(state: &State, place: &WizardPlace) -> Setup {
             furthest_step: place.furthest_step,
             activated: state.activated,
             driven_by: state.driving_setup.clone(),
+            driven_by_this_device: false,
         },
     }
 }

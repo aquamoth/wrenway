@@ -26,12 +26,17 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::{caller::Caller, session};
 use crate::{
     engine::{Changed, Engine},
-    resources::{ConfirmWindow, Device, Group, Revision, Schedule, Wan},
+    resources::{ConfirmWindow, Device, Group, Revision, Schedule, Setup, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new().routes(routes!(events))
 }
+
+/// The close code of a socket whose session ended while it was open, as at a takeover of setup: a
+/// code of the application's own (4000 to 4999 are free for that), so a client tells it from 1008,
+/// a socket that never had a session.
+pub const SESSION_ENDED: u16 = 4001;
 
 /// What can be subscribed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, utoipa::ToSchema)]
@@ -51,6 +56,11 @@ pub enum Topic {
     /// The confirm window: a list of one item while it is open, and of none while it is not. When it
     /// closes, confirmed or reverted, the topic sends its `snapshot` again, empty.
     ConfirmWindow,
+    /// Setup: a list of one item, which has no id, so the topic sends its `snapshot` again with every
+    /// change (the wizard moved, the password saved, setup taken over, the appliance activated).
+    /// The device that drove setup hears a takeover here, while the admin password doesn't exist;
+    /// once it does, it is signed out instead, and its socket closes.
+    Setup,
 }
 
 /// What a client sends on the socket.
@@ -71,6 +81,7 @@ pub enum ServerMessage {
     Revisions(CollectionEvent<Revision>),
     Schedules(CollectionEvent<Schedule>),
     ConfirmWindow(CollectionEvent<ConfirmWindow>),
+    Setup(CollectionEvent<Setup>),
 }
 
 /// The kinds of message every topic sends.
@@ -135,11 +146,17 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
             },
         };
         // Checked again before anything is sent: a socket opened before the admin password existed
-        // has no session, and from then on it hears nothing more. The web UI's live hook then opens
-        // a new one, which carries the session cookie.
+        // has no session, and from then on it hears nothing more (1008). The web UI's live hook then
+        // opens a new one, which carries the session cookie if the browser has one now. A socket
+        // whose session ended, as at a takeover of setup, is told so apart (`SESSION_ENDED`): its
+        // browser is signed out.
         if outgoing.iter().any(Option::is_some) && !session::admitted(&engine, token.as_deref()).unwrap_or(false) {
-            let frame =
-                CloseFrame { code: close_code::POLICY, reason: "Sign in with the admin password first.".into() };
+            let frame = match token {
+                Some(_) => CloseFrame { code: SESSION_ENDED, reason: "The session ended: sign in again.".into() },
+                None => {
+                    CloseFrame { code: close_code::POLICY, reason: "Sign in with the admin password first.".into() }
+                }
+            };
             let _ = socket.send(Message::Close(Some(frame))).await;
             return;
         }
@@ -164,6 +181,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::ConfirmWindow => engine
             .confirm_window()
             .map(|window| ServerMessage::ConfirmWindow(Snapshot { items: window.into_iter().collect() })),
+        Topic::Setup => engine.setup().map(|setup| ServerMessage::Setup(Snapshot { items: vec![setup] })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -184,6 +202,7 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
         Changed::ConfirmWindow(None) => {
             (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(CollectionEvent::Snapshot { items: vec![] }))
         }
+        Changed::Setup(item) => (Topic::Setup, ServerMessage::Setup(CollectionEvent::Snapshot { items: vec![item] })),
     };
     topics.contains(&topic).then_some(message)
 }

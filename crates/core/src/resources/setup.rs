@@ -28,10 +28,21 @@ pub struct SetupStatus {
     /// Whether the appliance is activated: first boot is over, for good. Devices are routed as their
     /// access groups say, the WAN no longer moves by itself, and the wizard is gone.
     pub activated: bool,
-    /// The device driving setup, by its id: the one the admin password was saved from. Until
-    /// Activate it alone is routed, in Home, with the internet; every other device stays
-    /// black-holed. `null` before the password is saved, when it was saved from no device the
-    /// appliance can tell, and once the appliance is activated.
+    /// The device driving setup, by its id: the one that opened setup while nobody drove it, took it
+    /// over (`POST /api/v1/setup/takeover`) or saved the admin password, whichever came last. Once
+    /// the password is saved and until Activate it alone is routed, in Home, with the internet;
+    /// every other device stays black-holed. `null` while nobody drives setup (it was last taken
+    /// from no device the appliance can tell, or by nobody yet), and once the appliance is activated.
     #[schema(required)]
     pub driven_by: Option<DeviceId>,
+    /// Whether the device the request (or the live socket) comes from is the one driving setup.
+    pub driven_by_this_device: bool,
+}
+
+impl Setup {
+    /// Setup as `caller`, the device a request comes from (if the appliance can tell), sees it.
+    pub fn seen_by(mut self, caller: Option<&DeviceId>) -> Self {
+        self.status.driven_by_this_device = caller.is_some() && self.status.driven_by.as_ref() == caller;
+        self
+    }
 }
