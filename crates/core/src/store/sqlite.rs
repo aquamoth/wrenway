@@ -405,6 +405,11 @@ impl Store for SqliteStore {
             }
             None => insert_device(&tx, &address, &lease.ip_address, lease.hostname.as_deref(), &at)?,
         };
+        // A switch or an access point that asks for an address is where its lease is now.
+        tx.execute(
+            "UPDATE seen_infrastructure SET ip_address = ?2 WHERE hardware_address = ?1",
+            params![address, lease.ip_address],
+        )?;
         tx.commit()?;
         self.recorded_device(id)
     }
@@ -723,6 +728,7 @@ mod tests {
             .unwrap();
         assert_eq!((again.id, again.ip_address.as_deref()), (leased.id, Some("192.0.2.23")));
         assert_eq!(store.seen_devices().unwrap().len(), 1);
+        assert_eq!(store.seen_infrastructure().unwrap()[0].ip_address, "192.0.2.23", "where its lease is now");
     }
 
     #[test]

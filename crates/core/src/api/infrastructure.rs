@@ -112,10 +112,10 @@ async fn update_infrastructure(
 }
 
 /// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-/// community `public`) at the address a scan found it at, and it passes when it answers as the same
-/// switch or access point. It takes a second or two at most, so it answers when it is done, with the
-/// item and how the check went in `status.check`; live subscribers hear it too. Once a check has
-/// passed, it can be trusted.
+/// community `public`) at its address (where a scan found it, or its latest lease since), and it
+/// passes when it answers as the same switch or access point. It takes a second or two at most, so it
+/// answers when it is done, with the item and how the check went in `status.check`; live subscribers
+/// hear it too. Once a check has passed, it can be trusted.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/check",

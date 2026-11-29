@@ -333,10 +333,10 @@ export interface paths {
         put?: never;
         /**
          * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-         *     community `public`) at the address a scan found it at, and it passes when it answers as the same
-         *     switch or access point. It takes a second or two at most, so it answers when it is done, with the
-         *     item and how the check went in `status.check`; live subscribers hear it too. Once a check has
-         *     passed, it can be trusted.
+         *     community `public`) at its address (where a scan found it, or its latest lease since), and it
+         *     passes when it answers as the same switch or access point. It takes a second or two at most, so it
+         *     answers when it is done, with the item and how the check went in `status.check`; live subscribers
+         *     hear it too. Once a check has passed, it can be trusted.
          */
         post: operations["check"];
         delete?: never;
@@ -1283,7 +1283,7 @@ export interface components {
              */
             hardware_address: string;
             /**
-             * @description The IPv4 address a scan last found it at.
+             * @description Its IPv4 address: where a scan last found it, or its latest lease when it asks for one since.
              * @example 192.0.2.21
              */
             ip_address: string;

@@ -33,7 +33,8 @@ pub struct SeenInfrastructure {
     pub kind: InfrastructureKind,
     /// Its hardware address, lowercase.
     pub hardware_address: String,
-    /// The address the scan last found it at.
+    /// Where it was last found: by a scan, or by its latest lease since, for one that asks for an
+    /// address.
     pub ip_address: String,
     /// The latest name it gave for itself (`sysName`).
     pub name: Option<String>,

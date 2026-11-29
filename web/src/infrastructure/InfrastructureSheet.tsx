@@ -1,4 +1,4 @@
-// One switch or access point in a bottom sheet, grown from the unit sheet on
+// One switch or access point in a bottom sheet, grown from `UnitSheet` on
 // prototype/first-boot-journey: its icon and its name as an inline field, then what to do with it.
 // Nothing is adoptable in this build, so each is set up by hand from its own settings page (the
 // steps), checked by the router (it reads it over SNMP), and then trusted, which makes it Reported.
@@ -8,8 +8,9 @@
 // State lives in the controls: while the check runs its button says so, and a check that failed says
 // so in the button's own label. The sheet reads the item live by id, so it follows the appliance.
 import { useState } from 'react'
-import { api, MAX_NAME, type Infrastructure } from '../api/client'
+import { api, MAX_NAME, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
+import type { SheetProps } from '../daily/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
@@ -17,22 +18,16 @@ import { refuse } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { ICON } from './InfrastructureRow'
 
-type Spec = { name?: string; group?: string; trusted?: boolean }
-
-/** Changes what is set for it; resolves `false`, with the appliance's words on screen, when it refused. */
-async function change(item: Infrastructure, spec: Spec): Promise<boolean> {
+/** Changes what is set for it; resolves `false` when the appliance refused. */
+async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
   const { error } = await api.PATCH('/api/v1/infrastructure/{id}', { params: { path: { id: item.id } }, body: { spec } })
-  if (error) refuse(error.message)
+  // A control that makes the change at once has no room for the appliance's words; the name's field
+  // shows a refusal itself.
+  if (error && spec.name === undefined) refuse(error.message)
   return !error
 }
 
-/** Renames it; resolves `false` when the appliance refused, which the field itself shows. */
-async function rename(item: Infrastructure, name: string): Promise<boolean> {
-  const { error } = await api.PATCH('/api/v1/infrastructure/{id}', { params: { path: { id: item.id } }, body: { spec: { name } } })
-  return !error
-}
-
-export function InfrastructureSheet({ id, open, onClose }: { id: string; open: boolean; onClose: () => void }) {
+export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
   const [checking, setChecking] = useState(false)
   if (!item) return null
@@ -82,7 +77,7 @@ export function InfrastructureSheet({ id, open, onClose }: { id: string; open: b
     <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions}>
       <div className="flex items-center gap-3">
         <span className="text-4xl" aria-hidden="true">{ICON[item.spec.kind]}</span>
-        <InlineField label="Name" value={item.spec.name} save={(name) => rename(item, name)} maxLength={MAX_NAME} className="min-w-0 flex-1" />
+        <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
       <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">{body}</div>
       <Details item={item} />

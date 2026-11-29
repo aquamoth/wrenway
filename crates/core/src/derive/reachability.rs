@@ -360,7 +360,7 @@ mod tests {
 
     // ---- switches and access points ----
 
-    fn unit(id: &str, address: &str) -> SeenInfrastructure {
+    fn switch(id: &str, address: &str) -> SeenInfrastructure {
         SeenInfrastructure {
             id: crate::state::InfrastructureId(id.into()),
             kind: crate::state::InfrastructureKind::Switch,
@@ -373,7 +373,7 @@ mod tests {
         }
     }
 
-    fn unit_in(state: &mut State, id: &str, group: GroupId) {
+    fn switch_in(state: &mut State, id: &str, group: GroupId) {
         let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), group, trusted: false };
         state.infrastructure.insert(crate::state::InfrastructureId(id.into()), intent);
     }
@@ -381,17 +381,17 @@ mod tests {
     #[test]
     fn a_switch_or_access_point_is_in_its_own_access_group_before_activate_too_so_it_answers_the_appliance() {
         let mut state = State::default();
-        unit_in(&mut state, "2", GroupId::home());
+        switch_in(&mut state, "2", GroupId::home());
         // Item 1 is one nobody touched: in Untrusted.
-        let units = [unit("1", "02:00:00:00:00:21"), unit("2", "02:00:00:00:00:22")];
+        let switches = [switch("1", "02:00:00:00:00:21"), switch("2", "02:00:00:00:00:22")];
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &units);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &switches);
 
         assert_eq!(reach.groups, groups(&["02:00:00:00:00:22"], &[], &["02:00:00:00:00:21"]));
         assert_eq!(reach.black_hole, vec!["02:00:00:00:00:01".to_string()], "only the device, before Activate");
         state.activated = true;
         assert_eq!(
-            reachability(&state, &[], &units).groups,
+            reachability(&state, &[], &switches).groups,
             groups(&["02:00:00:00:00:22"], &[], &["02:00:00:00:00:21"])
         );
     }
@@ -399,11 +399,11 @@ mod tests {
     #[test]
     fn a_switch_or_access_point_in_the_black_hole_is_black_holed() {
         let mut state = State::default();
-        unit_in(&mut state, "1", GroupId::black_hole());
-        unit_in(&mut state, "2", GroupId("gone".into()));
-        let units = [unit("1", "02:00:00:00:00:21"), unit("2", "02:00:00:00:00:22")];
+        switch_in(&mut state, "1", GroupId::black_hole());
+        switch_in(&mut state, "2", GroupId("gone".into()));
+        let switches = [switch("1", "02:00:00:00:00:21"), switch("2", "02:00:00:00:00:22")];
 
-        let reach = reachability(&state, &[], &units);
+        let reach = reachability(&state, &[], &switches);
 
         assert_eq!(reach.groups, groups(&[], &[], &[]));
         assert_eq!(reach.black_hole, vec!["02:00:00:00:00:21".to_string(), "02:00:00:00:00:22".to_string()]);
@@ -413,12 +413,12 @@ mod tests {
     fn from_activate_a_switch_or_access_point_is_paused_while_its_group_is() {
         let mut state = State::default();
         pause_group(&mut state, GroupId::untrusted(), true);
-        let units = [unit("1", "02:00:00:00:00:21")];
-        assert_eq!(reachability(&state, &[], &units).paused, Vec::<String>::new(), "before Activate");
+        let switches = [switch("1", "02:00:00:00:00:21")];
+        assert_eq!(reachability(&state, &[], &switches).paused, Vec::<String>::new(), "before Activate");
 
         state.activated = true;
 
-        let reach = reachability(&state, &[], &units);
+        let reach = reachability(&state, &[], &switches);
         assert_eq!(reach.groups, groups(&[], &[], &["02:00:00:00:00:21"]));
         assert_eq!(reach.paused, vec!["02:00:00:00:00:21".to_string()]);
     }

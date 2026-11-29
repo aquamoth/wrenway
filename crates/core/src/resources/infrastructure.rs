@@ -19,7 +19,7 @@ pub struct InfrastructureStatus {
     /// Its hardware (MAC) address.
     #[schema(example = "02:00:00:00:00:21")]
     pub hardware_address: String,
-    /// The IPv4 address a scan last found it at.
+    /// Its IPv4 address: where a scan last found it, or its latest lease when it asks for one since.
     #[schema(example = "192.0.2.21")]
     pub ip_address: String,
     /// Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting

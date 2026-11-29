@@ -54,10 +54,10 @@ Every action has two separate properties, and each decides one thing:
 | Devices | Scan again (stays) | **Next** (leaves, primary) | Same |
 | Firmware available | **Update to 0.9.1** (stays, primary) | Not now (leaves) | The update runs on this page |
 | Wi-Fi | **Next** (leaves, primary) | Keep Wi-Fi disabled (leaves) | Both leave; primary first |
-| Unit, set up by hand | **Check its settings** (stays, primary), Move to the Black hole (stays) | | The check runs in the sheet; while it runs the button says "Checking…", and after a check that got no answer "Check again · it didn't answer" |
-| Unit, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
-| Unit, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
-| Unit, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
+| Switch or access point, set up by hand | **Check its settings** (stays, primary), Move to the Black hole (stays) | | The check runs in the sheet; while it runs the button says "Checking…", and after a check that got no answer "Check again · it didn't answer" |
+| Switch or access point, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
+| Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
+| Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
 
 **A disabled primary button says what it needs** in its own label ("Activate · needs a password").
 

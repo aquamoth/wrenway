@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn a_switch_or_access_point_in_untrusted_is_throttled_before_activate_too_and_one_moved_out_is_not() {
-        let unit = SeenInfrastructure {
+        let access_point = SeenInfrastructure {
             id: crate::state::InfrastructureId("1".into()),
             kind: crate::state::InfrastructureKind::AccessPoint,
             hardware_address: "02:00:00:00:00:21".into(),
@@ -147,11 +147,11 @@ mod tests {
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
         };
         let mut state = State::default();
-        assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&unit)), untrusted(&["02:00:00:00:00:21"]));
+        assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&["02:00:00:00:00:21"]));
 
         let intent =
             crate::state::InfrastructureIntent { name: "attic".into(), group: GroupId::black_hole(), trusted: false };
-        state.infrastructure.insert(unit.id.clone(), intent);
-        assert_eq!(rate_limits(&state, &[], &[unit]), untrusted(&[]));
+        state.infrastructure.insert(access_point.id.clone(), intent);
+        assert_eq!(rate_limits(&state, &[], &[access_point]), untrusted(&[]));
     }
 }

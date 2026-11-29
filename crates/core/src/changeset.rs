@@ -81,7 +81,7 @@ pub enum Operation {
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Context<'a> {
     /// Every device the HAL has reported: a device that nobody changed has its default spec.
     pub seen: &'a [SeenDevice],

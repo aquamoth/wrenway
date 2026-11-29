@@ -1,5 +1,5 @@
 // A switch's or an access point's bottom sheet, at phone width, from the scan step of first boot:
-// its hand-setup steps, the router's check (it reads the unit over SNMP, as the scan does), then
+// its hand-setup steps, the router's check (it reads the switch over SNMP, as the scan does), then
 // Trust, which makes it Reported; its name, edited in place; and the Black hole, through its access
 // group, which the simulator is handed. Nothing is adoptable in this build.
 import type { Page } from '@playwright/test'

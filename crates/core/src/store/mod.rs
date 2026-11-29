@@ -138,7 +138,8 @@ pub trait Store: Send {
     /// several still have it (a device left, and its address went to another), the one that got it
     /// last; `None` when no device's latest lease has it.
     fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError>;
-    /// Records a lease seen at `at`. A hardware address the store doesn't know is a new device,
+    /// Records a lease seen at `at`, which is also where a switch or an access point with that hardware
+    /// address is now. A hardware address the store doesn't know is a new device,
     /// first seen then; a known one is the same device, seen again. Answers the device as recorded,
     /// even when a scan found it as a switch or an access point, which reads of devices leave out.
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
