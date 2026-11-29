@@ -4,9 +4,11 @@
 // With that metadata, the version's colour carries what the check found (docs/design/first-boot.md).
 import { useEffect, useState } from 'react'
 import { api } from '../../api/client'
-import { RowContent } from './RowContent'
+import { cx } from '../../ui/cx'
+import { GREY } from './internet'
+import { row, RowContent } from './RowContent'
 
-export function FirmwareRow({ className }: { className: string }) {
+export function FirmwareRow() {
   const [version, setVersion] = useState<string>()
   useEffect(() => {
     let current = true
@@ -22,10 +24,11 @@ export function FirmwareRow({ className }: { className: string }) {
     }
   }, [])
 
-  // The row is drawn before the version arrives, so nothing moves when it does.
+  // The row and its status line are drawn before the version arrives (a no-break space holds the
+  // line), so nothing moves when it does.
   return (
-    <div className={className}>
-      <RowContent icon="⬆️" name="Firmware" status={version ?? ''} color="text-slate-500" />
+    <div className={cx(row, 'mt-3')}>
+      <RowContent icon="⬆️" name="Firmware" status={version ?? '\u00a0'} color={GREY} />
     </div>
   )
 }

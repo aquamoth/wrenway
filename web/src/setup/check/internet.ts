@@ -4,7 +4,8 @@ import type { Wan } from '../../api/client'
  *  owner can do about it when something is wrong. */
 export type InternetState = { text: string; color: string; hint?: string }
 
-const GREY = 'text-slate-500'
+/** The neutral colour of a row that claims nothing: still checking, or nothing to check. */
+export const GREY = 'text-slate-500'
 const AMBER = 'text-amber-700'
 const GREEN = 'text-emerald-700'
 

@@ -15,10 +15,8 @@ import { cx } from '../../ui/cx'
 import { StepActions, type StepProps } from '../step'
 import { FirmwareRow } from './FirmwareRow'
 import { internetState } from './internet'
-import { RowContent } from './RowContent'
+import { row, RowContent } from './RowContent'
 import { WanSheet } from './WanSheet'
-
-const row = 'flex min-h-14 w-full items-center gap-3 py-2 text-left'
 
 export function CheckStep({ next }: StepProps) {
   const wan = useLive('wans')?.[0]
@@ -57,7 +55,7 @@ export function CheckStep({ next }: StepProps) {
           ))}
         </ul>
       )}
-      <FirmwareRow className={cx(row, 'mt-3')} />
+      <FirmwareRow />
       <WanSheet wan={wan} open={open} onClose={close} />
       <StepActions actions={[{ label: online ? 'Next' : 'Continue without internet', primary: true, leaves: true, onClick: next }]} />
     </div>
