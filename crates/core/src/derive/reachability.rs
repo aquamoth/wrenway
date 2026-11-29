@@ -62,7 +62,7 @@ mod tests {
     use wrenway_hal::AccessGroup;
 
     use super::*;
-    use crate::state::{DeviceId, DeviceSpec, GroupId, GroupSpec};
+    use crate::state::{Account, AccountId, DeviceId, DeviceSpec, GroupId, GroupSpec, Role};
 
     fn seen(id: &str, addresses: &[&str]) -> SeenDevice {
         SeenDevice {
@@ -92,6 +92,25 @@ mod tests {
             group("visitors", visitors, &[], false),
             group("untrusted", untrusted, &[], false),
         ]
+    }
+
+    /// Setup driven by device `id`, with the admin password saved.
+    fn driven_by(id: &str) -> State {
+        let root = Account { role: Role::Owner, password_hash: "$argon2id$v=19$not-a-real-hash".into() };
+        State {
+            driving_setup: Some(DeviceId(id.into())),
+            accounts: [(AccountId::root(), root)].into(),
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn before_the_admin_password_is_saved_the_device_driving_setup_is_black_holed_like_every_other() {
+        let state = State { driving_setup: Some(DeviceId("1".into())), ..State::default() };
+
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])]);
+
+        assert_eq!((reach.groups, reach.black_hole), (groups(&[], &[], &[]), vec!["02:00:00:00:00:01".into()]));
     }
 
     fn placed(state: &mut State, id: &str, group: GroupId) {
@@ -124,7 +143,7 @@ mod tests {
 
     #[test]
     fn before_activate_the_device_driving_setup_alone_is_routed_in_home_whatever_its_group() {
-        let mut state = State { driving_setup: Some(DeviceId("2".into())), ..State::default() };
+        let mut state = driven_by("2");
         placed(&mut state, "1", GroupId::home());
         placed(&mut state, "2", GroupId::visitors());
         let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:03", "02:00:00:00:00:02"])];
@@ -141,7 +160,7 @@ mod tests {
 
     #[test]
     fn before_activate_the_device_driving_setup_is_not_paused_whatever_is_paused() {
-        let mut state = State { driving_setup: Some(DeviceId("1".into())), ..State::default() };
+        let mut state = driven_by("1");
         placed(&mut state, "1", GroupId::home());
         pause_device(&mut state, "1", true);
         pause_group(&mut state, GroupId::home(), true);

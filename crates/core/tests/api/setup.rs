@@ -9,7 +9,8 @@ fn setup(step: &str, password_saved: bool, furthest_step: &str) -> serde_json::V
             "password_saved": password_saved,
             "furthest_step": furthest_step,
             "activated": false,
-            "driven_by": null
+            "driven_by": null,
+            "driven_by_this_device": false
         }
     })
 }
@@ -286,4 +287,119 @@ async fn from_activate_on_nobody_drives_setup_and_the_device_that_did_stays_in_h
         routed(&core),
         json!({ "groups": { "home": [TABLET], "visitors": [], "untrusted": [LAPTOP] }, "black_hole": [] })
     );
+}
+
+// ---- a takeover: one device drives setup at a time ----
+
+/// The device's spec, as the API lists it.
+async fn spec_of(client: &crate::support::Client, device: &serde_json::Value) -> serde_json::Value {
+    client.get(&format!("/api/v1/devices/{}", device["id"].as_str().unwrap())).await.1["spec"].clone()
+}
+
+#[tokio::test]
+async fn a_device_that_opens_setup_while_nobody_drives_it_takes_it_in_home_with_no_internet_yet() {
+    let core = TestCore::start().await;
+    let (tablet, on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    core.report_lease(LAPTOP, "laptop").await;
+
+    let (status, setup) = on_the_tablet.post("/api/v1/setup/takeover", json!({})).await;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&setup["status"]["driven_by"], &setup["status"]["driven_by_this_device"]),
+        (&tablet["id"], &json!(true))
+    );
+    assert_eq!(core.get("/api/v1/setup").await.1["status"]["driven_by_this_device"], false, "not from 127.0.0.1");
+    assert_eq!(spec_of(&core.client, &tablet).await["group"], "home");
+    assert_eq!(routed(&core), nothing_routed(&[TABLET, LAPTOP]), "no internet before the password");
+}
+
+#[tokio::test]
+async fn before_the_password_a_second_device_takes_over_without_signing_in_and_the_first_hears_it_at_once() {
+    let core = TestCore::start().await;
+    let (tablet, on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    let (laptop, on_the_laptop) = core.device_browser(LAPTOP, "laptop", "127.0.2.2").await;
+    on_the_tablet.post("/api/v1/setup/takeover", json!({})).await;
+    let mut live = on_the_tablet.live().await;
+    live.subscribe("setup").await;
+    let first = live.next().await;
+    assert_eq!(
+        (&first["kind"], &first["items"][0]["status"]["driven_by_this_device"]),
+        (&json!("snapshot"), &json!(true))
+    );
+
+    let (status, setup) = on_the_laptop.post("/api/v1/setup/takeover", json!({})).await;
+
+    assert_eq!((status, &setup["status"]["driven_by"]), (200, &laptop["id"]));
+    let heard = live.next().await;
+    assert_eq!(heard["items"][0]["status"]["driven_by"], laptop["id"]);
+    assert_eq!(heard["items"][0]["status"]["driven_by_this_device"], false, "the tablet no longer drives");
+    assert_eq!(spec_of(&core.client, &tablet).await["group"], "untrusted");
+    assert_eq!(spec_of(&core.client, &laptop).await["group"], "home");
+}
+
+#[tokio::test]
+async fn after_the_password_a_takeover_needs_it_and_the_first_device_loses_its_session_and_internet() {
+    let mut core = TestCore::start().await;
+    let (tablet, mut on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    let (laptop, mut on_the_laptop) = core.device_browser(LAPTOP, "laptop", "127.0.2.2").await;
+    on_the_tablet.save_password(PASSWORD).await;
+    on_the_tablet.patch("/api/v1/setup", json!({ "spec": { "step": "devices" } })).await;
+    on_the_tablet
+        .patch(
+            &format!("/api/v1/devices/{}", laptop["id"].as_str().unwrap()),
+            json!({ "spec": { "name": "Work laptop" } }),
+        )
+        .await;
+    core.client.sign_in(PASSWORD).await;
+    let mut live = on_the_tablet.live().await;
+    live.subscribe("setup").await;
+    live.next().await;
+
+    assert_eq!(on_the_laptop.post("/api/v1/setup/takeover", json!({})).await.0, 401, "not signed in");
+    on_the_laptop.sign_in(PASSWORD).await;
+    let (status, setup) = on_the_laptop.post("/api/v1/setup/takeover", json!({})).await;
+
+    assert_eq!(status, 200);
+    assert_eq!(setup["status"]["driven_by"], laptop["id"]);
+    assert_eq!(
+        (&setup["spec"]["step"], &setup["status"]["furthest_step"]),
+        (&json!("check"), &json!("devices")),
+        "the wizard starts again"
+    );
+    assert_eq!(live.closed().await, Some(1008), "the tablet's live socket is closed");
+    assert_eq!(on_the_tablet.get("/api/v1/setup").await.0, 401, "the tablet is signed out");
+    assert_eq!(
+        routed(&core),
+        json!({ "groups": { "home": [LAPTOP], "visitors": [], "untrusted": [] }, "black_hole": [TABLET] })
+    );
+    assert_eq!(spec_of(&core.client, &tablet).await["group"], "untrusted");
+    let laptop = spec_of(&core.client, &laptop).await;
+    assert_eq!((&laptop["group"], &laptop["name"]), (&json!("home"), &json!("Work laptop")), "everything saved stays");
+    assert_eq!(core.get("/api/v1/setup").await.0, 200, "a session started on no device stays signed in");
+}
+
+#[tokio::test]
+async fn taking_setup_nobody_drives_keeps_the_wizard_where_it_is() {
+    let mut core = TestCore::signed_in().await;
+    core.patch("/api/v1/setup", json!({ "spec": { "step": "devices" } })).await;
+    let (_, mut on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    on_the_tablet.session = None;
+    on_the_tablet.sign_in(PASSWORD).await;
+
+    let (status, setup) = on_the_tablet.post("/api/v1/setup/takeover", json!({})).await;
+
+    assert_eq!((status, &setup["spec"]["step"]), (200, &json!("devices")));
+    assert_eq!(core.client.sign_in(PASSWORD).await.0, 204);
+}
+
+#[tokio::test]
+async fn once_the_appliance_is_activated_nobody_takes_setup_over() {
+    let core = TestCore::activated().await;
+    let (_, on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+
+    let answer = on_the_tablet.post("/api/v1/setup/takeover", json!({})).await;
+
+    let expected = json!({ "code": "activated", "message": "The appliance is activated: first boot is over." });
+    assert_eq!(answer, (422, expected));
 }

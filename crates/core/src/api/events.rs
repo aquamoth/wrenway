@@ -26,7 +26,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::{caller::Caller, session};
 use crate::{
     engine::{Changed, Engine},
-    resources::{ConfirmWindow, Device, Group, Revision, Schedule, Wan},
+    resources::{ConfirmWindow, Device, Group, Revision, Schedule, Setup, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -51,6 +51,11 @@ pub enum Topic {
     /// The confirm window: a list of one item while it is open, and of none while it is not. When it
     /// closes, confirmed or reverted, the topic sends its `snapshot` again, empty.
     ConfirmWindow,
+    /// Setup: a list of one item, which has no id, so the topic sends its `snapshot` again with every
+    /// change (the wizard moved, the password saved, setup taken over, the appliance activated).
+    /// The device that drove setup hears a takeover here, while the admin password doesn't exist;
+    /// once it does, it is signed out instead, and its socket closes.
+    Setup,
 }
 
 /// What a client sends on the socket.
@@ -71,6 +76,7 @@ pub enum ServerMessage {
     Revisions(CollectionEvent<Revision>),
     Schedules(CollectionEvent<Schedule>),
     ConfirmWindow(CollectionEvent<ConfirmWindow>),
+    Setup(CollectionEvent<Setup>),
 }
 
 /// The kinds of message every topic sends.
@@ -164,6 +170,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::ConfirmWindow => engine
             .confirm_window()
             .map(|window| ServerMessage::ConfirmWindow(Snapshot { items: window.into_iter().collect() })),
+        Topic::Setup => engine.setup().map(|setup| ServerMessage::Setup(Snapshot { items: vec![setup] })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -184,6 +191,7 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
         Changed::ConfirmWindow(None) => {
             (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(CollectionEvent::Snapshot { items: vec![] }))
         }
+        Changed::Setup(item) => (Topic::Setup, ServerMessage::Setup(CollectionEvent::Snapshot { items: vec![item] })),
     };
     topics.contains(&topic).then_some(message)
 }

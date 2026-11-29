@@ -41,6 +41,8 @@ The prototype had a bar of world controls for testing every scenario in seconds.
 - **Rescans** reach through units adopted since the last scan, so devices behind them (a printer behind a newly adopted switch) show up.
 - **The setup Wi-Fi rename**: a phone set up over the setup Wi-Fi drops off when the Wi-Fi takes the household name. The claim follows the browser session: when the phone rejoins and opens `router.local` with its session cookie, setup carries on and the phone keeps its place in Home.
 - **One device drives setup at a time.** A second device can take over. Before the admin password exists, it just takes over; after, it signs in with the password. The first device loses its session and its internet, and goes back to Untrusted; the owner can move it to Home again on the Devices step. It is told within seconds over the live channel (WebSockets): "Setup moved to another device". The wizard starts again on the new device with everything already saved.
+  - The device that drives setup before the password exists is the first to open setup while nobody drives it ([#47](https://github.com/aquamoth/wrenway/issues/47)). A second device that opens setup sees "Setup is running on another device", naming the device that drives it, and takes over with one button; once the password exists it signs in on the sign-in page first. The first device's "Setup moved to another device" offers to take setup back, with the password once it exists, since that device was signed out.
+  - A takeover ends the sessions started on the first device only; other signed-in browsers, and a linked agent, stay signed in. The wizard starts again at the check, and Forward goes as far as it had gone.
 - **Home** is a placeholder name for the first access group, which has management access. Untrusted, not Home, is where new devices land.
 
 ### Claim and lockdown
@@ -102,9 +104,8 @@ World facts and events, in any combination with the above:
 ## Not prototyped, to implement and test
 
 - **Set up over the setup Wi-Fi with nothing on the LAN side**: there is nothing to scan, so the scan step is left out. Test: a box with radios, the owner on the setup Wi-Fi, no link on any LAN port → the wizard has no scan step.
-- The first device's page after a takeover: "Setup moved to another device".
 - **The AI offer** is still on the check page in the prototype; it moves to the admin password page.
 - The factory reset button on the sign-in page, and the page that explains the danger.
-- The live channel (WebSockets) that tells the web UI about takeovers, linked agents and the agent's progress.
+- The live channel (WebSockets) that tells the web UI about linked agents and the agent's progress. (Takeovers are built: [#47](https://github.com/aquamoth/wrenway/issues/47).)
 - What the hand-setup checks verify depends on what the appliance can read from a reported unit (LLDP, SNMP and the like), not on the HAL.
 - Firmware release metadata: GitHub releases carry no severity field. A signed manifest per release (version, severity, image hashes) is the likely carrier.

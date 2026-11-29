@@ -104,10 +104,11 @@ pub struct SignIn {
 )]
 async fn sign_in(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(sign_in): Json<SignIn>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1]), Rejection> {
-    let token = engine.sign_in(&AccountId(id), &sign_in.password).await?;
+    let token = engine.sign_in(&AccountId(id), &sign_in.password, caller.device.as_ref()).await?;
     Ok((StatusCode::NO_CONTENT, [(SET_COOKIE, session::set_cookie(&token))]))
 }
 

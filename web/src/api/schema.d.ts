@@ -388,8 +388,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read where first boot is: the wizard's step, whether the admin password is saved, and whether
-         *     the appliance is activated.
+         * Read where first boot is: the wizard's step, whether the admin password is saved, whether the
+         *     appliance is activated, and which device drives setup.
          */
         get: operations["get_setup"];
         put?: never;
@@ -417,6 +417,31 @@ export interface paths {
          *     history starts with a working network; nothing saved before it is a revision.
          */
         post: operations["activate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/setup/takeover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take setup over: from now on the device this request comes from drives setup. One device drives
+         *     it at a time. Before the admin password exists anyone may take it; once it exists this needs a
+         *     session, so a second device signs in with the password first. The device that drove setup goes
+         *     back to Untrusted, loses its internet and is signed out, and its live sockets close; this one is
+         *     placed in Home and, once the password is saved, alone has the internet until Activate. After a
+         *     takeover from another device the wizard starts again at its first step, with everything saved
+         *     kept. Asked from the device driving setup already, nothing changes.
+         */
+        post: operations["take_over"];
         delete?: never;
         options?: never;
         head?: never;
@@ -695,6 +720,26 @@ export interface components {
                 id: components["schemas"]["ScheduleId"];
                 spec: components["schemas"]["ScheduleSpec"];
                 status: components["schemas"]["ScheduleStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Setup: {
+            items: {
+                spec: components["schemas"]["SetupSpec"];
+                status: components["schemas"]["SetupStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
+             *     its path names it.
+             */
+            item: {
+                spec: components["schemas"]["SetupSpec"];
+                status: components["schemas"]["SetupStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -1236,6 +1281,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_ConfirmWindow"] & {
             /** @enum {string} */
             topic: "confirm_window";
+        }) | (components["schemas"]["CollectionEvent_Setup"] & {
+            /** @enum {string} */
+            topic: "setup";
         });
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
@@ -1262,6 +1310,8 @@ export interface components {
              */
             activated: boolean;
             driven_by: components["schemas"]["DeviceId"] | null;
+            /** @description Whether the device the request (or the live socket) comes from is the one driving setup. */
+            driven_by_this_device: boolean;
             /** @description The furthest step the wizard has been on. Forward goes up to it. */
             furthest_step: components["schemas"]["Step"];
             /**
@@ -1292,7 +1342,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -2348,6 +2398,35 @@ export interface operations {
                 };
             };
             /** @description It can't be activated now: the admin password isn't saved yet, or the appliance can't reach its hardware */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    take_over: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Setup, driven from this device (or by nobody, from a device the appliance can't tell) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Setup"];
+                };
+            };
+            /** @description The appliance is activated: first boot is over */
             422: {
                 headers: {
                     [name: string]: unknown;

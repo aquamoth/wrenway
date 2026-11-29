@@ -24,7 +24,7 @@ use axum::{
 use super::{error::Rejection, events::ServerMessage};
 use crate::{
     engine::Engine,
-    resources::{Device, Difference, Preview},
+    resources::{Device, Difference, Preview, Setup},
     state::DeviceId,
 };
 
@@ -53,8 +53,9 @@ pub(super) async fn resolve(
     Ok(next.run(request).await)
 }
 
-/// Every place a device goes out to a client marks it for that client, with these: whether it is
-/// the caller's (`status.this_device`) depends on who asks, so the engine leaves it unmarked.
+/// Every place a device or setup goes out to a client marks it for that client, with these: whether
+/// it is the caller's (`status.this_device`), or driven by the caller's device
+/// (`status.driven_by_this_device`), depends on who asks, so the engine leaves it unmarked.
 impl Caller {
     /// The device, marked: whether it is this caller's.
     pub(super) fn mark(&self, device: Device) -> Device {
@@ -69,8 +70,16 @@ impl Caller {
                 ServerMessage::Devices(Snapshot { items: items.into_iter().map(|d| self.mark(d)).collect() })
             }
             ServerMessage::Devices(Changed { item }) => ServerMessage::Devices(Changed { item: self.mark(item) }),
+            ServerMessage::Setup(Snapshot { items }) => {
+                ServerMessage::Setup(Snapshot { items: items.into_iter().map(|s| self.mark_setup(s)).collect() })
+            }
             other => other,
         }
+    }
+
+    /// Setup, marked: whether this caller's device drives it.
+    pub(super) fn mark_setup(&self, setup: Setup) -> Setup {
+        setup.seen_by(self.device.as_ref())
     }
 
     /// A preview with each device in its diff marked, before and after.

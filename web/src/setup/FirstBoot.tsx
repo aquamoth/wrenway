@@ -1,0 +1,46 @@
+// First boot, before Activate: the wizard, on the device that drives setup (docs/design/first-boot.md:
+// one device drives setup at a time). It follows `setup` live, so a takeover from another device
+// shows here at once:
+//
+// - opening setup while nobody drives it takes it, once per page load: from then on this device
+//   drives it (from a browser the appliance can't tell apart from no device, that changes nothing);
+// - while another device drives it, or after another took it from this page, the page offers to
+//   take over instead of the wizard (`TakeOverPage`).
+//
+// Once the admin password exists, a takeover signs the other device out, so its page hears no more
+// over the live socket: the app sees it shut out, and shows the takeover page there (App.tsx).
+import { useEffect, useRef, useState } from 'react'
+import { api, type Setup } from '../api/client'
+import { useLive } from '../api/live'
+import { TakeOverPage } from './takeover/TakeOverPage'
+import { Wizard } from './Wizard'
+
+export function FirstBoot({ setup, onChange, drove, onDriving }: {
+  setup: Setup
+  onChange: (setup: Setup) => void
+  /** This page has driven setup since it loaded. */
+  drove: boolean
+  /** Called when the appliance says this page drives setup. */
+  onDriving: () => void
+}) {
+  // The newer of what the app last asked and what the live topic last said.
+  const live = useLive('setup')?.[0]
+  const [latest, setLatest] = useState(setup)
+  useEffect(() => setLatest(setup), [setup])
+  useEffect(() => void (live && setLatest(live)), [live])
+  const { driven_by: drivenBy, driven_by_this_device: here } = latest.status
+
+  useEffect(() => void (here && onDriving()), [here, onDriving])
+
+  const claimed = useRef(false)
+  useEffect(() => {
+    if (claimed.current || drivenBy !== null) return
+    claimed.current = true
+    void api.POST('/api/v1/setup/takeover').then(({ data }) => data && onChange(data))
+  }, [drivenBy, onChange])
+
+  if (!here && (drivenBy !== null || drove)) {
+    return <TakeOverPage moved={drove} signIn={false} setup={latest} onTookOver={onChange} />
+  }
+  return <Wizard setup={setup} onChange={onChange} />
+}
