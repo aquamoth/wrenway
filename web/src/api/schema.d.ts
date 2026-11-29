@@ -630,6 +630,53 @@ export interface paths {
         patch: operations["update_wan"];
         trace?: never;
     };
+    "/api/v1/wifi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the household's Wi-Fi: its name and its password, to share them, and the access points that
+         *     serve it. There is one once the appliance has Wi-Fi to configure: in this build, once an access
+         *     point is trusted and isn't in the Black hole, which brings it in with a suggested name and
+         *     password. Once it is in, it stays.
+         */
+        get: operations["get_wifi"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the household's Wi-Fi: its name, its password, or both. It applies at once, and every live
+         *     subscriber hears it. The access points that serve it are set up by hand, so the router can't change
+         *     them: set the same name and password on each of them.
+         */
+        patch: operations["update_wifi"];
+        trace?: never;
+    };
+    "/api/v1/wifi/suggestion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A fresh suggestion of a name and a password, each new with every request, for a client that offers
+         *     another one: nothing is saved until it is sent back with `PATCH /wifi`.
+         */
+        get: operations["suggestion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -955,6 +1002,27 @@ export interface components {
             /** @enum {string} */
             kind: "changed";
         };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Wifi: {
+            items: {
+                spec: components["schemas"]["WifiSpec"];
+                status: components["schemas"]["WifiStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
+             *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
+             *     point is trusted and isn't in the Black hole. Once it is in, it stays.
+             */
+            item: {
+                spec: components["schemas"]["WifiSpec"];
+                status: components["schemas"]["WifiStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
         /** @description A confirm: the window it confirms, by its id. */
         Confirm: {
             id: components["schemas"]["RevisionId"];
@@ -1111,6 +1179,11 @@ export interface components {
             id: string;
             /** @enum {string} */
             resource: "infrastructure";
+        } | {
+            after?: components["schemas"]["Wifi"] | null;
+            before?: components["schemas"]["Wifi"] | null;
+            /** @enum {string} */
+            resource: "wifi";
         };
         /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
@@ -1442,6 +1515,10 @@ export interface components {
             /** @enum {string} */
             op: "update_infrastructure";
             spec: components["schemas"]["InfrastructureSpecPatch"];
+        } | {
+            /** @enum {string} */
+            op: "update_wifi";
+            spec: components["schemas"]["WifiSpecPatch"];
         };
         /**
          * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
@@ -1461,9 +1538,9 @@ export interface components {
         };
         PreviewStatus: {
             /**
-             * @description Every device, access group, WAN and schedule it would change, as clients would see it before
-             *     and after: what people set, and what the appliance works out from it, such as an access
-             *     group's next block once a schedule covers it.
+             * @description Every device, access group, WAN, schedule, switch and access point, and the Wi-Fi, that it
+             *     would change, as clients would see it before and after: what people set, and what the
+             *     appliance works out from it, such as an access group's next block once a schedule covers it.
              */
             diff: components["schemas"]["Difference"][];
             joins?: components["schemas"]["ConfirmWindow"] | null;
@@ -1663,6 +1740,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Job"] & {
             /** @enum {string} */
             topic: "jobs";
+        }) | (components["schemas"]["CollectionEvent_Wifi"] & {
+            /** @enum {string} */
+            topic: "wifi";
         });
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
@@ -1698,6 +1778,12 @@ export interface components {
              *     request needs a session.
              */
             password_saved: boolean;
+            /**
+             * @description The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is
+             *     Wi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from
+             *     then on for good; a step not listed can't be moved to.
+             */
+            steps: components["schemas"]["Step"][];
         };
         /** @description A change to setup: the fields of its `spec` to change. Fields left out stay as they are. */
         SetupUpdate: {
@@ -1716,7 +1802,7 @@ export interface components {
          *     fresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.
          * @enum {string}
          */
-        Step: "check" | "password" | "scan" | "devices" | "ready";
+        Step: "check" | "password" | "scan" | "wifi" | "devices" | "ready";
         /**
          * @description The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
          *     `spec`: only its `status`, at its own path.
@@ -1738,7 +1824,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "jobs";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "jobs" | "wifi";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -1842,6 +1928,57 @@ export interface components {
             code: string;
             /** @example Turns off management access for access group "Home": its devices would no longer reach this appliance's web UI and API. */
             message: string;
+        };
+        /**
+         * @description The household's Wi-Fi: the one network everyone joins. There is one at most, so it has no id: its
+         *     path names it. It exists once the appliance has Wi-Fi to configure: in this build, once an access
+         *     point is trusted and isn't in the Black hole. Once it is in, it stays.
+         */
+        Wifi: {
+            spec: components["schemas"]["WifiSpec"];
+            status: components["schemas"]["WifiStatus"];
+        };
+        /**
+         * @description The household's Wi-Fi as people set it: what every device sees in its list of networks, and the
+         *     password it joins with. The password is a secret the owner must be able to read and share, so it
+         *     is kept as it is, and any signed-in session reads it; it is never logged (its `Debug` hides it).
+         */
+        WifiSpec: {
+            /**
+             * @description The name every device sees in its list of Wi-Fi networks: 1 to 32 bytes, so 32 plain
+             *     characters, fewer with accents or emoji.
+             * @example Copper Den
+             */
+            name: string;
+            /**
+             * @description The password every device joins with: 8 to 63 characters, each a letter without an accent, a
+             *     digit, a space or a punctuation mark (printable ASCII), as WPA2 and WPA3 take it.
+             * @example otter-maple-canyon-ember-4172
+             */
+            password: string;
+        };
+        /** @description A change to the Wi-Fi, as a client writes it. A field left out stays as it is. */
+        WifiSpecPatch: {
+            /**
+             * @description A new name: 1 to 32 bytes, without leading or trailing spaces.
+             * @example Copper Den
+             */
+            name?: string | null;
+            /** @description A new password: 8 to 63 printable ASCII characters, kept exactly as written. */
+            password?: string | null;
+        };
+        /** @description What the appliance knows about the Wi-Fi. Only the appliance writes it. */
+        WifiStatus: {
+            /**
+             * @description The access points that serve it, by their ids, in the order a scan first found them: every
+             *     trusted access point that isn't in the Black hole. Each is set up by hand, so the router can't
+             *     change its Wi-Fi: the owner sets this name and password on each of them.
+             */
+            access_points: components["schemas"]["InfrastructureId"][];
+        };
+        /** @description A change to the Wi-Fi: the fields of its `spec` to change. Fields left out stay as they are. */
+        WifiUpdate: {
+            spec: components["schemas"]["WifiSpecPatch"];
         };
     };
     responses: never;
@@ -3143,6 +3280,95 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_wifi: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wifi"];
+                };
+            };
+            /** @description There is no Wi-Fi to configure yet (`no_wifi`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_wifi: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WifiUpdate"];
+            };
+        };
+        responses: {
+            /** @description The Wi-Fi, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wifi"];
+                };
+            };
+            /** @description There is no Wi-Fi to configure yet (`no_wifi`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The change can't be made: a name that isn't 1 to 32 bytes (`invalid_wifi_name`), or a password that isn't 8 to 63 printable ASCII characters (`invalid_wifi_password`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    suggestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WifiSpec"];
                 };
             };
         };

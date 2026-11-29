@@ -20,6 +20,7 @@ mod reachability;
 mod schedules;
 mod setup;
 mod wans;
+mod wifi;
 
 pub use accounts::account;
 pub use alarm::alarm;
@@ -35,6 +36,7 @@ pub use reachability::reachability;
 pub use schedules::{blocks, lasting_overrides, schedule, schedules, with_override};
 pub use setup::setup;
 pub use wans::wans;
+pub use wifi::{access_points as wifi_access_points, wifi};
 
 use jiff::Zoned;
 use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, RateLimits, Reachability};

@@ -1,9 +1,11 @@
 //! Changesets: every change people make to the state, as operations, each defined once here, and
-//! several of them made together. Pure logic, no I/O, like the rules.
+//! several of them made together. Pure logic, no I/O, like the rules, but for one draw of the OS's
+//! random generator: the Wi-Fi that the first trusted access point brings in is a fresh suggestion
+//! ([`WifiSpec::suggested`]), so a preview shows one suggestion and applying saves another.
 //!
 //! The writes people make every day are each an [`Operation`]: a change to a device, an access group
-//! or the WAN, and a schedule created, changed or deleted, or an override of one of its blocks. A
-//! single write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked
+//! or the WAN, a schedule created, changed or deleted, an override of one of its blocks, and a
+//! change to a switch, an access point or the Wi-Fi. A single write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked
 //! out by the same [`Operation::apply`]; a changeset (`POST /changesets`) makes several in order, all
 //! or none ([`apply_all`]), and they are saved as one revision. So there is one definition of what
 //! each operation does, whichever way it arrives.
@@ -12,6 +14,8 @@
 //! their own, each with its own path. A new password is left out because a preview hands its
 //! changeset back as it was sent, which would send the password back in plain text, and because
 //! working out its hash takes tens of milliseconds and memory that only a real change should cost.
+//! The Wi-Fi's password is no such secret: any signed-in session reads it, to share it, so a change
+//! to the Wi-Fi is an operation like any other.
 
 use jiff::Zoned;
 use serde::{Deserialize, Serialize};
@@ -23,7 +27,7 @@ use crate::{
     resources::{Difference, RevisionId, Wan, WanId},
     state::{
         DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch, Override,
-        OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch,
+        OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
     },
 };
 
@@ -78,6 +82,8 @@ pub enum Operation {
         id: InfrastructureId,
         spec: InfrastructureSpecPatch,
     },
+    /// Change the household's Wi-Fi, as `PATCH /wifi` does.
+    UpdateWifi { spec: WifiSpecPatch },
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
@@ -197,6 +203,21 @@ impl Operation {
                 }
                 let summary = spec.summary_since(&current, &group_name(state, &spec.group));
                 after.infrastructure.insert(id.clone(), spec.intent());
+                // The first access point trusted, out of the Black hole, gives the appliance Wi-Fi to
+                // configure: it comes in with a suggestion, saved once, so every client shows the same.
+                if after.wifi.is_none() && !derive::wifi_access_points(&after, context.infrastructure).is_empty() {
+                    after.wifi = Some(WifiSpec::suggested());
+                }
+                summary
+            }
+            Operation::UpdateWifi { spec: patch } => {
+                let current = state.wifi.as_ref().ok_or_else(no_wifi)?;
+                let spec = patch.apply_to(current)?;
+                if spec == *current {
+                    return Ok(None);
+                }
+                let summary = spec.summary_since(current);
+                after.wifi = Some(spec);
                 summary
             }
         };
@@ -221,10 +242,10 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
     Ok((after != *state).then(|| Made { state: after, summary: summaries.join("; ") }))
 }
 
-/// Every device, access group, WAN, schedule, switch and access point that differs from `before` to
-/// `after`, as clients would see it then: what people set, and what the appliance works out from it
-/// at `context.now`, with what it observes (`online`) as it is now. In the order the API lists them:
-/// devices, access groups, WANs, schedules, switches and access points.
+/// Every device, access group, WAN, schedule, switch and access point, and the Wi-Fi, that differs
+/// from `before` to `after`, as clients would see it then: what people set, and what the appliance
+/// works out from it at `context.now`, with what it observes (`online`) as it is now. In the order the
+/// API lists them: devices, access groups, WANs, schedules, switches and access points, the Wi-Fi.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks } = *context;
     let devices = changed(derive::devices(before, seen, online), derive::devices(after, seen, online));
@@ -253,6 +274,10 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
         before,
         after,
     }));
+    let wifi = (derive::wifi(before, context.infrastructure), derive::wifi(after, context.infrastructure));
+    if wifi.0 != wifi.1 {
+        diff.push(Difference::Wifi { before: wifi.0, after: wifi.1 });
+    }
     diff
 }
 
@@ -304,6 +329,7 @@ enum Touched {
     /// The ids the schedules take: a new schedule gets the next one.
     ScheduleIds,
     Infrastructure(InfrastructureId),
+    Wifi,
 }
 
 impl Operation {
@@ -317,6 +343,7 @@ impl Operation {
             | Operation::DeleteSchedule { id }
             | Operation::OverrideBlock { id, .. } => Touched::Schedule(id.clone()),
             Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
+            Operation::UpdateWifi { .. } => Touched::Wifi,
         }
     }
 }
@@ -334,6 +361,7 @@ impl Touched {
             Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
             Touched::Infrastructure(id) => a.infrastructure.get(id) == b.infrastructure.get(id),
+            Touched::Wifi => a.wifi == b.wifi,
         }
     }
 
@@ -346,6 +374,7 @@ impl Touched {
             Touched::Schedule(id) => format!("schedule {id}"),
             Touched::ScheduleIds => "the schedules".into(),
             Touched::Infrastructure(id) => format!("switch or access point {id}"),
+            Touched::Wifi => "the Wi-Fi".into(),
         }
     }
 }
@@ -375,4 +404,8 @@ pub(crate) fn no_schedule(id: &ScheduleId) -> Refusal {
 
 pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
     Refusal::not_found("no_such_infrastructure", format!("There is no switch or access point {id}."))
+}
+
+pub(crate) fn no_wifi() -> Refusal {
+    Refusal::not_found("no_wifi", "There is no Wi-Fi to set up yet: it comes once an access point is trusted.")
 }

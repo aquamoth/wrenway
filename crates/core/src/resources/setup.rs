@@ -20,6 +20,10 @@ pub struct SetupSpec {
 /// What the appliance knows about setup. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SetupStatus {
+    /// The steps the wizard has, in its order. The Wi-Fi step (`wifi`) is among them once there is
+    /// Wi-Fi to configure (the first access point trusted, out of the Black hole, brings it), and from
+    /// then on for good; a step not listed can't be moved to.
+    pub steps: Vec<Step>,
     /// Whether the admin password is saved, which creates the root account. From then on every
     /// request needs a session.
     pub password_saved: bool,

@@ -12,6 +12,8 @@ import { StepActions, type StepProps } from '../step'
 
 export function ReadyStep({ setup, refresh }: StepProps) {
   const online = useLive('wans')?.[0]?.status.internet ?? false
+  // The Wi-Fi, once there is one to configure: the wizard then has its step too.
+  const wifi = useLive('wifi')?.[0]
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   // Activate needs only the admin password.
@@ -39,6 +41,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
       <ul className="divide-y divide-slate-200">
         <Line done={online}>{online ? 'Internet' : 'No internet yet'}</Line>
         <Line done={canActivate}>Admin password</Line>
+        {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
       </ul>
       <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || busy, onClick: activate }]} />
     </>

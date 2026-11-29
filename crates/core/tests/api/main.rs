@@ -18,3 +18,4 @@ mod sessions;
 mod setup;
 mod system;
 mod wans;
+mod wifi;

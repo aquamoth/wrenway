@@ -26,7 +26,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::{caller::Caller, session};
 use crate::{
     engine::{Changed, Engine},
-    resources::{ConfirmWindow, Device, Group, Infrastructure, Job, Revision, Schedule, Setup, Wan},
+    resources::{ConfirmWindow, Device, Group, Infrastructure, Job, Revision, Schedule, Setup, Wan, Wifi},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -66,6 +66,10 @@ pub enum Topic {
     Infrastructure,
     /// Every job since the appliance started, such as a scan: each as it starts, goes on and ends.
     Jobs,
+    /// The household's Wi-Fi: a list of one item once the appliance has Wi-Fi to configure, and of
+    /// none before. The item has no id, so the topic sends its `snapshot` again with every change (its
+    /// name or password changed, an access point that serves it came or went).
+    Wifi,
 }
 
 /// What a client sends on the socket.
@@ -89,6 +93,7 @@ pub enum ServerMessage {
     Setup(CollectionEvent<Setup>),
     Infrastructure(CollectionEvent<Infrastructure>),
     Jobs(CollectionEvent<Job>),
+    Wifi(CollectionEvent<Wifi>),
 }
 
 /// The kinds of message every topic sends.
@@ -191,6 +196,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::Setup => engine.setup().map(|setup| ServerMessage::Setup(Snapshot { items: vec![setup] })),
         Topic::Infrastructure => engine.infrastructure().map(|items| ServerMessage::Infrastructure(Snapshot { items })),
         Topic::Jobs => Ok(ServerMessage::Jobs(Snapshot { items: engine.jobs() })),
+        Topic::Wifi => engine.wifi().map(|wifi| ServerMessage::Wifi(Snapshot { items: wifi.into_iter().collect() })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -215,6 +221,10 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
         Changed::Setup(item) => (Topic::Setup, ServerMessage::Setup(CollectionEvent::Snapshot { items: vec![item] })),
         Changed::Infrastructure(item) => (Topic::Infrastructure, ServerMessage::Infrastructure(Item { item })),
         Changed::Job(item) => (Topic::Jobs, ServerMessage::Jobs(Item { item })),
+        // It has no id, so it is sent whole: one item, or none once a rollback took it away.
+        Changed::Wifi(wifi) => {
+            (Topic::Wifi, ServerMessage::Wifi(CollectionEvent::Snapshot { items: wifi.into_iter().collect() }))
+        }
     };
     topics.contains(&topic).then_some(message)
 }
