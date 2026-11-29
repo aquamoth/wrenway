@@ -10,7 +10,7 @@ pub mod certificate;
 mod doorway;
 mod ui;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum_server::tls_rustls::RustlsConfig;
 use certificate::Certificate;
@@ -44,7 +44,9 @@ pub async fn serve(
     // axum-server does the TLS handshakes, each in a task of its own, so a slow client can't hold
     // up the others; axum alone serves plain HTTP only.
     let secure = axum_server::from_tcp_rustls(https, RustlsConfig::from_config(certificate.tls()))
-        .serve(app.into_make_service());
+        // Each connection's address goes with its requests: it is how the API tells which device a
+        // request comes from (`api::caller`).
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>());
     let plain = axum::serve(tokio::net::TcpListener::from_std(http)?, doorway);
     tokio::select! {
         served = secure => served,

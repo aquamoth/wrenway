@@ -34,7 +34,10 @@
 //! observation: everything is worked out again, the HAL is handed what changed, and clients hear
 //! of it. So between two readings nothing time-dependent can change, and the reading is right.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use jiff::Zoned;
 use tokio::sync::broadcast;
@@ -154,6 +157,16 @@ impl Engine {
     pub fn devices(&self) -> Result<Vec<Device>, Error> {
         let store = self.store();
         Ok(derive::devices(&store.state()?, &store.seen_devices()?, &self.online()))
+    }
+
+    /// The device a request from `address` comes from: the one whose latest lease has that address,
+    /// as the HAL reported it. `None` when no device's has, such as the appliance's own `127.0.0.1`.
+    /// This is the only way the core tells which device a client uses: by the source address of its
+    /// connection, never by anything the client says.
+    pub fn device_at(&self, address: IpAddr) -> Result<Option<DeviceId>, Error> {
+        // An IPv4 client of a listener on IPv6 shows as `::ffff:192.0.2.10`; leases are IPv4.
+        let seen = self.store().seen_device_at(&address.to_canonical().to_string())?;
+        Ok(seen.map(|d| d.id))
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<Device, Error> {

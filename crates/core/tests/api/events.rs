@@ -71,3 +71,21 @@ async fn nothing_arrives_before_a_subscription() {
 
     assert!(live.is_quiet().await);
 }
+
+#[tokio::test]
+async fn a_subscription_from_a_device_marks_that_device_in_the_snapshot_and_in_each_change() {
+    let core = TestCore::start().await;
+    let (tablet, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    let (mut from_the_tablet, mut from_elsewhere) = (on_the_tablet.live().await, core.live().await);
+    for live in [&mut from_the_tablet, &mut from_elsewhere] {
+        live.subscribe("devices").await;
+    }
+    assert_eq!(from_the_tablet.next().await["items"][0]["status"]["this_device"], true);
+    assert_eq!(from_elsewhere.next().await["items"][0]["status"]["this_device"], false);
+
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    core.patch(&path, json!({ "spec": { "name": "Kitchen tablet" } })).await;
+
+    assert_eq!(from_the_tablet.next().await["item"]["status"]["this_device"], true);
+    assert_eq!(from_elsewhere.next().await["item"]["status"]["this_device"], false);
+}

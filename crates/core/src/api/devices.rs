@@ -6,7 +6,10 @@ use axum::{Extension, extract::State};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::error::{ApiError, Json, Path, Rejection};
+use super::{
+    caller::Caller,
+    error::{ApiError, Json, Path, Rejection},
+};
 use crate::{
     engine::Engine,
     resources::{Author, Device},
@@ -32,8 +35,12 @@ pub struct DeviceUpdate {
 
 /// List the devices, in the order the appliance first saw them.
 #[utoipa::path(get, path = "/devices", tag = "devices", responses((status = 200, body = DeviceList)))]
-async fn list_devices(State(engine): State<Arc<Engine>>) -> Result<Json<DeviceList>, Rejection> {
-    Ok(Json(DeviceList { items: engine.devices()? }))
+async fn list_devices(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Json<DeviceList>, Rejection> {
+    let items = engine.devices()?.into_iter().map(|d| caller.mark(d)).collect();
+    Ok(Json(DeviceList { items }))
 }
 
 /// Read one device.
@@ -44,8 +51,12 @@ async fn list_devices(State(engine): State<Arc<Engine>>) -> Result<Json<DeviceLi
     params(("id" = String, Path, description = "The device's id")),
     responses((status = 200, body = Device), (status = 404, body = ApiError))
 )]
-async fn get_device(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<Json<Device>, Rejection> {
-    Ok(Json(engine.device(&DeviceId(id))?))
+async fn get_device(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Json<Device>, Rejection> {
+    Ok(Json(caller.mark(engine.device(&DeviceId(id))?)))
 }
 
 /// Change what people set for a device, such as its name. It applies at once, and every live
@@ -64,9 +75,11 @@ async fn get_device(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -
 )]
 async fn update_device(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     by: Option<Extension<Author>>,
     Json(update): Json<DeviceUpdate>,
 ) -> Result<Json<Device>, Rejection> {
-    Ok(Json(engine.update_device(&DeviceId(id), &update.spec, by.map(|Extension(author)| author)).await?))
+    let device = engine.update_device(&DeviceId(id), &update.spec, by.map(|Extension(author)| author)).await?;
+    Ok(Json(caller.mark(device)))
 }

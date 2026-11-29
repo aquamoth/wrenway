@@ -4,11 +4,12 @@
 //! no hardware and no VM. With no subcommand it runs; the other subcommands talk to a running one
 //! through its control socket. Every subcommand exits 0 when it worked and 1 when it didn't.
 
+mod browsers;
 mod control;
 mod hal;
 mod world;
 
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use wrenway_hal::{
@@ -43,6 +44,9 @@ enum Command {
         /// doesn't support.
         #[arg(long, value_name = "VERSION", default_value_t = CONTRACT_VERSION)]
         contract_version: u32,
+        /// Where the core serves HTTPS (its `--https`), which a device's browser reaches (`browse`).
+        #[arg(long, value_name = "ADDRESS", default_value_t = default_core_https())]
+        core_https: SocketAddr,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -54,6 +58,13 @@ enum Command {
     },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`).
     Leave {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+    },
+    /// A browser on a device that has a lease: a port on 127.0.0.1 that reaches the core as that
+    /// device, from its address. Open https://localhost:PORT in a browser of its own. It prints
+    /// the port's address as JSON.
+    Browse {
         /// The device's hardware address, such as 02:00:00:00:00:01.
         hardware_address: String,
     },
@@ -98,6 +109,11 @@ enum UpOrDown {
     Down,
 }
 
+/// Where the core serves HTTPS unless it is told otherwise.
+fn default_core_https() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8443))
+}
+
 fn default_hal() -> PathBuf {
     let Endpoint::Unix(path) = Endpoint::development_default();
     path
@@ -116,8 +132,11 @@ fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    match cli.command.unwrap_or(Command::Run { contract_version: CONTRACT_VERSION }) {
-        Command::Run { contract_version } => serve(cli.socket, cli.control, contract_version).await,
+    let run = Command::Run { contract_version: CONTRACT_VERSION, core_https: default_core_https() };
+    match cli.command.unwrap_or(run) {
+        Command::Run { contract_version, core_https } => {
+            serve(cli.socket, cli.control, contract_version, core_https).await
+        }
         Command::Lease { hardware_address, hostname } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
@@ -133,6 +152,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             let present =
                 conn.leave(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
+            Ok(())
+        }
+        Command::Browse { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let browsing =
+                conn.browse(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
             Ok(())
         }
         Command::Upstream { port, internet } => {
@@ -176,8 +202,8 @@ fn print_upstream(
 }
 
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM.
-async fn serve(socket: PathBuf, control: PathBuf, contract_version: u32) -> Result<(), String> {
-    let world = Arc::new(world::World::new());
+async fn serve(socket: PathBuf, control: PathBuf, contract_version: u32, core_https: SocketAddr) -> Result<(), String> {
+    let world = Arc::new(world::World::new(core_https));
     let hal = Arc::new(hal::SimHal { world: world.clone(), contract_version });
     let hal_server =
         HalServer::bind(hal, &Endpoint::Unix(socket.clone())).map_err(|e| format!("{}: {e}", socket.display()))?;

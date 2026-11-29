@@ -28,4 +28,17 @@ pub struct DeviceStatus {
     pub first_seen: jiff::Timestamp,
     /// When the appliance last saw it.
     pub last_seen: jiff::Timestamp,
+    /// Whether this is the device the caller is using: the request, or the live subscription, comes
+    /// from its address. The appliance tells by the source address alone, which it matches to the
+    /// device whose latest lease has it; with no such device (the appliance itself, say), no device
+    /// is the caller's.
+    pub this_device: bool,
+}
+
+impl Device {
+    /// The device as `caller`, the device a request comes from (if the appliance can tell), sees it.
+    pub fn seen_by(mut self, caller: Option<&DeviceId>) -> Self {
+        self.status.this_device = caller == Some(&self.id);
+        self
+    }
 }

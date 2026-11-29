@@ -12,8 +12,15 @@
 //! [`router`]: a write needs the anti-forgery header, and once the admin password exists every
 //! request needs a session, except the few that setup must answer before sign-in, which that
 //! module lists. A new route is guarded without doing anything.
+//!
+//! **Which device a request comes from** is told in one place too, [`caller::resolve`], another
+//! layer on every route: by the source address of the connection alone. A handler takes it as
+//! `Extension(caller): Extension<Caller>`; every device that goes out to a
+//! client is marked for it (`Caller::mark`), saying whether it is theirs. The server must hand on each connection's address
+//! (`into_make_service_with_connect_info::<SocketAddr>()`), as [`crate::web::serve`] does.
 
 mod accounts;
+mod caller;
 mod changesets;
 mod devices;
 mod error;
@@ -113,5 +120,6 @@ pub fn router(engine: Arc<Engine>) -> axum::Router {
     api.route("/api/v1/openapi.json", get(move || async move { Json(document.as_ref().clone()) }))
         // Every route above, and only those: the web UI's own files need no session.
         .route_layer(middleware::from_fn_with_state(engine.clone(), session::guard))
+        .route_layer(middleware::from_fn_with_state(engine.clone(), caller::resolve))
         .with_state(engine)
 }

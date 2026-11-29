@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{Lease, Presence};
 
-use crate::world::World;
+use crate::world::{NoBrowser, World};
 
 pub struct DevicesInterface(pub Arc<World>);
 
@@ -15,13 +15,30 @@ pub struct Leased {
     pub lease: Lease,
 }
 
+/// A browser on a device: where to open the web UI as that device.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Browser {
+    pub hardware_address: String,
+    // The device's address, which the core sees each connection come from.
+    pub ip_address: String,
+    // The port on 127.0.0.1 that carries a browser on to the core as the device: open
+    // https://localhost:PORT, or https://router.local:PORT where that name reaches this computer.
+    pub port: u16,
+}
+
+/// A browser on a device, as `browse` opened it.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Browsing {
+    pub browser: Browser,
+}
+
 /// Whether a device is on the network now, as the simulator reported it.
 #[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Present {
     pub presence: Presence,
 }
 
-#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, Presence])]
+#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, Presence, Browser])]
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
     /// reports to the core. The device is on the network from then on, which it reports too.
@@ -42,6 +59,21 @@ impl DevicesInterface {
         println!("reported presence: {}", serde_json::to_string(&presence).unwrap_or_default());
         Ok(Present { presence })
     }
+
+    /// A browser on a device that has a lease: a port on 127.0.0.1 whose connections reach the
+    /// core's HTTPS port from the device's own address, so the core takes them for the device's. A
+    /// device has one port, opened the first time this is asked for it.
+    async fn browse(&self, hardware_address: String) -> Result<Browsing, DevicesError> {
+        let normalised = normalise(&hardware_address)
+            .ok_or_else(|| DevicesError::InvalidHardwareAddress { hardware_address: hardware_address.clone() })?;
+        let (address, port) = self.0.browser(&normalised).await.map_err(|e| match e {
+            NoBrowser::NoSuchDevice => DevicesError::NoSuchDevice { hardware_address },
+            NoBrowser::CantOpen(e) => DevicesError::CantOpenBrowser { reason: e.to_string() },
+        })?;
+        let browser = Browser { hardware_address: normalised, ip_address: address.to_string(), port };
+        println!("browser: {}", serde_json::to_string(&browser).unwrap_or_default());
+        Ok(Browsing { browser })
+    }
 }
 
 #[zlink::proxy("org.wrenway.simulator.Devices")]
@@ -52,6 +84,7 @@ pub trait DevicesProxy {
         hostname: Option<&str>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
+    async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
 }
 
 /// `02:00:00:00:00:0A` becomes `02:00:00:00:00:0a`, the form the contract uses.
@@ -68,4 +101,6 @@ pub enum DevicesError {
     InvalidHardwareAddress { hardware_address: String },
     /// No device with this hardware address has asked for an address yet.
     NoSuchDevice { hardware_address: String },
+    /// The browser's port couldn't be opened.
+    CantOpenBrowser { reason: String },
 }

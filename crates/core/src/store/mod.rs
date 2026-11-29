@@ -122,6 +122,10 @@ pub trait Store: Send {
     /// Every device the HAL has reported, in the order they were first seen.
     fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError>;
     fn seen_device(&self, id: &DeviceId) -> Result<Option<SeenDevice>, StoreError>;
+    /// The device whose latest lease has the IP address `ip_address`, as the HAL reported it. When
+    /// several still have it (a device left, and its address went to another), the one that got it
+    /// last; `None` when no device's latest lease has it.
+    fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError>;
     /// Records a lease seen at `at`. A hardware address the store doesn't know is a new device,
     /// first seen then; a known one is the same device, seen again.
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;

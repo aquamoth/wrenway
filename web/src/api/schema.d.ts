@@ -832,6 +832,13 @@ export interface components {
              *     reach its hardware, since then it sees nothing.
              */
             online: boolean;
+            /**
+             * @description Whether this is the device the caller is using: the request, or the live subscription, comes
+             *     from its address. The appliance tells by the source address alone, which it matches to the
+             *     device whose latest lease has it; with no such device (the appliance itself, say), no device
+             *     is the caller's.
+             */
+            this_device: boolean;
         };
         /** @description A change to a device: the fields of its `spec` to change. Fields left out stay as they are. */
         DeviceUpdate: {

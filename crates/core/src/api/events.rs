@@ -11,6 +11,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
+    Extension,
     extract::{
         State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::session;
+use super::{caller::Caller, session};
 use crate::{
     engine::{Changed, Engine},
     resources::{ConfirmWindow, Device, Group, Revision, Schedule, Wan},
@@ -90,13 +91,20 @@ pub enum CollectionEvent<T> {
     tag = "events",
     responses((status = 101, description = "Switching to the WebSocket protocol"))
 )]
-async fn events(ws: WebSocketUpgrade, State(engine): State<Arc<Engine>>, headers: HeaderMap) -> Response {
-    // The guard let the socket open. It keeps the session it opened with, to check it again.
+async fn events(
+    ws: WebSocketUpgrade,
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> Response {
+    // The guard let the socket open. It keeps the session it opened with, to check it again. Which
+    // device it comes from is told once, as it opens: its connection's address stays the same for
+    // as long as it is open, and so does the device holding that address.
     let token = session::token(&headers).map(str::to_owned);
-    ws.on_upgrade(move |socket| serve(socket, engine, token))
+    ws.on_upgrade(move |socket| serve(socket, engine, token, caller))
 }
 
-async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>) {
+async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>, caller: Caller) {
     // Subscribed before any snapshot is read, so no change falls in between. A change that is
     // already in a snapshot may arrive once more as `changed`, which a client takes as it is.
     let mut changes = engine.subscribe();
@@ -136,7 +144,7 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
             return;
         }
         for message in outgoing.into_iter().flatten() {
-            let text = serde_json::to_string(&message).expect("a server message serialises");
+            let text = serde_json::to_string(&caller.mark_message(message)).expect("a server message serialises");
             if socket.send(Message::text(text)).await.is_err() {
                 return;
             }

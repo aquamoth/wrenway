@@ -438,9 +438,46 @@ async fn applying_a_previewed_changeset_is_refused_when_something_it_touches_cha
     assert_eq!(core.post("/api/v1/changesets", gone).await.1["code"], "no_such_revision");
 }
 
-/// The cut of the caller's own management access waits on the core telling which device a request
-/// comes from (issue #45): over HTTP, a changeset is risky for what the core can tell already, such as
-/// turning off Home's management access.
+#[tokio::test]
+async fn a_changeset_that_cuts_the_callers_own_management_access_is_risky_for_that_caller_alone() {
+    let core = TestCore::activated().await;
+    let (tablet, on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    let id = tablet["id"].as_str().unwrap();
+    assert_eq!(core.patch(&format!("/api/v1/devices/{id}"), json!({ "spec": { "group": "home" } })).await.0, 200);
+    let pause_home = changeset(json!([{ "op": "update_group", "id": "home", "spec": { "paused": true } }]));
+
+    let (_, from_the_tablet) = on_the_tablet.post("/api/v1/changesets/preview", pause_home.clone()).await;
+    let (_, from_elsewhere) = core.post("/api/v1/changesets/preview", pause_home).await;
+
+    assert_eq!(from_the_tablet["status"]["risky"], true);
+    assert_eq!(from_the_tablet["status"]["warnings"][0]["code"], "cuts_your_management_access");
+    assert_eq!(
+        (&from_elsewhere["status"]["risky"], &from_elsewhere["status"]["warnings"]),
+        (&json!(false), &json!([]))
+    );
+
+    let (status, applied) = on_the_tablet.post("/api/v1/changesets", json!({ "spec": from_the_tablet["spec"] })).await;
+    assert_eq!((status, &applied["status"]["pending"]["id"]), (201, &json!("3")), "it opens the window");
+}
+
+#[tokio::test]
+async fn a_preview_from_a_device_marks_it_in_the_diff() {
+    let core = TestCore::start().await;
+    let (tablet, on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
+    let rename =
+        changeset(json!([{ "op": "update_device", "id": tablet["id"], "spec": { "name": "Kitchen tablet" } }]));
+
+    let (_, preview) = on_the_tablet.post("/api/v1/changesets/preview", rename).await;
+
+    let difference = &preview["status"]["diff"][0];
+    assert_eq!(
+        (&difference["before"]["status"]["this_device"], &difference["after"]["status"]["this_device"]),
+        (&json!(true), &json!(true))
+    );
+}
+
+/// Over HTTP, a changeset is risky too for what may cut off others, such as turning off Home's
+/// management access.
 #[tokio::test]
 async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_opens_the_window_when_applied() {
     let core = TestCore::activated().await;

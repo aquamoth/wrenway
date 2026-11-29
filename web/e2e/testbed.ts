@@ -64,10 +64,14 @@ export class Testbed {
     await this.startCore()
   }
 
-  /** The simulator, with `wrenway-sim run` options. Resolves once its control socket is there. */
+  /**
+   * The simulator, with `wrenway-sim run` options. Resolves once its control socket is there. It
+   * knows where this testbed's core serves HTTPS, so a device's browser reaches it (`phone({ device })`).
+   */
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
-    this.simulator = this.spawn('wrenway-sim', ['--socket', this.halSocket, '--control', this.controlSocket, 'run', ...options], log)
+    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, ...options]
+    this.simulator = this.spawn('wrenway-sim', ['--socket', this.halSocket, '--control', this.controlSocket, ...run], log)
     await until('the simulator', async () => fs.existsSync(this.controlSocket))
   }
 
@@ -135,13 +139,20 @@ export class Testbed {
    * It has no session, as a device that never signed in. With `signedIn`, it signs in to a session
    * of its own first, as if someone had typed the admin password on it (`savePassword` must have
    * saved it).
+   *
+   * Its requests come from `127.0.0.1`, which is no device's address, so the core can't tell which
+   * device it is on. With `device`, the hardware address of a device that has a lease (`device()`),
+   * it is a browser on that device: it reaches the core through the port `wrenway-sim browse` opens
+   * for it, which carries its connections on from the device's address, so the core takes it for
+   * that device, by the source address alone.
    */
-  async phone({ signedIn = false } = {}): Promise<Page> {
+  async phone({ signedIn = false, device }: { signedIn?: boolean; device?: string } = {}): Promise<Page> {
     this.browser ??= await chromium.launch({ args: browserArgs(keyPin(this.certificate())) })
-    const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: this.url })
+    const url = device ? await this.browse(device) : this.url
+    const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: url })
     if (signedIn) {
       const value = await this.newSession()
-      await context.addCookies([{ name: SESSION_COOKIE, value, url: this.url, httpOnly: true, secure: true, sameSite: 'Strict' }])
+      await context.addCookies([{ name: SESSION_COOKIE, value, url, httpOnly: true, secure: true, sameSite: 'Strict' }])
     }
     return context.newPage()
   }
@@ -190,6 +201,12 @@ export class Testbed {
       if (status !== 200) throw new Error(`moving ${hostname} to ${group} answered ${status}`)
     }
     return id!
+  }
+
+  /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
+  private async browse(hardwareAddress: string): Promise<string> {
+    const { port } = JSON.parse(await this.sim('browse', hardwareAddress)) as { port: number }
+    return `https://router.local:${port}`
   }
 
   /** Signs the testbed's own requests in with `PASSWORD`, when a page saved it rather than `savePassword`. */

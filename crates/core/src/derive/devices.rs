@@ -17,6 +17,8 @@ pub fn device(state: &State, seen: &SeenDevice, online: &Online) -> Device {
             hostname: seen.hostname.clone(),
             first_seen: seen.first_seen,
             last_seen: seen.last_seen,
+            // Whose device it is depends on who asks: the API marks it for each caller.
+            this_device: false,
         },
     }
 }

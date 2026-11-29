@@ -284,6 +284,13 @@ impl Store for SqliteStore {
         }
     }
 
+    fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError> {
+        // Compared as times, not as text: RFC 3339 text with and without fractions of a second
+        // doesn't sort in time order.
+        let holders = self.select_seen_devices("WHERE ip_address = ?1", [ip_address])?;
+        Ok(holders.into_iter().max_by_key(|d| d.last_seen))
+    }
+
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
         let address = lease.hardware_address.to_ascii_lowercase();
         let at = at.to_string();
@@ -417,6 +424,28 @@ mod tests {
         assert_ne!(a.id, b.id);
         let ids: Vec<_> = store.seen_devices().unwrap().into_iter().map(|d| d.id).collect();
         assert_eq!(ids, vec![a.id, b.id]);
+    }
+
+    #[test]
+    fn an_address_belongs_to_the_device_whose_latest_lease_has_it() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let tablet =
+            store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", None), at("2030-01-01T10:00:00Z")).unwrap();
+        let laptop =
+            store.record_lease(&lease("02:00:00:00:00:02", "192.0.2.11", None), at("2030-01-01T10:00:00Z")).unwrap();
+
+        assert_eq!(store.seen_device_at("192.0.2.10").unwrap().map(|d| d.id), Some(tablet.id.clone()));
+        assert_eq!(store.seen_device_at("192.0.2.11").unwrap().map(|d| d.id), Some(laptop.id.clone()));
+        assert_eq!(store.seen_device_at("192.0.2.12").unwrap(), None);
+
+        // The tablet left and its address went to a phone. The tablet's latest lease still has it,
+        // but the phone's is newer: the address is the phone's now.
+        let phone =
+            store.record_lease(&lease("02:00:00:00:00:03", "192.0.2.10", None), at("2030-01-02T10:00:00.5Z")).unwrap();
+        assert_eq!(store.seen_device_at("192.0.2.10").unwrap().map(|d| d.id), Some(phone.id));
+        // And back to the tablet, a second later, but a shorter time to write.
+        store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", None), at("2030-01-02T10:00:01Z")).unwrap();
+        assert_eq!(store.seen_device_at("192.0.2.10").unwrap().map(|d| d.id), Some(tablet.id));
     }
 
     #[test]

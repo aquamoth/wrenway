@@ -2195,7 +2195,8 @@
           "online",
           "hardware_addresses",
           "first_seen",
-          "last_seen"
+          "last_seen",
+          "this_device"
         ],
         "properties": {
           "first_seen": {
@@ -2236,6 +2237,10 @@
           "online": {
             "type": "boolean",
             "description": "Whether it is on the network now, as the appliance sees it. False while the appliance can't\nreach its hardware, since then it sees nothing."
+          },
+          "this_device": {
+            "type": "boolean",
+            "description": "Whether this is the device the caller is using: the request, or the live subscription, comes\nfrom its address. The appliance tells by the source address alone, which it matches to the\ndevice whose latest lease has it; with no such device (the appliance itself, say), no device\nis the caller's."
           }
         }
       },

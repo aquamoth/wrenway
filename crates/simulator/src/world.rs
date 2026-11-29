@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::{Ipv4Addr, SocketAddr},
     sync::{Mutex, MutexGuard},
 };
 
@@ -17,9 +18,16 @@ use wrenway_hal::{
 /// old router and two more. The handshake names them, and a cable goes into one of these only.
 pub const PORTS: std::ops::RangeInclusive<u32> = 1..=4;
 
+/// The address the first device to ask gets; each next one gets the next address. They are on the
+/// computer's loopback, so a connection can come from each of them (`crate::browsers`), and the
+/// core tells devices apart by the source address, as on a real appliance.
+const FIRST_DEVICE_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 100);
+
 #[derive(Debug)]
 pub struct World {
     inner: Mutex<Inner>,
+    /// Where the core serves HTTPS, which a device's browser reaches through `browse`.
+    core_https: SocketAddr,
     /// Observations as they happen, to every core that is observing.
     live: broadcast::Sender<Observation>,
     /// Told whenever the alarm or the clock changes, so the alarm is set again (`run_alarm`).
@@ -42,6 +50,18 @@ struct Inner {
     zone: String,
     /// The desired state the core last handed each area; `None` until it has.
     areas: Areas,
+    /// The port of each device's browser that has one, by the device's hardware address: what
+    /// `browse` opened for it.
+    browsers: BTreeMap<String, u16>,
+}
+
+/// Why a device has no browser.
+#[derive(Debug)]
+pub enum NoBrowser {
+    /// No device with that hardware address ever asked for an address.
+    NoSuchDevice,
+    /// Its port couldn't be opened.
+    CantOpen(std::io::Error),
 }
 
 /// The desired state the core last handed each area.
@@ -57,27 +77,30 @@ pub struct Areas {
 }
 
 impl World {
-    pub fn new() -> Self {
+    /// A world whose appliance serves HTTPS at `core_https`.
+    pub fn new(core_https: SocketAddr) -> Self {
         // The box tells the time in the zone of the computer the simulator runs on, as a real box
         // tells it in the zone its OS was set to.
         let zone = TimeZone::system().iana_name().unwrap_or("UTC").to_string();
         World {
             inner: Mutex::new(Inner { zone, ..Inner::default() }),
+            core_https,
             live: broadcast::channel(256).0,
             rearm: Notify::new(),
         }
     }
 
-    /// A device asked for an address and got a lease: a documentation address (RFC 5737), one per
-    /// device, from 192.0.2.100 up. A device asking again gets its lease again, with its new hostname.
+    /// A device asked for an address and got a lease: an address on the computer's loopback, one per
+    /// device, from 127.0.2.100 up, so that a browser can come from it (`browse`). A device asking
+    /// again gets its lease again, with its new hostname.
     /// A device that asks is on the network, so it is online from then on, and the core hears that
     /// too, after the lease.
     pub fn lease(&self, hardware_address: String, hostname: Option<String>) -> Lease {
         let mut inner = self.lock();
         let known = inner.leases.iter().position(|l| l.hardware_address == hardware_address);
         let n = known.unwrap_or(inner.leases.len());
-        let lease =
-            Lease { hardware_address: hardware_address.clone(), ip_address: format!("192.0.2.{}", 100 + n), hostname };
+        let address = Ipv4Addr::from(u32::from(FIRST_DEVICE_ADDRESS) + n as u32);
+        let lease = Lease { hardware_address: hardware_address.clone(), ip_address: address.to_string(), hostname };
         match known {
             Some(n) => inner.leases[n] = lease.clone(),
             None => inner.leases.push(lease.clone()),
@@ -102,6 +125,26 @@ impl World {
             let _ = self.live.send(Observation::presence(presence.clone()));
         }
         Some(presence)
+    }
+
+    /// The address the device with this hardware address leased, if it has.
+    /// A browser on the device with this hardware address: the device's address, and the port on
+    /// `127.0.0.1` whose connections reach the core from that address. A device has one port, opened
+    /// the first time it is asked for.
+    pub async fn browser(&self, hardware_address: &str) -> Result<(Ipv4Addr, u16), NoBrowser> {
+        let (address, kept) = {
+            let inner = self.lock();
+            let lease =
+                inner.leases.iter().find(|l| l.hardware_address == hardware_address).ok_or(NoBrowser::NoSuchDevice)?;
+            let address = lease.ip_address.parse::<Ipv4Addr>().expect("the simulator leases IPv4 addresses");
+            (address, inner.browsers.get(hardware_address).copied())
+        };
+        if let Some(port) = kept {
+            return Ok((address, port));
+        }
+        let opened = crate::browsers::open(address, self.core_https).await.map_err(NoBrowser::CantOpen)?;
+        // Two asking at once may both have opened one: both get the one kept.
+        Ok((address, *self.lock().browsers.entry(hardware_address.to_string()).or_insert(opened)))
     }
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,

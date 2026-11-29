@@ -1,6 +1,7 @@
-use serde_json::json;
+use reqwest::Method;
+use serde_json::{Value, json};
 
-use crate::support::TestCore;
+use crate::support::{Client, TestCore};
 
 #[tokio::test]
 async fn with_no_devices_the_list_is_empty() {
@@ -31,6 +32,7 @@ async fn a_reported_device_is_listed_in_untrusted() {
                 "hostname": "tablet",
                 "first_seen": "2030-05-06T07:08:09Z",
                 "last_seen": "2030-05-06T07:08:09Z",
+                "this_device": false,
             },
         }]})
     );
@@ -163,4 +165,62 @@ async fn once_activated_a_device_is_paused_and_resumed_and_its_group_is_untouche
     let (status, resumed) = core.patch(&path, json!({ "spec": { "paused": false } })).await;
 
     assert_eq!((status, &resumed["spec"]["paused"]), (200, &json!(false)));
+}
+
+/// Which devices the list marks as the caller's (`status.this_device`), by name.
+async fn marked(browser: &Client) -> Vec<String> {
+    let (_, list) = browser.get("/api/v1/devices").await;
+    let items = list["items"].as_array().unwrap().iter();
+    items.filter(|d| d["status"]["this_device"] == true).map(|d| d["spec"]["name"].as_str().unwrap().into()).collect()
+}
+
+#[tokio::test]
+async fn each_browser_is_told_which_device_it_is_using_by_the_address_its_requests_come_from() {
+    let core = TestCore::start().await;
+    let (_, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    let (_, on_the_laptop) = core.device_browser("02:00:00:00:00:02", "laptop", "127.0.2.2").await;
+
+    assert_eq!(marked(&on_the_tablet).await, ["tablet"]);
+    assert_eq!(marked(&on_the_laptop).await, ["laptop"]);
+    // 127.0.0.1 is no device's address: the core can't tell which device this browser is on.
+    assert_eq!(marked(&core.client).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_device_read_or_changed_from_itself_says_so() {
+    let core = TestCore::start().await;
+    let (tablet, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+
+    assert_eq!(on_the_tablet.get(&path).await.1["status"]["this_device"], true);
+    let (_, renamed) = on_the_tablet.patch(&path, json!({ "spec": { "name": "Kitchen tablet" } })).await;
+    assert_eq!(renamed["status"]["this_device"], true);
+    assert_eq!(core.get(&path).await.1["status"]["this_device"], false, "from 127.0.0.1");
+}
+
+#[tokio::test]
+async fn only_the_source_address_tells_the_device_never_a_header_the_client_sends() {
+    let core = TestCore::start().await;
+    core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+
+    // Each header a proxy might add to name the client behind it, naming the tablet's address.
+    for (header, value) in
+        [("forwarded", "for=127.0.2.1"), ("x-forwarded-for", "127.0.2.1"), ("x-real-ip", "127.0.2.1")]
+    {
+        let response = core.client.request(Method::GET, "/api/v1/devices").header(header, value).send().await.unwrap();
+        let list: Value = response.json().await.unwrap();
+        assert_eq!(list["items"][0]["status"]["this_device"], false, "{header}");
+    }
+}
+
+#[tokio::test]
+async fn an_address_that_moved_to_another_device_is_that_ones() {
+    let core = TestCore::start().await;
+    let (_, browser) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    assert_eq!(marked(&browser).await, ["tablet"]);
+
+    // The tablet left, and the HAL leased its address to a phone.
+    core.report_lease_at("02:00:00:00:00:03", "phone", "127.0.2.1").await;
+
+    assert_eq!(marked(&browser).await, ["phone"]);
 }

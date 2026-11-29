@@ -9,7 +9,10 @@ use axum::{Extension, extract::State, http::StatusCode};
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::error::{ApiError, Json, Rejection};
+use super::{
+    caller::Caller,
+    error::{ApiError, Json, Rejection},
+};
 use crate::{
     engine::Engine,
     resources::{AppliedChangeset, Author, ChangesetSpec, ConfirmWindow, Preview, RevisionId},
@@ -49,10 +52,14 @@ pub struct NewChangeset {
         (status = 422, description = "An operation can't be made; the refusal says which", body = ApiError)
     )
 )]
-async fn preview(State(engine): State<Arc<Engine>>, Json(new): Json<NewChangeset>) -> Result<Json<Preview>, Rejection> {
-    // Which device the request comes from: nothing can tell yet (issue #45), so a preview over HTTP
-    // never warns that a change cuts the caller's own management access.
-    Ok(Json(engine.preview(&new.spec, None).await?))
+async fn preview(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Json(new): Json<NewChangeset>,
+) -> Result<Json<Preview>, Rejection> {
+    // The device the request comes from, so a change that cuts its own management access is risky.
+    let preview = engine.preview(&new.spec, caller.device.as_ref()).await?;
+    Ok(Json(caller.mark_preview(preview)))
 }
 
 /// Apply a changeset: every operation in order, each on what the ones before it left, all of them
@@ -79,11 +86,11 @@ async fn preview(State(engine): State<Arc<Engine>>, Json(new): Json<NewChangeset
 )]
 async fn apply(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
     by: Option<Extension<Author>>,
     Json(new): Json<NewChangeset>,
 ) -> Result<(StatusCode, Json<AppliedChangeset>), Rejection> {
-    // Which device the request comes from: nothing can tell yet (issue #45).
-    let applied = engine.apply(&new.spec, by.map(|Extension(author)| author), None).await?;
+    let applied = engine.apply(&new.spec, by.map(|Extension(author)| author), caller.device.as_ref()).await?;
     let status = match applied.status.revision {
         Some(_) => StatusCode::CREATED,
         None => StatusCode::OK,

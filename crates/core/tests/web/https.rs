@@ -83,3 +83,18 @@ async fn another_appliances_certificate_is_not_trusted_in_its_place() {
 
     assert!(response.is_err(), "the client accepted a certificate it hadn't pinned");
 }
+
+#[tokio::test]
+async fn the_api_tells_which_device_a_request_comes_from_by_its_source_address() {
+    let web = TestWeb::with_a_device_at("127.0.2.1").await;
+    let url = web.https_url("/api/v1/devices");
+    let marked = async |client: reqwest::Client| {
+        let response = client.get(&url).send().await.unwrap();
+        response.json::<Value>().await.unwrap()["items"][0]["status"]["this_device"].clone()
+    };
+
+    let from_the_tablet = marked(web.https_client_from(web.certificate(), "127.0.2.1".parse().unwrap())).await;
+    let from_elsewhere = marked(web.https_client(web.certificate())).await;
+
+    assert_eq!((from_the_tablet, from_elsewhere), (json!(true), json!(false)));
+}

@@ -2,7 +2,11 @@
 //! certificate in a directory of its own, and a stand-in for the built web UI. The core behind it
 //! has an in-memory store and no HAL, which these tests aren't about.
 
-use std::{net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::Path,
+    sync::Arc,
+};
 
 use rustls::{
     ClientConfig, RootCertStore,
@@ -13,7 +17,7 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use tokio_tungstenite::WebSocketStream;
 use wrenway_core::{
     engine::Engine,
-    store::SqliteStore,
+    store::{SqliteStore, Store},
     web::{self, Listeners, certificate::Certificate},
 };
 
@@ -39,8 +43,27 @@ impl TestWeb {
         web
     }
 
+    /// A web server whose store has seen one device, the tablet, with a lease at `ip_address`.
+    pub async fn with_a_device_at(ip_address: &str) -> Self {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let lease = wrenway_hal::Lease {
+            hardware_address: "02:00:00:00:00:01".into(),
+            ip_address: ip_address.into(),
+            hostname: Some("tablet".into()),
+        };
+        store.record_lease(&lease, "2030-01-01T00:00:00Z".parse().unwrap()).unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let mut web = Self::start_with(store_dir.path(), store).await;
+        web._dirs.push(store_dir);
+        web
+    }
+
     /// A web server keeping its certificate in `store_dir`, as a core keeps it next to its store.
     pub async fn start_in(store_dir: &Path) -> Self {
+        Self::start_with(store_dir, SqliteStore::open_in_memory().unwrap()).await
+    }
+
+    async fn start_with(store_dir: &Path, store: SqliteStore) -> Self {
         let ui = tempfile::tempdir().unwrap();
         std::fs::write(ui.path().join("index.html"), INDEX_HTML).unwrap();
         std::fs::create_dir(ui.path().join("assets")).unwrap();
@@ -50,7 +73,7 @@ impl TestWeb {
         let https = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (https_address, http_address) = (https.local_addr().unwrap(), http.local_addr().unwrap());
-        let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+        let engine = Engine::new(store);
         let pem = certificate.pem().to_owned();
         let ui_dir = ui.path().to_path_buf();
         let server =
@@ -80,6 +103,17 @@ impl TestWeb {
         reqwest::Client::builder()
             .use_preconfigured_tls(trusting(certificate))
             .resolve("router.local", self.https)
+            .build()
+            .unwrap()
+    }
+
+    /// A client as `https_client`, whose connections come from `address`, a loopback address of
+    /// this computer.
+    pub fn https_client_from(&self, certificate: &str, address: IpAddr) -> reqwest::Client {
+        reqwest::Client::builder()
+            .use_preconfigured_tls(trusting(certificate))
+            .resolve("router.local", self.https)
+            .local_address(address)
             .build()
             .unwrap()
     }

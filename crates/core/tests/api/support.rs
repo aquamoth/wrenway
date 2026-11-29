@@ -5,13 +5,23 @@
 //! no session. `TestCore::signed_in` saves the password first, so its client holds the session
 //! that saving it gave, as the browser that saved it does. `core.anonymous()` is another browser,
 //! with no session.
+//!
+//! Every browser calls from `127.0.0.1`, which no device has, so the core can't tell which device it
+//! is using. `core.device_browser(…)` is a device that got a lease at another address of the
+//! computer's loopback, and a browser on it: its requests come from that address, so the core tells
+//! that it is that device, by the source address, as on a real appliance.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Method, header::COOKIE};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, client::IntoClientRequest},
@@ -76,10 +86,12 @@ impl TestCore {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        });
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = Client { base, http: reqwest::Client::new(), session: None };
+        let client = Client { base, http: reqwest::Client::new(), session: None, from: None };
         let core = TestCore { mock, client, tasks: vec![link, server] };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
@@ -88,6 +100,14 @@ impl TestCore {
     /// Another browser, with no session.
     pub fn anonymous(&self) -> Client {
         Client { session: None, ..self.client.clone() }
+    }
+
+    /// A device that got a lease at `ip_address`, an address of the computer's loopback other than
+    /// `127.0.0.1` (such as `127.0.2.1`), and a browser on it, with this core's client's session:
+    /// its requests come from that address. Gives the device as the API lists it, and the browser.
+    pub async fn device_browser(&self, mac: &str, hostname: &str, ip_address: &str) -> (Value, Client) {
+        let device = self.report_lease_at(mac, hostname, ip_address).await;
+        (device, self.client.from(ip_address.parse().unwrap()))
     }
 
     pub async fn get(&self, path: &str) -> (u16, Value) {
@@ -112,9 +132,14 @@ impl TestCore {
 
     /// The HAL reports a lease for `mac`, and the core has handled it once the device is listed.
     pub async fn report_lease(&self, mac: &str, hostname: &str) -> Value {
+        self.report_lease_at(mac, hostname, "192.0.2.10").await
+    }
+
+    /// The HAL reports a lease for `mac` at `ip_address`, as `report_lease` does.
+    pub async fn report_lease_at(&self, mac: &str, hostname: &str, ip_address: &str) -> Value {
         self.mock.report(Observation::lease(Lease {
             hardware_address: mac.into(),
-            ip_address: "192.0.2.10".into(),
+            ip_address: ip_address.into(),
             hostname: Some(hostname.into()),
         }));
         for _ in 0..500 {
@@ -171,9 +196,18 @@ pub struct Client {
     http: reqwest::Client,
     /// The session cookie's value, once the core has given one.
     pub session: Option<String>,
+    /// The address its requests come from, when it isn't `127.0.0.1`.
+    from: Option<IpAddr>,
 }
 
 impl Client {
+    /// The same browser, with its session, calling from `address`: a loopback address of this
+    /// computer, which a socket can be bound to.
+    pub fn from(&self, address: IpAddr) -> Client {
+        let http = reqwest::Client::builder().local_address(address).build().unwrap();
+        Client { http, from: Some(address), ..self.clone() }
+    }
+
     pub async fn get(&self, path: &str) -> (u16, Value) {
         answer(self.request(Method::GET, path).send().await.unwrap()).await
     }
@@ -249,7 +283,12 @@ impl Client {
         if let Some(session) = &self.session {
             request.headers_mut().insert(COOKIE, format!("{SESSION_COOKIE}={session}").parse().unwrap());
         }
-        match tokio_tungstenite::connect_async(request).await {
+        let socket = TcpSocket::new_v4().unwrap();
+        if let Some(from) = self.from {
+            socket.bind(SocketAddr::new(from, 0)).unwrap();
+        }
+        let tcp = socket.connect(self.base.trim_start_matches("http://").parse().unwrap()).await.unwrap();
+        match tokio_tungstenite::client_async(request, MaybeTlsStream::Plain(tcp)).await {
             Ok((socket, _)) => Ok(Live(socket)),
             Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
             Err(e) => panic!("the socket failed: {e}"),
