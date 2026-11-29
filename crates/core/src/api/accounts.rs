@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
+    caller::Caller,
     error::{ApiError, Json, Path, Rejection},
     session,
 };
@@ -50,7 +51,9 @@ pub struct NewAccountSpec {
 }
 
 /// Save the admin password. It creates the root account, and signs this browser in: the answer
-/// sets the session cookie. From then on every request needs a session.
+/// sets the session cookie. From then on every request needs a session. The device it is saved
+/// from drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it
+/// alone has the internet.
 #[utoipa::path(
     post,
     path = "/accounts",
@@ -64,9 +67,10 @@ pub struct NewAccountSpec {
 )]
 async fn create_account(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
     Json(new): Json<NewAccount>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1], Json<Account>), Rejection> {
-    let (account, token) = engine.save_password(&new.spec.password).await?;
+    let (account, token) = engine.save_password(&new.spec.password, caller.device.as_ref()).await?;
     Ok((StatusCode::CREATED, [(SET_COOKIE, session::set_cookie(&token))], Json(account)))
 }
 

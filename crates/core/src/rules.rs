@@ -1,13 +1,19 @@
-//! The rules: whether a change people make may be made, and whether it is risky. Pure logic, no
-//! I/O, so every rule is a plain unit test. A "no" is a [`Refusal`], which maps onto an HTTP status
-//! in the API. The lockout rules (nobody pauses or moves the device they are using, nor pauses their
-//! own group) join here once the appliance can tell which device a request comes from.
+//! The rules: whether a change people make may be made, and whether it is risky, and first-boot
+//! policy: the claim ([`claim`]). Pure logic, no I/O, so every rule is a plain unit test. A "no" is
+//! a [`Refusal`], which maps onto an HTTP status in the API. The lockout rules (nobody pauses or
+//! moves the device they are using, nor pauses their own group) join here later (#55).
 //!
 //! Which device a request comes from is an input here (`caller`), not something the rules find out:
-//! the core can't tell it yet (that waits on the decision in issue #45), so the API hands in none for
-//! now, and the rules that need it say nothing about the caller until it does.
+//! the API tells it by the request's source address (`api::caller`) and hands it in, and `None` is
+//! a request from no device the appliance can tell.
 
-use crate::{derive, observations::SeenDevice, refusal::Refusal, resources::Warning, state::State};
+use crate::{
+    derive,
+    observations::SeenDevice,
+    refusal::Refusal,
+    resources::Warning,
+    state::{DeviceSpec, GroupId, State},
+};
 
 /// A change someone asks for: the whole state before it and after it.
 #[derive(Debug, Clone, Copy)]
@@ -105,6 +111,22 @@ fn reaches_management(state: &State, device: &SeenDevice) -> bool {
         && reachability.groups.iter().any(|group| group.management && !group.devices.is_empty())
 }
 
+/// The claim: the state once the admin password is saved from `caller`, the device the request
+/// comes from. That device drives setup from then on: until Activate it alone is routed, in Home
+/// (see [`derive::reachability`]), and it is placed in Home, keeping its name, so that it stays there
+/// once the appliance is activated. Every other device stays where it is, in Untrusted unless
+/// someone moved it. Saved from no device the appliance can tell (`None`), nobody drives setup, and
+/// nothing is routed until Activate.
+pub fn claim(state: &State, caller: Option<&SeenDevice>) -> State {
+    let mut state = state.clone();
+    if let Some(device) = caller {
+        let spec = DeviceSpec { group: GroupId::home(), ..derive::device_spec(&state, device) };
+        state.devices.insert(device.id.clone(), spec);
+        state.driving_setup = Some(device.id.clone());
+    }
+    state
+}
+
 fn warning(code: &str, message: &str) -> Warning {
     Warning { code: code.into(), message: message.into() }
 }
@@ -112,7 +134,7 @@ fn warning(code: &str, message: &str) -> Warning {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{DeviceId, DeviceSpec, GroupId, GroupSpec};
+    use crate::state::{DeviceId, GroupSpec};
 
     fn activated() -> State {
         State { activated: true, wan_port: Some(2), ..State::default() }
@@ -270,6 +292,46 @@ mod tests {
         let change = Change { caller: Some(&caller), ..change(&at_home, &visitors) };
 
         assert_eq!((check(&change), warnings(&change)), (Ok(Verdict::Safe), vec![]));
+    }
+
+    // ---- the claim ----
+
+    #[test]
+    fn saving_the_password_from_a_device_makes_it_the_one_driving_setup_and_places_it_in_home() {
+        let mut before = State::default();
+        before.accounts.insert(crate::state::AccountId::root(), root());
+
+        let claimed = claim(&before, Some(&seen("1")));
+
+        assert_eq!(claimed.driving_setup, Some(DeviceId("1".into())));
+        let spec = DeviceSpec { name: "device-1".into(), group: GroupId::home(), paused: false };
+        assert_eq!(claimed.devices, [(DeviceId("1".into()), spec)].into(), "named as it showed, in Home");
+        assert_eq!(claimed.accounts, before.accounts, "and nothing else changed");
+    }
+
+    #[test]
+    fn a_device_driving_setup_keeps_the_name_someone_gave_it() {
+        let mut named = with_device(State::default(), "1", GroupId::visitors(), false);
+        named.devices.get_mut(&DeviceId("1".into())).unwrap().name = "Kitchen tablet".into();
+
+        let claimed = claim(&named, Some(&seen("1")));
+
+        let spec = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false };
+        assert_eq!(claimed.devices[&DeviceId("1".into())], spec);
+    }
+
+    #[test]
+    fn saving_the_password_from_no_device_the_appliance_can_tell_leaves_nobody_driving_setup() {
+        let before = with_device(State::default(), "1", GroupId::untrusted(), false);
+
+        assert_eq!(claim(&before, None), before);
+    }
+
+    fn root() -> crate::state::Account {
+        crate::state::Account {
+            role: crate::state::Role::Owner,
+            password_hash: "$argon2id$v=19$not-a-real-hash".into(),
+        }
     }
 
     #[test]

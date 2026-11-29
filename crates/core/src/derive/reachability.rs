@@ -10,13 +10,15 @@ use crate::{
 /// (see [`GroupId::reach`]) and the management access its spec says, and who is in it.
 ///
 /// Until Activate nothing is routed, so every device the appliance has seen is black-holed: its
-/// traffic is logged and dropped. From Activate on, each device is in its access group: the one
-/// someone placed it in, or Untrusted. A device in the Black hole, or in a group that doesn't
-/// exist, stays black-holed.
+/// traffic is logged and dropped. The one exception is the device driving setup, once the admin
+/// password is saved: it is in Home, with the internet. From Activate on, each device is in its
+/// access group: the one someone placed it in, or Untrusted. A device in the Black hole, or in a
+/// group that doesn't exist, stays black-holed.
 ///
-/// A device in a group that routes is paused while it is paused on its own or its group is: it
-/// stays in its group and is listed in `paused` too. A black-holed device is only black-holed,
-/// since it reaches nothing anyway, so nothing is paused before Activate.
+/// From Activate on, a device in a group that routes is paused while it is paused on its own or its
+/// group is: it stays in its group and is listed in `paused` too. A black-holed device is only
+/// black-holed, since it reaches nothing anyway. Nothing is paused before Activate, the device
+/// driving setup included.
 pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
     let access_groups = super::groups(state, None);
     let mut groups: Vec<AccessGroup> = access_groups
@@ -44,7 +46,7 @@ pub fn reachability(state: &State, seen: &[SeenDevice]) -> Reachability {
         };
         routed.devices.extend(addresses.clone());
         let spec = spec(state, seen);
-        if spec.paused || paused_groups.contains(&spec.group) {
+        if state.activated && (spec.paused || paused_groups.contains(&spec.group)) {
             paused.extend(addresses);
         }
     }
@@ -118,6 +120,36 @@ mod tests {
                 paused: vec![],
             }
         );
+    }
+
+    #[test]
+    fn before_activate_the_device_driving_setup_alone_is_routed_in_home_whatever_its_group() {
+        let mut state = State { driving_setup: Some(DeviceId("2".into())), ..State::default() };
+        placed(&mut state, "1", GroupId::home());
+        placed(&mut state, "2", GroupId::visitors());
+        let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:03", "02:00:00:00:00:02"])];
+
+        assert_eq!(
+            reachability(&state, &devices),
+            Reachability {
+                groups: groups(&["02:00:00:00:00:02", "02:00:00:00:00:03"], &[], &[]),
+                black_hole: vec!["02:00:00:00:00:01".into()],
+                paused: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn before_activate_the_device_driving_setup_is_not_paused_whatever_is_paused() {
+        let mut state = State { driving_setup: Some(DeviceId("1".into())), ..State::default() };
+        placed(&mut state, "1", GroupId::home());
+        pause_device(&mut state, "1", true);
+        pause_group(&mut state, GroupId::home(), true);
+
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])]);
+
+        assert_eq!(reach.groups[0].devices, ["02:00:00:00:00:01"]);
+        assert_eq!(reach.paused, Vec::<String>::new());
     }
 
     #[test]

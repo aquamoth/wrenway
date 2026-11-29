@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::state::Step;
+use crate::state::{DeviceId, Step};
 
 /// First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
 /// its path names it.
@@ -28,4 +28,10 @@ pub struct SetupStatus {
     /// Whether the appliance is activated: first boot is over, for good. Devices are routed as their
     /// access groups say, the WAN no longer moves by itself, and the wizard is gone.
     pub activated: bool,
+    /// The device driving setup, by its id: the one the admin password was saved from. Until
+    /// Activate it alone is routed, in Home, with the internet; every other device stays
+    /// black-holed. `null` before the password is saved, when it was saved from no device the
+    /// appliance can tell, and once the appliance is activated.
+    #[schema(required)]
+    pub driven_by: Option<DeviceId>,
 }

@@ -4,7 +4,8 @@
 // it finds. Each row tags the device this page is on, and shows the device's access group in a pill and opens the device's bottom
 // sheet, where it is renamed in place and placed in Home, Visitors, Untrusted or the Black hole.
 //
-// Every device starts in Untrusted. Each choice is saved at once, so it survives a restart and a
+// Every device starts in Untrusted, but the one driving setup (the one the admin password was saved
+// from), which the core placed in Home. Each choice is saved at once, so it survives a restart and a
 // return to the step. Nothing is routed until Activate, so the choices take effect then.
 import { useCallback, useRef, useState } from 'react'
 import type { Device } from '../../api/client'
