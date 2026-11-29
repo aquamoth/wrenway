@@ -6,6 +6,7 @@ import { useOpenSheet } from '../daily/sheets'
 import { GroupPill } from '../groups/GroupPill'
 import { cx } from '../ui/cx'
 import { DeviceSheet } from './DeviceSheet'
+import { ThisDeviceTag } from './ThisDeviceTag'
 
 export function DeviceRow({ device, showGroup = false }: { device: Device; showGroup?: boolean }) {
   const openSheet = useOpenSheet()
@@ -20,7 +21,7 @@ export function DeviceRow({ device, showGroup = false }: { device: Device; showG
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">
           {device.spec.name}{' '}
-          {device.status.this_device && <span className="ml-1 rounded bg-blue-100 px-1.5 text-[11px] font-semibold text-blue-700">this device</span>}
+          <ThisDeviceTag device={device} />
         </span>
         <span className={cx('block truncate text-xs', online ? 'text-emerald-700' : 'text-slate-500')}>{online ? 'Online' : 'Offline'}</span>
       </span>

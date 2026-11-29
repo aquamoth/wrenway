@@ -32,3 +32,17 @@ test('two browsers on one computer are two devices, and each one marks its own i
   // From 127.0.0.1, no device's address: the core can't tell which device this browser is on.
   expect(await marked(elsewhere)).toEqual([])
 })
+
+test('in first boot, the Devices step marks the device each browser is on', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'devices' } })
+  await testbed.device(TABLET, 'tablet')
+  await testbed.device(LAPTOP, 'laptop')
+  const onTheTablet = await testbed.phone({ signedIn: true, device: TABLET })
+  await onTheTablet.goto('/')
+  await expect(onTheTablet.getByRole('heading', { name: 'Your devices' })).toBeVisible()
+
+  await expect(onTheTablet.getByRole('button', { name: /tablet/ })).toContainText('this device')
+  await expect(onTheTablet.getByRole('button', { name: /laptop/ })).not.toContainText('this device')
+})

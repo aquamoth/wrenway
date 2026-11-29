@@ -1,7 +1,7 @@
 // The Devices step, grown from the known-devices step on prototype/first-boot-journey: every
 // device the appliance knows, live, so one that asks for an address meanwhile appears by itself.
 // So far that is every device that asked for an address; the scan, a later slice, adds the ones
-// it finds. Each row shows the device's access group in a pill and opens the device's bottom
+// it finds. Each row tags the device this page is on, and shows the device's access group in a pill and opens the device's bottom
 // sheet, where it is renamed in place and placed in Home, Visitors, Untrusted or the Black hole.
 //
 // Every device starts in Untrusted. Each choice is saved at once, so it survives a restart and a
@@ -9,6 +9,7 @@
 import { useCallback, useRef, useState } from 'react'
 import type { Device } from '../../api/client'
 import { useLive } from '../../api/live'
+import { ThisDeviceTag } from '../../devices/ThisDeviceTag'
 import { GroupPill } from '../../groups/GroupPill'
 import { StepActions, type StepProps } from '../step'
 import { DeviceSheet } from './DeviceSheet'
@@ -40,7 +41,9 @@ function DeviceRow({ device, onOpen }: { device: Device; onOpen: () => void }) {
   return (
     <button type="button" onClick={onOpen} className="flex min-h-14 w-full items-center gap-3 py-2 text-left active:bg-slate-50">
       <span className="w-8 text-center text-2xl" aria-hidden="true">❔</span>
-      <span className="min-w-0 flex-1 truncate font-medium">{device.spec.name}</span>
+      <span className="min-w-0 flex-1 truncate font-medium">
+        {device.spec.name} <ThisDeviceTag device={device} />
+      </span>
       <GroupPill id={device.spec.group} />
       <span className="text-xl text-slate-300" aria-hidden="true">›</span>
     </button>
