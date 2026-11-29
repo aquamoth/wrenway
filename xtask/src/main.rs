@@ -146,15 +146,23 @@ fn tee(root: &Path, command: &[&str], log: &Arc<Mutex<File>>) -> bool {
     status.success()
 }
 
+/// Copies `from` to the terminal and the log, line by line, until it ends. A line that isn't UTF-8, such
+/// as a Windows tool's message in the console's code page, is copied as best it reads: the pipe is read
+/// to its end whatever comes, or the command would block on a full pipe.
 fn copy(from: impl Read + Send + 'static, log: Arc<Mutex<File>>, to_stderr: bool) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        for line in BufReader::new(from).lines().map_while(Result::ok) {
+        let mut from = BufReader::new(from);
+        let mut bytes = Vec::new();
+        while from.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+            let text = String::from_utf8_lossy(&bytes);
+            let line = text.trim_end_matches(['\n', '\r']);
             if to_stderr {
                 eprintln!("{line}");
             } else {
                 println!("{line}");
             }
             let _ = writeln!(log.lock().unwrap(), "{line}");
+            bytes.clear();
         }
     })
 }

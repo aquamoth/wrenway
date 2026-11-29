@@ -8,9 +8,13 @@ import tailwindcss from '@tailwindcss/vite'
 // The running core that the dev server forwards the REST API and the live updates to, over HTTPS.
 // Start one with `cargo run -p wrenway-core`; point elsewhere with WRENWAY_CORE=https://host:port.
 const core = process.env.WRENWAY_CORE ?? 'https://127.0.0.1:8443'
-// That core's store, as given to it with --db (the core's own default otherwise). The core keeps
-// its certificate next to it.
-const db = process.env.WRENWAY_DB ?? path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'wrenway/store.sqlite')
+// That core's store, as given to it with --db (the core's own default otherwise: %LOCALAPPDATA% on
+// Windows, the XDG state directory elsewhere). The core keeps its certificate next to it.
+const state =
+  process.platform === 'win32'
+    ? process.env.LOCALAPPDATA || os.tmpdir()
+    : process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state')
+const db = process.env.WRENWAY_DB ?? path.join(state, 'wrenway', 'store.sqlite')
 
 export default defineConfig(({ command }) => ({
   plugins: [react(), tailwindcss()],
