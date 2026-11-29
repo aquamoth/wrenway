@@ -18,6 +18,11 @@ async function routed(testbed: Testbed) {
   }
 }
 
+/** The id of the device driving setup, as the `setup` resource says (the testbed must be signed in). */
+async function drivenBy(testbed: Testbed) {
+  return ((await testbed.get('/api/v1/setup')).body as { status: { driven_by: string | null } }).status.driven_by
+}
+
 const nobody = { home: [], visitors: [], untrusted: [] }
 
 test('the device that saves the password gets internet in Home, the other stays black-holed in Untrusted, across a restart', async ({ testbed }) => {
@@ -40,7 +45,7 @@ test('the device that saves the password gets internet in Home, the other stays 
   await expect(onTheTablet.getByRole('button', { name: /laptop/ })).toContainText('Untrusted')
   expect(await routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET] }, black_hole: [LAPTOP] })
   await testbed.signIn()
-  expect(((await testbed.get('/api/v1/setup')).body as { status: { driven_by: string } }).status.driven_by).toBe(tabletId)
+  expect(await drivenBy(testbed)).toBe(tabletId)
 
   // A restart of the core, with a fresh simulator meanwhile, so what it shows is what the restarted
   // core handed it.
@@ -49,5 +54,5 @@ test('the device that saves the password gets internet in Home, the other stays 
   await testbed.startCore()
 
   await expect.poll(() => routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET] }, black_hole: [LAPTOP] })
-  expect(((await testbed.get('/api/v1/setup')).body as { status: { driven_by: string } }).status.driven_by).toBe(tabletId)
+  expect(await drivenBy(testbed)).toBe(tabletId)
 })

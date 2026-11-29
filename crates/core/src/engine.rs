@@ -602,7 +602,7 @@ impl Engine {
         state::check_password(password)?;
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
-        let (account, token, desired, claimed) = {
+        let (account, token, desired, before, state) = {
             let mut store = self.store();
             let before = store.state()?;
             let seen = store.seen_devices()?;
@@ -624,17 +624,13 @@ impl Engine {
             store.add_session(&token_hash, &root)?;
             let ports = self.ports().clone().unwrap_or_default();
             let desired = derive::desired(&state, &seen, &ports, self.now().as_ref(), None);
-            // The device that claimed setup, when it moved to Home.
-            let online = self.online();
-            let claimed = caller
-                .map(|device| (derive::device(&before, device, &online), derive::device(&state, device, &online)))
-                .filter(|(before, after)| before != after)
-                .map(|(_, after)| Changed::Device(after));
-            (account, token, desired, claimed)
+            (account, token, desired, before, state)
         };
-        // Like any change of the state, the HAL is handed what follows from it.
+        // Like any change of the state, the HAL is handed what follows from it, and clients hear
+        // of the device that claimed setup, now in Home.
+        let changed = self.state_changed(&before, &state);
         hand_over_saved(&mut conn, desired).await;
-        self.announce_all(claimed.into_iter().collect());
+        self.announce_all(changed?);
         Ok((account, token))
     }
 

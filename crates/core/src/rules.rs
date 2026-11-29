@@ -134,7 +134,7 @@ fn warning(code: &str, message: &str) -> Warning {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{DeviceId, GroupSpec};
+    use crate::state::{Account, AccountId, DeviceId, GroupSpec, Role};
 
     fn activated() -> State {
         State { activated: true, wan_port: Some(2), ..State::default() }
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn saving_the_password_from_a_device_makes_it_the_one_driving_setup_and_places_it_in_home() {
         let mut before = State::default();
-        before.accounts.insert(crate::state::AccountId::root(), root());
+        before.accounts.insert(AccountId::root(), root());
 
         let claimed = claim(&before, Some(&seen("1")));
 
@@ -327,11 +327,8 @@ mod tests {
         assert_eq!(claim(&before, None), before);
     }
 
-    fn root() -> crate::state::Account {
-        crate::state::Account {
-            role: crate::state::Role::Owner,
-            password_hash: "$argon2id$v=19$not-a-real-hash".into(),
-        }
+    fn root() -> Account {
+        Account { role: Role::Owner, password_hash: "$argon2id$v=19$not-a-real-hash".into() }
     }
 
     #[test]

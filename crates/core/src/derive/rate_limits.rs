@@ -11,8 +11,7 @@ use crate::{
 ///
 /// Devices are placed as the reachability area places them (see `placed_in`): until Activate
 /// nothing is routed and every device is black-holed but the one driving setup, which is in Home, so
-/// nobody is throttled; from Activate on, each
-/// device is in its access group, and a device moved out of Untrusted is no longer throttled.
+/// nobody is throttled; from Activate on, each device is in its access group, and a device moved out of Untrusted is no longer throttled.
 pub fn rate_limits(state: &State, seen: &[SeenDevice]) -> RateLimits {
     let mut groups: Vec<GroupRateLimit> = GroupId::built_in()
         .into_iter()
