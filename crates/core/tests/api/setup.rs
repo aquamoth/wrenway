@@ -177,6 +177,18 @@ async fn after_a_restart_the_appliance_is_still_activated() {
 }
 
 #[tokio::test]
+async fn the_scan_step_comes_after_the_password_and_needs_it() {
+    let mut core = TestCore::start().await;
+    let refused = core.patch("/api/v1/setup", json!({ "spec": { "step": "scan" } })).await;
+    assert_eq!((refused.0, &refused.1["code"]), (422, &json!("needs_password")));
+
+    core.client.save_password(PASSWORD).await;
+    let on = core.patch("/api/v1/setup", json!({ "spec": { "step": "scan" } })).await;
+
+    assert_eq!(on, (200, setup("scan", true, "scan")));
+}
+
+#[tokio::test]
 async fn the_devices_step_comes_between_the_password_and_ready_and_needs_the_password() {
     let mut core = TestCore::start().await;
     let refused = core.patch("/api/v1/setup", json!({ "spec": { "step": "devices" } })).await;

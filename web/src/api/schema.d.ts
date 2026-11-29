@@ -1627,7 +1627,7 @@ export interface components {
          *     fresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.
          * @enum {string}
          */
-        Step: "check" | "password" | "devices" | "ready";
+        Step: "check" | "password" | "scan" | "devices" | "ready";
         /**
          * @description The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
          *     `spec`: only its `status`, at its own path.

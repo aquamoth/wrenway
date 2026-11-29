@@ -4170,6 +4170,7 @@
         "enum": [
           "check",
           "password",
+          "scan",
           "devices",
           "ready"
         ]
