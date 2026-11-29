@@ -8,6 +8,8 @@
 
 pub mod certificate;
 mod doorway;
+#[cfg(windows)]
+mod owner_only;
 mod ui;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};

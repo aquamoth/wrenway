@@ -2717,6 +2717,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "utoipa-axum",
+ "windows-sys 0.61.2",
  "wrenway-hal",
  "wrenway-snmp",
  "x509-parser",
