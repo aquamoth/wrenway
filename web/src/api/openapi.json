@@ -1190,6 +1190,26 @@
         }
       }
     },
+    "/api/v1/system": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Read what the appliance knows about itself: the installed firmware's version. Whether an update\nexists is not known yet; it needs signed release metadata, which comes later.",
+        "operationId": "get_system",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/System"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/wans": {
       "get": {
         "tags": [
@@ -3545,6 +3565,32 @@
           "devices",
           "ready"
         ]
+      },
+      "System": {
+        "type": "object",
+        "description": "The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a\n`spec`: only its `status`, at its own path.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/SystemStatus"
+          }
+        }
+      },
+      "SystemStatus": {
+        "type": "object",
+        "description": "What the appliance knows about itself. Only the appliance writes it.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The installed firmware's version, such as `0.1.0`. Until there are firmware images, the\ncore's own. Nothing says yet whether an update exists: that needs signed release metadata,\nwhich comes later.",
+            "example": "0.1.0"
+          }
+        }
       },
       "Topic": {
         "type": "string",

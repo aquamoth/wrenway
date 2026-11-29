@@ -448,6 +448,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what the appliance knows about itself: the installed firmware's version. Whether an update
+         *     exists is not known yet; it needs signed release metadata, which comes later.
+         */
+        get: operations["get_system"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wans": {
         parameters: {
             query?: never;
@@ -1339,6 +1359,23 @@ export interface components {
          * @enum {string}
          */
         Step: "check" | "password" | "devices" | "ready";
+        /**
+         * @description The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
+         *     `spec`: only its `status`, at its own path.
+         */
+        System: {
+            status: components["schemas"]["SystemStatus"];
+        };
+        /** @description What the appliance knows about itself. Only the appliance writes it. */
+        SystemStatus: {
+            /**
+             * @description The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
+             *     core's own. Nothing says yet whether an update exists: that needs signed release metadata,
+             *     which comes later.
+             * @example 0.1.0
+             */
+            version: string;
+        };
         /**
          * @description What can be subscribed to.
          * @enum {string}
@@ -2434,6 +2471,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_system: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["System"];
                 };
             };
         };

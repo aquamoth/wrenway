@@ -30,6 +30,7 @@ mod revisions;
 mod schedules;
 mod session;
 mod setup;
+mod system;
 mod wans;
 
 use std::sync::Arc;
@@ -86,6 +87,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(accounts::routes())
         .merge(devices::routes())
         .merge(groups::routes())
+        .merge(system::routes())
         .merge(wans::routes())
         .merge(revisions::routes())
         .merge(changesets::routes())

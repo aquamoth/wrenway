@@ -1,0 +1,25 @@
+use serde::Serialize;
+
+/// The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
+/// `spec`: only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct System {
+    pub status: SystemStatus,
+}
+
+/// What the appliance knows about itself. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SystemStatus {
+    /// The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
+    /// core's own. Nothing says yet whether an update exists: that needs signed release metadata,
+    /// which comes later.
+    #[schema(example = "0.1.0")]
+    pub version: String,
+}
+
+impl System {
+    /// The appliance as it runs now.
+    pub fn installed() -> Self {
+        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned() } }
+    }
+}

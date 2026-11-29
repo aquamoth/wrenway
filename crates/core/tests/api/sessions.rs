@@ -27,7 +27,14 @@ async fn once_the_password_exists_a_request_without_a_session_is_refused() {
     let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
     let browser = core.anonymous();
 
-    for path in ["/api/v1/devices", "/api/v1/wans", "/api/v1/setup", "/api/v1/accounts", "/api/v1/openapi.json"] {
+    for path in [
+        "/api/v1/devices",
+        "/api/v1/wans",
+        "/api/v1/setup",
+        "/api/v1/system",
+        "/api/v1/accounts",
+        "/api/v1/openapi.json",
+    ] {
         assert_eq!(browser.get(path).await, (401, not_signed_in()), "GET {path}");
     }
     let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
