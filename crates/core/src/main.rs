@@ -97,7 +97,7 @@ fn main() -> ExitCode {
     }
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zlink=warn".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zlink_core=warn".into()),
         )
         // No timestamps: the core reads no time from its OS, not even for its log. A service manager
         // such as journald stamps each line as it arrives.
