@@ -1,7 +1,7 @@
 // The check page, the first page of first boot, at phone width: the WAN picks itself from what the
 // hardware simulator reports on each port, and the page follows it live. The owner can set the WAN
 // by hand, and another router handing out addresses on a port is named.
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './testbed'
 
 test('with no lease the check asks for the internet cable; a lease, then the internet, turn it green without a refresh', async ({ testbed }) => {
@@ -174,6 +174,45 @@ test('an old router left on a LAN port is named on the check page, and gets no D
   await expect(page.getByText('Another router is handing out addresses on this port')).toHaveCount(0)
   await expect.poll(dhcp).toEqual({ ports: [1, 3, 4] })
 })
+
+test('the firmware row, under the internet check, shows the installed version alone, the same with internet and without', async ({ testbed }) => {
+  await testbed.start()
+  const version = ((await testbed.get('/api/v1/system')).body as { status: { version: string } }).status.version
+  const page = await testbed.phone()
+  await page.goto('/')
+  const noCable = page.getByText('No internet cable')
+  await expect(noCable).toBeVisible()
+  const row = firmwareRow(page)
+  const installed = row.getByText(version, { exact: true })
+  await expect(installed).toBeVisible()
+
+  // Nothing about firmware is checked yet, so the row offers nothing and claims nothing.
+  await expect(row).not.toContainText(/update|current|checking|release notes/i)
+  await expect(page.getByRole('button', { name: /firmware|update/i })).toHaveCount(0)
+  const internet = await page.getByRole('button', { name: /Internet/ }).boundingBox()
+  expect((await row.boundingBox())!.y).toBeGreaterThan(internet!.y)
+
+  // In a neutral colour: neither the amber of a check that needs attention nor the green of one
+  // that passed, and the same once the internet comes through.
+  const looks = async () => ({ text: await row.innerText(), color: await colour(installed) })
+  const offline = await looks()
+  expect(offline.color).not.toBe(await colour(noCable))
+  await testbed.sim('upstream', '2', '--internet')
+  const connected = page.getByText('Port 2 · Connected')
+  await expect(connected).toBeVisible()
+  expect(offline.color).not.toBe(await colour(connected))
+  expect(await looks()).toEqual(offline)
+})
+
+/** The firmware row of the check page. */
+function firmwareRow(page: Page) {
+  return page.locator('div').filter({ has: page.getByText('Firmware', { exact: true }) }).last()
+}
+
+/** The colour an element's text is drawn in. */
+function colour(element: Locator) {
+  return element.evaluate((e) => getComputedStyle(e).color)
+}
 
 /** The row that names another router handing out addresses on `port`. */
 function otherRouter(page: Page, port: number) {

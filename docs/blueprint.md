@@ -111,12 +111,12 @@ Cuts for this build:
 - **No AI offer.** The MCP server and the AI link wait for map 2, and the admin password page doesn't offer "Set up with an AI agent" until they work.
 - **Nothing adoptable.** With no adoption plugin yet (map 5), first boot behaves as it does offline: every switch and access point is set up by hand and trusted, or skipped.
 - **English only, DHCPv4 only.** The phone layout comes first.
+- **No firmware check.** Until signed release metadata exists (map 4), the check page's firmware row shows only the installed version, in a neutral colour, with no update status and no button, the same with internet and without ([#42](https://github.com/aquamoth/wrenway/issues/42)).
 
 Open on this map:
 
 - the store's implementation, and how the core's crates are laid out;
 - where the scan's switch and access point readings come from when the hardware simulator stands in;
-- the check page's firmware row before signed release metadata exists (map 4);
 - the laptop layout of first boot, which must not change the agreed phone view;
 - keeping the web UI's mock core true to the real REST API;
 - checking on real devices whether Safari (iOS, macOS) and Chrome on Android keep the certificate click-through and the session cookie;
