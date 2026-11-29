@@ -8,7 +8,8 @@
 // `probe(topic)` opens a connection of its own beside it: a new connection that gets through proves
 // this browser still reaches the appliance, as the confirm window asks after a risky change.
 // `onSignedOut(listener)` hears when the appliance closes the socket because its session ended, as
-// at a takeover of setup (close code `SESSION_ENDED`).
+// at a takeover of setup (close code `SESSION_ENDED`). `useReachable()` says whether the socket is
+// open now: whether this page reaches the appliance.
 import { useCallback, useSyncExternalStore } from 'react'
 import type { Schemas } from './client'
 
@@ -36,6 +37,23 @@ class LiveSocket {
   private listeners = new Map<Topic, Set<() => void>>()
   /** Who hears that this browser's session ended. */
   private signedOut = new Set<() => void>()
+  /** Whether the socket is open now, and who hears when that changes. */
+  private opened = false
+  private openListeners = new Set<() => void>()
+
+  onOpenChanged(listener: () => void): () => void {
+    this.openListeners.add(listener)
+    return () => void this.openListeners.delete(listener)
+  }
+
+  get isOpen(): boolean {
+    return this.opened
+  }
+
+  private setOpen(open: boolean) {
+    this.opened = open
+    for (const listener of this.openListeners) listener()
+  }
 
   onSignedOut(listener: () => void): () => void {
     this.signedOut.add(listener)
@@ -65,11 +83,13 @@ class LiveSocket {
     this.socket = socket
     socket.onopen = () => {
       this.failures = 0
+      this.setOpen(true)
       for (const topic of this.listeners.keys()) this.send(topic)
     }
     socket.onmessage = (event) => this.receive(JSON.parse(event.data) as Message)
     socket.onclose = (event) => {
       this.socket = null
+      this.setOpen(false)
       if (event.code === SESSION_ENDED) for (const listener of this.signedOut) listener()
       // Try again soon, then less often: 0.25 s, 0.5 s, 1 s, 2 s, 2 s, …
       const delay = Math.min(2000, 250 * 2 ** this.failures++)
@@ -112,6 +132,16 @@ export function useLive<T extends Topic>(topic: T): ItemOf<T>[] | undefined {
   const subscribe = useCallback((listener: () => void) => live.subscribe(topic, listener), [topic])
   return useSyncExternalStore(subscribe, () => live.get(topic) as ItemOf<T>[] | undefined)
 }
+
+/**
+ * Whether this page reaches the appliance now: its live socket is open. False before it first opens,
+ * and while it reconnects. Only a page that follows some topic (`useLive`) has a socket.
+ */
+export function useReachable(): boolean {
+  return useSyncExternalStore(subscribeOpen, () => live.isOpen)
+}
+
+const subscribeOpen = (listener: () => void) => live.onOpenChanged(listener)
 
 /**
  * Opens a connection of its own to the appliance, beside the page's live socket, and gives the first

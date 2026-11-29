@@ -34,7 +34,7 @@ Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.
 
 ## Principles
 
-1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on.
+1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on, unless its state is what the list is for (the Network tab, which says what is reachable).
 2. **State lives in the control.** A control shows its own state (a version in red, a button that says what it needs). No added status line appears or disappears and moves the layout.
 3. **Plain words.** Labels are verbs that name the result ("Scan", "Update to 0.9.1", "Replace its settings"). "Next" only when the action is just moving on. No "OK", no "Submit".
 
@@ -102,6 +102,7 @@ Every action has two separate properties, and each decides one thing:
 
 - A row that can be acted on has a chevron and opens a bottom sheet for that item.
 - State goes in the status line ("Ready to adopt", "Adopted", "Reported", "Black hole"); membership goes in a pill (the access group).
+- Where a list's one state is whether each row is reachable, as on the Network tab, a dot at the row's end carries it instead: green reachable, red not, grey while the page can't tell. A row that opens nothing has no chevron.
 
 ## Colour
 
@@ -109,6 +110,10 @@ Every action has two separate properties, and each decides one thing:
 - Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate.
 - A **refusal** is tinted red: pale, with dark red words, since it says no.
 - The one exception is the **pause button** of an access group or a device, as on `prototype/daily-phone-ui` (variant A): filled green while access runs and red while it is paused. Its colour is its state, its label names what a tap does (Pause, Resume), and it keeps its size whichever it says. It is neither a primary nor a text button, so several can share a screen, one on each group's card.
+
+## Sharing
+
+- **The Wi-Fi to a visitor**: its name and password are shown as they are, since a visitor types what they see, with a QR code in the WIFI: format that a phone's camera joins with. **Share** hands both to the phone's share sheet; a browser without one offers **Copy password** instead, which says "Copied" once it has.
 
 ## Motion and focus
 

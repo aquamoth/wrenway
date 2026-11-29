@@ -53,7 +53,8 @@ impl SeenDevice {
     }
 }
 
-/// The hardware addresses the HAL sees on the network now, lowercase: the devices that are online.
+/// The hardware addresses the HAL sees on the network now, lowercase: the devices that are online, and
+/// the switches and access points that are reachable.
 ///
 /// This is live state, like [`Ports`]: the engine keeps it in memory for as long as one HAL is
 /// connected, never in the store, and the next HAL reports it afresh. While no HAL is connected it

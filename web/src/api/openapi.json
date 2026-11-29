@@ -3411,6 +3411,7 @@
         "required": [
           "hardware_address",
           "ip_address",
+          "online",
           "adoptable",
           "check",
           "first_seen",
@@ -3452,6 +3453,10 @@
             ],
             "description": "Its make and model, as it describes itself.",
             "example": "Example GS-8 8-port switch"
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Whether it is reachable now: the appliance sees its hardware address on the network, as it\nsees a device's (`online` of a device). False while no HAL is connected, since then the\nappliance sees nothing."
           }
         }
       },

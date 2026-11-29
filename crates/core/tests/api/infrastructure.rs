@@ -3,6 +3,8 @@
 
 use serde_json::{Value, json};
 
+use wrenway_hal::{Observation, Presence};
+
 use crate::support::{Kind, TestCore};
 
 /// The items of a collection, by their `spec.name`, sorted.
@@ -44,6 +46,7 @@ async fn a_scan_answers_202_with_a_job_and_lists_the_switches_and_access_points_
                 "model": "Example GS-8",
                 "hardware_address": "02:00:00:00:00:21",
                 "ip_address": "127.0.5.2",
+                "online": false,
                 "adoptable": false,
                 "check": "unchecked",
                 "first_seen": switch["status"]["first_seen"],
@@ -187,6 +190,24 @@ async fn trust_is_refused_until_the_appliance_has_read_the_switch_over_snmp_and_
         trusted["spec"],
         json!({ "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": true })
     );
+}
+
+#[tokio::test]
+async fn a_switch_is_reachable_while_the_hal_sees_it_on_the_network_and_clients_hear_each_change() {
+    let mut core = TestCore::signed_in().await;
+    let (switch, path) = scanned_switch(&mut core).await;
+    assert_eq!(switch["status"]["online"], false);
+    let mut live = core.live().await;
+    live.subscribe("infrastructure").await;
+    assert_eq!(live.next().await["kind"], "snapshot");
+
+    core.mock.report(Observation::presence(Presence { hardware_address: "02:00:00:00:00:21".into(), online: true }));
+
+    let changed = live.next().await;
+    assert_eq!((&changed["kind"], &changed["item"]["status"]["online"]), (&json!("changed"), &json!(true)));
+    assert_eq!(core.get(&path).await.1, changed["item"]);
+    core.mock.report(Observation::presence(Presence { hardware_address: "02:00:00:00:00:21".into(), online: false }));
+    assert_eq!(live.next().await["item"]["status"]["online"], false);
 }
 
 #[tokio::test]

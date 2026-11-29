@@ -25,10 +25,10 @@
 //!   at a time and areas reach the HAL in the order they were decided;
 //! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
 //!   call, so reads such as `GET /api/v1/devices` never wait on a slow HAL;
-//! - `ports`, `online` and `clock` (plain locks) guard the box's ports, the devices on the network
-//!   and the last reading of the HAL's clock, which is live state kept in memory, never in the
-//!   store (see [`Ports`] and [`Online`]). When `store` is needed too, it is taken first; these
-//!   three are never held together;
+//! - `ports`, `online` and `clock` (plain locks) guard the box's ports, the hardware addresses on
+//!   the network and the last reading of the HAL's clock, which is live state kept in memory, never
+//!   in the store (see [`Ports`] and [`Online`]). When `store` is needed too, it is taken first;
+//!   these three are never held together;
 //! - `jobs` (a plain lock) guards the jobs, held only to read or change them, never with another;
 //! - `checks` (a plain lock) guards how the latest check of each switch and access point went, live
 //!   state kept in memory (see [`Checks`]). When `store` is needed too, it is taken first; it is never
@@ -126,7 +126,8 @@ pub struct Engine {
     /// or the HAL, a cable that moved meanwhile is noticed.
     ports: Mutex<Option<Ports>>,
     /// The hardware addresses the connected HAL sees on the network now. Emptied whenever a HAL
-    /// connects or goes away, so a device is online only while a HAL says so.
+    /// connects or goes away, so a device is online, and a switch or an access point reachable, only
+    /// while a HAL says so.
     online: Mutex<Online>,
     /// The last reading of the HAL's clock, in the appliance's time zone; `None` until a HAL has
     /// connected since the core started, since then nobody can tell the time. It is read when a HAL
@@ -536,7 +537,8 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.seen_infrastructure()?)
         };
-        Ok(derive::infrastructure(&state, &seen, &self.checks()))
+        let (checks, online) = self.checks_and_online();
+        Ok(derive::infrastructure(&state, &seen, &checks, &online))
     }
 
     pub fn infrastructure_item(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
@@ -544,7 +546,8 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?)
         };
-        Ok(derive::infrastructure_item(&state, &seen, &self.checks()))
+        let (checks, online) = self.checks_and_online();
+        Ok(derive::infrastructure_item(&state, &seen, &checks, &online))
     }
 
     /// Changes what people set for a switch or an access point: its name, its access group (the Black
@@ -564,17 +567,17 @@ impl Engine {
             let store = self.store();
             (store.seen_infrastructure()?, store.state()?)
         };
-        let checks = self.checks().clone();
+        let (checks, online) = self.checks_and_online();
         let operation = Operation::UpdateInfrastructure { id: id.clone(), spec: patch.clone() };
         let context = changeset::Context { infrastructure: &seen, checks: Some(&checks), ..Default::default() };
         let made = operation.apply(&before, &context)?;
         let seen = seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_infrastructure(id))?;
         let Some(Made { state, summary }) = made else {
-            return Ok(derive::infrastructure_item(&before, seen, &checks));
+            return Ok(derive::infrastructure_item(&before, seen, &checks, &online));
         };
         // It places no device, so it hands the rules no caller.
         let desired = self.commit(&mut conn, by, &state, summary).await?;
-        let item = derive::infrastructure_item(&state, seen, &checks);
+        let item = derive::infrastructure_item(&state, seen, &checks, &online);
         let changed = self.state_changed(&before, &state)?;
         hand_over_saved(&mut conn, desired).await;
         self.announce_all(changed);
@@ -628,11 +631,11 @@ impl Engine {
         let _conn = self.connection.lock().await;
         let seen = self.store().seen_infrastructure_item(id)?.unwrap_or(seen);
         let state = self.store().state()?;
-        let item = {
-            let mut checks = self.checks();
-            checks.insert(id.clone(), passed);
-            derive::infrastructure_item(&state, &seen, &checks)
-        };
+        // Changed and read again in two steps, which is safe under the connection lock: nothing else
+        // changes the checks meanwhile.
+        self.checks().insert(id.clone(), passed);
+        let (checks, online) = self.checks_and_online();
+        let item = derive::infrastructure_item(&state, &seen, &checks, &online);
         self.announce(Changed::Infrastructure(item.clone()));
         Ok(item)
     }
@@ -739,7 +742,8 @@ impl Engine {
                 let seen = store.record_infrastructure(found, kind, at)?;
                 (seen, store.seen_devices()?.len() < devices, store.state()?)
             };
-            let item = derive::infrastructure_item(&state, &seen, &self.checks());
+            let (checks, online) = self.checks_and_online();
+            let item = derive::infrastructure_item(&state, &seen, &checks, &online);
             // It is placed at the HAL by its access group.
             hand_over_saved(&mut conn, self.desired()?).await;
             // A device that asked for an address and is this item is a device no more.
@@ -1311,8 +1315,7 @@ impl Engine {
             let store = self.store();
             (store.seen_devices()?, store.seen_infrastructure()?)
         };
-        let checks = self.checks().clone();
-        let online = self.online().clone();
+        let (checks, online) = self.checks_and_online();
         let ports = self.ports().clone();
         let now = self.now();
         let devices_before = derive::devices(before, &seen, &online);
@@ -1325,9 +1328,9 @@ impl Engine {
         changed.extend(
             derive::wans(after, ports.as_ref()).into_iter().filter(|wan| !wans_before.contains(wan)).map(Changed::Wan),
         );
-        let infrastructure_before = derive::infrastructure(before, &infrastructure, &checks);
+        let infrastructure_before = derive::infrastructure(before, &infrastructure, &checks, &online);
         changed.extend(
-            derive::infrastructure(after, &infrastructure, &checks)
+            derive::infrastructure(after, &infrastructure, &checks, &online)
                 .into_iter()
                 .filter(|item| !infrastructure_before.contains(item))
                 .map(Changed::Infrastructure),
@@ -1449,10 +1452,12 @@ impl Engine {
                 .into_iter()
                 .find(|item| seen.hardware_addresses.contains(&item.hardware_address))
             {
+                let (checks, online) = self.checks_and_online();
                 changed.push(Changed::Infrastructure(derive::infrastructure_item(
                     &store.state()?,
                     &item,
-                    &self.checks(),
+                    &checks,
+                    &online,
                 )));
             }
         }
@@ -1508,21 +1513,26 @@ impl Engine {
         Ok(after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect())
     }
 
-    /// Changes which devices the HAL sees on the network with `change`, and gives the announcements
-    /// for every device that came or went with it. As with the ports, the change is made even when
-    /// the store can't be read.
+    /// Changes which hardware addresses the HAL sees on the network with `change`, and gives the
+    /// announcements for every device, switch and access point that came or went with it. As with the
+    /// ports, the change is made even when the store can't be read.
     fn change_online(&self, change: impl FnOnce(&mut Online)) -> Result<Vec<Changed>, Error> {
         let store = self.store();
-        let (state, seen) = (store.state(), store.seen_devices());
+        let (state, seen, infrastructure) = (store.state(), store.seen_devices(), store.seen_infrastructure());
+        let checks = self.checks().clone();
         let mut online = self.online();
         let before = online.clone();
         change(&mut online);
-        let (state, seen) = (state?, seen?);
-        Ok(seen
+        let (state, seen, infrastructure) = (state?, seen?, infrastructure?);
+        let devices = seen
             .iter()
             .filter(|device| device.is_online(&before) != device.is_online(&online))
-            .map(|device| Changed::Device(derive::device(&state, device, &online)))
-            .collect())
+            .map(|device| Changed::Device(derive::device(&state, device, &online)));
+        let items = infrastructure
+            .iter()
+            .filter(|item| before.contains(&item.hardware_address) != online.contains(&item.hardware_address))
+            .map(|item| Changed::Infrastructure(derive::infrastructure_item(&state, item, &checks, &online)));
+        Ok(devices.chain(items).collect())
     }
 
     fn desired(&self) -> Result<Desired, Error> {
@@ -1580,6 +1590,14 @@ impl Engine {
     fn checks(&self) -> MutexGuard<'_, Checks> {
         // Every change to it is one whole call, so a poisoned lock is still safe to use.
         self.checks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// What a switch or an access point shows besides the state, as it is now: how the latest check
+    /// of each went, and who is on the network. Copied one after the other, since the two locks are
+    /// never held together.
+    fn checks_and_online(&self) -> (Checks, Online) {
+        let checks = self.checks().clone();
+        (checks, self.online().clone())
     }
 }
 
@@ -4737,6 +4755,53 @@ mod tests {
         assert_eq!(switch.status.check, crate::resources::Check::Unchecked);
         let reach = mock.reachability().unwrap();
         assert_eq!((reach.groups, reach.black_hole), (routed(&[], &[], &["02:00:00:00:00:15"]), vec![]));
+    }
+
+    #[tokio::test]
+    async fn a_switch_is_reachable_while_the_hal_sees_its_hardware_address_and_each_change_is_announced() {
+        let (engine, mock, switch) = with_a_switch().await;
+        assert!(!switch.status.online, "a scan alone says nothing about it now");
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+
+        engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
+        let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("the switch was announced") };
+        assert!(item.status.online);
+        assert_eq!(engine.infrastructure().unwrap(), [item]);
+
+        engine.observed(presence("02:00:00:00:00:15", false)).await.unwrap();
+        let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("the switch was announced") };
+        assert!(!item.status.online);
+        assert!(live.try_recv().is_err(), "and nothing else");
+        assert_eq!(mock.calls(), vec![], "nothing the HAL is handed depends on it");
+    }
+
+    #[tokio::test]
+    async fn a_switch_the_hal_saw_before_the_scan_found_it_is_reachable_once_found() {
+        let (engine, _mock) = scanning(vec![answering(21, 2, false, "hall-switch")]).await;
+        engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
+
+        let job = engine.scan(root()).await.unwrap();
+        ended(&engine, &job.id).await;
+
+        assert!(engine.infrastructure().unwrap()[0].status.online);
+    }
+
+    #[tokio::test]
+    async fn when_the_hal_goes_away_a_switch_is_unreachable_until_a_hal_sees_it_again() {
+        let (engine, _mock, _switch) = with_a_switch().await;
+        engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
+        let mut live = engine.subscribe();
+
+        engine.disconnected().await;
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        let items: Vec<_> =
+            announced.iter().filter_map(|c| if let Changed::Infrastructure(i) = c { Some(i) } else { None }).collect();
+        assert_eq!(items.len(), 1, "the switch was announced: {announced:?}");
+        assert!(!items[0].status.online, "nobody sees it now");
+
+        engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+        assert!(!engine.infrastructure().unwrap()[0].status.online, "what the last HAL saw is forgotten");
     }
 
     #[tokio::test]

@@ -60,9 +60,11 @@ enum Command {
         #[arg(long)]
         hostname: Option<String>,
     },
-    /// A device leaves the network: it is offline until it asks for an address again (`lease`).
+    /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
+    /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
+    /// answering SNMP too, until `snmp` starts it again.
     Leave {
-        /// The device's hardware address, such as 02:00:00:00:00:01.
+        /// Its hardware address, such as 02:00:00:00:00:01.
         hardware_address: String,
     },
     /// A browser on a device that has a lease: a port on 127.0.0.1 that reaches the core as that
@@ -95,7 +97,8 @@ enum Command {
     },
     /// Something with a fixed address answers SNMP from its own address on the computer's loopback,
     /// as a switch, an access point or a printer does: a scan finds it. It never asks for an
-    /// address. It prints what answers as JSON.
+    /// address, but it is on the network, so the core hears it online, until it leaves (`leave`). It
+    /// prints what answers as JSON.
     Snmp {
         kind: SnmpKind,
         /// Its address on the computer's loopback, in the core's --scan-range, such as 127.0.3.10.

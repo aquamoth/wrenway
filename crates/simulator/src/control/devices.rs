@@ -51,11 +51,13 @@ impl DevicesInterface {
     }
 
     /// A device leaves the network, which the simulator reports to the core: it is offline. It
-    /// comes back by asking for an address again.
+    /// comes back by asking for an address again. A switch, an access point or a printer that
+    /// answers SNMP (`org.wrenway.simulator.Snmp`) leaves the same way, as when it is unplugged: it
+    /// stops answering too, and comes back by answering again.
     async fn leave(&self, hardware_address: String) -> Result<Present, DevicesError> {
         let normalised = normalise(&hardware_address)
             .ok_or_else(|| DevicesError::InvalidHardwareAddress { hardware_address: hardware_address.clone() })?;
-        let presence = self.0.leave(normalised).ok_or(DevicesError::NoSuchDevice { hardware_address })?;
+        let presence = self.0.leave(normalised).await.ok_or(DevicesError::NoSuchDevice { hardware_address })?;
         println!("reported presence: {}", serde_json::to_string(&presence).unwrap_or_default());
         Ok(Present { presence })
     }
@@ -99,7 +101,8 @@ pub(crate) fn normalise(address: &str) -> Option<String> {
 pub enum DevicesError {
     /// The hardware address isn't six pairs of hex digits.
     InvalidHardwareAddress { hardware_address: String },
-    /// No device with this hardware address has asked for an address yet.
+    /// Nothing with this hardware address has asked for an address yet or answers SNMP (for
+    /// `leave`); no device with it has asked for an address yet (for `browse`).
     NoSuchDevice { hardware_address: String },
     /// The browser's port couldn't be opened.
     CantOpenBrowser { reason: String },
