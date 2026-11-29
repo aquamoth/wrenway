@@ -514,6 +514,9 @@ impl Engine {
             let ports = self.ports().clone().unwrap_or_default();
             state.wan_port = derive::wan_port(&state, Some(&ports.leases));
             state.activated = true;
+            // First boot is over: nobody drives setup, and the device that did is routed as its
+            // group says, in Home unless someone moved it.
+            state.driving_setup = None;
             let made = RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into() };
             let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
             // Announced once saved, as `commit` does with every revision after it.
@@ -591,13 +594,20 @@ impl Engine {
     /// Saves the admin password, which creates the root account, and starts a session for the
     /// browser that saved it. It answers with the account and the new session's token. Refused
     /// when the root account exists already: from then on its password is changed, not saved.
-    pub async fn save_password(&self, password: &str) -> Result<(Account, String), Error> {
+    ///
+    /// `caller` is the device the request comes from, when the core can tell: it claims setup
+    /// ([`rules::claim`]). From now on it drives setup, is placed in Home, and alone has the
+    /// internet until Activate; clients hear of it.
+    pub async fn save_password(&self, password: &str, caller: Option<&DeviceId>) -> Result<(Account, String), Error> {
         state::check_password(password)?;
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
-        let (account, token, desired) = {
+        let (account, token, desired, before, state) = {
             let mut store = self.store();
-            let mut state = store.state()?;
+            let before = store.state()?;
+            let seen = store.seen_devices()?;
+            let caller = seen.iter().find(|seen| Some(&seen.id) == caller);
+            let mut state = rules::claim(&before, caller);
             let root = AccountId::root();
             if state.accounts.contains_key(&root) {
                 return Err(Refusal::conflict(
@@ -613,10 +623,14 @@ impl Engine {
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root)?;
             let ports = self.ports().clone().unwrap_or_default();
-            (account, token, derive::desired(&state, &store.seen_devices()?, &ports, self.now().as_ref(), None))
+            let desired = derive::desired(&state, &seen, &ports, self.now().as_ref(), None);
+            (account, token, desired, before, state)
         };
-        // Like any change of the state, the HAL is handed what follows from it.
+        // Like any change of the state, the HAL is handed what follows from it, and clients hear
+        // of the device that claimed setup, now in Home.
+        let changed = self.state_changed(&before, &state);
         hand_over_saved(&mut conn, desired).await;
+        self.announce_all(changed?);
         Ok((account, token))
     }
 
@@ -2064,7 +2078,7 @@ mod tests {
 
     async fn engine_with_password() -> (Arc<Engine>, Arc<MockHal>) {
         let (engine, mock) = connected_engine().await;
-        engine.save_password(PASSWORD).await.unwrap();
+        engine.save_password(PASSWORD, None).await.unwrap();
         (engine, mock)
     }
 
@@ -2073,6 +2087,21 @@ mod tests {
             Err(Error::Refused(refusal)) => refusal,
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn the_device_that_saves_the_password_is_announced_in_home_and_another_device_is_not() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+        let tablet = DeviceId("1".into());
+        let mut live = engine.subscribe();
+
+        engine.save_password(PASSWORD, Some(&tablet)).await.unwrap();
+
+        let Ok(Changed::Device(device)) = live.try_recv() else { panic!("the tablet is announced") };
+        assert_eq!((device.id, device.spec.group), (tablet, GroupId::home()));
+        assert!(live.try_recv().is_err(), "and nothing else");
     }
 
     #[tokio::test]
@@ -2193,7 +2222,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
 
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Password) }).unwrap();
-        engine.save_password(PASSWORD).await.unwrap();
+        engine.save_password(PASSWORD, None).await.unwrap();
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Ready) }).unwrap();
         engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
         engine.update_wan(&WanId::first(), &by_hand(3), None).await.unwrap();
@@ -2418,7 +2447,7 @@ mod tests {
         let tablet = {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
@@ -2505,7 +2534,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             let mock = MockHal::new();
             engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
             engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
@@ -2579,7 +2608,7 @@ mod tests {
             engine.connected(first.clone(), BOX.to_vec()).await.unwrap();
             engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
         }
 
@@ -2904,7 +2933,7 @@ mod tests {
             let mock = MockHal::new();
             mock.set_time(utc("2030-01-07T12:00:00Z"));
             engine.connected(mock, BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
             let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
             engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
@@ -3063,7 +3092,7 @@ mod tests {
             let mock = MockHal::new();
             mock.set_time(utc("2030-01-07T20:00:00Z"));
             engine.connected(mock, BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
             let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
             engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
@@ -3177,7 +3206,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
@@ -3342,7 +3371,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             let mock = MockHal::new();
             engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.observed(lease(TABLET, "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
@@ -3382,7 +3411,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             let mock = MockHal::new();
             engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD).await.unwrap();
+            engine.save_password(PASSWORD, None).await.unwrap();
             engine.observed(lease(TABLET, "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();

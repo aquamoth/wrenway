@@ -29,7 +29,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Save the admin password. It creates the root account, and signs this browser in: the answer\nsets the session cookie. From then on every request needs a session.",
+        "summary": "Save the admin password. It creates the root account, and signs this browser in: the answer\nsets the session cookie. From then on every request needs a session. The device it is saved\nfrom drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it\nalone has the internet.",
         "operationId": "create_account",
         "requestBody": {
           "content": {
@@ -3351,12 +3351,24 @@
         "required": [
           "password_saved",
           "furthest_step",
-          "activated"
+          "activated",
+          "driven_by"
         ],
         "properties": {
           "activated": {
             "type": "boolean",
             "description": "Whether the appliance is activated: first boot is over, for good. Devices are routed as their\naccess groups say, the WAN no longer moves by itself, and the wizard is gone."
+          },
+          "driven_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeviceId",
+                "description": "The device driving setup, by its id: the one the admin password was saved from. Until\nActivate it alone is routed, in Home, with the internet; every other device stays\nblack-holed. `null` before the password is saved, when it was saved from no device the\nappliance can tell, and once the appliance is activated."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "furthest_step": {
             "$ref": "#/components/schemas/Step",

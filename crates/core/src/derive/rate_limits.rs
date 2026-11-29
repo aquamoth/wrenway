@@ -10,8 +10,8 @@ use crate::{
 /// [`GroupId::rate_limit`]), with its limit and who is in it. So far that is Untrusted alone.
 ///
 /// Devices are placed as the reachability area places them (see `placed_in`): until Activate
-/// nothing is routed and every device is black-holed, so nobody is throttled; from Activate on, each
-/// device is in its access group, and a device moved out of Untrusted is no longer throttled.
+/// nothing is routed and every device is black-holed but the one driving setup, which is in Home, so
+/// nobody is throttled; from Activate on, each device is in its access group, and a device moved out of Untrusted is no longer throttled.
 pub fn rate_limits(state: &State, seen: &[SeenDevice]) -> RateLimits {
     let mut groups: Vec<GroupRateLimit> = GroupId::built_in()
         .into_iter()
@@ -76,11 +76,14 @@ mod tests {
     }
 
     #[test]
-    fn before_activate_nobody_is_throttled_since_every_device_is_black_holed() {
-        let mut state = State::default();
+    fn before_activate_nobody_is_throttled_since_every_device_is_black_holed_but_the_one_driving_setup_in_home() {
+        // Device 3 drives setup, though someone placed it in Untrusted: until Activate it is in Home.
+        let mut state = State { driving_setup: Some(DeviceId("3".into())), ..State::default() };
         placed(&mut state, "1", GroupId::untrusted());
+        placed(&mut state, "3", GroupId::untrusted());
         // Device 2 is one nobody touched: in Untrusted.
-        let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"])];
+        let devices =
+            [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"]), seen("3", &["02:00:00:00:00:03"])];
 
         assert_eq!(rate_limits(&state, &devices), untrusted(&[]));
     }

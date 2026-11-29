@@ -16,7 +16,9 @@ export interface paths {
         put?: never;
         /**
          * Save the admin password. It creates the root account, and signs this browser in: the answer
-         *     sets the session cookie. From then on every request needs a session.
+         *     sets the session cookie. From then on every request needs a session. The device it is saved
+         *     from drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it
+         *     alone has the internet.
          */
         post: operations["create_account"];
         delete?: never;
@@ -1259,6 +1261,7 @@ export interface components {
              *     access groups say, the WAN no longer moves by itself, and the wizard is gone.
              */
             activated: boolean;
+            driven_by: components["schemas"]["DeviceId"] | null;
             /** @description The furthest step the wizard has been on. Forward goes up to it. */
             furthest_step: components["schemas"]["Step"];
             /**

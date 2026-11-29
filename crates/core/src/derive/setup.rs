@@ -3,8 +3,8 @@ use crate::{
     state::{State, WizardPlace},
 };
 
-/// The `setup` resource: the wizard's place, whether the admin password is saved, and whether the
-/// appliance is activated.
+/// The `setup` resource: the wizard's place, whether the admin password is saved, whether the
+/// appliance is activated, and which device drives setup.
 pub fn setup(state: &State, place: &WizardPlace) -> Setup {
     Setup {
         spec: SetupSpec { step: place.step },
@@ -12,6 +12,7 @@ pub fn setup(state: &State, place: &WizardPlace) -> Setup {
             password_saved: state.password_saved(),
             furthest_step: place.furthest_step,
             activated: state.activated,
+            driven_by: state.driving_setup.clone(),
         },
     }
 }
