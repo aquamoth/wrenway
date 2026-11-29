@@ -247,7 +247,8 @@ impl Hal for MockHal {
 impl MockHal {
     /// Serves this mock on a real socket, for tests of the socket itself: the core's side calls it
     /// as it would call a HAL program. The server runs on a thread of its own (a zlink server stays
-    /// on the thread that runs it) and stops when the returned guard is stopped or dropped.
+    /// on the thread that runs it) and stops when the returned guard is stopped or dropped. A TCP
+    /// endpoint on port 0 takes a free port, which [`Served::endpoint`] tells.
     pub fn serve(self: &Arc<Self>, endpoint: crate::varlink::Endpoint) -> std::io::Result<Served> {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -255,11 +256,11 @@ impl MockHal {
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
             runtime.block_on(async move {
-                let server = match crate::varlink::HalServer::bind(hal, &endpoint) {
+                let server = match crate::varlink::HalServer::bind(hal, &endpoint).await {
                     Ok(server) => server,
                     Err(e) => return ready_tx.send(Err(e)).unwrap_or(()),
                 };
-                let _ = ready_tx.send(Ok(()));
+                let _ = ready_tx.send(Ok(server.endpoint().clone()));
                 let _ = server
                     .run_until(async {
                         let _ = stopped.await;
@@ -267,19 +268,25 @@ impl MockHal {
                     .await;
             });
         });
-        ready_rx.recv().map_err(std::io::Error::other)??;
-        Ok(Served { stop: Some(stop), thread: Some(thread) })
+        let endpoint = ready_rx.recv().map_err(std::io::Error::other)??;
+        Ok(Served { endpoint, stop: Some(stop), thread: Some(thread) })
     }
 }
 
 /// A mock served on a socket, from [`MockHal::serve`].
 #[derive(Debug)]
 pub struct Served {
+    endpoint: crate::varlink::Endpoint,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Served {
+    /// Where it is served.
+    pub fn endpoint(&self) -> &crate::varlink::Endpoint {
+        &self.endpoint
+    }
+
     /// Stops the server, as when a HAL program goes away: its observation streams end.
     pub fn stop(&mut self) {
         if let Some(stop) = self.stop.take() {

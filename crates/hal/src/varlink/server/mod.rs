@@ -13,9 +13,9 @@ mod observations;
 mod rate_limits;
 mod reachability;
 
-use std::{future::Future, path::Path, sync::Arc};
+use std::{future::Future, sync::Arc};
 
-use super::Endpoint;
+use super::{Endpoint, transport::Listener};
 use crate::Hal;
 
 /// The whole service on the socket: one field per interface.
@@ -38,17 +38,16 @@ struct HalService {
 /// `Send`: run it on the thread that made it (`block_on`, or `tokio::select!` in `main`), not with
 /// `tokio::spawn`.
 pub struct HalServer {
-    listener: zlink::tokio::unix::Listener,
+    listener: Listener,
     service: HalService,
 }
 
 impl HalServer {
     /// Binds the socket now, so a core can connect as soon as this returns. A stale socket file
-    /// left by a HAL that died is replaced; one that a running HAL still answers on is not.
-    pub fn bind(hal: Arc<dyn Hal>, endpoint: &Endpoint) -> std::io::Result<Self> {
-        let Endpoint::Unix(path) = endpoint;
-        prepare_socket_path(path)?;
-        let listener = zlink::tokio::unix::bind(path).map_err(std::io::Error::other)?;
+    /// left by a HAL that died is replaced; one that a running HAL still answers on is not
+    /// (see [`Endpoint::bind`]).
+    pub async fn bind(hal: Arc<dyn Hal>, endpoint: &Endpoint) -> std::io::Result<Self> {
+        let listener = endpoint.bind().await?;
         let service = HalService {
             contract: contract::ContractInterface(hal.clone()),
             clock: clock::ClockInterface(hal.clone()),
@@ -62,27 +61,15 @@ impl HalServer {
         Ok(HalServer { listener, service })
     }
 
+    /// Where it listens: the endpoint it was bound to, with the port it took for a TCP port 0.
+    pub fn endpoint(&self) -> &Endpoint {
+        self.listener.endpoint()
+    }
+
     /// Serves until `stop` completes. Open observation streams are closed, so a core sees the HAL
     /// go away.
     pub async fn run_until(self, stop: impl Future<Output = ()>) -> Result<(), zlink::Error> {
         zlink::Server::new(self.listener, self.service).run_until(stop).await?;
         Ok(())
     }
-}
-
-/// Makes the socket's directory, and removes a socket file that nothing answers on any more.
-pub fn prepare_socket_path(path: &Path) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    if path.exists() {
-        if std::os::unix::net::UnixStream::connect(path).is_ok() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AddrInUse,
-                format!("something already answers on {}; is another one running?", path.display()),
-            ));
-        }
-        std::fs::remove_file(path)?;
-    }
-    Ok(())
 }

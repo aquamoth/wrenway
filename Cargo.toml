@@ -36,7 +36,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 utoipa = { version = "6", features = ["jiff_0_2"] }
 utoipa-axum = "0.3"
-zlink = { version = "0.9", default-features = false, features = ["tokio", "service", "proxy", "tracing"] }
+# Varlink: zlink's core alone, without its `std` feature, which passes file descriptors and so
+# builds only on Unix. Our own transport (`wrenway_hal::varlink::Endpoint`) carries it over a Unix
+# socket or loopback TCP, the same code on Linux and on Windows. Named `zlink`, as its macros expect.
+zlink = { package = "zlink-core", version = "0.9", default-features = false, features = ["service", "proxy", "tracing"] }
 
 # HTTPS. Every TLS crate uses `ring` for its cryptography: it builds with only a C compiler, on
 # Windows too, where aws-lc-rs (rustls' default) needs more tools.

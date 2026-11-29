@@ -128,15 +128,23 @@ fn write(path: &Path, text: &str, readable: Readable) -> Result<(), String> {
     let _ = std::fs::remove_file(&new);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
-    // On Unix the file is made with its permissions, so the key is never readable by others, not
-    // even for a moment. Windows keeps files in a user's own directories private already.
+    // The key is never readable by others, not even for a moment: on Unix the file is made with its
+    // permissions, and on Windows they are set while it is still empty (a renamed file keeps them).
     #[cfg(unix)]
     if let Readable::ByOwnerOnly = readable {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
-    #[cfg(not(unix))]
-    let _ = readable;
+    #[cfg(windows)]
+    if let Readable::ByOwnerOnly = readable {
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut options, super::owner_only::WRITE_AND_SET_PERMISSIONS);
+    }
     let mut file = options.open(&new).map_err(fail)?;
+    #[cfg(windows)]
+    if let Readable::ByOwnerOnly = readable {
+        super::owner_only::restrict(&file).map_err(fail)?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = readable;
     file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(fail)?;
     std::fs::rename(&new, path).map_err(fail)
 }
@@ -265,6 +273,20 @@ mod tests {
 
         let mode = std::fs::metadata(dir.path().join(PRIVATE_KEY_FILE)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_cores_own_user_can_open_the_private_key_whatever_its_directory_allows() {
+        use crate::web::owner_only::tests::{Access, current_user_sid, who_may_open};
+        let dir = tempfile::tempdir().unwrap();
+
+        Certificate::load_or_create(dir.path()).unwrap();
+
+        assert_eq!(
+            who_may_open(&dir.path().join(PRIVATE_KEY_FILE)),
+            Access { inherits: false, accounts: vec![current_user_sid()] }
+        );
     }
 
     #[test]

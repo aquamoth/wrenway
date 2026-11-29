@@ -11,11 +11,44 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { chromium, devices, test as base, type Browser, type Page } from '@playwright/test'
-import { freePort, freeUdpPort, until } from './ports'
+import { canConnect, freePorts, freeUdpPort, until } from './ports'
 
 export const repo = path.resolve(import.meta.dirname, '../..')
 const bin = path.join(process.env.CARGO_TARGET_DIR ?? path.join(repo, 'target'), 'debug')
+const exe = process.platform === 'win32' ? '.exe' : ''
 const run = promisify(execFile)
+
+/** Vite's own script, run with Node: `node_modules/.bin/vite` is a shell script, which Windows can't run. */
+export const vite = path.join(repo, 'web/node_modules/vite/bin/vite.js')
+
+/**
+ * How the core reaches the simulator, and the simulator's subcommands reach it: a Unix socket, or TCP
+ * on the loopback. The default is each platform's own, as the programs': TCP on Windows, which has no
+ * Unix sockets for them. A spec runs over the other with `test.use({ transport: 'tcp' })`.
+ */
+export type Transport = 'unix' | 'tcp'
+export const DEFAULT_TRANSPORT: Transport = process.platform === 'win32' ? 'tcp' : 'unix'
+
+/** Where the HAL's socket and the simulator's control socket are, as `--socket` and `--control` take them. */
+interface Sockets {
+  hal: string
+  control: string
+  /** Resolves whether something answers on the control socket. */
+  controlAnswers: () => Promise<boolean>
+  /** A temporary directory to remove at the end, for Unix sockets. */
+  dir?: string
+}
+
+async function sockets(transport: Transport): Promise<Sockets> {
+  if (transport === 'tcp') {
+    const [hal, control] = await freePorts(2)
+    return { hal: `tcp:127.0.0.1:${hal}`, control: `tcp:127.0.0.1:${control}`, controlAnswers: () => canConnect(control) }
+  }
+  // In a short temporary directory: a socket path must be under 108 bytes.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrenway-e2e-'))
+  const control = path.join(dir, 'simulator.sock')
+  return { hal: path.join(dir, 'hal.sock'), control, controlAnswers: async () => fs.existsSync(control), dir }
+}
 
 /** The admin password the testbed saves and signs in with, unless a test names another. */
 export const PASSWORD = 'otter-maple-canyon-ember-417'
@@ -24,10 +57,6 @@ export const PASSWORD = 'otter-maple-canyon-ember-417'
 export const SESSION_COOKIE = '__Host-wrenway-session'
 
 export class Testbed {
-  /** Sockets live in a short temporary directory: a socket path must be under 108 bytes. */
-  private readonly sockets = fs.mkdtempSync(path.join(os.tmpdir(), 'wrenway-e2e-'))
-  readonly halSocket = path.join(this.sockets, 'hal.sock')
-  readonly controlSocket = path.join(this.sockets, 'simulator.sock')
   private simulator?: ChildProcess
   private core?: ChildProcess
   private coreStarts = 0
@@ -43,14 +72,16 @@ export class Testbed {
    */
   private constructor(
     private readonly out: string,
+    private readonly sockets: Sockets,
     readonly httpsPort: number,
     readonly httpPort: number,
     readonly snmpPort: number,
   ) {}
 
-  static async create(out: string) {
+  static async create(out: string, transport: Transport = DEFAULT_TRANSPORT) {
     fs.mkdirSync(out, { recursive: true })
-    return new Testbed(out, await freePort(), await freePort(), await freeUdpPort())
+    const [https, http] = await freePorts(2)
+    return new Testbed(out, await sockets(transport), https, http, await freeUdpPort())
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -70,14 +101,14 @@ export class Testbed {
   }
 
   /**
-   * The simulator, with `wrenway-sim run` options. Resolves once its control socket is there. It
+   * The simulator, with `wrenway-sim run` options. Resolves once its control socket answers. It
    * knows where this testbed's core serves HTTPS, so a device's browser reaches it (`phone({ device })`).
    */
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
     const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...options]
-    this.simulator = this.spawn('wrenway-sim', ['--socket', this.halSocket, '--control', this.controlSocket, ...run], log)
-    await until('the simulator', async () => fs.existsSync(this.controlSocket))
+    this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
+    await until('the simulator', this.sockets.controlAnswers)
   }
 
   /**
@@ -88,7 +119,8 @@ export class Testbed {
   async restartSimulator() {
     const simulator = this.simulator
     if (simulator && simulator.exitCode === null) {
-      // It removes its sockets as it stops, so the new one's control socket is the one waited for.
+      // Once it has stopped, its sockets are gone (it removes a Unix socket's file as it stops), so the
+      // new one's control socket is the one waited for.
       const exited = new Promise((resolve) => simulator.once('exit', resolve))
       simulator.kill('SIGTERM')
       await exited
@@ -127,7 +159,7 @@ export class Testbed {
 
   /** Runs a simulator subcommand, as `wrenway-sim <args>`, and gives its output. Throws when it fails. */
   async sim(...args: string[]): Promise<string> {
-    const { stdout } = await run(path.join(bin, 'wrenway-sim'), ['--control', this.controlSocket, ...args])
+    const { stdout } = await run(path.join(bin, `wrenway-sim${exe}`), ['--control', this.sockets.control, ...args])
     return stdout
   }
 
@@ -279,21 +311,21 @@ export class Testbed {
     await this.browser?.close()
     await this.stopCore()
     this.simulator?.kill('SIGTERM')
-    fs.rmSync(this.sockets, { recursive: true, force: true })
+    if (this.sockets.dir) fs.rmSync(this.sockets.dir, { recursive: true, force: true })
   }
 
   private spawnCore() {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
     const scan = ['--snmp-port', String(this.snmpPort)]
-    return this.spawn('wrenway-core', ['--db', this.db, '--hal', this.halSocket, ...web, ...scan], log)
+    return this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
   }
 
   private spawn(program: string, args: string[], logName: string) {
     const log = fs.openSync(path.join(this.out, logName), 'w')
     // In UTC whatever the computer's own zone, so a fresh simulator's box tells UTC; a test sets
     // another with `wrenway-sim clock --zone`.
-    return spawn(path.join(bin, program), args, { stdio: ['ignore', log, log], env: { ...process.env, TZ: 'UTC' } })
+    return spawn(path.join(bin, `${program}${exe}`), args, { stdio: ['ignore', log, log], env: { ...process.env, TZ: 'UTC' } })
   }
 }
 
@@ -317,10 +349,11 @@ export function keyPin(certificatePem: string): string {
   return crypto.createHash('sha256').update(publicKey).digest('base64')
 }
 
-/** `test` with a testbed, started by each test as it needs. */
-export const test = base.extend<{ testbed: Testbed }>({
-  testbed: async ({}, use, testInfo) => {
-    const testbed = await Testbed.create(testInfo.outputPath())
+/** `test` with a testbed, started by each test as it needs, over `transport` (the platform's own unless a spec says). */
+export const test = base.extend<{ testbed: Testbed; transport: Transport }>({
+  transport: [DEFAULT_TRANSPORT, { option: true }],
+  testbed: async ({ transport }, use, testInfo) => {
+    const testbed = await Testbed.create(testInfo.outputPath(), transport)
     await use(testbed)
     await testbed.stop()
   },

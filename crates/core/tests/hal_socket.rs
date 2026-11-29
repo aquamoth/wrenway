@@ -19,13 +19,25 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_hal_that_comes_back_is_handed_every_area_again() {
     let dir = tempfile::tempdir().unwrap();
-    let endpoint = Endpoint::Unix(dir.path().join("hal.sock"));
+    comes_back_on(Endpoint::Unix(dir.path().join("hal.sock"))).await;
+}
+
+#[tokio::test]
+async fn a_hal_on_loopback_tcp_that_comes_back_is_handed_every_area_again() {
+    comes_back_on(Endpoint::loopback(0)).await;
+}
+
+/// A HAL served at `endpoint` (on a free port for TCP port 0) is handed every area, goes away, and
+/// another comes back at the same place.
+async fn comes_back_on(endpoint: Endpoint) {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
     let first = MockHal::new();
-    let mut served = first.serve(endpoint.clone()).unwrap();
+    let mut served = first.serve(endpoint).unwrap();
+    let endpoint = served.endpoint().clone();
     let link = tokio::spawn(hal_link::run(
         engine.clone(),
         Arc::new(VarlinkHal::new(endpoint.clone())),

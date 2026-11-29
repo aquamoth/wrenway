@@ -4,13 +4,13 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { freePort, until } from './ports'
-import { expect, repo, test } from './testbed'
+import { expect, repo, test, vite as viteScript } from './testbed'
 
 test('the Vite dev server serves the web UI over HTTPS and forwards the API and the live updates to the core, with the session cookie', async ({ testbed }, testInfo) => {
   await testbed.start()
   const port = await freePort()
   const log = fs.openSync(testInfo.outputPath('vite.log'), 'w')
-  const vite = spawn(path.join(repo, 'web/node_modules/.bin/vite'), ['--port', String(port), '--strictPort', '--host', '127.0.0.1'], {
+  const vite = spawn(process.execPath, [viteScript, '--port', String(port), '--strictPort', '--host', '127.0.0.1'], {
     cwd: path.join(repo, 'web'),
     env: { ...process.env, WRENWAY_CORE: `https://127.0.0.1:${testbed.httpsPort}`, WRENWAY_DB: testbed.db },
     stdio: ['ignore', log, log],
