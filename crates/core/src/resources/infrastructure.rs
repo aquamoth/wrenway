@@ -22,6 +22,10 @@ pub struct InfrastructureStatus {
     /// Its IPv4 address: where a scan last found it, or its latest lease when it asks for one since.
     #[schema(example = "192.0.2.21")]
     pub ip_address: String,
+    /// Whether it is reachable now: the appliance sees its hardware address on the network, as it
+    /// sees a device's (`online` of a device). False while no HAL is connected, since then the
+    /// appliance sees nothing.
+    pub online: bool,
     /// Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
     /// needs an adoption plugin, which comes later, so every switch and access point is set up by
     /// hand.

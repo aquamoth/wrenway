@@ -1,13 +1,19 @@
 use crate::{
-    observations::{Checks, SeenInfrastructure},
+    observations::{Checks, Online, SeenInfrastructure},
     resources::{Check, Infrastructure, InfrastructureStatus},
     state::{GroupId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
 };
 
 /// A switch or an access point as clients see it: what the scan found, what people set for it (see
-/// [`spec`]), and how the appliance's latest check of it went (`checks`). Nothing is adoptable in
-/// this build.
-pub fn infrastructure_item(state: &State, seen: &SeenInfrastructure, checks: &Checks) -> Infrastructure {
+/// [`spec`]), how the appliance's latest check of it went (`checks`), and whether it is reachable:
+/// the HAL sees its hardware address on the network (`online`), as it sees a device's. Nothing is
+/// adoptable in this build.
+pub fn infrastructure_item(
+    state: &State,
+    seen: &SeenInfrastructure,
+    checks: &Checks,
+    online: &Online,
+) -> Infrastructure {
     Infrastructure {
         id: seen.id.clone(),
         spec: spec(state, seen),
@@ -15,6 +21,7 @@ pub fn infrastructure_item(state: &State, seen: &SeenInfrastructure, checks: &Ch
             model: seen.model.clone(),
             hardware_address: seen.hardware_address.clone(),
             ip_address: seen.ip_address.clone(),
+            online: online.contains(&seen.hardware_address),
             adoptable: false,
             check: match checks.get(&seen.id) {
                 None => Check::Unchecked,
@@ -28,8 +35,13 @@ pub fn infrastructure_item(state: &State, seen: &SeenInfrastructure, checks: &Ch
 }
 
 /// Every switch and access point, in the order a scan first found them.
-pub fn infrastructure(state: &State, seen: &[SeenInfrastructure], checks: &Checks) -> Vec<Infrastructure> {
-    seen.iter().map(|s| infrastructure_item(state, s, checks)).collect()
+pub fn infrastructure(
+    state: &State,
+    seen: &[SeenInfrastructure],
+    checks: &Checks,
+    online: &Online,
+) -> Vec<Infrastructure> {
+    seen.iter().map(|s| infrastructure_item(state, s, checks, online)).collect()
 }
 
 /// A switch's or an access point's spec: its kind, as the scan told it, and what someone set for it,
@@ -76,6 +88,7 @@ mod tests {
             &State::default(),
             &seen(InfrastructureKind::Switch, Some("hall-switch")),
             &Checks::new(),
+            &Online::new(),
         );
 
         assert_eq!(item.id, InfrastructureId("1".into()));
@@ -91,6 +104,7 @@ mod tests {
         assert_eq!(item.status.model.as_deref(), Some("Example GS-8"));
         assert_eq!(item.status.ip_address, "192.0.2.21");
         assert!(!item.status.adoptable);
+        assert!(!item.status.online, "nothing sees it");
         assert_eq!(item.status.check, Check::Unchecked);
     }
 
@@ -116,8 +130,23 @@ mod tests {
     fn its_status_says_how_the_latest_check_went() {
         let item = |check: Option<bool>| {
             let checks: Checks = check.map(|c| (InfrastructureId("1".into()), c)).into_iter().collect();
-            infrastructure_item(&State::default(), &seen(InfrastructureKind::Switch, None), &checks).status.check
+            infrastructure_item(&State::default(), &seen(InfrastructureKind::Switch, None), &checks, &Online::new())
+                .status
+                .check
         };
         assert_eq!((item(None), item(Some(true)), item(Some(false))), (Check::Unchecked, Check::Passed, Check::Failed));
+    }
+
+    #[test]
+    fn it_is_reachable_while_the_hal_sees_its_hardware_address_on_the_network() {
+        let reachable = |online: &[&str]| {
+            let online: Online = online.iter().map(|a| a.to_string()).collect();
+            infrastructure_item(&State::default(), &seen(InfrastructureKind::Switch, None), &Checks::new(), &online)
+                .status
+                .online
+        };
+        assert!(reachable(&["02:00:00:00:00:21"]));
+        assert!(!reachable(&["02:00:00:00:00:01"]), "another address is someone else");
+        assert!(!reachable(&[]));
     }
 }

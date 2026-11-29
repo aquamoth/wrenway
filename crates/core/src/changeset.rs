@@ -266,8 +266,8 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     }));
     let checks = checks.cloned().unwrap_or_default();
     let infrastructure = changed(
-        derive::infrastructure(before, infrastructure, &checks),
-        derive::infrastructure(after, infrastructure, &checks),
+        derive::infrastructure(before, infrastructure, &checks, online),
+        derive::infrastructure(after, infrastructure, &checks, online),
     );
     diff.extend(infrastructure.map(|(before, after)| Difference::Infrastructure {
         id: after.id.clone(),

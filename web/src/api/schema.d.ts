@@ -1370,6 +1370,12 @@ export interface components {
              * @example Example GS-8 8-port switch
              */
             model?: string | null;
+            /**
+             * @description Whether it is reachable now: the appliance sees its hardware address on the network, as it
+             *     sees a device's (`online` of a device). False while no HAL is connected, since then the
+             *     appliance sees nothing.
+             */
+            online: boolean;
         };
         /**
          * @description A change to a switch or an access point: the fields of its `spec` to change. Fields left out stay

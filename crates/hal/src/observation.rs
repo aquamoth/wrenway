@@ -16,7 +16,7 @@ pub struct Observation {
     // modem, or another router), or none, and whether the internet comes through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Upstream>,
-    // A device came onto the network, or left it.
+    // A device, a switch or an access point came onto the network, or left it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<Presence>,
     // The HAL's clock reached the alarm the core set, or jumped, or the box's time zone changed:
@@ -44,13 +44,15 @@ impl Observation {
     }
 }
 
-/// Whether a device is on the network now, as the HAL sees it (on Linux, its neighbour table). The
-/// HAL reports it when it changes, and at the start of the stream for every device it sees now; a
-/// device it has never reported is not on the network. A lease alone says nothing about it: a
-/// device keeps its lease for hours after it leaves.
+/// Whether a hardware address is on the network now, as the HAL sees it (on Linux, its neighbour
+/// table): a device's, or a switch's or an access point's, which the HAL tells apart no more than the
+/// network does. The HAL reports it when it changes, and at the start of the stream for every address
+/// it sees now; one it has never reported is not on the network. A lease alone says nothing about it:
+/// a device keeps its lease for hours after it leaves, and a switch with a fixed address never asks
+/// for one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Presence {
-    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
     pub hardware_address: String,
     // Whether it is on the network now.
     pub online: bool,
