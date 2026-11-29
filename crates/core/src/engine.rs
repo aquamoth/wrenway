@@ -517,27 +517,40 @@ impl Engine {
             let seen = store.seen_devices()?;
             let state = rules::claim(&before, seen.iter().find(|seen| Some(&seen.id) == caller));
             let mut place = store.wizard_place()?;
-            if state.driving_setup == before.driving_setup {
+            if state == before {
                 return Ok(derive::setup(&before, &place));
             }
             store.save_state(&state)?;
             if let Some(first) = &before.driving_setup {
                 store.end_sessions_on(first)?;
-                place.step = state::Step::default();
+                place = place.started_again();
                 store.save_wizard_place(&place)?;
             }
             let ports = self.ports().clone().unwrap_or_default();
             let desired = derive::desired(&state, &seen, &ports, self.now().as_ref(), None);
             (derive::setup(&state, &place), desired, before, state)
         };
-        // Like any change of the state, the HAL is handed what follows from it, and clients hear of
-        // both devices and of setup. The first device's live sockets, their session ended, close on
-        // the first of these.
-        let changed = self.state_changed(&before, &state);
-        hand_over_saved(&mut conn, desired).await;
-        self.announce_all(changed?);
-        self.announce(Changed::Setup(setup.clone()));
+        // Clients hear of both devices and of setup. The first device's live sockets, their session
+        // ended, close on the first of these.
+        self.setup_saved(&mut conn, (&before, &state), desired, setup.clone()).await?;
         Ok(setup)
+    }
+
+    /// What follows a change of the state saved in first boot that moves who drives setup (the
+    /// password saved, a takeover): like any change of the state, the HAL is handed what follows from
+    /// it, and clients hear every device that changed, then `setup` as it is now.
+    async fn setup_saved(
+        &self,
+        conn: &mut HalConnection,
+        (before, after): (&state::State, &state::State),
+        desired: Desired,
+        setup: Setup,
+    ) -> Result<(), Error> {
+        let changed = self.state_changed(before, after);
+        hand_over_saved(conn, desired).await;
+        self.announce_all(changed?);
+        self.announce(Changed::Setup(setup));
+        Ok(())
     }
 
     /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
@@ -679,12 +692,8 @@ impl Engine {
             let setup = derive::setup(&state, &store.wizard_place()?);
             (account, token, desired, before, state, setup)
         };
-        // Like any change of the state, the HAL is handed what follows from it, and clients hear
-        // of the device that claimed setup, now in Home.
-        let changed = self.state_changed(&before, &state);
-        hand_over_saved(&mut conn, desired).await;
-        self.announce_all(changed?);
-        self.announce(Changed::Setup(setup));
+        // Clients hear of the device that claimed setup, now in Home.
+        self.setup_saved(&mut conn, (&before, &state), desired, setup).await?;
         Ok((account, token))
     }
 

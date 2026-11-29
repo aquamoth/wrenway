@@ -367,7 +367,7 @@ async fn after_the_password_a_takeover_needs_it_and_the_first_device_loses_its_s
         (&json!("check"), &json!("devices")),
         "the wizard starts again"
     );
-    assert_eq!(live.closed().await, Some(1008), "the tablet's live socket is closed");
+    assert_eq!(live.closed().await, Some(4001), "the tablet's live socket is closed: its session ended");
     assert_eq!(on_the_tablet.get("/api/v1/setup").await.0, 401, "the tablet is signed out");
     assert_eq!(
         routed(&core),

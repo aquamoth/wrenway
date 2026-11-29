@@ -8,20 +8,23 @@
 //   take over instead of the wizard (`TakeOverPage`).
 //
 // Once the admin password exists, a takeover signs the other device out, so its page hears no more
-// over the live socket: the app sees it shut out, and shows the takeover page there (App.tsx).
+// over the live socket: the appliance tells it its session ended, and the app shows the takeover
+// page there, which takes the password (App.tsx).
 import { useEffect, useRef, useState } from 'react'
 import { api, type Setup } from '../api/client'
 import { useLive } from '../api/live'
 import { TakeOverPage } from './takeover/TakeOverPage'
 import { Wizard } from './Wizard'
 
-export function FirstBoot({ setup, onChange, drove, onDriving }: {
+export function FirstBoot({ setup, onChange, drove, onDriving, refresh }: {
   setup: Setup
   onChange: (setup: Setup) => void
   /** This page has driven setup since it loaded. */
   drove: boolean
   /** Called when the appliance says this page drives setup. */
   onDriving: () => void
+  /** Asks the appliance where setup is again, as when a takeover was refused. */
+  refresh: () => void
 }) {
   // The newer of what the app last asked and what the live topic last said.
   const live = useLive('setup')?.[0]
@@ -40,7 +43,7 @@ export function FirstBoot({ setup, onChange, drove, onDriving }: {
   }, [drivenBy, onChange])
 
   if (!here && (drivenBy !== null || drove)) {
-    return <TakeOverPage moved={drove} signIn={false} setup={latest} onTookOver={onChange} />
+    return <TakeOverPage moved={drove} signIn={false} setup={latest} onTookOver={onChange} onRefused={refresh} />
   }
   return <Wizard setup={setup} onChange={onChange} />
 }

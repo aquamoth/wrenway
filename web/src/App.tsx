@@ -7,11 +7,11 @@
 //   the device that drives setup;
 // - once the appliance is activated, the daily view (daily/), for good.
 //
-// When the appliance shuts this browser out of the live socket, as when a takeover ended its
-// session, it asks again, so the page follows within seconds.
+// When the appliance says over the live socket that this browser's session ended, as at a takeover
+// of setup, it shows that at once.
 import { useCallback, useEffect, useState } from 'react'
 import { api, type Setup } from './api/client'
-import { onShutOut } from './api/live'
+import { onSignedOut } from './api/live'
 import { Daily } from './daily/Daily'
 import { FirstBoot } from './setup/FirstBoot'
 import { TakeOverPage } from './setup/takeover/TakeOverPage'
@@ -41,20 +41,11 @@ export function App() {
   }, [])
   useEffect(() => void ask(), [ask])
 
-  // Shut out of the live socket: if this browser is signed out now, show that. A browser that is
-  // still signed in (its socket opened before it had a session) carries on where it is.
-  useEffect(
-    () =>
-      onShutOut(async () => {
-        const { response } = await api.GET('/api/v1/setup')
-        if (response.status === 401) setGate({ kind: 'sign-in' })
-      }),
-    [],
-  )
+  useEffect(() => onSignedOut(() => setGate({ kind: 'sign-in' })), [])
 
   // Nothing until the appliance has answered, so the page never shows the wrong thing first.
   if (gate.kind === 'asking') return null
-  if (gate.kind === 'sign-in') return drove ? <TakeOverPage moved signIn onTookOver={show} /> : <SignInPage onSignedIn={ask} />
+  if (gate.kind === 'sign-in') return drove ? <TakeOverPage moved signIn onTookOver={show} onRefused={ask} /> : <SignInPage onSignedIn={ask} />
   if (gate.setup.status.activated) return <Daily />
-  return <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} />
+  return <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />
 }

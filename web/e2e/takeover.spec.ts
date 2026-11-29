@@ -17,10 +17,11 @@ async function routed(testbed: Testbed) {
   return { home: reachability.groups.find((g) => g.id === 'home')?.devices, black_hole: reachability.black_hole }
 }
 
-/** A device's access group and the device driving setup, as the API has them (the testbed must be signed in once the password exists). */
+/** A device's access group, as the API has it (the testbed must be signed in once the password exists). */
 async function groupOf(testbed: Testbed, id: string) {
   return ((await testbed.get(`/api/v1/devices/${id}`)).body as { spec: { group: string } }).spec.group
 }
+/** The id of the device driving setup, as the `setup` resource says. */
 async function drivenBy(testbed: Testbed) {
   return ((await testbed.get('/api/v1/setup')).body as { status: { driven_by: string | null } }).status.driven_by
 }

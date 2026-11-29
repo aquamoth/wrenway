@@ -15,7 +15,7 @@ import { useLive } from '../../api/live'
 import { ActionBar } from '../../ui/ActionBar'
 import { PasswordField } from '../../ui/PasswordField'
 
-export function TakeOverPage({ moved, signIn, setup, onTookOver }: {
+export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
   /** This browser drove setup until another device took it over. */
   moved: boolean
   /** This browser was signed out: taking over needs the admin password. */
@@ -24,6 +24,11 @@ export function TakeOverPage({ moved, signIn, setup, onTookOver }: {
   setup?: Setup
   /** Setup is driven from here now: the answer of the takeover. */
   onTookOver: (setup: Setup) => void
+  /**
+   * The takeover was refused: the password was saved meanwhile, so this browser must sign in, or the
+   * appliance was activated. The app asks where setup is again, and shows that.
+   */
+  onRefused: () => void
 }) {
   const [password, setPassword] = useState('')
   const [wrong, setWrong] = useState(false)
@@ -40,6 +45,7 @@ export function TakeOverPage({ moved, signIn, setup, onTookOver }: {
       }
       const { data } = await api.POST('/api/v1/setup/takeover')
       if (data) onTookOver(data)
+      else onRefused()
     } finally {
       setBusy(false)
     }
@@ -87,7 +93,7 @@ function Holder({ moved, setup }: { moved: boolean; setup: Setup }) {
   const signedOut = setup.status.password_saved ? '; that device is signed out' : ''
   return (
     <p className="text-slate-600">
-      {moved ? `${name} took over setup. Take over to carry on here instead${signedOut}.` : `${name} is setting up the router. Take over to carry on here instead${signedOut}.`}
+      {name} {moved ? 'took over setup' : 'is setting up the router'}. Take over to carry on here instead{signedOut}.
     </p>
   )
 }
