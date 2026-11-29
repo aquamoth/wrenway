@@ -13,9 +13,8 @@ import { StepActions, type StepProps } from '../step'
 export function ScanStep({ next }: StepProps) {
   const found = useLive('infrastructure')
   const scan = useScan()
-  const done = scan.latest?.status.state === 'done'
   // A scan has run since the appliance started, or one found something before it restarted.
-  const scanned = done || (found?.length ?? 0) > 0
+  const scanned = scan.ended || (found?.length ?? 0) > 0
 
   const actions: Action[] = scanned
     ? [{ label: 'Next', primary: true, leaves: true, onClick: () => void next() }, scanAction(scan, 'Scan again')]
@@ -27,7 +26,7 @@ export function ScanStep({ next }: StepProps) {
         <div className="divide-y divide-slate-200">
           {found.map((item) => <InfrastructureRow key={item.id} item={item} />)}
         </div>
-      ) : done ? (
+      ) : scan.ended ? (
         <p className="text-center text-slate-500">No switches or access points found.</p>
       ) : (
         <p className="text-center text-slate-600">Look for everything connected to your network, including switches and access points.</p>

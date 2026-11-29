@@ -7,10 +7,11 @@
 //! addresses at once, each with a short wait ([`Snmp`]). What answers is told apart by
 //! [`classify`]:
 //!
-//! - it **bridges** frames when `sysServices` has its layer-2 bit (2) set, as a switch or an access
-//!   point says of itself (RFC 3418);
-//! - a bridge with a Wi-Fi radio among its interfaces (`ifType` 71, `ieee80211`) is an **access
-//!   point**, and any other bridge is a **switch**;
+//! - one with a Wi-Fi radio among its interfaces (`ifType` 71, `ieee80211`) is an **access point**,
+//!   whatever its `sysServices` says: Linux access point firmware answers with net-snmp's default,
+//!   72, which says nothing of bridging;
+//! - any other that **bridges** frames, as `sysServices` says with its layer-2 bit (2, RFC 3418),
+//!   is a **switch**;
 //! - anything else that answers, such as a printer or a NAS, is neither: a device.
 //!
 //! Its hardware address is the first real one in its interface table. LLDP, which says outright
@@ -22,7 +23,10 @@
 use std::{fmt, net::Ipv4Addr, str::FromStr, sync::Arc, time::Duration};
 
 use futures_util::{Stream, StreamExt, stream};
-use wrenway_snmp::{Answer, Client, Oid, Value};
+use wrenway_snmp::{
+    Answer, Client, Oid, Value,
+    mib::{BRIDGES, IF_PHYS_ADDRESS, IF_TYPE, SYS_DESCR, SYS_NAME, SYS_SERVICES, WIFI},
+};
 
 use crate::state::InfrastructureKind;
 
@@ -124,23 +128,17 @@ pub struct Found {
     pub model: Option<String>,
 }
 
-/// `sysServices`' bit for layer 2: it bridges frames.
-const BRIDGES: i64 = 2;
-
-/// `ifType` for a Wi-Fi radio (`ieee80211`).
-const WIFI: i64 = 71;
-
-/// What a reading from `ip_address` is: a switch, an access point, or a device (see the module's
+/// What a reading from `ip_address` is: an access point, a switch, or a device (see the module's
 /// documentation). `None` when it gave no hardware address, since nothing is known by anything else.
 pub fn classify(ip_address: Ipv4Addr, reading: &Reading) -> Option<Found> {
     let hardware_address =
         reading.interfaces.iter().map(|i| &i.hardware_address).find(|a| a.len() == 6 && a.iter().any(|b| *b != 0))?;
     let bridges = reading.services.is_some_and(|s| s & BRIDGES != 0);
     let wifi = reading.interfaces.iter().any(|i| i.kind == Some(WIFI));
-    let kind = match (bridges, wifi) {
-        (true, true) => Some(InfrastructureKind::AccessPoint),
-        (true, false) => Some(InfrastructureKind::Switch),
-        (false, _) => None,
+    let kind = match (wifi, bridges) {
+        (true, _) => Some(InfrastructureKind::AccessPoint),
+        (false, true) => Some(InfrastructureKind::Switch),
+        (false, false) => None,
     };
     let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let model = reading.description.as_deref().and_then(|d| d.lines().next()).map(|l| l.trim().to_string());
@@ -173,17 +171,11 @@ impl Snmp {
     pub const WAIT: Duration = Duration::from_secs(1);
 }
 
-const SYS_DESCR: [u32; 9] = [1, 3, 6, 1, 2, 1, 1, 1, 0];
-const SYS_NAME: [u32; 9] = [1, 3, 6, 1, 2, 1, 1, 5, 0];
-const SYS_SERVICES: [u32; 9] = [1, 3, 6, 1, 2, 1, 1, 7, 0];
-const IF_TYPE: [u32; 10] = [1, 3, 6, 1, 2, 1, 2, 2, 1, 3];
-const IF_PHYS_ADDRESS: [u32; 10] = [1, 3, 6, 1, 2, 1, 2, 2, 1, 6];
-
 #[async_trait::async_trait]
 impl Reader for Snmp {
     async fn read(&self, address: Ipv4Addr) -> Option<Reading> {
         let client = Client::connect((address, self.port).into(), self.wait).await.ok()?;
-        let system = client.get(&[Oid::new(&SYS_DESCR), Oid::new(&SYS_NAME), Oid::new(&SYS_SERVICES)]).await.ok()?;
+        let system = client.get(&[Oid::new(SYS_DESCR), Oid::new(SYS_NAME), Oid::new(SYS_SERVICES)]).await.ok()?;
         let text = |answer: &Answer| match answer {
             Answer::Value(_, Value::Bytes(bytes)) => Some(String::from_utf8_lossy(bytes).into_owned()),
             _ => None,
@@ -203,7 +195,7 @@ impl Reader for Snmp {
 
 /// The interface table, walked one row at a time, both columns together, until either ends.
 async fn interfaces(client: &Client) -> Vec<Interface> {
-    let (kinds, addresses) = (Oid::new(&IF_TYPE), Oid::new(&IF_PHYS_ADDRESS));
+    let (kinds, addresses) = (Oid::new(IF_TYPE), Oid::new(IF_PHYS_ADDRESS));
     let mut at = [kinds.clone(), addresses.clone()];
     let mut rows = Vec::new();
     while rows.len() < MOST_INTERFACES {
@@ -331,10 +323,21 @@ mod tests {
     fn something_that_does_not_bridge_is_a_device() {
         // A printer: layers 4 and 7.
         let printer = Reading { services: Some(72), interfaces: vec![ethernet(ADDRESS)], ..Reading::default() };
-        let silent = Reading { services: None, interfaces: vec![wifi(ADDRESS)], ..Reading::default() };
+        let silent = Reading { services: None, interfaces: vec![ethernet(ADDRESS)], ..Reading::default() };
 
         assert_eq!(classify(AT, &printer).unwrap().kind, None);
         assert_eq!(classify(AT, &silent).unwrap().kind, None, "without sysServices nothing says it bridges");
+    }
+
+    #[test]
+    fn something_with_a_wifi_radio_is_an_access_point_even_when_it_says_it_does_not_bridge() {
+        // As Linux access point firmware with net-snmp's default sysServices (72) says of itself.
+        let reading =
+            Reading { services: Some(72), interfaces: vec![ethernet(ADDRESS), wifi(ADDRESS)], ..Reading::default() };
+        let silent = Reading { services: None, interfaces: vec![wifi(ADDRESS)], ..Reading::default() };
+
+        assert_eq!(classify(AT, &reading).unwrap().kind, Some(InfrastructureKind::AccessPoint));
+        assert_eq!(classify(AT, &silent).unwrap().kind, Some(InfrastructureKind::AccessPoint));
     }
 
     #[test]
@@ -372,13 +375,13 @@ mod tests {
     async fn switch_at(address: Ipv4Addr) -> u16 {
         let column = |c: &[u32], row: u32| Oid::new(c).child(&[row]);
         let agent = Agent::new([
-            (Oid::new(&SYS_DESCR), Value::text("Example GS-8")),
-            (Oid::new(&SYS_NAME), Value::text("hall-switch")),
-            (Oid::new(&SYS_SERVICES), Value::Integer(2)),
-            (column(&IF_TYPE, 1), Value::Integer(24)),
-            (column(&IF_TYPE, 2), Value::Integer(6)),
-            (column(&IF_PHYS_ADDRESS, 1), Value::Bytes(vec![])),
-            (column(&IF_PHYS_ADDRESS, 2), Value::Bytes(ADDRESS.to_vec())),
+            (Oid::new(SYS_DESCR), Value::text("Example GS-8")),
+            (Oid::new(SYS_NAME), Value::text("hall-switch")),
+            (Oid::new(SYS_SERVICES), Value::Integer(2)),
+            (column(IF_TYPE, 1), Value::Integer(24)),
+            (column(IF_TYPE, 2), Value::Integer(6)),
+            (column(IF_PHYS_ADDRESS, 1), Value::Bytes(vec![])),
+            (column(IF_PHYS_ADDRESS, 2), Value::Bytes(ADDRESS.to_vec())),
             // The next column, which the walk must not run into.
             (column(&[1, 3, 6, 1, 2, 1, 2, 2, 1, 7], 1), Value::Integer(1)),
         ]);

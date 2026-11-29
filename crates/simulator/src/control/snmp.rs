@@ -46,12 +46,7 @@ impl SnmpInterface {
         name: String,
         model: String,
     ) -> Result<Answered, SnmpError> {
-        let as_kind = match kind.as_str() {
-            "switch" => wrenway_snmp::Kind::Switch,
-            "access_point" => wrenway_snmp::Kind::AccessPoint,
-            "printer" => wrenway_snmp::Kind::Printer,
-            _ => return Err(SnmpError::UnknownKind { kind }),
-        };
+        let as_kind = wrenway_snmp::Kind::named(&kind).ok_or(SnmpError::UnknownKind { kind })?;
         let address = ip_address
             .parse::<Ipv4Addr>()
             .ok()
@@ -61,7 +56,7 @@ impl SnmpInterface {
             normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
         let answering = self
             .0
-            .answer_snmp(as_kind, kind, address, hardware_address, name, model)
+            .answer_snmp(as_kind, address, hardware_address, name, model)
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering SNMP: {}", serde_json::to_string(&answering).unwrap_or_default());

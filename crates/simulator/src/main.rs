@@ -172,10 +172,11 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Snmp { kind, ip_address, hardware_address, name, model } => {
             let kind = match kind {
-                SnmpKind::Switch => "switch",
-                SnmpKind::AccessPoint => "access_point",
-                SnmpKind::Printer => "printer",
-            };
+                SnmpKind::Switch => wrenway_snmp::Kind::Switch,
+                SnmpKind::AccessPoint => wrenway_snmp::Kind::AccessPoint,
+                SnmpKind::Printer => wrenway_snmp::Kind::Printer,
+            }
+            .name();
             let mut conn = control::connect(&cli.control).await?;
             let answered = conn
                 .answer(kind, &ip_address, &hardware_address, &name, &model)

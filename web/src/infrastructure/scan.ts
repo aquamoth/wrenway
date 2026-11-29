@@ -4,12 +4,15 @@
 import { api, type Job } from '../api/client'
 import type { Action } from '../ui/ActionBar'
 import { useLive } from '../api/live'
+import { refuse } from '../ui/Refusal'
 
 export type Scan = {
   /** The latest scan since the appliance started, if there has been one. */
   latest: Job | undefined
   running: boolean
-  /** Starts a scan; while one runs, the appliance answers that one instead. */
+  /** Whether the latest scan has ended, done or failed. */
+  ended: boolean
+  /** Starts a scan; while one runs, the appliance answers that one instead. A refusal shows in the appliance's words. */
   start: () => void
 }
 
@@ -20,8 +23,14 @@ export function useScan(): Scan {
   return {
     latest,
     running: latest?.status.state === 'running',
-    start: () => void api.POST('/api/v1/infrastructure/scan'),
+    ended: latest !== undefined && latest.status.state !== 'running',
+    start: () => void start(),
   }
+}
+
+async function start() {
+  const { error } = await api.POST('/api/v1/infrastructure/scan')
+  if (error) refuse(error.message)
 }
 
 /** The button that starts a scan, labelled `label`; while one runs it says so, and how far it has come, and can't be tapped. */

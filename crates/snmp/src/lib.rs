@@ -29,13 +29,32 @@ pub use client::{Client, Error};
 /// out of the box, and what the hand-setup steps ask the owner to turn on.
 pub const COMMUNITY: &str = "public";
 
-/// The port SNMP agents listen on, on real hardware. Binding it needs privileges, so the hardware
-/// simulator's agents listen on [`DEVELOPMENT_PORT`].
-pub const STANDARD_PORT: u16 = 161;
-
 /// The port the hardware simulator's agents listen on unless told otherwise, and the core reads on
-/// unless told otherwise: one anyone may bind.
+/// unless told otherwise: one anyone may bind. Real agents listen on 161, which needs privileges.
 pub const DEVELOPMENT_PORT: u16 = 1161;
+
+/// The values Wrenway reads, by the MIBs that name them, and what some of them say.
+pub mod mib {
+    /// `sysDescr.0` (SNMPv2-MIB): what it says it is, usually its make and model.
+    pub const SYS_DESCR: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 1, 0];
+    /// `sysName.0`: the name it gives for itself.
+    pub const SYS_NAME: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 5, 0];
+    /// `sysServices.0`: the layers it offers services at, one bit each.
+    pub const SYS_SERVICES: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 7, 0];
+    /// The `ifType` column of the interface table (IF-MIB): what each interface is.
+    pub const IF_TYPE: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 3];
+    /// The `ifPhysAddress` column: each interface's hardware address.
+    pub const IF_PHYS_ADDRESS: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 6];
+
+    /// `sysServices`' bit for layer 2: it bridges frames, as a switch or an access point does.
+    pub const BRIDGES: i64 = 2;
+    /// `sysServices` of something that doesn't bridge: layers 4 and 7, as a printer or a NAS says.
+    pub const END_TO_END: i64 = 72;
+    /// `ifType` of an Ethernet interface (`ethernetCsmacd`).
+    pub const ETHERNET: i64 = 6;
+    /// `ifType` of a Wi-Fi radio (`ieee80211`).
+    pub const WIFI: i64 = 71;
+}
 
 /// An object identifier: the name of a value, such as `1.3.6.1.2.1.1.5.0` (`sysName.0`). They sort
 /// as SNMP walks them, number by number.

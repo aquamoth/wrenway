@@ -99,20 +99,18 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     use super::*;
-    use crate::{Agent, Value};
-
-    const SYS_DESCR: [u32; 9] = [1, 3, 6, 1, 2, 1, 1, 1, 0];
-    const SYS_NAME: [u32; 9] = [1, 3, 6, 1, 2, 1, 1, 5, 0];
-    const SYS_SERVICES: [u32; 9] = [1, 3, 6, 1, 2, 1, 1, 7, 0];
-    const IF_TYPE: [u32; 10] = [1, 3, 6, 1, 2, 1, 2, 2, 1, 3];
+    use crate::{
+        Agent, Value,
+        mib::{IF_TYPE, SYS_DESCR, SYS_NAME, SYS_SERVICES},
+    };
 
     fn switch() -> Agent {
         Agent::new([
-            (Oid::new(&SYS_DESCR), Value::text("Example GS-8")),
-            (Oid::new(&SYS_NAME), Value::text("hall-switch")),
-            (Oid::new(&SYS_SERVICES), Value::Integer(2)),
-            (Oid::new(&IF_TYPE).child(&[1]), Value::Integer(6)),
-            (Oid::new(&IF_TYPE).child(&[2]), Value::Integer(6)),
+            (Oid::new(SYS_DESCR), Value::text("Example GS-8")),
+            (Oid::new(SYS_NAME), Value::text("hall-switch")),
+            (Oid::new(SYS_SERVICES), Value::Integer(2)),
+            (Oid::new(IF_TYPE).child(&[1]), Value::Integer(6)),
+            (Oid::new(IF_TYPE).child(&[2]), Value::Integer(6)),
         ])
     }
 
@@ -128,13 +126,13 @@ mod tests {
     async fn a_get_reads_each_value_asked_for_in_order() {
         let client = serving(switch()).await;
 
-        let answers = client.get(&[Oid::new(&SYS_NAME), Oid::new(&SYS_SERVICES)]).await.unwrap();
+        let answers = client.get(&[Oid::new(SYS_NAME), Oid::new(SYS_SERVICES)]).await.unwrap();
 
         assert_eq!(
             answers,
             vec![
-                Answer::Value(Oid::new(&SYS_NAME), Value::text("hall-switch")),
-                Answer::Value(Oid::new(&SYS_SERVICES), Value::Integer(2)),
+                Answer::Value(Oid::new(SYS_NAME), Value::text("hall-switch")),
+                Answer::Value(Oid::new(SYS_SERVICES), Value::Integer(2)),
             ]
         );
     }
@@ -143,16 +141,16 @@ mod tests {
     async fn a_value_the_agent_does_not_have_is_missing() {
         let client = serving(switch()).await;
 
-        let answers = client.get(&[Oid::new(&[1, 3, 6, 1, 2, 1, 1, 6, 0]), Oid::new(&SYS_NAME)]).await.unwrap();
+        let answers = client.get(&[Oid::new(&[1, 3, 6, 1, 2, 1, 1, 6, 0]), Oid::new(SYS_NAME)]).await.unwrap();
 
         assert_eq!(answers[0], Answer::Missing);
-        assert_eq!(answers[1], Answer::Value(Oid::new(&SYS_NAME), Value::text("hall-switch")));
+        assert_eq!(answers[1], Answer::Value(Oid::new(SYS_NAME), Value::text("hall-switch")));
     }
 
     #[tokio::test]
     async fn get_next_walks_a_column_and_past_the_end_of_it() {
         let client = serving(switch()).await;
-        let column = Oid::new(&IF_TYPE);
+        let column = Oid::new(IF_TYPE);
 
         let first = client.get_next(std::slice::from_ref(&column)).await.unwrap();
         assert_eq!(first, vec![Answer::Value(column.child(&[1]), Value::Integer(6))]);
@@ -169,7 +167,7 @@ mod tests {
         let client = Client::connect(free, Duration::from_secs(30)).await.unwrap();
 
         let started = std::time::Instant::now();
-        assert!(client.get(&[Oid::new(&SYS_NAME)]).await.is_err());
+        assert!(client.get(&[Oid::new(SYS_NAME)]).await.is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -180,7 +178,7 @@ mod tests {
         let at: SocketAddr = silent.local_addr().unwrap();
         let client = Client::connect(at, Duration::from_millis(100)).await.unwrap();
 
-        assert!(matches!(client.get(&[Oid::new(&SYS_NAME)]).await, Err(Error::NoAnswer)));
+        assert!(matches!(client.get(&[Oid::new(SYS_NAME)]).await, Err(Error::NoAnswer)));
         drop(silent);
     }
 }

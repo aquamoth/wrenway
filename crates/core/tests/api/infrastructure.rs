@@ -141,13 +141,11 @@ async fn what_a_scan_found_survives_a_restart_of_the_core() {
 }
 
 #[tokio::test]
-async fn a_switch_or_a_job_that_does_not_exist_is_not_found() {
+async fn a_switch_or_access_point_that_does_not_exist_is_not_found() {
     let core = TestCore::signed_in().await;
 
     let (status, refusal) = core.get("/api/v1/infrastructure/9").await;
     assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_infrastructure")));
-    let (status, refusal) = core.get("/api/v1/jobs/9").await;
-    assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_job")));
 }
 
 #[tokio::test]

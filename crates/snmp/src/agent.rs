@@ -8,7 +8,7 @@ use rasn_smi::v2::SimpleSyntax;
 use rasn_snmp::v2::{ObjectSyntax, Pdu, Pdus, Response, VarBind, VarBindValue};
 use tokio::net::UdpSocket;
 
-use crate::{COMMUNITY, Oid, Value, message, object_identifier};
+use crate::{COMMUNITY, Oid, Value, message, mib, object_identifier};
 
 /// An agent and the values it holds.
 #[derive(Debug, Clone, Default)]
@@ -27,6 +27,22 @@ pub enum Kind {
     Printer,
 }
 
+impl Kind {
+    /// How it is written: `switch`, `access_point` or `printer`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Switch => "switch",
+            Kind::AccessPoint => "access_point",
+            Kind::Printer => "printer",
+        }
+    }
+
+    /// The kind written `name`.
+    pub fn named(name: &str) -> Option<Kind> {
+        [Kind::Switch, Kind::AccessPoint, Kind::Printer].into_iter().find(|k| k.name() == name)
+    }
+}
+
 impl Agent {
     pub fn new(values: impl IntoIterator<Item = (Oid, Value)>) -> Agent {
         Agent { values: values.into_iter().collect() }
@@ -36,21 +52,18 @@ impl Agent {
     /// `hardware_address`, does: the system group (`sysDescr`, `sysName`, `sysServices`) and the
     /// interface table (`ifType`, `ifPhysAddress`).
     pub fn answering_as(kind: Kind, hardware_address: [u8; 6], name: &str, model: &str) -> Agent {
-        const SYSTEM: [u32; 7] = [1, 3, 6, 1, 2, 1, 1];
-        const IF_ENTRY: [u32; 9] = [1, 3, 6, 1, 2, 1, 2, 2, 1];
-        let system = |n: u32| Oid::new(&SYSTEM).child(&[n, 0]);
-        let interface = |column: u32, row: u32| Oid::new(&IF_ENTRY).child(&[column, row]);
-        let services = if kind == Kind::Printer { 72 } else { 2 };
+        let row = |column: &[u32], row: u32| Oid::new(column).child(&[row]);
+        let services = if kind == Kind::Printer { mib::END_TO_END } else { mib::BRIDGES };
         let mut values = vec![
-            (system(1), Value::text(model)),
-            (system(5), Value::text(name)),
-            (system(7), Value::Integer(services)),
-            (interface(3, 1), Value::Integer(6)),
-            (interface(6, 1), Value::Bytes(hardware_address.to_vec())),
+            (Oid::new(mib::SYS_DESCR), Value::text(model)),
+            (Oid::new(mib::SYS_NAME), Value::text(name)),
+            (Oid::new(mib::SYS_SERVICES), Value::Integer(services)),
+            (row(mib::IF_TYPE, 1), Value::Integer(mib::ETHERNET)),
+            (row(mib::IF_PHYS_ADDRESS, 1), Value::Bytes(hardware_address.to_vec())),
         ];
         if kind == Kind::AccessPoint {
-            values.push((interface(3, 2), Value::Integer(71)));
-            values.push((interface(6, 2), Value::Bytes(hardware_address.to_vec())));
+            values.push((row(mib::IF_TYPE, 2), Value::Integer(mib::WIFI)));
+            values.push((row(mib::IF_PHYS_ADDRESS, 2), Value::Bytes(hardware_address.to_vec())));
         }
         Agent::new(values)
     }

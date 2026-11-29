@@ -155,14 +155,13 @@ impl World {
     }
 
     /// Something with a fixed address starts answering SNMP at `address` on the computer's loopback,
-    /// on the simulator's SNMP port, as `kind` says (written `kind_name`). It reports nothing to the
+    /// on the simulator's SNMP port, as `kind` says. It reports nothing to the
     /// core: it never asks for an address, so only a scan finds it. It answers until the simulator
     /// stops. A socket can be bound to any address of `127.0.0.0/8` on Linux, so no setup and no
     /// privileges are needed.
     pub async fn answer_snmp(
         &self,
         kind: wrenway_snmp::Kind,
-        kind_name: String,
         address: Ipv4Addr,
         hardware_address: String,
         name: String,
@@ -173,7 +172,7 @@ impl World {
         let socket = tokio::net::UdpSocket::bind((address, self.snmp_port)).await?;
         tokio::spawn(wrenway_snmp::Agent::answering_as(kind, bytes, &name, &model).serve(socket));
         let answering = Answering {
-            kind: kind_name,
+            kind: kind.name().to_string(),
             ip_address: address.to_string(),
             port: self.snmp_port,
             hardware_address,
