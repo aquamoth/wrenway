@@ -36,9 +36,9 @@ impl VarlinkHal {
         }
         let conn = guard.as_mut().expect("connected just above");
         let call = Call::new(MethodCall { method, parameters });
-        let sent = conn.send_call(&call, vec![]).await;
+        let sent = conn.send_call(&call).await;
         let reply = match sent {
-            Ok(()) => conn.receive_reply::<Value, WireError>().await.map(|(reply, _fds)| reply),
+            Ok(()) => conn.receive_reply::<Value, WireError>().await,
             Err(e) => Err(e),
         };
         match reply {
@@ -79,19 +79,19 @@ impl Hal for VarlinkHal {
         let mut conn = connect(&self.endpoint).await?;
         let method = format!("{}.Observe", names::OBSERVATIONS);
         let call = Call::new(MethodCall { method: &method, parameters: json!({}) }).set_more(true);
-        conn.send_call(&call, vec![]).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
+        conn.send_call(&call).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
         // The stream owns its connection and reads one reply per observation. It ends when the
         // HAL goes away, or answers something that isn't an observation.
         let stream = futures_util::stream::unfold(Some(conn), |conn| async move {
             let mut conn = conn?;
             let reply = conn.receive_reply::<Observation, WireError>().await;
             match reply {
-                Ok((Ok(reply), _fds)) => {
+                Ok(Ok(reply)) => {
                     let more = reply.continues() == Some(true);
                     let observation = reply.into_parameters()?;
                     Some((observation, more.then_some(conn)))
                 }
-                Ok((Err(error), _)) => {
+                Ok(Err(error)) => {
                     tracing::warn!("the observation stream ended with an error: {error}");
                     None
                 }
@@ -136,14 +136,8 @@ impl Hal for VarlinkHal {
 }
 
 async fn connect(endpoint: &Endpoint) -> Result<Connection, HalError> {
-    let stream: Box<dyn super::ByteStream> = match endpoint {
-        Endpoint::Unix(path) => Box::new(
-            tokio::net::UnixStream::connect(path)
-                .await
-                .map_err(|e| HalError::Unreachable(format!("{endpoint}: {e}")))?,
-        ),
-    };
-    Ok(Connection::new(stream.into()))
+    let socket = endpoint.connect().await.map_err(|e| HalError::Unreachable(format!("{endpoint}: {e}")))?;
+    Ok(Connection::new(socket))
 }
 
 fn parse<R: DeserializeOwned>(method: &str, value: Value) -> Result<R, HalError> {

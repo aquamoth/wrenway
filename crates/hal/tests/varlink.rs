@@ -1,6 +1,8 @@
 //! The Varlink socket between the core and a HAL program: the core's side ([`VarlinkHal`]) against
-//! a HAL served on a real Unix socket ([`MockHal::serve`]). The mock HAL stands in for the HAL
-//! program.
+//! a HAL served on a real socket ([`MockHal::serve`]). The mock HAL stands in for the HAL program.
+//!
+//! The contract is checked on the transport that is the default where the tests run (a Unix socket
+//! on Unix, loopback TCP on Windows), and the transports themselves at the end.
 
 use std::{sync::Arc, time::Duration};
 
@@ -12,7 +14,19 @@ use wrenway_hal::{
     varlink::{Endpoint, VarlinkHal},
 };
 
-/// `mock` served on a socket in a fresh directory.
+/// How the core and the HAL reach each other.
+#[derive(Debug, Clone, Copy)]
+enum Transport {
+    Unix,
+    Tcp,
+}
+
+impl Transport {
+    /// The default where the tests run, as it is the core's and the hardware simulator's.
+    const DEFAULT: Transport = if cfg!(unix) { Transport::Unix } else { Transport::Tcp };
+}
+
+/// `mock` served on a socket: a Unix socket in a fresh directory, or a free port on the loopback.
 struct Served {
     _dir: tempfile::TempDir,
     endpoint: Endpoint,
@@ -21,10 +35,21 @@ struct Served {
 
 impl Served {
     fn start(mock: Arc<MockHal>) -> Self {
+        Self::start_on(mock, Transport::DEFAULT)
+    }
+
+    fn start_on(mock: Arc<MockHal>, transport: Transport) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let endpoint = Endpoint::Unix(dir.path().join("hal.sock"));
-        let server = mock.serve(endpoint.clone()).unwrap();
-        Served { _dir: dir, endpoint, server }
+        let endpoint = match transport {
+            Transport::Unix => Endpoint::Unix(dir.path().join("hal.sock")),
+            Transport::Tcp => Endpoint::loopback(0),
+        };
+        Self::start_at(mock, endpoint, dir)
+    }
+
+    fn start_at(mock: Arc<MockHal>, endpoint: Endpoint, dir: tempfile::TempDir) -> Self {
+        let server = mock.serve(endpoint).unwrap();
+        Served { _dir: dir, endpoint: server.endpoint().clone(), server }
     }
 
     fn client(&self) -> VarlinkHal {
@@ -209,7 +234,7 @@ async fn the_observation_stream_ends_when_the_hal_goes_away() {
 #[tokio::test]
 async fn no_hal_on_the_socket_is_unreachable() {
     let dir = tempfile::tempdir().unwrap();
-    let client = VarlinkHal::new(Endpoint::Unix(dir.path().join("nobody.sock")));
+    let client = VarlinkHal::new(nobody_on(Transport::DEFAULT, &dir).await);
 
     let err = client.handshake().await.unwrap_err();
 
@@ -302,4 +327,82 @@ async fn the_hal_gets_the_whole_rate_limits_area() {
 
     assert_eq!(mock.calls(), vec![Call::ApplyRateLimits(desired.clone())]);
     assert_eq!(mock.rate_limits(), Some(desired));
+}
+
+/// An endpoint nothing listens on: a socket file that isn't there, or a port that was free a moment
+/// ago.
+async fn nobody_on(transport: Transport, dir: &tempfile::TempDir) -> Endpoint {
+    match transport {
+        Transport::Unix => Endpoint::Unix(dir.path().join("nobody.sock")),
+        Transport::Tcp => {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            Endpoint::Tcp(listener.local_addr().unwrap())
+        }
+    }
+}
+
+// The transports themselves: the same contract and handshake over each, whichever is the default.
+
+#[tokio::test]
+async fn the_handshake_and_a_call_cross_either_transport() {
+    let transports: &[Transport] = if cfg!(unix) { &[Transport::Unix, Transport::Tcp] } else { &[Transport::Tcp] };
+    for &transport in transports {
+        let mock = MockHal::new();
+        mock.set_ports(vec![1, 2, 3, 4]);
+        let served = Served::start_on(mock.clone(), transport);
+        let client = served.client();
+
+        let handshake = client.handshake().await.unwrap();
+        client.apply_networks(Networks { wan: Some(2) }).await.unwrap();
+
+        assert_eq!(handshake.contract_version, CONTRACT_VERSION, "{transport:?}");
+        assert_eq!(handshake.ports, vec![1, 2, 3, 4], "{transport:?}");
+        assert_eq!(
+            mock.calls(),
+            vec![Call::Handshake, Call::ApplyNetworks(Networks { wan: Some(2) })],
+            "{transport:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_observation_stream_crosses_loopback_tcp_and_ends_when_the_hal_goes_away() {
+    let mock = MockHal::new();
+    mock.report(lease("02:00:00:00:00:01", Some("tablet")));
+    let mut served = Served::start_on(mock.clone(), Transport::Tcp);
+
+    let mut stream = served.client().observe().await.unwrap();
+    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", Some("tablet"))));
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+    mock.report(lease("02:00:00:00:00:02", None));
+    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:02", None)));
+
+    served.stop();
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
+    assert_eq!(ended, Ok(None));
+}
+
+#[tokio::test]
+async fn no_hal_on_a_loopback_port_is_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = VarlinkHal::new(nobody_on(Transport::Tcp, &dir).await);
+
+    let err = client.handshake().await.unwrap_err();
+
+    assert!(matches!(err, wrenway_hal::HalError::Unreachable(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_hal_that_comes_back_on_the_same_port_is_reached_again() {
+    let mut first = Served::start_on(MockHal::new(), Transport::Tcp);
+    let client = first.client();
+    client.handshake().await.unwrap();
+    first.stop();
+    assert!(matches!(client.now().await, Err(wrenway_hal::HalError::Unreachable(_))));
+
+    let second = MockHal::new();
+    let _served = Served::start_at(second.clone(), first.endpoint.clone(), tempfile::tempdir().unwrap());
+
+    client.handshake().await.unwrap();
+    assert_eq!(second.calls(), vec![Call::Handshake]);
 }

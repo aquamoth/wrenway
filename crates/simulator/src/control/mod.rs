@@ -11,7 +11,9 @@ pub mod devices;
 pub mod ports;
 pub mod snmp;
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
+
+use wrenway_hal::varlink::{Connection, Endpoint};
 
 use crate::world::World;
 
@@ -38,8 +40,10 @@ impl Control {
 }
 
 /// A connection to a running simulator's control socket.
-pub async fn connect(path: &Path) -> Result<zlink::tokio::unix::Connection, String> {
-    zlink::tokio::unix::connect(path)
+pub async fn connect(endpoint: &Endpoint) -> Result<Connection, String> {
+    let socket = endpoint
+        .connect()
         .await
-        .map_err(|e| format!("no simulator answers on {}: {e}. Start one with `wrenway-sim`.", path.display()))
+        .map_err(|e| format!("no simulator answers on {endpoint}: {e}. Start one with `wrenway-sim`."))?;
+    Ok(Connection::new(socket))
 }

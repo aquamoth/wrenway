@@ -35,9 +35,10 @@ struct Cli {
     #[arg(long, value_name = "FILE", default_value_os_t = default_db())]
     db: PathBuf,
 
-    /// The HAL's socket.
-    #[arg(long, value_name = "SOCKET", default_value_os_t = default_hal())]
-    hal: PathBuf,
+    /// The HAL's socket: a Unix socket (unix:PATH, or just PATH) or TCP on the loopback
+    /// (tcp:127.0.0.1:PORT). A Unix socket by default, and TCP on Windows.
+    #[arg(long, value_name = "SOCKET", default_value_t = Endpoint::development_default())]
+    hal: Endpoint,
 
     /// Where to serve HTTPS: the web UI, the REST API and its live updates.
     #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8443")]
@@ -69,25 +70,23 @@ enum Command {
     Openapi,
 }
 
-/// `$XDG_STATE_HOME/wrenway/store.sqlite`, or `~/.local/state/wrenway/store.sqlite`.
+/// `$XDG_STATE_HOME/wrenway/store.sqlite`, or `~/.local/state/wrenway/store.sqlite`; on Windows
+/// `%LOCALAPPDATA%\wrenway\store.sqlite`, the user's own application data that stays on this
+/// computer.
 fn default_db() -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(std::env::temp_dir);
-    state.join("wrenway/store.sqlite")
-}
-
-fn default_hal() -> PathBuf {
-    let Endpoint::Unix(path) = Endpoint::development_default();
-    path
+    let var = |name: &str| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
+    let state = if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else {
+        var("XDG_STATE_HOME").or_else(|| var("HOME").map(|h| h.join(".local/state")))
+    };
+    state.unwrap_or_else(std::env::temp_dir).join("wrenway").join("store.sqlite")
 }
 
 /// `web/dist` in the checkout this core was built from. An image names its own directory.
 fn default_ui() -> PathBuf {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("web/dist")
+    crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("web").join("dist")
 }
 
 fn main() -> ExitCode {
@@ -137,8 +136,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     }
     let server = web::serve(engine.clone(), Listeners { https, http }, certificate, cli.ui);
 
-    let hal = std::sync::Arc::new(VarlinkHal::new(Endpoint::Unix(cli.hal.clone())));
-    tracing::info!("HAL socket: {}", cli.hal.display());
+    tracing::info!("HAL socket: {}", cli.hal);
+    let hal = std::sync::Arc::new(VarlinkHal::new(cli.hal));
     let link = hal_link::run(engine, hal, Duration::from_millis(500));
 
     tokio::select! {

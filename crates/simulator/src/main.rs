@@ -9,12 +9,12 @@ mod control;
 mod hal;
 mod world;
 
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{net::SocketAddr, process::ExitCode, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use wrenway_hal::{
     CONTRACT_VERSION,
-    varlink::{Endpoint, HalServer, runtime_dir},
+    varlink::{Endpoint, HalServer, transport::DEVELOPMENT_CONTROL_PORT},
 };
 
 use control::{areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, ports::PortsProxy, snmp::SnmpProxy};
@@ -27,13 +27,15 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// The HAL's socket, which the core connects to.
-    #[arg(long, global = true, value_name = "SOCKET", default_value_os_t = default_hal())]
-    socket: PathBuf,
+    /// The HAL's socket, which the core connects to: a Unix socket (unix:PATH, or just PATH) or TCP
+    /// on the loopback (tcp:127.0.0.1:PORT). A Unix socket by default, and TCP on Windows.
+    #[arg(long, global = true, value_name = "SOCKET", default_value_t = Endpoint::development_default())]
+    socket: Endpoint,
 
-    /// The simulator's control socket, which its subcommands (or `varlinkctl`) talk to.
-    #[arg(long, global = true, value_name = "SOCKET", default_value_os_t = runtime_dir().join("simulator.sock"))]
-    control: PathBuf,
+    /// The simulator's control socket, which its subcommands (or `varlinkctl`) talk to, written as
+    /// --socket is.
+    #[arg(long, global = true, value_name = "SOCKET", default_value_t = default_control())]
+    control: Endpoint,
 }
 
 #[derive(Debug, Subcommand)]
@@ -146,9 +148,10 @@ fn default_core_https() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8443))
 }
 
-fn default_hal() -> PathBuf {
-    let Endpoint::Unix(path) = Endpoint::development_default();
-    path
+/// The control socket unless told otherwise: `simulator.sock` beside the HAL's, or
+/// `tcp:127.0.0.1:8442` on Windows.
+fn default_control() -> Endpoint {
+    Endpoint::development("simulator.sock", DEVELOPMENT_CONTROL_PORT)
 }
 
 fn main() -> ExitCode {
@@ -258,40 +261,45 @@ fn print_upstream(
 
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM.
 async fn serve(
-    socket: PathBuf,
-    control: PathBuf,
+    socket: Endpoint,
+    control: Endpoint,
     contract_version: u32,
     core_https: SocketAddr,
     snmp_port: u16,
 ) -> Result<(), String> {
     let world = Arc::new(world::World::new(core_https, snmp_port));
     let hal = Arc::new(hal::SimHal { world: world.clone(), contract_version });
-    let hal_server =
-        HalServer::bind(hal, &Endpoint::Unix(socket.clone())).map_err(|e| format!("{}: {e}", socket.display()))?;
-    wrenway_hal::varlink::prepare_socket_path(&control).map_err(|e| format!("{}: {e}", control.display()))?;
-    let control_listener = zlink::tokio::unix::bind(&control).map_err(|e| format!("{}: {e}", control.display()))?;
+    let hal_server = HalServer::bind(hal, &socket).await.map_err(|e| format!("{socket}: {e}"))?;
+    let control_listener = control.bind().await.map_err(|e| format!("{control}: {e}"))?;
+    // Where each listens, with the port it took for a TCP port 0.
+    println!("HAL socket: {}", hal_server.endpoint());
+    println!("control socket: {}", control_listener.endpoint());
     let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
-    println!("HAL socket: {}", socket.display());
-    println!("control socket: {}", control.display());
 
     // Both servers run on this one thread: a zlink server can't move between threads. So does the
-    // alarm, which wakes the core when the clock reaches the time it asked for.
-    let result = tokio::select! {
+    // alarm, which wakes the core when the clock reaches the time it asked for. A Unix socket's file
+    // is removed as its server stops.
+    tokio::select! {
         r = hal_server.run_until(std::future::pending()) => r.map_err(|e| e.to_string()),
         r = control_server.run() => r.map_err(|e| e.to_string()),
         () = world.run_alarm() => Ok(()),
         () = stopped() => Ok(()),
-    };
-    let _ = std::fs::remove_file(&socket);
-    let _ = std::fs::remove_file(&control);
-    result
+    }
 }
 
+/// Ctrl-C, or SIGTERM on Unix. (Windows has no SIGTERM: a program stopped there is ended at once,
+/// which the core takes as a HAL that went away.)
 async fn stopped() {
-    let mut terminate =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = terminate.recv() => {}
+    let interrupt = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
+        tokio::select! {
+            _ = interrupt => {}
+            _ = terminate.recv() => {}
+        }
     }
+    #[cfg(not(unix))]
+    let _ = interrupt.await;
 }
