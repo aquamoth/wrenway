@@ -6,6 +6,8 @@ mod accounts;
 mod changesets;
 mod devices;
 mod groups;
+mod infrastructure;
+mod jobs;
 mod revisions;
 mod schedules;
 mod setup;
@@ -19,6 +21,8 @@ pub use changesets::{
 };
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};
+pub use infrastructure::{Infrastructure, InfrastructureStatus};
+pub use jobs::{Job, JobId, JobKind, JobState, JobStatus, Progress, ScanResult};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};

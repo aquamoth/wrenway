@@ -16,7 +16,11 @@
 //! before the HAL is handed anything. Its deadline joins the alarm (below): the core keeps no timer
 //! of its own for it either.
 //!
-//! Four locks, for four jobs:
+//! **The scan** ([`Engine::scan`]) is a job: it runs on by itself, and clients follow it on the
+//! `jobs` topic. What it finds is observed, not set: the switches and access points, and the devices
+//! with a fixed address, go in the store as observations, like a lease.
+//!
+//! Five locks, for five purposes:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
 //!   at a time and areas reach the HAL in the order they were decided;
 //! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
@@ -24,7 +28,8 @@
 //! - `ports`, `online` and `clock` (plain locks) guard the box's ports, the devices on the network
 //!   and the last reading of the HAL's clock, which is live state kept in memory, never in the
 //!   store (see [`Ports`] and [`Online`]). When `store` is needed too, it is taken first; these
-//!   three are never held together.
+//!   three are never held together;
+//! - `jobs` (a plain lock) guards the jobs, held only to read or change them, never with another.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -39,6 +44,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use futures_util::StreamExt;
+
 use jiff::Zoned;
 use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, ClockReading, Hal, HalError, Observation};
@@ -50,13 +57,15 @@ use crate::{
     observations::{Online, PortLeases, Ports, SeenDevice},
     refusal::Refusal,
     resources::{
-        Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Preview,
-        PreviewStatus, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Schedule, Setup, Wan, WanId,
+        Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
+        Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, Revision,
+        RevisionId, RevisionStatus, ScanResult, Schedule, Setup, Wan, WanId,
     },
     rules::{self, Verdict},
+    scan::{Found, Scanner},
     state::{
-        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, OverrideKind, Role, ScheduleId,
-        ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
+        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, OverrideKind, Role,
+        ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch,
     },
     store::{Store, StoreError, WindowAfter},
 };
@@ -87,6 +96,10 @@ pub enum Changed {
     /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
     /// appliance was activated.
     Setup(Setup),
+    /// A switch or an access point as it is now: a scan found it.
+    Infrastructure(Infrastructure),
+    /// A job as it is now: it started, went on, or ended.
+    Job(Job),
 }
 
 /// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
@@ -113,7 +126,24 @@ pub struct Engine {
     live: broadcast::Sender<Changed>,
     /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
     hashing: tokio::sync::Semaphore,
+    /// How a scan reads the network; `None` for a core that scans no address.
+    scanner: Option<Scanner>,
+    /// The jobs since the core started: kept in memory only, since what a job did is kept where it
+    /// belongs (see [`MOST_JOBS`]).
+    jobs: Mutex<Jobs>,
 }
+
+/// The jobs the engine keeps: the newest, at most [`MOST_JOBS`], oldest first.
+#[derive(Default)]
+struct Jobs {
+    /// The number the next job gets.
+    next: u64,
+    list: Vec<Job>,
+}
+
+/// How many jobs the engine keeps, the running ones included: a client needs the one it started,
+/// and the latest of each kind.
+const MOST_JOBS: usize = 16;
 
 /// How many password hashes the engine works out at once. Each takes 19 MiB of memory and tens of
 /// milliseconds of CPU, and signing in needs no session, so without a limit anyone on the network
@@ -135,7 +165,17 @@ struct HalConnection {
 }
 
 impl Engine {
+    /// An engine on `store` whose scan reads no address: for tests that don't scan.
     pub fn new(store: impl Store + 'static) -> Arc<Self> {
+        Self::build(store, None)
+    }
+
+    /// An engine on `store` whose scan reads the network with `scanner`.
+    pub fn with_scanner(store: impl Store + 'static, scanner: Scanner) -> Arc<Self> {
+        Self::build(store, Some(scanner))
+    }
+
+    fn build(store: impl Store + 'static, scanner: Option<Scanner>) -> Arc<Self> {
         Arc::new(Engine {
             store: Mutex::new(Box::new(store)),
             connection: tokio::sync::Mutex::new(HalConnection {
@@ -148,6 +188,8 @@ impl Engine {
             clock: Mutex::new(None),
             live: broadcast::channel(256).0,
             hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
+            scanner,
+            jobs: Mutex::new(Jobs::default()),
         })
     }
 
@@ -460,6 +502,142 @@ impl Engine {
             .confirm_window()?
             .filter(|window| revision.as_ref().is_some_and(|r| window.status.revisions.contains(r)));
         Ok(applied(revision, pending))
+    }
+
+    // ---- the scan, switches and access points, and jobs ----
+
+    /// Every switch and access point a scan has found, in the order first found.
+    pub fn infrastructure(&self) -> Result<Vec<Infrastructure>, Error> {
+        Ok(derive::infrastructure(&self.store().seen_infrastructure()?))
+    }
+
+    pub fn infrastructure_item(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
+        let seen = self.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
+        Ok(derive::infrastructure_item(&seen))
+    }
+
+    /// Every job since the core started, at most [`MOST_JOBS`] of the newest, oldest first.
+    pub fn jobs(&self) -> Vec<Job> {
+        self.held_jobs().list.clone()
+    }
+
+    pub fn job(&self, id: &JobId) -> Result<Job, Error> {
+        self.held_jobs().list.iter().find(|job| job.id == *id).cloned().ok_or_else(|| no_job(id).into())
+    }
+
+    /// Starts a scan of the network, as a job, and answers it at once; the scan runs on by itself.
+    /// While one runs, it answers that one instead, so two clients that start one at once follow the
+    /// same scan. Clients hear the job as it starts, as it goes (every whole percent of the addresses
+    /// read) and once it is done, and what it finds as it is found: each switch and access point, and
+    /// each device with a fixed address that no lease had shown.
+    ///
+    /// Whatever it finds is stamped with the time the scan started, by the HAL's clock, or the last
+    /// reading of it while no HAL is connected; with no reading at all it is refused (422 `no_hal`).
+    pub async fn scan(self: &Arc<Self>, by: Option<Author>) -> Result<Job, Error> {
+        let fresh = read_clock(&*self.connection.lock().await).await;
+        let at = fresh.or_else(|| self.now()).ok_or_else(|| no_hal("it can't scan"))?.timestamp();
+        let total = self.scanner.as_ref().map_or(0, |s| s.range.len());
+        let job = {
+            let mut jobs = self.held_jobs();
+            let running =
+                jobs.list.iter().find(|j| j.status.kind == JobKind::Scan && j.status.state == JobState::Running);
+            if let Some(running) = running {
+                return Ok(running.clone());
+            }
+            jobs.next += 1;
+            let job = Job {
+                id: JobId(jobs.next.to_string()),
+                status: JobStatus {
+                    kind: JobKind::Scan,
+                    state: JobState::Running,
+                    progress: Progress { done: 0, total: u32::try_from(total).unwrap_or(u32::MAX) },
+                    started_by: by,
+                    started_at: at,
+                    result: None,
+                    error: None,
+                },
+            };
+            if jobs.list.len() == MOST_JOBS
+                && let Some(oldest) = jobs.list.iter().position(|j| j.status.state != JobState::Running)
+            {
+                jobs.list.remove(oldest);
+            }
+            jobs.list.push(job.clone());
+            job
+        };
+        self.announce(Changed::Job(job.clone()));
+        tokio::spawn(self.clone().run_scan(job.id.clone(), at));
+        Ok(job)
+    }
+
+    /// Runs the scan of job `id`, started `at`, to its end.
+    async fn run_scan(self: Arc<Self>, id: JobId, at: jiff::Timestamp) {
+        let mut sweep = match &self.scanner {
+            Some(scanner) => scanner.sweep().boxed(),
+            None => futures_util::stream::empty().boxed(),
+        };
+        let mut result = ScanResult::default();
+        let mut failed = None;
+        while let Some(read) = sweep.next().await {
+            if let Some(found) = read {
+                match self.found(&found, at).await {
+                    Ok(Recorded::Infrastructure(item)) => result.infrastructure.push(item),
+                    Ok(Recorded::Device(device)) => result.devices.push(device),
+                    Err(e) => {
+                        tracing::error!("the scan couldn't keep what it found at {}: {e}", found.ip_address);
+                        failed = Some(e.to_string());
+                    }
+                }
+            }
+            self.change_job(&id, |status| {
+                let before = percent(&status.progress);
+                status.progress.done += 1;
+                before != percent(&status.progress)
+            });
+        }
+        self.change_job(&id, |status| {
+            status.state = if failed.is_some() { JobState::Failed } else { JobState::Done };
+            status.error = failed;
+            status.result = Some(result);
+            true
+        });
+    }
+
+    /// Keeps what a scan found, stamped `at`, and tells clients: a switch or an access point as
+    /// infrastructure, anything else as a device. A new device is placed at the HAL at once, in
+    /// Untrusted (black-holed until Activate), by its hardware address, as one that asked for an
+    /// address would be.
+    async fn found(&self, found: &Found, at: jiff::Timestamp) -> Result<Recorded, Error> {
+        if let Some(kind) = found.kind {
+            let seen = self.store().record_infrastructure(found, kind, at)?;
+            self.announce(Changed::Infrastructure(derive::infrastructure_item(&seen)));
+            return Ok(Recorded::Infrastructure(seen.id));
+        }
+        let mut conn = self.connection.lock().await;
+        let (seen, new) = self.store().record_found_device(found, at)?;
+        if new {
+            let device = derive::device(&self.store().state()?, &seen, &self.online());
+            let desired = self.desired()?;
+            self.saved(&mut conn, desired, Changed::Device(device)).await;
+        }
+        Ok(Recorded::Device(seen.id))
+    }
+
+    /// Changes job `id` with `change`, and tells clients when it says the change is worth telling.
+    fn change_job(&self, id: &JobId, change: impl FnOnce(&mut JobStatus) -> bool) {
+        let changed = {
+            let mut jobs = self.held_jobs();
+            let Some(job) = jobs.list.iter_mut().find(|j| j.id == *id) else { return };
+            change(&mut job.status).then(|| job.clone())
+        };
+        if let Some(job) = changed {
+            self.announce(Changed::Job(job));
+        }
+    }
+
+    fn held_jobs(&self) -> MutexGuard<'_, Jobs> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// What a changeset is worked out on: the current state, the revision it is (`None` before
@@ -1200,6 +1378,28 @@ impl Engine {
         // Every change to it is one whole call, so a poisoned lock is still safe to use.
         self.ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// What the scan kept of one thing it found.
+enum Recorded {
+    Infrastructure(InfrastructureId),
+    Device(DeviceId),
+}
+
+/// How far a job has come, in whole percent.
+fn percent(progress: &Progress) -> u64 {
+    match progress.total {
+        0 => 100,
+        total => u64::from(progress.done) * 100 / u64::from(total),
+    }
+}
+
+fn no_infrastructure(id: &InfrastructureId) -> Refusal {
+    Refusal::not_found("no_such_infrastructure", format!("There is no switch or access point {id}."))
+}
+
+fn no_job(id: &JobId) -> Refusal {
+    Refusal::not_found("no_such_job", format!("There is no job {id}."))
 }
 
 /// What a changeset is worked out on (see [`Engine::current`]).
@@ -4135,5 +4335,169 @@ mod tests {
         assert!(!engine.group(&GroupId::visitors()).unwrap().spec.paused);
         let nothing_open = engine.preview(&both, None).await.unwrap();
         assert_eq!(nothing_open.status.joins, None);
+    }
+
+    // ---- the scan ----
+
+    /// Readings from a table, by address: what answers at each.
+    struct Table(std::collections::BTreeMap<std::net::Ipv4Addr, crate::scan::Reading>);
+
+    #[async_trait::async_trait]
+    impl crate::scan::Reader for Table {
+        async fn read(&self, address: std::net::Ipv4Addr) -> Option<crate::scan::Reading> {
+            // Each read takes a moment, as over the network, so a scan is still running when a test
+            // looks.
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            self.0.get(&address).cloned()
+        }
+    }
+
+    /// What a unit answers at `192.0.2.N`: it bridges (`services` 2) or not, with a Wi-Fi radio or
+    /// not, named `name`, with the hardware address `02:00:00:00:00:N`.
+    fn answering(n: u8, services: i64, wifi: bool, name: &str) -> (std::net::Ipv4Addr, crate::scan::Reading) {
+        use crate::scan::{Interface, Reading};
+        let mut interfaces = vec![Interface { kind: Some(6), hardware_address: vec![2, 0, 0, 0, 0, n] }];
+        if wifi {
+            interfaces.push(Interface { kind: Some(71), hardware_address: vec![2, 0, 0, 0, 1, n] });
+        }
+        let reading = Reading {
+            name: Some(name.into()),
+            description: Some(format!("Example {name}")),
+            services: Some(services),
+            interfaces,
+        };
+        (std::net::Ipv4Addr::new(192, 0, 2, n), reading)
+    }
+
+    /// An engine connected to the mock HAL, whose scan reads `192.0.2.16/28` (14 addresses) from
+    /// `answers`.
+    async fn scanning(answers: Vec<(std::net::Ipv4Addr, crate::scan::Reading)>) -> (Arc<Engine>, Arc<MockHal>) {
+        let scanner =
+            Scanner { range: "192.0.2.16/28".parse().unwrap(), reader: Arc::new(Table(answers.into_iter().collect())) };
+        let engine = Engine::with_scanner(SqliteStore::open_in_memory().unwrap(), scanner);
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+        (engine, mock)
+    }
+
+    /// Job `id` once it has ended.
+    async fn ended(engine: &Engine, id: &JobId) -> Job {
+        for _ in 0..500 {
+            let job = engine.job(id).unwrap();
+            if job.status.state != JobState::Running {
+                return job;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("job {id} never ended")
+    }
+
+    fn root() -> Option<Author> {
+        Some(Author { account: AccountId::root(), via: Via::Web })
+    }
+
+    #[tokio::test]
+    async fn a_scan_is_a_job_that_finds_the_switches_and_access_points_and_keeps_them() {
+        let (engine, mock) =
+            scanning(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
+        let started_at: jiff::Timestamp = "2031-06-07T08:09:10Z".parse().unwrap();
+        mock.set_time(started_at);
+
+        let job = engine.scan(root()).await.unwrap();
+
+        assert_eq!(job.status.kind, JobKind::Scan);
+        assert_eq!(job.status.state, JobState::Running);
+        assert_eq!(job.status.progress, Progress { done: 0, total: 14 });
+        assert_eq!(job.status.started_by, root());
+        assert_eq!(job.status.started_at, started_at);
+        let done = ended(&engine, &job.id).await;
+        assert_eq!(done.status.state, JobState::Done);
+        assert_eq!(done.status.progress, Progress { done: 14, total: 14 });
+        let found = engine.infrastructure().unwrap();
+        let kinds: Vec<_> = found.iter().map(|i| (i.spec.name.as_str(), i.spec.kind)).collect();
+        assert_eq!(kinds.len(), 2);
+        assert!(kinds.contains(&("hall-switch", state::InfrastructureKind::Switch)));
+        assert!(kinds.contains(&("attic-ap", state::InfrastructureKind::AccessPoint)));
+        let mut ids: Vec<_> = found.iter().map(|i| i.id.clone()).collect();
+        let mut result = done.status.result.unwrap();
+        ids.sort();
+        result.infrastructure.sort();
+        assert_eq!(result, ScanResult { infrastructure: ids, devices: vec![] });
+        assert!(found.iter().all(|i| i.status.first_seen == started_at && !i.status.adoptable));
+        assert_eq!(engine.devices().unwrap(), vec![], "a switch or an access point is no device");
+    }
+
+    #[tokio::test]
+    async fn a_device_with_a_fixed_address_that_the_scan_found_lands_in_untrusted_black_holed_at_the_hal() {
+        // A printer: layers 4 and 7, no bridge.
+        let (engine, mock) = scanning(vec![answering(29, 72, false, "printer")]).await;
+
+        let job = engine.scan(root()).await.unwrap();
+        let done = ended(&engine, &job.id).await;
+
+        let devices = engine.devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].spec, DeviceSpec { name: "printer".into(), group: GroupId::untrusted(), paused: false });
+        assert_eq!(devices[0].status.ip_address.as_deref(), Some("192.0.2.29"));
+        assert_eq!(devices[0].status.hardware_addresses, vec!["02:00:00:00:00:1d".to_string()]);
+        assert_eq!(done.status.result.unwrap().devices, vec![devices[0].id.clone()]);
+        assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:1d".to_string()]);
+        assert_eq!(engine.infrastructure().unwrap(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_device_that_asked_for_an_address_is_found_by_the_scan_as_it_is() {
+        let (engine, _mock) = scanning(vec![answering(29, 72, false, "printer")]).await;
+        engine.observed(lease("02:00:00:00:00:1d", "office-printer")).await.unwrap();
+        let before = engine.devices().unwrap();
+
+        let job = engine.scan(root()).await.unwrap();
+        let done = ended(&engine, &job.id).await;
+
+        assert_eq!(engine.devices().unwrap(), before);
+        assert_eq!(done.status.result.unwrap().devices, vec![before[0].id.clone()]);
+    }
+
+    #[tokio::test]
+    async fn a_scan_started_while_one_runs_is_that_one() {
+        let (engine, _mock) = scanning(vec![]).await;
+
+        let first = engine.scan(root()).await.unwrap();
+        let second = engine.scan(None).await.unwrap();
+
+        assert_eq!(second.id, first.id);
+        let first = ended(&engine, &first.id).await;
+        let third = engine.scan(None).await.unwrap();
+        assert_ne!(third.id, first.id, "once it has ended, a scan is a new job");
+        assert_eq!(engine.jobs().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn clients_hear_the_job_as_it_starts_goes_on_and_ends_and_each_find_as_it_is_found() {
+        let (engine, _mock) = scanning(vec![answering(21, 2, false, "hall-switch")]).await;
+        let mut live = engine.subscribe();
+
+        let job = engine.scan(root()).await.unwrap();
+        ended(&engine, &job.id).await;
+
+        let mut heard = Vec::new();
+        while let Ok(changed) = live.try_recv() {
+            heard.push(changed);
+        }
+        let jobs: Vec<_> =
+            heard.iter().filter_map(|c| if let Changed::Job(j) = c { Some(j.clone()) } else { None }).collect();
+        assert_eq!(jobs.first().unwrap().status.progress.done, 0);
+        assert_eq!(jobs.last().unwrap().status.state, JobState::Done);
+        assert!(jobs.len() > 2, "and as it went: {}", jobs.len());
+        assert!(heard.iter().any(|c| matches!(c, Changed::Infrastructure(i) if i.spec.name == "hall-switch")));
+    }
+
+    #[tokio::test]
+    async fn a_scan_is_refused_before_any_hal_has_told_the_time() {
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+
+        let Err(Error::Refused(refusal)) = engine.scan(root()).await else { panic!("refused") };
+
+        assert_eq!(refusal.code(), "no_hal");
     }
 }
