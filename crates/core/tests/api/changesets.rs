@@ -438,26 +438,56 @@ async fn applying_a_previewed_changeset_is_refused_when_something_it_touches_cha
     assert_eq!(core.post("/api/v1/changesets", gone).await.1["code"], "no_such_revision");
 }
 
-#[tokio::test]
-async fn a_changeset_that_cuts_the_callers_own_management_access_is_risky_for_that_caller_alone() {
-    let core = TestCore::activated().await;
+/// An activated appliance with the tablet in Home, and a browser on it.
+async fn on_the_tablet_at_home(core: &TestCore) -> Client {
     let (tablet, on_the_tablet) = core.device_browser(TABLET, "tablet", "127.0.2.1").await;
     let id = tablet["id"].as_str().unwrap();
     assert_eq!(core.patch(&format!("/api/v1/devices/{id}"), json!({ "spec": { "group": "home" } })).await.0, 200);
-    let pause_home = changeset(json!([{ "op": "update_group", "id": "home", "spec": { "paused": true } }]));
+    on_the_tablet
+}
 
-    let (_, from_the_tablet) = on_the_tablet.post("/api/v1/changesets/preview", pause_home.clone()).await;
-    let (_, from_elsewhere) = core.post("/api/v1/changesets/preview", pause_home).await;
+#[tokio::test]
+async fn a_changeset_that_cuts_the_callers_own_management_access_says_so_to_that_caller_alone() {
+    let core = TestCore::activated().await;
+    let on_the_tablet = on_the_tablet_at_home(&core).await;
+    let off = changeset(json!([{ "op": "update_group", "id": "home", "spec": { "management": false } }]));
 
+    let (_, from_the_tablet) = on_the_tablet.post("/api/v1/changesets/preview", off.clone()).await;
+    let (_, from_elsewhere) = core.post("/api/v1/changesets/preview", off).await;
+
+    let codes = |preview: &Value| {
+        preview["status"]["warnings"].as_array().unwrap().iter().map(|w| w["code"].clone()).collect::<Vec<_>>()
+    };
     assert_eq!(from_the_tablet["status"]["risky"], true);
-    assert_eq!(from_the_tablet["status"]["warnings"][0]["code"], "cuts_your_management_access");
-    assert_eq!(
-        (&from_elsewhere["status"]["risky"], &from_elsewhere["status"]["warnings"]),
-        (&json!(false), &json!([]))
-    );
+    assert_eq!(codes(&from_the_tablet), ["cuts_your_management_access", "management_access"]);
+    assert_eq!(codes(&from_elsewhere), ["management_access"]);
 
     let (status, applied) = on_the_tablet.post("/api/v1/changesets", json!({ "spec": from_the_tablet["spec"] })).await;
     assert_eq!((status, &applied["status"]["pending"]["id"]), (201, &json!("3")), "it opens the window");
+}
+
+#[tokio::test]
+async fn a_changeset_or_a_rollback_that_pauses_or_moves_the_callers_device_is_refused_for_that_caller_alone() {
+    let core = TestCore::activated().await;
+    let on_the_tablet = on_the_tablet_at_home(&core).await;
+    let pause_home = changeset(json!([
+        { "op": "update_group", "id": "visitors", "spec": { "paused": true } },
+        { "op": "update_group", "id": "home", "spec": { "paused": true } },
+    ]));
+    let refusal = json!({
+        "code": "cuts_your_own_access",
+        "message": "The device you are using, \"tablet\", is in access group \"Home\": pausing the group would cut \
+                    you off, so you can't pause it."
+    });
+
+    assert_eq!(on_the_tablet.post("/api/v1/changesets/preview", pause_home.clone()).await, (422, refusal.clone()));
+    assert_eq!(on_the_tablet.post("/api/v1/changesets", pause_home.clone()).await, (422, refusal));
+    assert_eq!(core.get("/api/v1/groups/visitors").await.1["spec"]["paused"], false, "all or none");
+    // At revision 1 nobody had moved the tablet yet: it was in Untrusted.
+    let (status, rollback) = on_the_tablet.post("/api/v1/revisions/1/rollback", json!({})).await;
+    assert_eq!((status, &rollback["code"]), (422, &json!("cuts_your_own_access")));
+
+    assert_eq!(core.post("/api/v1/changesets", pause_home).await.0, 201, "from no device");
 }
 
 #[tokio::test]

@@ -207,12 +207,15 @@ impl Engine {
         Ok(wan)
     }
 
-    /// Changes what people set for a device. The change is saved before this returns.
+    /// Changes what people set for a device. The change is saved before this returns. `caller` is the
+    /// device the request comes from, when the core can tell: the lockout rules keep it from pausing
+    /// or moving itself ([`rules::check`]).
     pub async fn update_device(
         &self,
         id: &DeviceId,
         patch: &DeviceSpecPatch,
         by: Option<Author>,
+        caller: Option<&DeviceId>,
     ) -> Result<Device, Error> {
         let mut conn = self.connection.lock().await;
         let (seen, before) = {
@@ -226,7 +229,7 @@ impl Engine {
         let Some(Made { state, summary }) = made else {
             return Ok(derive::device(&before, seen, &self.online()));
         };
-        let desired = self.commit(&mut conn, by, &state, summary).await?;
+        let desired = self.commit_change(&mut conn, by, &state, summary, false, caller).await?;
         let device = derive::device(&state, seen, &self.online());
         self.saved(&mut conn, desired, Changed::Device(device.clone())).await;
         Ok(device)
@@ -242,8 +245,15 @@ impl Engine {
     }
 
     /// Changes what people set for an access group, such as its name. The change is saved before
-    /// this returns.
-    pub async fn update_group(&self, id: &GroupId, patch: &GroupSpecPatch, by: Option<Author>) -> Result<Group, Error> {
+    /// this returns. `caller` is the device the request comes from, when the core can tell: the
+    /// lockout rules keep it from pausing the group it is in ([`rules::check`]).
+    pub async fn update_group(
+        &self,
+        id: &GroupId,
+        patch: &GroupSpecPatch,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Group, Error> {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
         let operation = Operation::UpdateGroup { id: id.clone(), spec: patch.clone() };
@@ -251,7 +261,7 @@ impl Engine {
         let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return Ok(derive::group(&before, id, self.now().as_ref()).ok_or_else(|| no_group(id))?);
         };
-        let desired = self.commit(&mut conn, by, &state, summary).await?;
+        let desired = self.commit_change(&mut conn, by, &state, summary, false, caller).await?;
         let group = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
         self.saved(&mut conn, desired, Changed::Group(group.clone())).await;
         Ok(group)
@@ -431,7 +441,7 @@ impl Engine {
         let Some(Made { state, summary }) = made else {
             return Ok(applied(None, None));
         };
-        self.commit_change(&mut conn, by, &state, summary, false, current.device(caller)).await?;
+        self.commit_change(&mut conn, by, &state, summary, false, caller).await?;
         // Under the connection lock nothing else saves a revision, so the newest is this one.
         let revision = match before.activated {
             true => self.store().latest_revisions(None, 1)?.pop(),
@@ -744,6 +754,10 @@ impl Engine {
     ///
     /// It takes the HAL connection to change (`&mut`), not only to read, because a change that comes
     /// too late hands the HAL the reverted state itself, before it is refused.
+    ///
+    /// It hands the rules no caller: it is for the single writes that never pause or move a device,
+    /// nor pause a group (the WAN, the schedules and their overrides, a new password). Those that may
+    /// call [`Engine::commit_change`] with the device the request comes from.
     async fn commit(
         &self,
         conn: &mut HalConnection,
@@ -755,7 +769,9 @@ impl Engine {
     }
 
     /// [`Engine::commit`], for a change that is a rollback when `rollback` is set, asked from the device
-    /// `caller` when the core can tell (which the rules need).
+    /// `caller` when the core can tell, which the rules need: the lockout rules, and whether it cuts
+    /// the caller's own management access. A single write that may pause or move a device, or pause
+    /// a group, hands its caller in here, as a changeset does.
     async fn commit_change(
         &self,
         conn: &mut HalConnection,
@@ -763,16 +779,18 @@ impl Engine {
         state: &state::State,
         summary: String,
         rollback: bool,
-        caller: Option<&SeenDevice>,
+        caller: Option<&DeviceId>,
     ) -> Result<Desired, Error> {
         // The time is asked of the HAL while the store is not locked: the store's lock is never held
         // while the engine waits on the HAL. (The state and the window are read in a statement of
         // their own, so the lock taken to read them is let go before the wait.)
-        let (before, window) = {
+        let (before, window, caller) = {
             let store = self.store();
-            (store.state()?, store.window()?)
+            let caller = caller.map(|id| store.seen_device(id)).transpose()?.flatten();
+            (store.state()?, store.window()?, caller)
         };
-        let verdict = rules::check(&rules::Change { before: &before, after: state, rollback, caller })?;
+        let verdict =
+            rules::check(&rules::Change { before: &before, after: state, rollback, caller: caller.as_ref() })?;
         let stamp = match before.activated {
             true => Some(stamp_revision(conn, by, "nothing can be changed").await?),
             false => None,
@@ -828,7 +846,15 @@ impl Engine {
     /// who is signed in (so a rollback signs nobody out, and the client can confirm), the wizard's
     /// place, and everything the appliance only observes. Every revision holds the appliance
     /// activated, so no rollback goes back to first boot.
-    pub async fn roll_back(&self, to: RevisionId, by: Option<Author>) -> Result<ConfirmWindow, Error> {
+    ///
+    /// `caller` is the device the request comes from, when the core can tell: a rollback that would
+    /// pause or move it, or pause its group, is refused as any change is ([`rules::check`]).
+    pub async fn roll_back(
+        &self,
+        to: RevisionId,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<ConfirmWindow, Error> {
         let mut conn = self.connection.lock().await;
         let (before, state) = {
             let store = self.store();
@@ -840,7 +866,7 @@ impl Engine {
             return Err(Refusal::invalid("already_there", message).into());
         }
         let summary = format!("Rolled back to revision {}", to.0);
-        let desired = self.commit_change(&mut conn, by, &state, summary, true, None).await?;
+        let desired = self.commit_change(&mut conn, by, &state, summary, true, caller).await?;
         let changed = self.state_changed(&before, &state);
         hand_over_saved(&mut conn, desired).await;
         self.announce_all(changed?);
@@ -1531,7 +1557,7 @@ mod tests {
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
         let id = engine.devices().unwrap()[0].id.clone();
 
-        engine.update_device(&id, &rename("tablet"), None).await.unwrap();
+        engine.update_device(&id, &rename("tablet"), None, None).await.unwrap();
         engine.observed(lease("02:00:00:00:00:01", "android-7f3a")).await.unwrap();
 
         assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
@@ -1544,7 +1570,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let renamed = engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
+        let renamed = engine.update_device(&id, &rename("Kitchen tablet"), None, None).await.unwrap();
 
         assert_eq!(renamed.spec.name, "Kitchen tablet");
         assert_eq!(engine.device(&id).unwrap(), renamed);
@@ -1558,7 +1584,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         mock.clear_calls();
 
-        engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
+        engine.update_device(&id, &rename("Kitchen tablet"), None, None).await.unwrap();
 
         assert_eq!(mock.calls(), vec![]);
     }
@@ -1570,7 +1596,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         engine.disconnected().await;
 
-        engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
+        engine.update_device(&id, &rename("Kitchen tablet"), None, None).await.unwrap();
         let later = MockHal::new();
         engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
 
@@ -1582,7 +1608,7 @@ mod tests {
     async fn renaming_a_device_that_does_not_exist_is_refused() {
         let (engine, _mock) = connected_engine().await;
 
-        let err = engine.update_device(&DeviceId("7".into()), &rename("Kitchen tablet"), None).await.unwrap_err();
+        let err = engine.update_device(&DeviceId("7".into()), &rename("Kitchen tablet"), None, None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!(refusal.kind, RefusalKind::NotFound);
@@ -1596,7 +1622,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let err = engine.update_device(&id, &rename(" "), None).await.unwrap_err();
+        let err = engine.update_device(&id, &rename(" "), None, None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!(refusal.kind, RefusalKind::Invalid);
@@ -1690,7 +1716,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let moved = engine.update_device(&id, &move_to(GroupId::visitors()), None).await.unwrap();
+        let moved = engine.update_device(&id, &move_to(GroupId::visitors()), None, None).await.unwrap();
 
         assert_eq!(moved.spec.group, GroupId::visitors());
         assert_eq!(moved.spec.name, "tablet");
@@ -1706,8 +1732,8 @@ mod tests {
         let [tablet, laptop] = [0, 1].map(|i| engine.devices().unwrap()[i].id.clone());
         let handed = mock.calls();
 
-        engine.update_device(&tablet, &move_to(GroupId::home()), None).await.unwrap();
-        engine.update_device(&laptop, &move_to(GroupId::visitors()), None).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::home()), None, None).await.unwrap();
+        engine.update_device(&laptop, &move_to(GroupId::visitors()), None, None).await.unwrap();
 
         assert_eq!(mock.calls(), handed, "nothing is routed until Activate, so the HAL is handed nothing new");
         assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:01", "02:00:00:00:00:02"]);
@@ -1722,8 +1748,8 @@ mod tests {
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
             let id = engine.devices().unwrap()[0].id.clone();
-            engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
-            engine.update_device(&id, &move_to(GroupId::black_hole()), None).await.unwrap();
+            engine.update_device(&id, &rename("Kitchen tablet"), None, None).await.unwrap();
+            engine.update_device(&id, &move_to(GroupId::black_hole()), None, None).await.unwrap();
             id
         };
 
@@ -1740,7 +1766,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        let err = engine.update_device(&id, &move_to(GroupId("garage".into())), None).await.unwrap_err();
+        let err = engine.update_device(&id, &move_to(GroupId("garage".into())), None, None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "no_such_group"));
@@ -1773,7 +1799,7 @@ mod tests {
         mock.clear_calls();
         let mut live = engine.subscribe();
 
-        let renamed = engine.update_group(&GroupId::home(), &rename_group("Family"), None).await.unwrap();
+        let renamed = engine.update_group(&GroupId::home(), &rename_group("Family"), None, None).await.unwrap();
 
         assert_eq!(renamed.spec.name, "Family");
         assert_eq!(engine.group(&GroupId::home()).unwrap(), renamed);
@@ -1786,7 +1812,7 @@ mod tests {
         let (engine, _mock) = connected_engine().await;
         let mut live = engine.subscribe();
 
-        let err = engine.update_group(&GroupId::visitors(), &rename_group("Guests"), None).await.unwrap_err();
+        let err = engine.update_group(&GroupId::visitors(), &rename_group("Guests"), None, None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "fixed_group"));
@@ -1798,7 +1824,8 @@ mod tests {
     async fn renaming_a_group_that_does_not_exist_is_refused() {
         let (engine, _mock) = connected_engine().await;
 
-        let err = engine.update_group(&GroupId("garage".into()), &rename_group("Garage"), None).await.unwrap_err();
+        let err =
+            engine.update_group(&GroupId("garage".into()), &rename_group("Garage"), None, None).await.unwrap_err();
 
         let Error::Refused(refusal) = err else { panic!("{err:?}") };
         assert_eq!((refusal.kind, refusal.code()), (RefusalKind::NotFound, "no_such_group"));
@@ -1811,7 +1838,7 @@ mod tests {
         {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
-            engine.update_group(&GroupId::home(), &rename_group("Family"), None).await.unwrap();
+            engine.update_group(&GroupId::home(), &rename_group("Family"), None, None).await.unwrap();
         }
 
         let engine = Engine::new(SqliteStore::open(&path).unwrap());
@@ -2230,11 +2257,11 @@ mod tests {
 
         // On the Devices step: one in each group, one moved away and back to Untrusted, and the last
         // left where it landed.
-        engine.update_device(&ids[0], &move_to(GroupId::home()), None).await.unwrap();
-        engine.update_device(&ids[1], &move_to(GroupId::visitors()), None).await.unwrap();
-        engine.update_device(&ids[2], &move_to(GroupId::home()), None).await.unwrap();
-        engine.update_device(&ids[2], &move_to(GroupId::untrusted()), None).await.unwrap();
-        engine.update_device(&ids[3], &move_to(GroupId::black_hole()), None).await.unwrap();
+        engine.update_device(&ids[0], &move_to(GroupId::home()), None, None).await.unwrap();
+        engine.update_device(&ids[1], &move_to(GroupId::visitors()), None, None).await.unwrap();
+        engine.update_device(&ids[2], &move_to(GroupId::home()), None, None).await.unwrap();
+        engine.update_device(&ids[2], &move_to(GroupId::untrusted()), None, None).await.unwrap();
+        engine.update_device(&ids[3], &move_to(GroupId::black_hole()), None, None).await.unwrap();
         assert_eq!(mock.reachability(), Some(nothing_routed(&macs)), "before Activate");
 
         engine.activate(root_on_the_web()).await.unwrap();
@@ -2256,13 +2283,13 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
         engine.activate(root_on_the_web()).await.unwrap();
 
-        engine.update_device(&id, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+        engine.update_device(&id, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
         assert_eq!(
             mock.reachability(),
             Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![], paused: vec![] })
         );
 
-        engine.update_device(&id, &move_to(GroupId::black_hole()), root_on_the_web()).await.unwrap();
+        engine.update_device(&id, &move_to(GroupId::black_hole()), root_on_the_web(), None).await.unwrap();
         assert_eq!(mock.reachability(), Some(nothing_routed(&["02:00:00:00:00:01"])));
     }
 
@@ -2289,7 +2316,7 @@ mod tests {
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Password) }).unwrap();
         engine.save_password(PASSWORD, None).await.unwrap();
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Ready) }).unwrap();
-        engine.update_device(&id, &rename("Kitchen tablet"), None).await.unwrap();
+        engine.update_device(&id, &rename("Kitchen tablet"), None, None).await.unwrap();
         engine.update_wan(&WanId::first(), &by_hand(3), None).await.unwrap();
         engine.change_password(&AccountId::root(), "harbor-violet-quartz-meadow-208", None).await.unwrap();
         assert_eq!(engine.revisions().unwrap(), vec![]);
@@ -2322,8 +2349,8 @@ mod tests {
         let (engine, mock, tablet) = activated_with_a_tablet().await;
         mock.set_time("2031-06-07T08:09:10Z".parse().unwrap());
 
-        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
-        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web(), None).await.unwrap();
 
         let revisions = engine.revisions().unwrap();
         assert_eq!(
@@ -2344,13 +2371,13 @@ mod tests {
     async fn after_activate_a_move_the_wan_and_a_new_password_are_revisions_too() {
         let (engine, _mock, tablet) = activated_with_a_tablet().await;
 
-        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
         let both = DeviceSpecPatch {
             name: Some("Kitchen tablet".into()),
             group: Some(GroupId::visitors()),
             ..Default::default()
         };
-        engine.update_device(&tablet, &both, root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &both, root_on_the_web(), None).await.unwrap();
         engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
         // The WAN is a risky change: it is confirmed before the next change is made.
         engine.confirm(RevisionId(4), root_on_the_web()).await.unwrap();
@@ -2386,9 +2413,9 @@ mod tests {
         let mut live = engine.subscribe();
 
         engine.activate(root_on_the_web()).await.unwrap();
-        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
-        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
-        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web(), None).await.unwrap();
 
         assert_eq!(
             announced_revisions(&mut live),
@@ -2405,7 +2432,7 @@ mod tests {
     async fn the_latest_revisions_come_newest_first_a_hundred_at_a_time() {
         let (engine, _mock, tablet) = activated_with_a_tablet().await;
         for n in 2..=101 {
-            engine.update_device(&tablet, &rename(&format!("tablet {n}")), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &rename(&format!("tablet {n}")), root_on_the_web(), None).await.unwrap();
         }
         let ids = |page: Vec<Revision>| page.into_iter().map(|r| r.id.0).collect::<Vec<_>>();
 
@@ -2422,7 +2449,7 @@ mod tests {
         let tablet = engine.devices().unwrap()[0].id.clone();
         let mut live = engine.subscribe();
 
-        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
 
         assert_eq!(announced_revisions(&mut live), []);
     }
@@ -2445,8 +2472,8 @@ mod tests {
     async fn after_activate_a_change_that_changes_nothing_makes_no_revision() {
         let (engine, _mock, tablet) = activated_with_a_tablet().await;
 
-        engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web()).await.unwrap();
-        engine.update_group(&GroupId::home(), &rename_group("Home"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Home"), root_on_the_web(), None).await.unwrap();
 
         assert_eq!(summaries(&engine), ["Activated"]);
     }
@@ -2456,7 +2483,8 @@ mod tests {
         let (engine, _mock, tablet) = activated_with_a_tablet().await;
         let mut live = engine.subscribe();
 
-        let Err(Error::Refused(refusal)) = engine.update_device(&tablet, &rename("Kitchen tablet"), None).await else {
+        let Err(Error::Refused(refusal)) = engine.update_device(&tablet, &rename("Kitchen tablet"), None, None).await
+        else {
             panic!("a change from nobody was made")
         };
 
@@ -2472,7 +2500,7 @@ mod tests {
         engine.disconnected().await;
 
         let Err(Error::Refused(refusal)) =
-            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await
+            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web(), None).await
         else {
             panic!("the change was made")
         };
@@ -2487,14 +2515,15 @@ mod tests {
         let (engine, _mock, tablet) = activated_with_a_tablet().await;
         engine.disconnected().await;
 
-        let unchanged = engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web()).await.unwrap();
+        let unchanged =
+            engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
         let Err(Error::Refused(missing)) =
-            engine.update_device(&DeviceId("7".into()), &rename("Kitchen tablet"), root_on_the_web()).await
+            engine.update_device(&DeviceId("7".into()), &rename("Kitchen tablet"), root_on_the_web(), None).await
         else {
             panic!("device 7 was changed")
         };
         let Err(Error::Refused(empty)) =
-            engine.update_group(&GroupId::home(), &rename_group(" "), root_on_the_web()).await
+            engine.update_group(&GroupId::home(), &rename_group(" "), root_on_the_web(), None).await
         else {
             panic!("the empty name was taken")
         };
@@ -2516,8 +2545,8 @@ mod tests {
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
-            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
-            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
+            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web(), None).await.unwrap();
             tablet
         };
 
@@ -2544,7 +2573,8 @@ mod tests {
         let before = mock.reachability();
         let mut live = engine.subscribe();
 
-        let paused = engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web()).await.unwrap();
+        let paused =
+            engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web(), None).await.unwrap();
 
         assert_eq!(paused.status.access, Access::Paused);
         let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
@@ -2558,7 +2588,8 @@ mod tests {
             })
         );
 
-        let resumed = engine.update_group(&GroupId::untrusted(), &pause_group(false), root_on_the_web()).await.unwrap();
+        let resumed =
+            engine.update_group(&GroupId::untrusted(), &pause_group(false), root_on_the_web(), None).await.unwrap();
 
         assert_eq!(resumed.status.access, Access::Free);
         let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
@@ -2575,7 +2606,7 @@ mod tests {
         let (engine, mock, tablet) = activated_with_a_tablet().await;
         engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
 
-        let paused = engine.update_device(&tablet, &pause_device(true), root_on_the_web()).await.unwrap();
+        let paused = engine.update_device(&tablet, &pause_device(true), root_on_the_web(), None).await.unwrap();
 
         assert!(paused.spec.paused);
         assert_eq!(paused.spec.group, GroupId::untrusted(), "it stays in its group");
@@ -2604,9 +2635,9 @@ mod tests {
             engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
-            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
-            engine.update_device(&tablet, &pause_device(true), root_on_the_web()).await.unwrap();
-            engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
+            engine.update_device(&tablet, &pause_device(true), root_on_the_web(), None).await.unwrap();
+            engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web(), None).await.unwrap();
             (tablet, mock.reachability())
         };
 
@@ -3227,7 +3258,7 @@ mod tests {
         assert_eq!(mock.rate_limits(), Some(throttled(&["02:00:00:00:00:01"])));
         mock.clear_calls();
 
-        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
 
         // Every access group shares the one network so far, so the networks and DHCP areas stay as
         // they are: only who is in which group changes.
@@ -3250,15 +3281,15 @@ mod tests {
         let (engine, mock, tablet) = activated_with_a_tablet().await;
         let mac = "02:00:00:00:00:01";
 
-        engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web(), None).await.unwrap();
         assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[mac], &[]));
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
 
-        engine.update_device(&tablet, &move_to(GroupId::black_hole()), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::black_hole()), root_on_the_web(), None).await.unwrap();
         assert_eq!(mock.reachability(), Some(nothing_routed(&[mac])));
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
 
-        engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
         assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[], &[mac]));
         assert_eq!(mock.rate_limits(), Some(throttled(&[mac])));
     }
@@ -3274,7 +3305,7 @@ mod tests {
             engine.save_password(PASSWORD, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
-            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
             tablet
         };
 
@@ -3298,8 +3329,8 @@ mod tests {
     /// tablet moved to Home; 3, Home renamed "Family". The HAL's clock stands at 12:00 on 2030-01-07.
     async fn with_three_revisions() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
         let (engine, mock, tablet) = activated_with_a_tablet().await;
-        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
-        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
+        engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web(), None).await.unwrap();
         clock_at(&engine, &mock, "2030-01-07T12:00:00Z").await;
         (engine, mock, tablet)
     }
@@ -3310,7 +3341,7 @@ mod tests {
         let (engine, mock, tablet) = with_three_revisions().await;
         mock.clear_calls();
 
-        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
 
         assert_eq!(
             handed(&mock),
@@ -3342,7 +3373,7 @@ mod tests {
     #[tokio::test]
     async fn a_confirmed_rollback_stays_past_its_deadline_and_rolling_back_from_it_undoes_it() {
         let (engine, mock, tablet) = with_three_revisions().await;
-        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
 
         engine.confirm(window.id, root_on_the_web()).await.unwrap();
 
@@ -3353,7 +3384,7 @@ mod tests {
         assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 1");
 
         // Undo the rollback: roll back to the revision before it.
-        let undo = engine.roll_back(RevisionId(3), root_on_the_web()).await.unwrap();
+        let undo = engine.roll_back(RevisionId(3), root_on_the_web(), None).await.unwrap();
         engine.confirm(undo.id, root_on_the_web()).await.unwrap();
 
         assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
@@ -3367,7 +3398,7 @@ mod tests {
     async fn with_no_confirm_the_rollback_reverts_when_the_hals_clock_reaches_its_deadline_as_a_revision_of_its_own() {
         let (engine, mock, tablet) = with_three_revisions().await;
         let confirmed = (mock.reachability(), mock.rate_limits());
-        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         let mut live = engine.subscribe();
 
         clock_at(&engine, &mock, "2030-01-07T12:01:29Z").await;
@@ -3401,7 +3432,7 @@ mod tests {
     async fn a_clock_that_jumps_forward_past_the_deadline_reverts_at_once_and_one_that_jumps_back_leaves_no_more_than_90_seconds()
      {
         let (engine, mock, _tablet) = with_three_revisions().await;
-        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
 
         // An hour back, as NTP may set a clock that ran fast: the window doesn't get an hour longer.
         clock_at(&engine, &mock, "2030-01-07T11:00:00Z").await;
@@ -3440,9 +3471,9 @@ mod tests {
             engine.observed(lease(TABLET, "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
-            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
             mock.set_time(utc("2030-01-07T12:00:00Z"));
-            engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+            engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
             tablet
         };
 
@@ -3480,10 +3511,10 @@ mod tests {
             engine.observed(lease(TABLET, "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
-            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
-            engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
-            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
-            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
+            engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
+            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
+            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web(), None).await.unwrap();
             tablet
         };
 
@@ -3504,7 +3535,7 @@ mod tests {
     #[tokio::test]
     async fn when_the_hal_reconnects_it_is_handed_the_running_revision_and_the_window_keeps_its_time() {
         let (engine, mock, _tablet) = with_three_revisions().await;
-        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         let pending = (mock.reachability(), mock.rate_limits());
         engine.disconnected().await;
 
@@ -3524,7 +3555,7 @@ mod tests {
     async fn while_no_hal_is_connected_a_confirm_is_refused_and_a_window_that_ran_out_meanwhile_reverts_when_one_connects()
      {
         let (engine, _mock, _tablet) = with_three_revisions().await;
-        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         engine.disconnected().await;
 
         let Err(Error::Refused(refused)) = engine.confirm(window.id, root_on_the_web()).await else {
@@ -3547,7 +3578,7 @@ mod tests {
     #[tokio::test]
     async fn a_confirm_names_the_window_it_confirms_and_one_that_is_not_open_is_refused() {
         let (engine, _mock, _tablet) = with_three_revisions().await;
-        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
 
         let Err(Error::Refused(other)) = engine.confirm(RevisionId(3), root_on_the_web()).await else {
             panic!("confirmed a window that isn't open")
@@ -3567,10 +3598,10 @@ mod tests {
     async fn a_rollback_to_a_revision_there_is_not_or_to_the_state_it_is_in_is_refused_and_nothing_changes() {
         let (engine, _mock, _tablet) = with_three_revisions().await;
 
-        let Err(Error::Refused(missing)) = engine.roll_back(RevisionId(9), root_on_the_web()).await else {
+        let Err(Error::Refused(missing)) = engine.roll_back(RevisionId(9), root_on_the_web(), None).await else {
             panic!("rolled back to revision 9")
         };
-        let Err(Error::Refused(there)) = engine.roll_back(RevisionId(3), root_on_the_web()).await else {
+        let Err(Error::Refused(there)) = engine.roll_back(RevisionId(3), root_on_the_web(), None).await else {
             panic!("rolled back to where it is")
         };
 
@@ -3593,7 +3624,7 @@ mod tests {
         assert_eq!(wan_port(&mock), None, "reverted: activated with no WAN");
 
         let off = GroupSpecPatch { management: Some(false), ..Default::default() };
-        engine.update_group(&GroupId::home(), &off, root_on_the_web()).await.unwrap();
+        engine.update_group(&GroupId::home(), &off, root_on_the_web(), None).await.unwrap();
 
         assert!(!mock.reachability().unwrap().groups[0].management, "applied at once");
         let window = engine.confirm_window().unwrap().expect("pending");
@@ -3611,13 +3642,13 @@ mod tests {
     async fn a_change_made_while_a_change_is_pending_is_applied_at_once_and_joins_the_window_restarting_its_90_seconds()
     {
         let (engine, mock, tablet) = with_three_revisions().await;
-        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         let mut live = engine.subscribe();
         mock.set_time(utc("2030-01-07T12:01:00Z"));
 
         // Not risky by itself, and from another client: it joins all the same.
         let other = Some(Author { account: AccountId::root(), via: Via::Cli });
-        let renamed = engine.update_device(&tablet, &rename("Kitchen tablet"), other).await.unwrap();
+        let renamed = engine.update_device(&tablet, &rename("Kitchen tablet"), other, None).await.unwrap();
 
         assert_eq!(renamed.spec.name, "Kitchen tablet", "applied at once");
         let window = engine.confirm_window().unwrap().expect("still open");
@@ -3647,7 +3678,7 @@ mod tests {
         engine.update_wan(&WanId::first(), &by_hand(4), root_on_the_web()).await.unwrap();
         mock.set_time(utc("2030-01-07T12:00:30Z"));
 
-        let window = engine.roll_back(RevisionId(2), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(2), root_on_the_web(), None).await.unwrap();
 
         let pending: Vec<_> = window.status.revisions.iter().map(|r| r.status.summary.as_str()).collect();
         assert_eq!(pending, ["Set the WAN to port 4", "Rolled back to revision 2"]);
@@ -3669,7 +3700,7 @@ mod tests {
     async fn a_schedule_made_and_overridden_while_a_change_is_pending_joins_the_window_and_reverts_with_it() {
         let (engine, mock, _tablet) = with_three_revisions().await;
         let before = mock.internet_off();
-        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         mock.set_time(utc("2030-01-07T12:00:20Z"));
         engine
             .create_schedule(&every_day("Lunch", &[GroupId::home()], "11:00", "13:00"), root_on_the_web())
@@ -3707,9 +3738,9 @@ mod tests {
     #[tokio::test]
     async fn a_window_that_gathers_more_changes_than_a_page_of_revisions_holds_them_all_under_its_id() {
         let (engine, mock, tablet) = with_three_revisions().await;
-        let first = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let first = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         for n in 1..=REVISIONS_PER_PAGE {
-            engine.update_device(&tablet, &rename(&format!("tablet {n}")), root_on_the_web()).await.unwrap();
+            engine.update_device(&tablet, &rename(&format!("tablet {n}")), root_on_the_web(), None).await.unwrap();
         }
 
         let window = engine.confirm_window().unwrap().expect("still open");
@@ -3725,12 +3756,12 @@ mod tests {
     #[tokio::test]
     async fn a_change_that_comes_after_the_deadline_by_the_hals_clock_is_refused_and_the_window_reverts_first() {
         let (engine, mock, tablet) = with_three_revisions().await;
-        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         // The deadline passes, and the HAL's reading of it hasn't reached the core yet.
         mock.set_time(utc("2030-01-07T12:01:31Z"));
 
         let Err(Error::Refused(late)) =
-            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await
+            engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await
         else {
             panic!("a change restarted a window that had run out")
         };
@@ -3748,9 +3779,9 @@ mod tests {
     async fn with_no_confirm_every_change_in_the_window_reverts_together_as_one_revision() {
         let (engine, mock, tablet) = with_three_revisions().await;
         let confirmed = (mock.reachability(), mock.rate_limits());
-        engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         mock.set_time(utc("2030-01-07T12:01:00Z"));
-        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
 
         clock_at(&engine, &mock, "2030-01-07T12:02:30Z").await;
 
@@ -3771,7 +3802,7 @@ mod tests {
     #[tokio::test]
     async fn a_confirm_that_comes_after_the_deadline_by_the_hals_clock_is_refused_and_the_change_reverts() {
         let (engine, mock, tablet) = with_three_revisions().await;
-        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         // The deadline passes, and the HAL's reading of it hasn't reached the core yet.
         mock.set_time(utc("2030-01-07T12:01:31Z"));
 
@@ -3797,7 +3828,7 @@ mod tests {
             .await
             .unwrap();
         engine
-            .update_device(&engine.devices().unwrap()[0].id, &move_to(GroupId::visitors()), root_on_the_web())
+            .update_device(&engine.devices().unwrap()[0].id, &move_to(GroupId::visitors()), root_on_the_web(), None)
             .await
             .unwrap();
         assert_ne!(
@@ -3805,7 +3836,7 @@ mod tests {
             (before.0.clone(), before.1.clone(), before.2.clone())
         );
 
-        let window = engine.roll_back(RevisionId(3), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(3), root_on_the_web(), None).await.unwrap();
         engine.confirm(window.id, root_on_the_web()).await.unwrap();
 
         assert_eq!(
@@ -3971,7 +4002,7 @@ mod tests {
                 .await;
 
         // Meanwhile another client moves the tablet: the rename touches it, pausing Home doesn't.
-        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web()).await.unwrap();
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
 
         let stale = refused(engine.apply(&rename, root_on_the_web(), None).await);
         assert_eq!((stale.kind, stale.code()), (RefusalKind::Conflict, "changed_since_preview"));
@@ -4013,42 +4044,72 @@ mod tests {
         assert_eq!(summaries(&engine), ["Activated", "Created schedule \"Lunch\""]);
     }
 
-    // The device a request comes from is handed in: the core can't tell it yet.
+    // The device a request comes from is handed in, as the API does from the request's address.
+
+    /// Whether the HAL was last handed Home with management access.
+    fn home_manages(mock: &MockHal) -> bool {
+        mock.reachability().unwrap().groups.iter().any(|group| group.id == "home" && group.management)
+    }
 
     #[tokio::test]
     async fn a_changeset_that_cuts_the_callers_own_management_access_is_risky_in_its_preview_and_goes_through_the_window()
      {
         let (engine, mock, tablet) = with_three_revisions().await;
-        let leave_home = changeset(serde_json::json!([
-            { "op": "update_device", "id": tablet, "spec": { "group": "visitors" } },
-            { "op": "update_group", "id": "visitors", "spec": { "name": "Visitors" } },
+        let off = changeset(serde_json::json!([
+            { "op": "update_group", "id": "home", "spec": { "management": false } },
         ]));
 
-        let preview = engine.preview(&leave_home, Some(&tablet)).await.unwrap();
+        let preview = engine.preview(&off, Some(&tablet)).await.unwrap();
 
         assert!(preview.status.risky);
         let codes: Vec<_> = preview.status.warnings.iter().map(|w| w.code.as_str()).collect();
-        assert_eq!(codes, ["cuts_your_management_access"]);
-        let from_elsewhere = engine.preview(&leave_home, None).await.unwrap();
-        assert_eq!((from_elsewhere.status.risky, from_elsewhere.status.warnings), (false, vec![]));
+        assert_eq!(codes, ["cuts_your_management_access", "management_access"]);
+        let from_elsewhere = engine.preview(&off, None).await.unwrap();
+        let codes: Vec<_> = from_elsewhere.status.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert_eq!(codes, ["management_access"], "risky for Home's devices, but not the caller's own");
 
         let applied = engine.apply(&preview.spec, root_on_the_web(), Some(&tablet)).await.unwrap();
 
-        assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[TABLET], &[]), "applied at once");
+        assert!(!home_manages(&mock), "applied at once");
         let revision = applied.status.revision.unwrap();
         let window = applied.status.pending.expect("pending in the window");
         assert_eq!((window.id, window.status.revisions.clone()), (revision.id, vec![revision]));
         assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:01:30Z"));
         assert_eq!(engine.confirm_window().unwrap(), Some(window));
         clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
-        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home(), "reverted, nobody confirmed it");
-        assert_eq!(mock.reachability().unwrap().groups, routed(&[TABLET], &[], &[]));
+        assert!(engine.group(&GroupId::home()).unwrap().spec.management, "reverted, nobody confirmed it");
+        assert!(home_manages(&mock));
+    }
+
+    #[tokio::test]
+    async fn the_lockout_rules_refuse_a_single_write_a_changeset_and_its_preview_from_the_device_alike() {
+        let (engine, _mock, tablet) = with_three_revisions().await;
+        let before = summaries(&engine);
+        let pause_home_too = changeset(serde_json::json!([
+            { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet" } },
+            { "op": "update_group", "id": "home", "spec": { "paused": true } },
+        ]));
+
+        let codes = [
+            refused(
+                engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web(), Some(&tablet)).await,
+            ),
+            refused(engine.update_group(&GroupId::home(), &pause_group(true), root_on_the_web(), Some(&tablet)).await),
+            refused(engine.preview(&pause_home_too, Some(&tablet)).await),
+            refused(engine.apply(&pause_home_too, root_on_the_web(), Some(&tablet)).await),
+            refused(engine.roll_back(RevisionId(1), root_on_the_web(), Some(&tablet)).await),
+        ]
+        .map(|refusal| refusal.code());
+
+        assert_eq!(codes, ["cuts_your_own_access"; 5]);
+        assert_eq!(summaries(&engine), before, "nothing changed");
+        assert_eq!(engine.device(&tablet).unwrap().spec.name, "tablet");
     }
 
     #[tokio::test]
     async fn a_changeset_applied_while_a_change_is_pending_joins_the_window_as_one_revision_and_its_preview_says_so() {
         let (engine, mock, tablet) = with_three_revisions().await;
-        let window = engine.roll_back(RevisionId(1), root_on_the_web()).await.unwrap();
+        let window = engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
         mock.set_time(utc("2030-01-07T12:01:00Z"));
         let both = changeset(serde_json::json!([
             { "op": "update_device", "id": tablet, "spec": { "name": "Kitchen tablet" } },

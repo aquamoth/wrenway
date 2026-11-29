@@ -224,3 +224,69 @@ async fn an_address_that_moved_to_another_device_is_that_ones() {
 
     assert_eq!(marked(&browser).await, ["phone"]);
 }
+
+// ---- the lockout rules: nobody pauses or moves the device they are using ----
+
+#[tokio::test]
+async fn pausing_or_moving_the_device_the_request_comes_from_is_refused_with_a_message_and_changes_nothing() {
+    let core = TestCore::activated().await;
+    let (tablet, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    assert_eq!(core.patch(&path, json!({ "spec": { "group": "home" } })).await.0, 200, "moved from 127.0.0.1");
+    let revisions = core.get("/api/v1/revisions").await.1;
+
+    assert_eq!(
+        on_the_tablet.patch(&path, json!({ "spec": { "paused": true } })).await,
+        (
+            422,
+            json!({
+                "code": "cuts_your_own_access",
+                "message": "\"tablet\" is the device you are using: pausing it would cut you off, so you can't pause it."
+            })
+        )
+    );
+    assert_eq!(
+        on_the_tablet.patch(&path, json!({ "spec": { "group": "visitors" } })).await,
+        (
+            422,
+            json!({
+                "code": "cuts_your_own_access",
+                "message": "\"tablet\" is the device you are using: moving it to access group \"Visitors\" could cut you off, so you \
+                            can't move it."
+            })
+        )
+    );
+
+    assert_eq!(core.get(&path).await.1["spec"], json!({ "name": "tablet", "group": "home", "paused": false }));
+    assert_eq!(core.get("/api/v1/revisions").await.1, revisions, "no revision");
+    let (status, renamed) = on_the_tablet.patch(&path, json!({ "spec": { "name": "Kitchen tablet" } })).await;
+    assert_eq!((status, &renamed["spec"]["name"]), (200, &json!("Kitchen tablet")), "a rename is fine");
+}
+
+#[tokio::test]
+async fn another_device_is_paused_and_moved_from_it_and_it_from_another_device() {
+    let core = TestCore::activated().await;
+    let (tablet, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    let (laptop, on_the_laptop) = core.device_browser("02:00:00:00:00:02", "laptop", "127.0.2.2").await;
+    let tablet = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    let laptop = format!("/api/v1/devices/{}", laptop["id"].as_str().unwrap());
+
+    assert_eq!(on_the_tablet.patch(&laptop, json!({ "spec": { "paused": true } })).await.0, 200);
+    assert_eq!(on_the_tablet.patch(&laptop, json!({ "spec": { "group": "visitors" } })).await.0, 200);
+    assert_eq!(on_the_laptop.patch(&tablet, json!({ "spec": { "paused": true } })).await.0, 200);
+    assert_eq!(core.patch(&tablet, json!({ "spec": { "group": "home" } })).await.0, 200, "from no device");
+}
+
+#[tokio::test]
+async fn on_the_devices_step_the_device_driving_setup_can_not_move_itself() {
+    // Until Activate it has Home's access whatever its group, but from Activate on it would be cut off.
+    let core = TestCore::start().await;
+    let (tablet, mut on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    assert_eq!(on_the_tablet.save_password(crate::support::PASSWORD).await.0, 201);
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+
+    let (status, refusal) = on_the_tablet.patch(&path, json!({ "spec": { "group": "untrusted" } })).await;
+
+    assert_eq!((status, &refusal["code"]), (422, &json!("cuts_your_own_access")));
+    assert_eq!(on_the_tablet.get(&path).await.1["spec"]["group"], "home");
+}

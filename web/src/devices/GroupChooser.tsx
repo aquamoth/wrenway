@@ -3,7 +3,8 @@
 // a group is the decision, and moves the device at once, as every edit in a sheet does; out of
 // Untrusted, that is promoting it. The chosen group is the one the appliance has, outlined blue as the
 // chosen port is on the WAN sheet (filled blue is only for a primary button), and a choice the
-// appliance refused is outlined red: the state is in the control. A group whose access something
+// appliance refused is outlined red: the state is in the control, and the refusal's message, such as
+// why the device this page is on can't be moved, shows over the screen. A group whose access something
 // stops, such as a pause, has its access dot after its name, so a device's own pause button, green
 // while its group is paused, isn't taken for the whole story.
 import { useState } from 'react'
@@ -12,16 +13,22 @@ import { AccessDot } from '../groups/access'
 import { useGroups } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { cx } from '../ui/cx'
+import { refuse } from '../ui/Refusal'
 
 export function GroupChooser({ device }: { device: Device }) {
   const groups = useGroups()
   const [refused, setRefused] = useState<string | null>(null)
   const moveTo = async (group: string) => {
     setRefused(null)
-    const { error } = await api
-      .PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { group } } })
-      .catch(() => ({ error: true }))
-    if (error) setRefused(group)
+    try {
+      const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { group } } })
+      if (!error) return
+      setRefused(group)
+      refuse(error.message)
+    } catch {
+      // The appliance didn't answer, so it gave no words: the red outline says it all.
+      setRefused(group)
+    }
   }
   return (
     <div role="radiogroup" aria-label="Access group" className="mt-4 grid grid-cols-2 gap-2">

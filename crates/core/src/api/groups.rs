@@ -6,7 +6,10 @@ use axum::{Extension, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::error::{ApiError, Json, Path, Rejection};
+use super::{
+    caller::Caller,
+    error::{ApiError, Json, Path, Rejection},
+};
 use crate::{
     engine::Engine,
     resources::{Author, Group},
@@ -62,16 +65,18 @@ async fn get_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) ->
     responses(
         (status = 200, description = "The access group, changed", body = Group),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, or a new name for a group that keeps its own", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, or a pause of the group the device the request comes from is in (`cuts_your_own_access`)", body = ApiError)
     )
 )]
 async fn update_group(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     by: Option<Extension<Author>>,
     Json(update): Json<GroupUpdate>,
 ) -> Result<Json<Group>, Rejection> {
-    Ok(Json(engine.update_group(&GroupId(id), &update.spec, by.map(|Extension(author)| author)).await?))
+    let by = by.map(|Extension(author)| author);
+    Ok(Json(engine.update_group(&GroupId(id), &update.spec, by, caller.device.as_ref()).await?))
 }
 
 /// Delete an access group. A built-in group (`status.built_in`) can't be deleted, and so far every

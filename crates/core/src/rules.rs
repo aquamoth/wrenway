@@ -1,7 +1,7 @@
 //! The rules: whether a change people make may be made, and whether it is risky, and first-boot
 //! policy: the claim ([`claim`]). Pure logic, no I/O, so every rule is a plain unit test. A "no" is
-//! a [`Refusal`], which maps onto an HTTP status in the API. The lockout rules (nobody pauses or
-//! moves the device they are using, nor pauses their own group) join here later (#55).
+//! a [`Refusal`], which maps onto an HTTP status in the API, such as the lockout rules' (nobody
+//! pauses or moves the device they are using, nor pauses the access group it is in: [`lockout`]).
 //!
 //! Which device a request comes from is an input here (`caller`), not something the rules find out:
 //! the API tells it by the request's source address (`api::caller`) and hands it in, and `None` is
@@ -40,6 +40,7 @@ pub enum Verdict {
 /// Whether `change` may be made, and whether it is risky. Nothing is refused for being made while a
 /// confirm window is open: the engine has every change made then join the window, risky or not.
 pub fn check(change: &Change) -> Result<Verdict, Refusal> {
+    lockout(change)?;
     let Change { before, rollback, .. } = *change;
     // Before Activate nothing is routed, so nothing can cut anyone off, and there is no history to
     // revert to.
@@ -49,6 +50,48 @@ pub fn check(change: &Change) -> Result<Verdict, Refusal> {
     // A rollback may change anything at all; anything else is risky for what its warnings say.
     let risky = rollback || !warnings(change).is_empty();
     Ok(if risky { Verdict::Risky } else { Verdict::Safe })
+}
+
+/// The lockout rules: nobody moves the device they are using to another access group, pauses it, or
+/// pauses the access group it is in. Each is refused outright, with a message for people
+/// (`cuts_your_own_access`, 422), whatever the change is (a single write, a changeset or a rollback)
+/// and before Activate too: the device driving setup has Home's access whatever its group then, but
+/// would be cut off from Activate on. Plain rules, with no exception for a move that would leave the
+/// device its access: other changes that may cut it off, such as turning off its group's management
+/// access, are risky instead (see [`warnings`]). From no device the appliance can tell (`caller` is
+/// `None`), nothing is refused for this.
+fn lockout(change: &Change) -> Result<(), Refusal> {
+    let Change { before, after, caller, .. } = *change;
+    let Some(device) = caller else { return Ok(()) };
+    let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
+    let name = &was.name;
+    if is.group != was.group {
+        let to = derive::group(after, &is.group, None).map_or(is.group.0.clone(), |group| group.spec.name);
+        return Err(locked_out(format!(
+            "\"{name}\" is the device you are using: moving it to access group \"{to}\" could cut you off, so you can't move it."
+        )));
+    }
+    if is.paused && !was.paused {
+        return Err(locked_out(format!(
+            "\"{name}\" is the device you are using: pausing it would cut you off, so you can't pause it."
+        )));
+    }
+    let group_spec = |state| derive::group(state, &was.group, None).map(|group| group.spec);
+    if let (Some(group), Some(now)) = (group_spec(before), group_spec(after))
+        && now.paused
+        && !group.paused
+    {
+        return Err(locked_out(format!(
+            "The device you are using, \"{name}\", is in access group \"{}\": pausing the group would cut you off, so \
+             you can't pause it.",
+            group.name
+        )));
+    }
+    Ok(())
+}
+
+fn locked_out(message: String) -> Refusal {
+    Refusal::invalid("cuts_your_own_access", message)
 }
 
 /// What a change may cut off, each a reason it is risky: the caller's own management access (when
@@ -233,40 +276,27 @@ mod tests {
     }
 
     #[test]
-    fn a_change_that_cuts_the_callers_own_management_access_is_risky_and_its_warnings_say_so() {
-        let caller = seen("1");
-        let at_home = with_device(activated(), "1", GroupId::home(), false);
-        let cuts = [
-            ("moved to Visitors", with_device(activated(), "1", GroupId::visitors(), false)),
-            ("moved to the Black hole", with_device(activated(), "1", GroupId::black_hole(), false)),
-            ("paused", with_device(activated(), "1", GroupId::home(), true)),
-            ("Home paused", with_device(with_home(|home| home.paused = true), "1", GroupId::home(), false)),
-        ];
-
-        for (what, after) in &cuts {
-            let change = Change { caller: Some(&caller), ..change(&at_home, after) };
-            assert_eq!(check(&change), Ok(Verdict::Risky), "{what}");
-            assert_eq!(warnings(&change), [cuts_your_access()], "{what}");
-        }
-    }
-
-    #[test]
-    fn turning_off_the_management_access_of_the_callers_group_says_both() {
+    fn turning_off_the_management_access_of_the_callers_group_is_risky_and_says_both() {
+        // Pausing the caller's device or its group, or moving it, would cut its access too, but the
+        // lockout rules refuse those outright (below).
         let caller = seen("1");
         let at_home = with_device(activated(), "1", GroupId::home(), false);
         let off = with_device(with_home(|home| home.management = false), "1", GroupId::home(), false);
+        let change = Change { caller: Some(&caller), ..change(&at_home, &off) };
 
-        let codes: Vec<_> =
-            warnings(&Change { caller: Some(&caller), ..change(&at_home, &off) }).into_iter().map(|w| w.code).collect();
-
-        assert_eq!(codes, ["cuts_your_management_access", "management_access"]);
+        assert_eq!(check(&change), Ok(Verdict::Risky));
+        let warnings = warnings(&change);
+        assert_eq!(warnings[0], cuts_your_access());
+        assert_eq!(
+            warnings.iter().map(|w| w.code.as_str()).collect::<Vec<_>>(),
+            ["cuts_your_management_access", "management_access"]
+        );
     }
 
     #[test]
     fn a_change_that_leaves_the_caller_its_management_access_or_never_gave_it_any_is_not_risky_for_that() {
         let caller = seen("1");
         let at_home = with_device(activated(), "1", GroupId::home(), false);
-        let untrusted = activated();
         let unchanged = [
             ("another device leaves Home", &at_home, with_device(at_home.clone(), "2", GroupId::visitors(), false)),
             (
@@ -274,15 +304,22 @@ mod tests {
                 &at_home,
                 with_device(with_home(|h| h.name = "Family".into()), "1", GroupId::home(), false),
             ),
-            ("moved from Untrusted to Visitors", &untrusted, with_device(activated(), "1", GroupId::visitors(), false)),
-            ("moved into Home", &untrusted, at_home.clone()),
-            ("paused in Untrusted", &untrusted, with_device(activated(), "1", GroupId::untrusted(), true)),
         ];
 
         for (what, before, after) in &unchanged {
             let change = Change { caller: Some(&caller), ..change(before, after) };
             assert_eq!((check(&change), warnings(&change)), (Ok(Verdict::Safe), vec![]), "{what}");
         }
+
+        // In Untrusted, the caller never reached the management: turning Home's off is risky only
+        // for Home's own devices.
+        let untrusted = activated();
+        let off = with_home(|home| home.management = false);
+        let codes: Vec<_> = warnings(&Change { caller: Some(&caller), ..change(&untrusted, &off) })
+            .into_iter()
+            .map(|w| w.code)
+            .collect();
+        assert_eq!(codes, ["management_access"]);
     }
 
     #[test]
@@ -298,11 +335,137 @@ mod tests {
     fn before_activate_nothing_cuts_the_callers_management_access_since_nothing_is_routed() {
         let caller = seen("1");
         let at_home = with_device(State::default(), "1", GroupId::home(), false);
-        let visitors = with_device(State::default(), "1", GroupId::visitors(), false);
+        let mut off = at_home.clone();
+        off.groups.insert(GroupId::home(), GroupSpec { management: false, ..GroupId::home().default_spec().unwrap() });
 
-        let change = Change { caller: Some(&caller), ..change(&at_home, &visitors) };
+        let change = Change { caller: Some(&caller), ..change(&at_home, &off) };
 
         assert_eq!((check(&change), warnings(&change)), (Ok(Verdict::Safe), vec![]));
+    }
+
+    // ---- the lockout rules ----
+
+    fn locked_out(message: &str) -> Result<Verdict, Refusal> {
+        Err(Refusal::invalid("cuts_your_own_access", message))
+    }
+
+    #[test]
+    fn the_caller_can_not_pause_the_device_it_is_using() {
+        let caller = seen("1");
+        let at_home = with_device(activated(), "1", GroupId::home(), false);
+        let paused = with_device(activated(), "1", GroupId::home(), true);
+
+        assert_eq!(
+            check(&Change { caller: Some(&caller), ..change(&at_home, &paused) }),
+            locked_out(
+                "\"device-1\" is the device you are using: pausing it would cut you off, so you can't pause it."
+            )
+        );
+    }
+
+    #[test]
+    fn the_caller_can_not_move_the_device_it_is_using_to_another_access_group() {
+        let caller = seen("1");
+        let at_home = with_device(activated(), "1", GroupId::home(), false);
+        let visitors = with_device(activated(), "1", GroupId::visitors(), false);
+
+        assert_eq!(
+            check(&Change { caller: Some(&caller), ..change(&at_home, &visitors) }),
+            locked_out(
+                "\"device-1\" is the device you are using: moving it to access group \"Visitors\" could cut you off, so you can't move it."
+            )
+        );
+    }
+
+    #[test]
+    fn the_caller_can_not_pause_the_access_group_its_device_is_in() {
+        let caller = seen("1");
+        let at_home = with_device(activated(), "1", GroupId::home(), false);
+        let paused = with_device(with_home(|home| home.paused = true), "1", GroupId::home(), false);
+
+        assert_eq!(
+            check(&Change { caller: Some(&caller), ..change(&at_home, &paused) }),
+            locked_out(
+                "The device you are using, \"device-1\", is in access group \"Home\": pausing the group would cut you \
+                 off, so you can't pause it."
+            )
+        );
+    }
+
+    #[test]
+    fn the_lockout_rules_hold_whatever_group_the_device_is_in_and_before_activate_too() {
+        // A plain rule: the device the caller uses is never paused or moved by it, wherever it is,
+        // and on the wizard's Devices step too, where the device driving setup is routed in Home
+        // whatever its group, but would be cut off from Activate on.
+        let caller = seen("1");
+        let cases = [
+            ("paused in Untrusted", with_device(activated(), "1", GroupId::untrusted(), false), true),
+            ("moved before Activate", with_device(State::default(), "1", GroupId::home(), false), false),
+            ("paused before Activate", with_device(State::default(), "1", GroupId::home(), false), true),
+        ];
+
+        for (what, before, pause) in cases {
+            let spec = &before.devices[&DeviceId("1".into())];
+            let after = match pause {
+                true => with_device(before.clone(), "1", spec.group.clone(), true),
+                false => with_device(before.clone(), "1", GroupId::visitors(), false),
+            };
+            let refusal = check(&Change { caller: Some(&caller), ..change(&before, &after) }).unwrap_err();
+            assert_eq!(refusal.code(), "cuts_your_own_access", "{what}");
+        }
+    }
+
+    #[test]
+    fn the_same_changes_to_other_devices_and_groups_and_from_no_device_are_allowed() {
+        let caller = seen("1");
+        let before = with_device(with_device(activated(), "1", GroupId::home(), false), "2", GroupId::home(), false);
+        let others = [
+            ("another device paused", with_device(before.clone(), "2", GroupId::home(), true)),
+            ("another device moved", with_device(before.clone(), "2", GroupId::visitors(), false)),
+            ("another group paused", {
+                let mut state = before.clone();
+                let visitors = GroupSpec { paused: true, ..GroupId::visitors().default_spec().unwrap() };
+                state.groups.insert(GroupId::visitors(), visitors);
+                state
+            }),
+        ];
+        for (what, after) in &others {
+            assert_eq!(check(&Change { caller: Some(&caller), ..change(&before, after) }), Ok(Verdict::Safe), "{what}");
+        }
+
+        let paused = with_device(before.clone(), "1", GroupId::home(), true);
+        assert!(check(&change(&before, &paused)).is_ok(), "from no device the appliance can tell");
+    }
+
+    #[test]
+    fn a_device_or_group_paused_already_does_not_stop_other_changes() {
+        // Unpausing, and a change that leaves a pause as it was, cut nobody off.
+        let caller = seen("1");
+        let paused = with_device(with_home(|home| home.paused = true), "1", GroupId::home(), true);
+        let resumed = with_device(activated(), "1", GroupId::home(), false);
+        let renamed = with_device(
+            with_home(|home| (home.paused, home.name) = (true, "Family".into())),
+            "1",
+            GroupId::home(),
+            true,
+        );
+
+        for after in [&resumed, &renamed] {
+            assert!(check(&Change { caller: Some(&caller), ..change(&paused, after) }).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_rollback_that_would_move_the_callers_device_is_refused_too() {
+        let caller = seen("1");
+        let at_home = with_device(activated(), "1", GroupId::home(), false);
+        // In the revision rolled back to, nobody had moved the device yet: it was in Untrusted.
+        let earlier = activated();
+
+        let refusal =
+            check(&Change { caller: Some(&caller), rollback: true, ..change(&at_home, &earlier) }).unwrap_err();
+
+        assert_eq!(refusal.code(), "cuts_your_own_access");
     }
 
     // ---- the claim ----

@@ -70,7 +70,7 @@ async fn get_device(
     responses(
         (status = 200, description = "The device, changed", body = Device),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, or it would pause or move the device the request comes from (`cuts_your_own_access`)", body = ApiError)
     )
 )]
 async fn update_device(
@@ -80,6 +80,7 @@ async fn update_device(
     by: Option<Extension<Author>>,
     Json(update): Json<DeviceUpdate>,
 ) -> Result<Json<Device>, Rejection> {
-    let device = engine.update_device(&DeviceId(id), &update.spec, by.map(|Extension(author)| author)).await?;
+    let by = by.map(|Extension(author)| author);
+    let device = engine.update_device(&DeviceId(id), &update.spec, by, caller.device.as_ref()).await?;
     Ok(Json(caller.mark(device)))
 }

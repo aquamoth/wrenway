@@ -125,3 +125,32 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
     assert_eq!((status, &resumed), (200, &group("untrusted", "Untrusted", true)));
     assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": resumed }));
 }
+
+// ---- the lockout rules: nobody pauses the access group the device they are using is in ----
+
+#[tokio::test]
+async fn pausing_the_group_the_requests_device_is_in_is_refused_and_another_group_is_not() {
+    let core = TestCore::activated().await;
+    let (tablet, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    assert_eq!(core.patch(&path, json!({ "spec": { "group": "home" } })).await.0, 200);
+
+    assert_eq!(
+        on_the_tablet.patch("/api/v1/groups/home", json!({ "spec": { "paused": true } })).await,
+        (
+            422,
+            json!({
+                "code": "cuts_your_own_access",
+                "message": "The device you are using, \"tablet\", is in access group \"Home\": pausing the group \
+                            would cut you off, so you can't pause it."
+            })
+        )
+    );
+    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["paused"], false);
+
+    let (status, visitors) =
+        on_the_tablet.patch("/api/v1/groups/visitors", json!({ "spec": { "paused": true } })).await;
+    assert_eq!((status, &visitors["spec"]["paused"]), (200, &json!(true)), "another group");
+    let (status, home) = core.patch("/api/v1/groups/home", json!({ "spec": { "paused": true } })).await;
+    assert_eq!((status, &home["spec"]["paused"]), (200, &json!(true)), "from no device");
+}
