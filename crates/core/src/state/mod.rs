@@ -12,6 +12,7 @@
 mod accounts;
 mod devices;
 mod groups;
+mod infrastructure;
 mod schedules;
 mod setup;
 mod wans;
@@ -19,6 +20,7 @@ mod wans;
 pub use accounts::{Account, AccountId, Role, check_password};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
+pub use infrastructure::{InfrastructureId, InfrastructureKind, InfrastructureSpec};
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };

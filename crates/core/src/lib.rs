@@ -10,6 +10,7 @@
 //! - [`changeset`]: every change people make as an operation, defined once, and several of them
 //!   applied together, with their preview's diff (pure).
 //! - [`rules`]: whether a change may be made, and whether it is risky (pure).
+//! - [`scan`]: finds switches, access points and devices with a fixed address, over SNMP.
 //! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
 //!   what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
@@ -29,6 +30,7 @@ pub mod observations;
 pub mod refusal;
 pub mod resources;
 pub mod rules;
+pub mod scan;
 pub mod state;
 pub mod store;
 pub mod wan_pick;
