@@ -16,6 +16,7 @@ use wrenway_core::{
     api,
     engine::Engine,
     hal_link,
+    scan::{Range, Scanner},
     store::SqliteStore,
     web::{self, Listeners, certificate::Certificate},
 };
@@ -49,6 +50,17 @@ struct Cli {
     /// The built web UI's directory, as `pnpm --dir web build` leaves it.
     #[arg(long, value_name = "DIR", default_value_os_t = default_ui())]
     ui: PathBuf,
+
+    /// The addresses a scan reads, as a network (a /16 at the widest). Until the core decides the
+    /// networks itself, they are named here; the default is where the hardware simulator's switches
+    /// and access points answer.
+    #[arg(long, value_name = "NETWORK", default_value = "127.0.3.0/24")]
+    scan_range: Range,
+
+    /// The port a scan reads switches and access points on over SNMP: 161 on real hardware. The
+    /// default is the hardware simulator's, since binding 161 needs privileges.
+    #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
+    snmp_port: u16,
 }
 
 #[derive(Debug, Subcommand)]
@@ -107,7 +119,8 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
-    let engine = Engine::new(store);
+    let engine = Engine::with_scanner(store, Scanner::snmp(cli.scan_range, cli.snmp_port));
+    tracing::info!("scan: SNMP on port {} of {}", cli.snmp_port, cli.scan_range);
 
     let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let certificate = Certificate::load_or_create(store_dir)?;

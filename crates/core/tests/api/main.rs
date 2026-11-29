@@ -9,6 +9,7 @@ mod changesets;
 mod devices;
 mod events;
 mod groups;
+mod infrastructure;
 mod openapi;
 mod revisions;
 mod schedules;

@@ -22,7 +22,7 @@ use rasn_snmp::{
 };
 
 #[cfg(feature = "agent")]
-pub use agent::Agent;
+pub use agent::{Agent, Kind};
 pub use client::{Client, Error};
 
 /// The community a read is made with: `public`, which most switches and access points read with
@@ -30,8 +30,12 @@ pub use client::{Client, Error};
 pub const COMMUNITY: &str = "public";
 
 /// The port SNMP agents listen on, on real hardware. Binding it needs privileges, so the hardware
-/// simulator's agents listen on another.
+/// simulator's agents listen on [`DEVELOPMENT_PORT`].
 pub const STANDARD_PORT: u16 = 161;
+
+/// The port the hardware simulator's agents listen on unless told otherwise, and the core reads on
+/// unless told otherwise: one anyone may bind.
+pub const DEVELOPMENT_PORT: u16 = 1161;
 
 /// An object identifier: the name of a value, such as `1.3.6.1.2.1.1.5.0` (`sysName.0`). They sort
 /// as SNMP walks them, number by number.

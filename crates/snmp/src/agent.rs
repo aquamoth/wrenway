@@ -16,9 +16,43 @@ pub struct Agent {
     values: BTreeMap<Oid, Value>,
 }
 
+/// What an agent answers as, by what it says of itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// It bridges frames (`sysServices` 2), over Ethernet.
+    Switch,
+    /// It bridges frames, and one of its interfaces is a Wi-Fi radio (`ifType` 71).
+    AccessPoint,
+    /// It doesn't bridge (`sysServices` 72: layers 4 and 7), as a printer or a NAS.
+    Printer,
+}
+
 impl Agent {
     pub fn new(values: impl IntoIterator<Item = (Oid, Value)>) -> Agent {
         Agent { values: values.into_iter().collect() }
+    }
+
+    /// An agent that answers as a `kind` of `model` named `name`, with the hardware address
+    /// `hardware_address`, does: the system group (`sysDescr`, `sysName`, `sysServices`) and the
+    /// interface table (`ifType`, `ifPhysAddress`).
+    pub fn answering_as(kind: Kind, hardware_address: [u8; 6], name: &str, model: &str) -> Agent {
+        const SYSTEM: [u32; 7] = [1, 3, 6, 1, 2, 1, 1];
+        const IF_ENTRY: [u32; 9] = [1, 3, 6, 1, 2, 1, 2, 2, 1];
+        let system = |n: u32| Oid::new(&SYSTEM).child(&[n, 0]);
+        let interface = |column: u32, row: u32| Oid::new(&IF_ENTRY).child(&[column, row]);
+        let services = if kind == Kind::Printer { 72 } else { 2 };
+        let mut values = vec![
+            (system(1), Value::text(model)),
+            (system(5), Value::text(name)),
+            (system(7), Value::Integer(services)),
+            (interface(3, 1), Value::Integer(6)),
+            (interface(6, 1), Value::Bytes(hardware_address.to_vec())),
+        ];
+        if kind == Kind::AccessPoint {
+            values.push((interface(3, 2), Value::Integer(71)));
+            values.push((interface(6, 2), Value::Bytes(hardware_address.to_vec())));
+        }
+        Agent::new(values)
     }
 
     /// Answers every request that arrives on `socket`, for as long as the socket is open.
