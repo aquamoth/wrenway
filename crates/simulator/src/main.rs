@@ -17,7 +17,7 @@ use wrenway_hal::{
     varlink::{Endpoint, HalServer, runtime_dir},
 };
 
-use control::{areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, ports::PortsProxy};
+use control::{areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, ports::PortsProxy, snmp::SnmpProxy};
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
 /// then drive it with the subcommands from another terminal.
@@ -47,6 +47,10 @@ enum Command {
         /// Where the core serves HTTPS (its `--https`), which a device's browser reaches (`browse`).
         #[arg(long, value_name = "ADDRESS", default_value_t = default_core_https())]
         core_https: SocketAddr,
+        /// The port switches, access points and printers answer SNMP on (`snmp`): the core's
+        /// `--snmp-port`. Not 161, which needs privileges to bind.
+        #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
+        snmp_port: u16,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -89,7 +93,24 @@ enum Command {
         port: u32,
         state: UpOrDown,
     },
-    /// Print, as JSON, the desired state the core last handed each area (null: not yet).
+    /// Something with a fixed address answers SNMP from its own address on the computer's loopback,
+    /// as a switch, an access point or a printer does: a scan finds it. It never asks for an
+    /// address. It prints what answers as JSON.
+    Snmp {
+        kind: SnmpKind,
+        /// Its address on the computer's loopback, in the core's --scan-range, such as 127.0.3.10.
+        ip_address: String,
+        /// Its hardware address, such as 02:00:00:00:00:21.
+        hardware_address: String,
+        /// The name it gives for itself.
+        #[arg(long)]
+        name: String,
+        /// Its make and model, as it describes itself.
+        #[arg(long)]
+        model: String,
+    },
+    /// Print, as JSON, the desired state the core last handed each area (null: not yet), and what
+    /// answers SNMP (`snmp`).
     Show,
     /// The box's clock. With TIME it jumps there and runs on; with --zone the box tells the time in
     /// that zone from now on. Either way the core hears it at once. It prints the clock as JSON.
@@ -101,6 +122,14 @@ enum Command {
         #[arg(long)]
         zone: Option<String>,
     },
+}
+
+/// What answers SNMP, by what it says of itself.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum SnmpKind {
+    Switch,
+    AccessPoint,
+    Printer,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -132,10 +161,29 @@ fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let run = Command::Run { contract_version: CONTRACT_VERSION, core_https: default_core_https() };
+    let run = Command::Run {
+        contract_version: CONTRACT_VERSION,
+        core_https: default_core_https(),
+        snmp_port: wrenway_snmp::DEVELOPMENT_PORT,
+    };
     match cli.command.unwrap_or(run) {
-        Command::Run { contract_version, core_https } => {
-            serve(cli.socket, cli.control, contract_version, core_https).await
+        Command::Run { contract_version, core_https, snmp_port } => {
+            serve(cli.socket, cli.control, contract_version, core_https, snmp_port).await
+        }
+        Command::Snmp { kind, ip_address, hardware_address, name, model } => {
+            let kind = match kind {
+                SnmpKind::Switch => "switch",
+                SnmpKind::AccessPoint => "access_point",
+                SnmpKind::Printer => "printer",
+            };
+            let mut conn = control::connect(&cli.control).await?;
+            let answered = conn
+                .answer(kind, &ip_address, &hardware_address, &name, &model)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
+            Ok(())
         }
         Command::Lease { hardware_address, hostname } => {
             let mut conn = control::connect(&cli.control).await?;
@@ -176,7 +224,10 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::Show => {
             let mut conn = control::connect(&cli.control).await?;
             let shown = conn.show().await.map_err(|e| e.to_string())?.map_err(|()| "show failed".to_string())?;
-            println!("{}", serde_json::to_string_pretty(&shown.areas).expect("JSON"));
+            // One object: each area, and what answers SNMP beside them.
+            let mut printed = serde_json::to_value(&shown.areas).expect("JSON");
+            printed["snmp"] = serde_json::to_value(&shown.snmp).expect("JSON");
+            println!("{}", serde_json::to_string_pretty(&printed).expect("JSON"));
             Ok(())
         }
         Command::Clock { time, zone } => {
@@ -202,8 +253,14 @@ fn print_upstream(
 }
 
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM.
-async fn serve(socket: PathBuf, control: PathBuf, contract_version: u32, core_https: SocketAddr) -> Result<(), String> {
-    let world = Arc::new(world::World::new(core_https));
+async fn serve(
+    socket: PathBuf,
+    control: PathBuf,
+    contract_version: u32,
+    core_https: SocketAddr,
+    snmp_port: u16,
+) -> Result<(), String> {
+    let world = Arc::new(world::World::new(core_https, snmp_port));
     let hal = Arc::new(hal::SimHal { world: world.clone(), contract_version });
     let hal_server =
         HalServer::bind(hal, &Endpoint::Unix(socket.clone())).map_err(|e| format!("{}: {e}", socket.display()))?;

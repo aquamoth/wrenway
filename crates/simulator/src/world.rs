@@ -7,6 +7,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
+use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use tokio::sync::{Notify, broadcast};
 use wrenway_hal::{
@@ -28,6 +29,8 @@ pub struct World {
     inner: Mutex<Inner>,
     /// Where the core serves HTTPS, which a device's browser reaches through `browse`.
     core_https: SocketAddr,
+    /// The port its switches, access points and printers answer SNMP on.
+    snmp_port: u16,
     /// Observations as they happen, to every core that is observing.
     live: broadcast::Sender<Observation>,
     /// Told whenever the alarm or the clock changes, so the alarm is set again (`run_alarm`).
@@ -53,6 +56,8 @@ struct Inner {
     /// The port of each device's browser that has one, by the device's hardware address: what
     /// `browse` opened for it.
     browsers: BTreeMap<String, u16>,
+    /// What answers SNMP on the network, in the order it started to.
+    snmp: Vec<Answering>,
 }
 
 /// Why a device has no browser.
@@ -77,14 +82,16 @@ pub struct Areas {
 }
 
 impl World {
-    /// A world whose appliance serves HTTPS at `core_https`.
-    pub fn new(core_https: SocketAddr) -> Self {
+    /// A world whose appliance serves HTTPS at `core_https`, and whose switches, access points and
+    /// printers answer SNMP on `snmp_port`.
+    pub fn new(core_https: SocketAddr, snmp_port: u16) -> Self {
         // The box tells the time in the zone of the computer the simulator runs on, as a real box
         // tells it in the zone its OS was set to.
         let zone = TimeZone::system().iana_name().unwrap_or("UTC").to_string();
         World {
             inner: Mutex::new(Inner { zone, ..Inner::default() }),
             core_https,
+            snmp_port,
             live: broadcast::channel(256).0,
             rearm: Notify::new(),
         }
@@ -145,6 +152,41 @@ impl World {
         let opened = crate::browsers::open(address, self.core_https).await.map_err(NoBrowser::CantOpen)?;
         // Two asking at once may both have opened one: both get the one kept.
         Ok((address, *self.lock().browsers.entry(hardware_address.to_string()).or_insert(opened)))
+    }
+
+    /// Something with a fixed address starts answering SNMP at `address` on the computer's loopback,
+    /// on the simulator's SNMP port, as `kind` says (written `kind_name`). It reports nothing to the
+    /// core: it never asks for an address, so only a scan finds it. It answers until the simulator
+    /// stops. A socket can be bound to any address of `127.0.0.0/8` on Linux, so no setup and no
+    /// privileges are needed.
+    pub async fn answer_snmp(
+        &self,
+        kind: wrenway_snmp::Kind,
+        kind_name: String,
+        address: Ipv4Addr,
+        hardware_address: String,
+        name: String,
+        model: String,
+    ) -> std::io::Result<Answering> {
+        let bytes: Vec<u8> = hardware_address.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+        let bytes: [u8; 6] = bytes.try_into().map_err(|_| std::io::Error::other("a hardware address of six bytes"))?;
+        let socket = tokio::net::UdpSocket::bind((address, self.snmp_port)).await?;
+        tokio::spawn(wrenway_snmp::Agent::answering_as(kind, bytes, &name, &model).serve(socket));
+        let answering = Answering {
+            kind: kind_name,
+            ip_address: address.to_string(),
+            port: self.snmp_port,
+            hardware_address,
+            name,
+            model,
+        };
+        self.lock().snmp.push(answering.clone());
+        Ok(answering)
+    }
+
+    /// What answers SNMP on the network.
+    pub fn answering_snmp(&self) -> Vec<Answering> {
+        self.lock().snmp.clone()
     }
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,

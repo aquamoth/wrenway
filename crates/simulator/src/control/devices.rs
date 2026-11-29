@@ -88,7 +88,7 @@ pub trait DevicesProxy {
 }
 
 /// `02:00:00:00:00:0A` becomes `02:00:00:00:00:0a`, the form the contract uses.
-fn normalise(address: &str) -> Option<String> {
+pub(crate) fn normalise(address: &str) -> Option<String> {
     let parts: Vec<&str> = address.split(':').collect();
     let valid = parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()));
     valid.then(|| parts.join(":").to_ascii_lowercase())
