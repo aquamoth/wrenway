@@ -9,7 +9,7 @@
 // this browser still reaches the appliance, as the confirm window asks after a risky change.
 // `onSignedOut(listener)` hears when the appliance closes the socket because its session ended, as
 // at a takeover of setup (close code `SESSION_ENDED`).
-import { useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import type { Schemas } from './client'
 
 export type Topic = Schemas['Topic']
@@ -105,10 +105,12 @@ const PROBE_WITHIN = 5000
 
 /** A topic's items, live. `undefined` until the server has sent them the first time. */
 export function useLive<T extends Topic>(topic: T): ItemOf<T>[] | undefined {
-  return useSyncExternalStore(
-    (listener) => live.subscribe(topic, listener),
-    () => live.get(topic) as ItemOf<T>[] | undefined,
-  )
+  // The same subscribe function on every render, so React keeps the subscription. A new one each time
+  // makes React unsubscribe and subscribe again on every render; with every component that follows a
+  // topic rendering at once, the topic then has nobody for a moment, is subscribed afresh, and its
+  // snapshot renders them all again, without end.
+  const subscribe = useCallback((listener: () => void) => live.subscribe(topic, listener), [topic])
+  return useSyncExternalStore(subscribe, () => live.get(topic) as ItemOf<T>[] | undefined)
 }
 
 /**
