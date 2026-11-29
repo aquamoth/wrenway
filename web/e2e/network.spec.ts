@@ -51,7 +51,11 @@ test('the tab lists the internet, the router and each trusted switch and access 
   await scanAndTrust(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
   const page = await networkTab(testbed)
 
-  await expect(rows(page)).toHaveText([/Internet/, /Router/, /hall-switch/, /attic-ap/])
+  // The internet and the router first, then the switches and access points in the order the scan found
+  // them, which for two found by one scan is whichever answered first.
+  await expect(rows(page)).toHaveCount(4)
+  await expect(rows(page).nth(0)).toHaveText(/Internet/)
+  await expect(rows(page).nth(1)).toHaveText(/Router/)
   for (const name of ['Internet', 'Router', 'hall-switch', 'attic-ap']) await expect(reachable(page, name)).toBeVisible()
   // Nothing opens from a row, and nothing is tested: no chevron, no speed, no links.
   await expect(rows(page).getByRole('button')).toHaveCount(0)
