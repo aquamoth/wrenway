@@ -26,8 +26,24 @@ pub struct InfrastructureStatus {
     /// needs an adoption plugin, which comes later, so every switch and access point is set up by
     /// hand.
     pub adoptable: bool,
+    /// The appliance's latest check of it since the appliance started (`POST
+    /// /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted only
+    /// once a check has passed.
+    pub check: Check,
     /// When a scan first found it.
     pub first_seen: jiff::Timestamp,
     /// When a scan last found it.
     pub last_seen: jiff::Timestamp,
+}
+
+/// How the appliance's latest check of a switch or an access point went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// Not checked since the appliance started.
+    Unchecked,
+    /// The appliance read it over SNMP (v2c, community `public`) at its address.
+    Passed,
+    /// Nothing answered at its address, or something else did.
+    Failed,
 }

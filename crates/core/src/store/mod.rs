@@ -128,7 +128,10 @@ pub trait Store: Send {
 
     // ---- observations: devices ----
 
-    /// Every device the HAL has reported, in the order they were first seen.
+    /// Every device the HAL has reported, or a scan found, in the order they were first seen. A switch
+    /// or an access point is no device: one that asked for an address is left out once a scan has
+    /// found it as one (any of its hardware addresses is in [`Store::seen_infrastructure`]), here and in
+    /// every other read of devices, so it is placed and named as infrastructure alone.
     fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError>;
     fn seen_device(&self, id: &DeviceId) -> Result<Option<SeenDevice>, StoreError>;
     /// The device whose latest lease has the IP address `ip_address`, as the HAL reported it. When
@@ -136,7 +139,8 @@ pub trait Store: Send {
     /// last; `None` when no device's latest lease has it.
     fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError>;
     /// Records a lease seen at `at`. A hardware address the store doesn't know is a new device,
-    /// first seen then; a known one is the same device, seen again.
+    /// first seen then; a known one is the same device, seen again. Answers the device as recorded,
+    /// even when a scan found it as a switch or an access point, which reads of devices leave out.
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
     /// Records a device a scan found at `at`, at a fixed address: one that answers but never asked
     /// for an address. A hardware address the store doesn't know is a new device, first seen then,

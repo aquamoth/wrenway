@@ -61,7 +61,8 @@ pub enum Topic {
     /// The device that drove setup hears a takeover here, while the admin password doesn't exist;
     /// once it does, it is signed out instead, and its socket closes.
     Setup,
-    /// Every switch and access point a scan has found.
+    /// Every switch and access point a scan has found, each as people change it and as the appliance
+    /// checks it.
     Infrastructure,
     /// Every job since the appliance started, such as a scan: each as it starts, goes on and ends.
     Jobs,
@@ -200,6 +201,7 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
     use CollectionEvent::Changed as Item;
     let (topic, message) = match change {
         Changed::Device(item) => (Topic::Devices, ServerMessage::Devices(Item { item })),
+        Changed::Devices(items) => (Topic::Devices, ServerMessage::Devices(CollectionEvent::Snapshot { items })),
         Changed::Group(item) => (Topic::Groups, ServerMessage::Groups(Item { item })),
         Changed::Wan(item) => (Topic::Wans, ServerMessage::Wans(Item { item })),
         Changed::Revision(item) => (Topic::Revisions, ServerMessage::Revisions(Item { item })),

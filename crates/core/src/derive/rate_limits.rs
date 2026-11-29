@@ -2,7 +2,7 @@ use wrenway_hal::{GroupRateLimit, RateLimits};
 
 use super::devices::placed_in;
 use crate::{
-    observations::SeenDevice,
+    observations::{SeenDevice, SeenInfrastructure},
     state::{GroupId, State},
 };
 
@@ -12,7 +12,10 @@ use crate::{
 /// Devices are placed as the reachability area places them (see `placed_in`): until Activate
 /// nothing is routed and every device is black-holed but the one driving setup, which is in Home, so
 /// nobody is throttled; from Activate on, each device is in its access group, and a device moved out of Untrusted is no longer throttled.
-pub fn rate_limits(state: &State, seen: &[SeenDevice]) -> RateLimits {
+///
+/// A switch or an access point (`infrastructure`) is placed as the reachability area places it too:
+/// by its own access group, before Activate as well, so one in Untrusted is throttled.
+pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> RateLimits {
     let mut groups: Vec<GroupRateLimit> = GroupId::built_in()
         .into_iter()
         .filter_map(|id| {
@@ -29,6 +32,12 @@ pub fn rate_limits(state: &State, seen: &[SeenDevice]) -> RateLimits {
         let group = placed_in(state, seen);
         if let Some(limited) = group.and_then(|g| groups.iter_mut().find(|limited| limited.id == g.0)) {
             limited.devices.extend(seen.hardware_addresses.iter().cloned());
+        }
+    }
+    for item in infrastructure {
+        let group = super::infrastructure_spec(state, item).group;
+        if let Some(limited) = groups.iter_mut().find(|limited| limited.id == group.0) {
+            limited.devices.push(item.hardware_address.clone());
         }
     }
     for limited in &mut groups {
@@ -72,7 +81,7 @@ mod tests {
 
     #[test]
     fn with_no_devices_untrusted_is_throttled_with_nobody_in_it() {
-        assert_eq!(rate_limits(&State::default(), &[]), untrusted(&[]));
+        assert_eq!(rate_limits(&State::default(), &[], &[]), untrusted(&[]));
     }
 
     #[test]
@@ -85,7 +94,7 @@ mod tests {
         let devices =
             [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"]), seen("3", &["02:00:00:00:00:03"])];
 
-        assert_eq!(rate_limits(&state, &devices), untrusted(&[]));
+        assert_eq!(rate_limits(&state, &devices, &[]), untrusted(&[]));
     }
 
     #[test]
@@ -107,7 +116,7 @@ mod tests {
         ];
 
         assert_eq!(
-            rate_limits(&state, &devices),
+            rate_limits(&state, &devices, &[]),
             untrusted(&["02:00:00:00:00:11", "02:00:00:00:00:12", "02:00:00:00:00:61"])
         );
     }
@@ -116,12 +125,33 @@ mod tests {
     fn a_device_moved_out_of_untrusted_is_no_longer_throttled_and_one_moved_back_is_again() {
         let mut state = State { activated: true, ..State::default() };
         let devices = [seen("1", &["02:00:00:00:00:01"])];
-        assert_eq!(rate_limits(&state, &devices), untrusted(&["02:00:00:00:00:01"]));
+        assert_eq!(rate_limits(&state, &devices, &[]), untrusted(&["02:00:00:00:00:01"]));
 
         placed(&mut state, "1", GroupId::home());
-        assert_eq!(rate_limits(&state, &devices), untrusted(&[]));
+        assert_eq!(rate_limits(&state, &devices, &[]), untrusted(&[]));
 
         placed(&mut state, "1", GroupId::untrusted());
-        assert_eq!(rate_limits(&state, &devices), untrusted(&["02:00:00:00:00:01"]));
+        assert_eq!(rate_limits(&state, &devices, &[]), untrusted(&["02:00:00:00:00:01"]));
+    }
+
+    #[test]
+    fn a_switch_or_access_point_in_untrusted_is_throttled_before_activate_too_and_one_moved_out_is_not() {
+        let unit = SeenInfrastructure {
+            id: crate::state::InfrastructureId("1".into()),
+            kind: crate::state::InfrastructureKind::AccessPoint,
+            hardware_address: "02:00:00:00:00:21".into(),
+            ip_address: "192.0.2.21".into(),
+            name: None,
+            model: None,
+            first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+        };
+        let mut state = State::default();
+        assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&unit)), untrusted(&["02:00:00:00:00:21"]));
+
+        let intent =
+            crate::state::InfrastructureIntent { name: "attic".into(), group: GroupId::black_hole(), trusted: false };
+        state.infrastructure.insert(unit.id.clone(), intent);
+        assert_eq!(rate_limits(&state, &[], &[unit]), untrusted(&[]));
     }
 }

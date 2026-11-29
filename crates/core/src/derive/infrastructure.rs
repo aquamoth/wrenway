@@ -1,14 +1,46 @@
 use crate::{
-    observations::SeenInfrastructure,
-    resources::{Infrastructure, InfrastructureStatus},
-    state::{InfrastructureKind, InfrastructureSpec},
+    observations::{Checks, SeenInfrastructure},
+    resources::{Check, Infrastructure, InfrastructureStatus},
+    state::{GroupId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
 };
 
-/// A switch or an access point as clients see it: what the scan found. Nobody sets anything for one
-/// yet, so its spec is the one the scan gave it: its kind, and the name it gave for itself, or
-/// after its kind and the end of its hardware address when it gave none. Nothing is adoptable in
+/// A switch or an access point as clients see it: what the scan found, what people set for it (see
+/// [`spec`]), and how the appliance's latest check of it went (`checks`). Nothing is adoptable in
 /// this build.
-pub fn infrastructure_item(seen: &SeenInfrastructure) -> Infrastructure {
+pub fn infrastructure_item(state: &State, seen: &SeenInfrastructure, checks: &Checks) -> Infrastructure {
+    Infrastructure {
+        id: seen.id.clone(),
+        spec: spec(state, seen),
+        status: InfrastructureStatus {
+            model: seen.model.clone(),
+            hardware_address: seen.hardware_address.clone(),
+            ip_address: seen.ip_address.clone(),
+            adoptable: false,
+            check: match checks.get(&seen.id) {
+                None => Check::Unchecked,
+                Some(true) => Check::Passed,
+                Some(false) => Check::Failed,
+            },
+            first_seen: seen.first_seen,
+            last_seen: seen.last_seen,
+        },
+    }
+}
+
+/// Every switch and access point, in the order a scan first found them.
+pub fn infrastructure(state: &State, seen: &[SeenInfrastructure], checks: &Checks) -> Vec<Infrastructure> {
+    seen.iter().map(|s| infrastructure_item(state, s, checks)).collect()
+}
+
+/// A switch's or an access point's spec: its kind, as the scan told it, and what someone set for it,
+/// or else the default: the name it gave for itself (or one after its kind and the end of its
+/// hardware address when it gave none), in Untrusted, not trusted.
+pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
+    let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
+    InfrastructureSpec::of(seen.kind, intent)
+}
+
+fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
     let name = seen.name.clone().unwrap_or_else(|| {
         let kind = match seen.kind {
             InfrastructureKind::Switch => "Switch",
@@ -17,23 +49,7 @@ pub fn infrastructure_item(seen: &SeenInfrastructure) -> Infrastructure {
         let address = &seen.hardware_address;
         format!("{kind} {}", address.get(address.len().saturating_sub(5)..).unwrap_or(address))
     });
-    Infrastructure {
-        id: seen.id.clone(),
-        spec: InfrastructureSpec { kind: seen.kind, name },
-        status: InfrastructureStatus {
-            model: seen.model.clone(),
-            hardware_address: seen.hardware_address.clone(),
-            ip_address: seen.ip_address.clone(),
-            adoptable: false,
-            first_seen: seen.first_seen,
-            last_seen: seen.last_seen,
-        },
-    }
-}
-
-/// Every switch and access point, in the order a scan first found them.
-pub fn infrastructure(seen: &[SeenInfrastructure]) -> Vec<Infrastructure> {
-    seen.iter().map(infrastructure_item).collect()
+    InfrastructureIntent { name, group: GroupId::untrusted(), trusted: false }
 }
 
 #[cfg(test)]
@@ -55,19 +71,53 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_is_named_as_it_named_itself_and_is_not_adoptable() {
-        let item = infrastructure_item(&seen(InfrastructureKind::Switch, Some("hall-switch")));
+    fn a_switch_nobody_touched_is_named_as_it_named_itself_in_untrusted_not_trusted_nor_adoptable() {
+        let item = infrastructure_item(
+            &State::default(),
+            &seen(InfrastructureKind::Switch, Some("hall-switch")),
+            &Checks::new(),
+        );
 
         assert_eq!(item.id, InfrastructureId("1".into()));
-        assert_eq!(item.spec, InfrastructureSpec { kind: InfrastructureKind::Switch, name: "hall-switch".into() });
+        assert_eq!(
+            item.spec,
+            InfrastructureSpec {
+                kind: InfrastructureKind::Switch,
+                name: "hall-switch".into(),
+                group: GroupId::untrusted(),
+                trusted: false,
+            }
+        );
         assert_eq!(item.status.model.as_deref(), Some("Example GS-8"));
         assert_eq!(item.status.ip_address, "192.0.2.21");
         assert!(!item.status.adoptable);
+        assert_eq!(item.status.check, Check::Unchecked);
     }
 
     #[test]
     fn one_that_gave_no_name_is_named_after_its_kind_and_the_end_of_its_hardware_address() {
-        assert_eq!(infrastructure_item(&seen(InfrastructureKind::Switch, None)).spec.name, "Switch 00:21");
-        assert_eq!(infrastructure_item(&seen(InfrastructureKind::AccessPoint, None)).spec.name, "Access point 00:21");
+        let name = |kind| spec(&State::default(), &seen(kind, None)).name;
+        assert_eq!(name(InfrastructureKind::Switch), "Switch 00:21");
+        assert_eq!(name(InfrastructureKind::AccessPoint), "Access point 00:21");
+    }
+
+    #[test]
+    fn one_someone_set_something_for_has_that_with_the_kind_the_scan_tells() {
+        let mut state = State::default();
+        let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::black_hole(), trusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent.clone());
+
+        let spec = spec(&state, &seen(InfrastructureKind::AccessPoint, Some("hall-switch")));
+
+        assert_eq!(spec, InfrastructureSpec::of(InfrastructureKind::AccessPoint, intent));
+    }
+
+    #[test]
+    fn its_status_says_how_the_latest_check_went() {
+        let item = |check: Option<bool>| {
+            let checks: Checks = check.map(|c| (InfrastructureId("1".into()), c)).into_iter().collect();
+            infrastructure_item(&State::default(), &seen(InfrastructureKind::Switch, None), &checks).status.check
+        };
+        assert_eq!((item(None), item(Some(true)), item(Some(false))), (Check::Unchecked, Check::Passed, Check::Failed));
     }
 }

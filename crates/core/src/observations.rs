@@ -77,3 +77,11 @@ pub struct Ports {
     /// The lease on each port that has one.
     pub leases: PortLeases,
 }
+
+/// Whether the appliance's latest check of each switch and access point passed, by its id: one it
+/// hasn't checked since the core started has no entry.
+///
+/// This is live state, like [`Online`]: what the appliance read just now, kept in memory, never in
+/// the store. A check that passed lets the owner trust the item; once trusted, it stays trusted (that
+/// is in the state document), and after a restart it is simply not checked yet.
+pub type Checks = BTreeMap<InfrastructureId, bool>;

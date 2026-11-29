@@ -314,6 +314,34 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        /**
+         * Change what people set for a switch or an access point: its name, its access group (`black_hole`
+         *     sends it to the Black hole, `untrusted` takes it out again), and whether it is trusted, which
+         *     makes it Reported. It applies at once, and every live subscriber hears it as it is now.
+         */
+        patch: operations["update_infrastructure"];
+        trace?: never;
+    };
+    "/api/v1/infrastructure/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
+         *     community `public`) at the address a scan found it at, and it passes when it answers as the same
+         *     switch or access point. It takes a second or two at most, so it answers when it is done, with the
+         *     item and how the check went in `status.check`; live subscribers hear it too. Once a check has
+         *     passed, it can be trusted.
+         */
+        post: operations["check"];
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -718,6 +746,11 @@ export interface components {
             /** @description What to change, in order: each operation works on what the ones before it left. */
             operations: components["schemas"]["Operation"][];
         };
+        /**
+         * @description How the appliance's latest check of a switch or an access point went.
+         * @enum {string}
+         */
+        Check: "unchecked" | "passed" | "failed";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];
@@ -1072,6 +1105,12 @@ export interface components {
             id: string;
             /** @enum {string} */
             resource: "schedules";
+        } | {
+            after: components["schemas"]["Infrastructure"];
+            before: components["schemas"]["Infrastructure"];
+            id: string;
+            /** @enum {string} */
+            resource: "infrastructure";
         };
         /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
@@ -1176,17 +1215,48 @@ export interface components {
             items: components["schemas"]["Infrastructure"][];
         };
         /**
-         * @description What people set for a switch or an access point. Nobody sets anything for one yet: every item
-         *     has the spec the scan gave it (see [`crate::derive::infrastructure`]).
+         * @description A switch or an access point as clients see what is set for it: what it is, as the scan told it,
+         *     and what people set for it (see [`InfrastructureIntent`]).
          */
         InfrastructureSpec: {
-            /** @description What it is, as the scan told it from what it answered. */
+            /**
+             * @description The access group it is in, by its id: `untrusted` until someone moves it. Nothing is adopted
+             *     in this build, so every switch and access point has one, and the Black hole (`black_hole`)
+             *     works for it as for a device: everything it sends is logged and dropped.
+             * @example untrusted
+             */
+            group: string;
+            /** @description What it is, as the scan told it from what it answered. Nobody sets it. */
             kind: components["schemas"]["InfrastructureKind"];
             /**
              * @description The name people know it by: the name it gave for itself, until people name it.
              * @example Hall switch
              */
             name: string;
+            /**
+             * @description Whether it is trusted: set up by hand, checked by the appliance, and Reported. The appliance
+             *     shows it and reports what it can read from it, but never configures it.
+             */
+            trusted: boolean;
+        };
+        /**
+         * @description A change to a switch's or an access point's spec, as a client writes it. A field left out stays
+         *     as it is.
+         */
+        InfrastructureSpecPatch: {
+            /**
+             * @description The access group to move it to, by its id: `black_hole` sends it to the Black hole, and
+             *     `untrusted` takes it out again.
+             * @example black_hole
+             */
+            group?: string | null;
+            /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
+            name?: string | null;
+            /**
+             * @description `true` trusts it, which makes it Reported; refused until the appliance's check of it has
+             *     passed (`POST /infrastructure/{id}/check`). `false` stops trusting it.
+             */
+            trusted?: boolean | null;
         };
         /** @description What the appliance observes about a switch or an access point. Only the appliance writes it. */
         InfrastructureStatus: {
@@ -1196,6 +1266,12 @@ export interface components {
              *     hand.
              */
             adoptable: boolean;
+            /**
+             * @description The appliance's latest check of it since the appliance started (`POST
+             *     /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted only
+             *     once a check has passed.
+             */
+            check: components["schemas"]["Check"];
             /**
              * Format: date-time
              * @description When a scan first found it.
@@ -1221,6 +1297,13 @@ export interface components {
              * @example Example GS-8 8-port switch
              */
             model?: string | null;
+        };
+        /**
+         * @description A change to a switch or an access point: the fields of its `spec` to change. Fields left out stay
+         *     as they are.
+         */
+        InfrastructureUpdate: {
+            spec: components["schemas"]["InfrastructureSpecPatch"];
         };
         /**
          * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
@@ -1353,6 +1436,12 @@ export interface components {
             kind: components["schemas"]["OverrideKind"];
             /** @enum {string} */
             op: "override_block";
+        } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "update_infrastructure";
+            spec: components["schemas"]["InfrastructureSpecPatch"];
         };
         /**
          * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
@@ -2392,6 +2481,81 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Infrastructure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_infrastructure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InfrastructureUpdate"];
+            };
+        };
+        responses: {
+            /** @description The switch or access point, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Infrastructure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The change can't be made, such as an empty name, or trusting it before its check has passed (`not_checked`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The switch or access point, with how the check went */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -27,7 +27,7 @@ pub use confirm_window::confirm_window;
 pub use devices::{device, devices, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
-pub use infrastructure::{infrastructure, infrastructure_item};
+pub use infrastructure::{infrastructure, infrastructure_item, spec as infrastructure_spec};
 pub use internet_off::internet_off;
 pub use networks::networks;
 pub use rate_limits::rate_limits;
@@ -40,7 +40,7 @@ use jiff::Zoned;
 use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, RateLimits, Reachability};
 
 use crate::{
-    observations::{PortLeases, Ports, SeenDevice},
+    observations::{PortLeases, Ports, SeenDevice, SeenInfrastructure},
     state::State,
     wan_pick,
 };
@@ -57,20 +57,22 @@ pub struct Desired {
     pub alarm: Alarm,
 }
 
-/// What the HAL should have, from the state, what the HAL sees, and `now`: the last reading of the
-/// HAL's clock, in the appliance's time zone (`None` while nobody can tell the time). `deadline` is
-/// the open confirm window's, which joins the alarm.
+/// What the HAL should have, from the state, what the HAL sees, the switches and access points a
+/// scan found (`infrastructure`), and `now`: the last reading of the HAL's clock, in the appliance's
+/// time zone (`None` while nobody can tell the time). `deadline` is the open confirm window's, which
+/// joins the alarm.
 pub fn desired(
     state: &State,
     seen: &[SeenDevice],
+    infrastructure: &[SeenInfrastructure],
     ports: &Ports,
     now: Option<&Zoned>,
     deadline: Option<jiff::Timestamp>,
 ) -> Desired {
     Desired {
         networks: networks(state, &ports.leases),
-        reachability: reachability(state, seen),
-        rate_limits: rate_limits(state, seen),
+        reachability: reachability(state, seen, infrastructure),
+        rate_limits: rate_limits(state, seen, infrastructure),
         dhcp: dhcp(state, ports),
         internet_off: internet_off(state, now),
         alarm: alarm(state, now, deadline),

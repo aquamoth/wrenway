@@ -48,6 +48,8 @@ pub struct TestCore {
     /// This core's own browser. `core.get(…)` and the like call the API through it.
     pub client: Client,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// What answers SNMP for it (`answering`), until it stops or `stop_answering`.
+    agents: Vec<tokio::task::JoinHandle<()>>,
     /// The port its scan reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs,
     /// so that tests running at once, each answering in [`SCAN_RANGE`], never meet.
     snmp_port: std::net::UdpSocket,
@@ -105,7 +107,7 @@ impl TestCore {
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client { base, http: reqwest::Client::new(), session: None, from: None };
-        let core = TestCore { mock, client, tasks: vec![link, server], snmp_port };
+        let core = TestCore { mock, client, tasks: vec![link, server], agents: vec![], snmp_port };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
     }
@@ -187,7 +189,15 @@ impl TestCore {
         let agent = Agent::answering_as(kind, bytes.try_into().unwrap(), name, model);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
-        self.tasks.push(tokio::spawn(agent.serve(socket)));
+        self.agents.push(tokio::spawn(agent.serve(socket)));
+    }
+
+    /// Everything `answering` put on the network stops answering, as a switch does that was unplugged
+    /// or had SNMP turned off.
+    pub fn stop_answering(&mut self) {
+        for agent in self.agents.drain(..) {
+            agent.abort();
+        }
     }
 
     /// Starts a scan, and gives its job once it has ended.
@@ -213,7 +223,7 @@ impl TestCore {
 
 impl Drop for TestCore {
     fn drop(&mut self) {
-        for task in &self.tasks {
+        for task in self.tasks.iter().chain(&self.agents) {
             task.abort();
         }
     }

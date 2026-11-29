@@ -1,27 +1,39 @@
-//! `/api/v1/infrastructure`: the household's switches and access points, and the scan that finds
-//! them.
+//! `/api/v1/infrastructure`: the household's switches and access points, the scan that finds them,
+//! and the check, trust and access group of each one set up by hand.
 
 use std::sync::Arc;
 
 use axum::{Extension, extract::State, http::StatusCode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::error::{ApiError, Json, Path, Rejection};
 use crate::{
     engine::Engine,
     resources::{Author, Infrastructure, Job},
-    state::InfrastructureId,
+    state::{InfrastructureId, InfrastructureSpecPatch},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(list_infrastructure)).routes(routes!(get_infrastructure)).routes(routes!(scan))
+    OpenApiRouter::new()
+        .routes(routes!(list_infrastructure))
+        .routes(routes!(get_infrastructure, update_infrastructure))
+        .routes(routes!(check))
+        .routes(routes!(scan))
 }
 
 /// Every switch and access point a scan has found.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct InfrastructureList {
     pub items: Vec<Infrastructure>,
+}
+
+/// A change to a switch or an access point: the fields of its `spec` to change. Fields left out stay
+/// as they are.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InfrastructureUpdate {
+    pub spec: InfrastructureSpecPatch,
 }
 
 /// List the switches and access points, in the order a scan first found them.
@@ -72,4 +84,48 @@ async fn scan(
 ) -> Result<(StatusCode, Json<Job>), Rejection> {
     let job = engine.scan(by.map(|Extension(author)| author)).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Change what people set for a switch or an access point: its name, its access group (`black_hole`
+/// sends it to the Black hole, `untrusted` takes it out again), and whether it is trusted, which
+/// makes it Reported. It applies at once, and every live subscriber hears it as it is now.
+#[utoipa::path(
+    patch,
+    path = "/infrastructure/{id}",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    request_body = InfrastructureUpdate,
+    responses(
+        (status = 200, description = "The switch or access point, changed", body = Infrastructure),
+        (status = 404, body = ApiError),
+        (status = 422, description = "The change can't be made, such as an empty name, or trusting it before its check has passed (`not_checked`)", body = ApiError)
+    )
+)]
+async fn update_infrastructure(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    by: Option<Extension<Author>>,
+    Json(update): Json<InfrastructureUpdate>,
+) -> Result<Json<Infrastructure>, Rejection> {
+    let by = by.map(|Extension(author)| author);
+    Ok(Json(engine.update_infrastructure(&InfrastructureId(id), &update.spec, by).await?))
+}
+
+/// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
+/// community `public`) at the address a scan found it at, and it passes when it answers as the same
+/// switch or access point. It takes a second or two at most, so it answers when it is done, with the
+/// item and how the check went in `status.check`; live subscribers hear it too. Once a check has
+/// passed, it can be trusted.
+#[utoipa::path(
+    post,
+    path = "/infrastructure/{id}/check",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    responses(
+        (status = 200, description = "The switch or access point, with how the check went", body = Infrastructure),
+        (status = 404, body = ApiError)
+    )
+)]
+async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<Json<Infrastructure>, Rejection> {
+    Ok(Json(engine.check(&InfrastructureId(id)).await?))
 }
