@@ -90,6 +90,8 @@ test('after the password, a second device signs in to take over; the first is si
   // On the laptop the wizard starts again at the check, with everything saved still in place.
   await expect(heading(onTheLaptop, 'Checking your router')).toBeVisible()
   await onTheLaptop.getByRole('button', { name: 'Forward' }).click()
+  // One step at a time: a second tap before the first has moved the wizard would be lost.
+  await expect(heading(onTheLaptop, 'Admin password')).toBeVisible()
   await onTheLaptop.getByRole('button', { name: 'Forward' }).click()
   await expect(heading(onTheLaptop, 'Your devices')).toBeVisible()
   const laptop = onTheLaptop.getByRole('button', { name: /Work laptop/ })

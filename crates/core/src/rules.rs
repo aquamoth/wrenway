@@ -52,13 +52,16 @@ pub fn check(change: &Change) -> Result<Verdict, Refusal> {
     Ok(if risky { Verdict::Risky } else { Verdict::Safe })
 }
 
-/// The lockout rules: nobody moves the device they are using to another access group, pauses it, or
-/// pauses the access group it is in. Each is refused outright, with a message for people
-/// (`cuts_your_own_access`, 422), whether it is a single write or a changeset, and before Activate too: the device driving setup has Home's access whatever its group then, but
-/// would be cut off from Activate on. Plain rules, with no exception for a move that would leave the
-/// device its access: other changes that may cut it off, such as turning off its group's management
-/// access, are risky instead (see [`warnings`]). From no device the appliance can tell (`caller` is
-/// `None`), nothing is refused for this.
+/// The lockout rules: nobody moves the device they are using into an access group where it would no
+/// longer reach the appliance's management, pauses it, or pauses the access group it is in. Each is
+/// refused outright, with a message for people (`cuts_your_own_access`, 422), whether it is a single
+/// write or a changeset, and before Activate too: the device driving setup has Home's access whatever
+/// its group then, but would be cut off from Activate on, so a move is judged by how the device would
+/// be routed from Activate on. A move into a group that keeps its management access (one with
+/// management access that isn't paused) is allowed, as a risky change (`moves_your_device` in
+/// [`warnings`]): its client confirms it once it reaches the appliance again. Other changes that may
+/// cut the device off, such as turning off its group's management access, are risky too, not refused.
+/// From no device the appliance can tell (`caller` is `None`), nothing is refused for this.
 ///
 /// A rollback is never refused for it: it returns the appliance to a revision that worked, so it may
 /// move or pause the caller's own device too. It is risky like every rollback, so if it does cut the
@@ -68,7 +71,7 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     let Some(device) = caller.filter(|_| !rollback) else { return Ok(()) };
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
     let name = &was.name;
-    if is.group != was.group {
+    if is.group != was.group && !reaches_management(&State { activated: true, ..after.clone() }, device) {
         let to = derive::group(after, &is.group, None).map_or(is.group.0.clone(), |group| group.spec.name);
         return Err(locked_out(format!(
             "\"{name}\" is the device you are using: moving it to access group \"{to}\" could cut you off, so you can't move it."
@@ -98,7 +101,8 @@ fn locked_out(message: String) -> Refusal {
 }
 
 /// What a change may cut off, each a reason it is risky: the caller's own management access (when
-/// the core can tell which device the caller uses), the WAN, which may be what the owner reaches the
+/// the core can tell which device the caller uses), the caller's own device moved to another group
+/// (whose network may differ, so the caller's client proves it still reaches the appliance), the WAN, which may be what the owner reaches the
 /// appliance through, and an access group's management access, which may be the owner's. A preview
 /// shows them. None before Activate: nothing is routed then, so nothing can cut anyone off.
 pub fn warnings(change: &Change) -> Vec<Warning> {
@@ -116,6 +120,20 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
             "Cuts your own management access: the device you are using would no longer reach this appliance's \
              web UI and API.",
         ));
+    }
+    if let Some(device) = caller {
+        let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
+        if is.group != was.group {
+            let to = derive::group(after, &is.group, None).map_or(is.group.0.clone(), |group| group.spec.name);
+            warnings.push(warning(
+                "moves_your_device",
+                &format!(
+                    "Moves the device you are using, \"{}\", to access group \"{to}\": it stays only once your browser \
+                     reaches this appliance again.",
+                    was.name
+                ),
+            ));
+        }
     }
     let wan = match (before.wan_port, after.wan_port) {
         (Some(from), Some(to)) if from != to => Some(format!(
@@ -378,6 +396,57 @@ mod tests {
                 "\"device-1\" is the device you are using: moving it to access group \"Visitors\" could cut you off, so you can't move it."
             )
         );
+    }
+
+    /// `state` with Visitors given management access, as no client can set yet: a second group that
+    /// has it.
+    fn visitors_with_management(mut state: State) -> State {
+        let visitors = GroupSpec { management: true, ..GroupId::visitors().default_spec().unwrap() };
+        state.groups.insert(GroupId::visitors(), visitors);
+        state
+    }
+
+    #[test]
+    fn the_caller_may_move_its_device_into_a_group_that_keeps_its_management_access_as_a_risky_change() {
+        let caller = seen("1");
+        let at_home = with_device(visitors_with_management(activated()), "1", GroupId::home(), false);
+        let visitors = with_device(visitors_with_management(activated()), "1", GroupId::visitors(), false);
+        let moved = Change { caller: Some(&caller), ..change(&at_home, &visitors) };
+
+        assert_eq!(check(&moved), Ok(Verdict::Risky));
+        assert_eq!(
+            warnings(&moved),
+            [warning(
+                "moves_your_device",
+                "Moves the device you are using, \"device-1\", to access group \"Visitors\": it stays only once your \
+                 browser reaches this appliance again."
+            )]
+        );
+        // The same move of another device is no risk to the caller.
+        assert_eq!(check(&change(&at_home, &visitors)), Ok(Verdict::Safe));
+    }
+
+    #[test]
+    fn the_caller_can_not_move_its_device_into_a_group_that_would_cut_it_off() {
+        let caller = seen("1");
+        let at_home = with_device(visitors_with_management(activated()), "1", GroupId::home(), false);
+        let paused_visitors = {
+            let mut state = with_device(at_home.clone(), "1", GroupId::visitors(), false);
+            state.groups.get_mut(&GroupId::visitors()).unwrap().paused = true;
+            state
+        };
+        let into_paused = Change { caller: Some(&caller), ..change(&at_home, &paused_visitors) };
+
+        assert_eq!(check(&into_paused).unwrap_err().code(), "cuts_your_own_access");
+    }
+
+    #[test]
+    fn before_activate_the_device_driving_setup_may_move_into_a_group_with_management_access() {
+        let caller = seen("1");
+        let at_home = with_device(visitors_with_management(State::default()), "1", GroupId::home(), false);
+        let visitors = with_device(at_home.clone(), "1", GroupId::visitors(), false);
+
+        assert_eq!(check(&Change { caller: Some(&caller), ..change(&at_home, &visitors) }), Ok(Verdict::Safe));
     }
 
     #[test]

@@ -81,8 +81,9 @@ pub struct PreviewStatus {
     /// group's next block once a schedule covers it.
     pub diff: Vec<Difference>,
     /// Why it is risky, one warning per reason: it may cut the caller's own management access
-    /// (`cuts_your_management_access`), it changes the WAN (`wan`), or it changes an access group's
-    /// management access (`management_access`). Empty when it is not risky.
+    /// (`cuts_your_management_access`), it moves the caller's own device to another access group
+    /// (`moves_your_device`), it changes the WAN (`wan`), or it changes an access group's management
+    /// access (`management_access`). Empty when it is not risky.
     pub warnings: Vec<Warning>,
     /// Whether it is a risky change by itself: applied, it opens the confirm window (or joins the one
     /// open), and it reverts 90 seconds later by the appliance's clock unless the client confirms it.

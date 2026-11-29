@@ -2949,7 +2949,7 @@
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
-            "description": "Why it is risky, one warning per reason: it may cut the caller's own management access\n(`cuts_your_management_access`), it changes the WAN (`wan`), or it changes an access group's\nmanagement access (`management_access`). Empty when it is not risky."
+            "description": "Why it is risky, one warning per reason: it may cut the caller's own management access\n(`cuts_your_management_access`), it moves the caller's own device to another access group\n(`moves_your_device`), it changes the WAN (`wan`), or it changes an access group's management\naccess (`management_access`). Empty when it is not risky."
           }
         }
       },
