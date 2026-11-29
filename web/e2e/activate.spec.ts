@@ -11,6 +11,8 @@ async function toReady(page: Page, password?: string) {
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   if (password) await page.getByLabel('Admin password').fill(password)
   await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await page.getByRole('button', { name: 'Skip' }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
@@ -19,9 +21,11 @@ async function toReady(page: Page, password?: string) {
 /** The daily view, which the web UI opens on once the appliance is activated: its four tabs. */
 const daily = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
 
-/** What the simulator says the core last handed each area. */
+/** What the simulator says the core last handed each area (without what answers SNMP, which `show` lists too). */
 async function areas(testbed: Testbed) {
-  return JSON.parse(await testbed.sim('show'))
+  const shown = JSON.parse(await testbed.sim('show'))
+  delete shown.snmp
+  return shown
 }
 
 /** The built-in groups that route, as the simulator is handed them, with these devices in each. */
@@ -99,6 +103,8 @@ test('devices placed on the Devices step are routed by their groups once Activat
   await page.goto('/')
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await page.getByRole('button', { name: 'Skip' }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   // One goes to each group, the phone into Untrusted by way of Home, and the laptop stays where it

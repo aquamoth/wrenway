@@ -692,6 +692,158 @@
         }
       }
     },
+    "/api/v1/infrastructure": {
+      "get": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "List the switches and access points, in the order a scan first found them.",
+        "operationId": "list_infrastructure",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InfrastructureList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/infrastructure/scan": {
+      "post": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Scan the network for switches and access points, and for devices with a fixed address that never\nask for one. The appliance reads every address of its range over SNMP (v2c, community `public`).",
+        "description": "A scan is a job: this answers it at once, and the scan runs on. Follow it on the `jobs` topic of\nthe live updates, as it goes and until it is done; what it finds arrives on the `infrastructure`\nand `devices` topics as it is found. While a scan runs, this answers that one instead of starting\nanother.",
+        "operationId": "scan",
+        "responses": {
+          "202": {
+            "description": "The scan, running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The appliance can't reach its hardware, so it can't tell the time to stamp what it finds with (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/infrastructure/{id}": {
+      "get": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Read one switch or access point.",
+        "operationId": "get_infrastructure",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's or access point's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Infrastructure"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "List the jobs since the appliance started, oldest first: at most the 16 newest, the running ones\namong them. What a job did is kept where it belongs, so the list starts afresh at a restart.",
+        "operationId": "list_jobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Read one job.",
+        "operationId": "get_job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The job's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/revisions": {
       "get": {
         "tags": [
@@ -1846,6 +1998,158 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_Infrastructure": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A switch or an access point: the household's infrastructure, which devices connect through.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/InfrastructureId"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/InfrastructureSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/InfrastructureStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A switch or an access point: the household's infrastructure, which devices connect through.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/InfrastructureId"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/InfrastructureSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/InfrastructureStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_Job": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A long action the appliance runs, such as a scan: started with one request that answers `202`\nwith the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "$ref": "#/components/schemas/JobId"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/JobStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A long action the appliance runs, such as a scan: started with one request that answers `202`\nwith the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
+                "required": [
+                  "id",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/JobId"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/JobStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Revision": {
         "oneOf": [
           {
@@ -2652,6 +2956,226 @@
         },
         "additionalProperties": false
       },
+      "Infrastructure": {
+        "type": "object",
+        "description": "A switch or an access point: the household's infrastructure, which devices connect through.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/InfrastructureId"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/InfrastructureSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/InfrastructureStatus"
+          }
+        }
+      },
+      "InfrastructureId": {
+        "type": "string",
+        "description": "An item of infrastructure's id: the appliance's own, never a hardware address. It never changes.",
+        "example": "1"
+      },
+      "InfrastructureKind": {
+        "type": "string",
+        "description": "What an item of infrastructure is. (The appliance itself will be one too.)",
+        "enum": [
+          "switch",
+          "access_point"
+        ]
+      },
+      "InfrastructureList": {
+        "type": "object",
+        "description": "Every switch and access point a scan has found.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Infrastructure"
+            }
+          }
+        }
+      },
+      "InfrastructureSpec": {
+        "type": "object",
+        "description": "What people set for a switch or an access point. Nobody sets anything for one yet: every item\nhas the spec the scan gave it (see [`crate::derive::infrastructure`]).",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/InfrastructureKind",
+            "description": "What it is, as the scan told it from what it answered."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name people know it by: the name it gave for itself, until people name it.",
+            "example": "Hall switch"
+          }
+        }
+      },
+      "InfrastructureStatus": {
+        "type": "object",
+        "description": "What the appliance observes about a switch or an access point. Only the appliance writes it.",
+        "required": [
+          "hardware_address",
+          "ip_address",
+          "adoptable",
+          "first_seen",
+          "last_seen"
+        ],
+        "properties": {
+          "adoptable": {
+            "type": "boolean",
+            "description": "Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting\nneeds an adoption plugin, which comes later, so every switch and access point is set up by\nhand."
+          },
+          "first_seen": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When a scan first found it."
+          },
+          "hardware_address": {
+            "type": "string",
+            "description": "Its hardware (MAC) address.",
+            "example": "02:00:00:00:00:21"
+          },
+          "ip_address": {
+            "type": "string",
+            "description": "The IPv4 address a scan last found it at.",
+            "example": "192.0.2.21"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When a scan last found it."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its make and model, as it describes itself.",
+            "example": "Example GS-8 8-port switch"
+          }
+        }
+      },
+      "Job": {
+        "type": "object",
+        "description": "A long action the appliance runs, such as a scan: started with one request that answers `202`\nwith the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/JobId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        }
+      },
+      "JobId": {
+        "type": "string",
+        "description": "A job's id: 1 for the first job since the appliance started, then one more for each. Jobs are\nkept only while the appliance runs; what a job did is kept where it belongs (a scan's finds are\nin `infrastructure` and `devices`).",
+        "example": "1"
+      },
+      "JobKind": {
+        "type": "string",
+        "description": "What a job does.",
+        "enum": [
+          "scan"
+        ]
+      },
+      "JobList": {
+        "type": "object",
+        "description": "Jobs, oldest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          }
+        }
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "done",
+          "failed"
+        ]
+      },
+      "JobStatus": {
+        "type": "object",
+        "required": [
+          "kind",
+          "state",
+          "progress",
+          "started_at"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed, when it did."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind",
+            "description": "What it does."
+          },
+          "progress": {
+            "$ref": "#/components/schemas/Progress",
+            "description": "How far it has come."
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ScanResult",
+                "description": "What a scan found, once it is done."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it started, by the appliance's clock."
+          },
+          "started_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Author",
+                "description": "Who started it; null when nobody was signed in."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState",
+            "description": "Whether it runs, is done, or failed."
+          }
+        }
+      },
       "Moment": {
         "type": "string",
         "format": "date-time",
@@ -2973,6 +3497,26 @@
           }
         }
       },
+      "Progress": {
+        "type": "object",
+        "description": "How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads.",
+        "required": [
+          "done",
+          "total"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "Revision": {
         "type": "object",
         "description": "A revision: the appliance's whole state as anyone set it, saved when a change was applied, with\nwhen, who and a summary. History starts at Activate, which makes revision 1. The state it holds\nstays in the store (a rollback returns to it); clients see what happened.\n\nIt has no `spec`: nobody sets a revision, the appliance records it.",
@@ -3045,6 +3589,28 @@
         "enum": [
           "owner"
         ]
+      },
+      "ScanResult": {
+        "type": "object",
+        "description": "What a scan found: every switch and access point that answered, and every device that answered,\nwhether it was known already or not.",
+        "required": [
+          "infrastructure",
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceId"
+            }
+          },
+          "infrastructure": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InfrastructureId"
+            }
+          }
+        }
       },
       "Schedule": {
         "type": "object",
@@ -3438,6 +4004,48 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Infrastructure"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "infrastructure"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Job"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "jobs"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
         "description": "What the server sends on the socket, by topic."
@@ -3562,6 +4170,7 @@
         "enum": [
           "check",
           "password",
+          "scan",
           "devices",
           "ready"
         ]
@@ -3602,7 +4211,9 @@
           "revisions",
           "schedules",
           "confirm_window",
-          "setup"
+          "setup",
+          "infrastructure",
+          "jobs"
         ]
       },
       "Via": {

@@ -259,6 +259,101 @@ export interface paths {
         patch: operations["update_group"];
         trace?: never;
     };
+    "/api/v1/infrastructure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the switches and access points, in the order a scan first found them. */
+        get: operations["list_infrastructure"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/infrastructure/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan the network for switches and access points, and for devices with a fixed address that never
+         *     ask for one. The appliance reads every address of its range over SNMP (v2c, community `public`).
+         * @description A scan is a job: this answers it at once, and the scan runs on. Follow it on the `jobs` topic of
+         *     the live updates, as it goes and until it is done; what it finds arrives on the `infrastructure`
+         *     and `devices` topics as it is found. While a scan runs, this answers that one instead of starting
+         *     another.
+         */
+        post: operations["scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/infrastructure/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one switch or access point. */
+        get: operations["get_infrastructure"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the jobs since the appliance started, oldest first: at most the 16 newest, the running ones
+         *     among them. What a job did is kept where it belongs, so the list starts afresh at a restart.
+         */
+        get: operations["list_jobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one job. */
+        get: operations["get_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions": {
         parameters: {
             query?: never;
@@ -703,6 +798,47 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_Infrastructure: {
+            items: {
+                id: components["schemas"]["InfrastructureId"];
+                spec: components["schemas"]["InfrastructureSpec"];
+                status: components["schemas"]["InfrastructureStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /** @description A switch or an access point: the household's infrastructure, which devices connect through. */
+            item: {
+                id: components["schemas"]["InfrastructureId"];
+                spec: components["schemas"]["InfrastructureSpec"];
+                status: components["schemas"]["InfrastructureStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Job: {
+            items: {
+                id: components["schemas"]["JobId"];
+                status: components["schemas"]["JobStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
+             *     with the job, and followed on the `jobs` topic until it is done.
+             *
+             *     It has no `spec`: nobody sets a job, the appliance runs it.
+             */
+            item: {
+                id: components["schemas"]["JobId"];
+                status: components["schemas"]["JobStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_Revision: {
             items: {
                 id: components["schemas"]["RevisionId"];
@@ -1019,6 +1155,118 @@ export interface components {
         GroupUpdate: {
             spec: components["schemas"]["GroupSpecPatch"];
         };
+        /** @description A switch or an access point: the household's infrastructure, which devices connect through. */
+        Infrastructure: {
+            id: components["schemas"]["InfrastructureId"];
+            spec: components["schemas"]["InfrastructureSpec"];
+            status: components["schemas"]["InfrastructureStatus"];
+        };
+        /**
+         * @description An item of infrastructure's id: the appliance's own, never a hardware address. It never changes.
+         * @example 1
+         */
+        InfrastructureId: string;
+        /**
+         * @description What an item of infrastructure is. (The appliance itself will be one too.)
+         * @enum {string}
+         */
+        InfrastructureKind: "switch" | "access_point";
+        /** @description Every switch and access point a scan has found. */
+        InfrastructureList: {
+            items: components["schemas"]["Infrastructure"][];
+        };
+        /**
+         * @description What people set for a switch or an access point. Nobody sets anything for one yet: every item
+         *     has the spec the scan gave it (see [`crate::derive::infrastructure`]).
+         */
+        InfrastructureSpec: {
+            /** @description What it is, as the scan told it from what it answered. */
+            kind: components["schemas"]["InfrastructureKind"];
+            /**
+             * @description The name people know it by: the name it gave for itself, until people name it.
+             * @example Hall switch
+             */
+            name: string;
+        };
+        /** @description What the appliance observes about a switch or an access point. Only the appliance writes it. */
+        InfrastructureStatus: {
+            /**
+             * @description Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
+             *     needs an adoption plugin, which comes later, so every switch and access point is set up by
+             *     hand.
+             */
+            adoptable: boolean;
+            /**
+             * Format: date-time
+             * @description When a scan first found it.
+             */
+            first_seen: string;
+            /**
+             * @description Its hardware (MAC) address.
+             * @example 02:00:00:00:00:21
+             */
+            hardware_address: string;
+            /**
+             * @description The IPv4 address a scan last found it at.
+             * @example 192.0.2.21
+             */
+            ip_address: string;
+            /**
+             * Format: date-time
+             * @description When a scan last found it.
+             */
+            last_seen: string;
+            /**
+             * @description Its make and model, as it describes itself.
+             * @example Example GS-8 8-port switch
+             */
+            model?: string | null;
+        };
+        /**
+         * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
+         *     with the job, and followed on the `jobs` topic until it is done.
+         *
+         *     It has no `spec`: nobody sets a job, the appliance runs it.
+         */
+        Job: {
+            id: components["schemas"]["JobId"];
+            status: components["schemas"]["JobStatus"];
+        };
+        /**
+         * @description A job's id: 1 for the first job since the appliance started, then one more for each. Jobs are
+         *     kept only while the appliance runs; what a job did is kept where it belongs (a scan's finds are
+         *     in `infrastructure` and `devices`).
+         * @example 1
+         */
+        JobId: string;
+        /**
+         * @description What a job does.
+         * @enum {string}
+         */
+        JobKind: "scan";
+        /** @description Jobs, oldest first. */
+        JobList: {
+            items: components["schemas"]["Job"][];
+        };
+        /** @enum {string} */
+        JobState: "running" | "done" | "failed";
+        JobStatus: {
+            /** @description Why it failed, when it did. */
+            error?: string | null;
+            /** @description What it does. */
+            kind: components["schemas"]["JobKind"];
+            /** @description How far it has come. */
+            progress: components["schemas"]["Progress"];
+            result?: components["schemas"]["ScanResult"] | null;
+            /**
+             * Format: date-time
+             * @description When it started, by the appliance's clock.
+             */
+            started_at: string;
+            started_by?: components["schemas"]["Author"] | null;
+            /** @description Whether it runs, is done, or failed. */
+            state: components["schemas"]["JobState"];
+        };
         /**
          * Format: date-time
          * @description A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone
@@ -1145,6 +1393,13 @@ export interface components {
              */
             warnings: components["schemas"]["Warning"][];
         };
+        /** @description How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. */
+        Progress: {
+            /** Format: int32 */
+            done: number;
+            /** Format: int32 */
+            total: number;
+        };
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
          *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
@@ -1184,6 +1439,14 @@ export interface components {
          * @enum {string}
          */
         Role: "owner";
+        /**
+         * @description What a scan found: every switch and access point that answered, and every device that answered,
+         *     whether it was known already or not.
+         */
+        ScanResult: {
+            devices: components["schemas"]["DeviceId"][];
+            infrastructure: components["schemas"]["InfrastructureId"][];
+        };
         /** @description A schedule: recurring blocks of time during which its access groups' internet is off. */
         Schedule: {
             id: components["schemas"]["ScheduleId"];
@@ -1305,6 +1568,12 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Setup"] & {
             /** @enum {string} */
             topic: "setup";
+        }) | (components["schemas"]["CollectionEvent_Infrastructure"] & {
+            /** @enum {string} */
+            topic: "infrastructure";
+        }) | (components["schemas"]["CollectionEvent_Job"] & {
+            /** @enum {string} */
+            topic: "jobs";
         });
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
@@ -1358,7 +1627,7 @@ export interface components {
          *     fresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.
          * @enum {string}
          */
-        Step: "check" | "password" | "devices" | "ready";
+        Step: "check" | "password" | "scan" | "devices" | "ready";
         /**
          * @description The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
          *     `spec`: only its `status`, at its own path.
@@ -1380,7 +1649,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "jobs";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -2054,6 +2323,133 @@ export interface operations {
             };
             /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, or a pause of the group the device the request comes from is in (`cuts_your_own_access`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_infrastructure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InfrastructureList"];
+                };
+            };
+        };
+    };
+    scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The scan, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description The appliance can't reach its hardware, so it can't tell the time to stamp what it finds with (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_infrastructure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Infrastructure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_jobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobList"];
+                };
+            };
+        };
+    };
+    get_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The job's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

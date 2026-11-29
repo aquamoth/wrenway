@@ -10,6 +10,9 @@
 //! is using. `core.device_browser(…)` is a device that got a lease at another address of the
 //! computer's loopback, and a browser on it: its requests come from that address, so the core tells
 //! that it is that device, by the source address, as on a real appliance.
+//!
+//! Its scan reads [`SCAN_RANGE`] over SNMP, on a port of its own; `core.answering(…)` puts
+//! something there that answers as a switch, an access point or a printer does.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -26,8 +29,10 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, client::IntoClientRequest},
 };
-use wrenway_core::{api, engine::Engine, hal_link, store::SqliteStore};
+use wrenway_core::{api, engine::Engine, hal_link, scan::Scanner, store::SqliteStore};
 use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
+use wrenway_snmp::Agent;
+pub use wrenway_snmp::Kind;
 
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
@@ -35,11 +40,17 @@ pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
 /// The session cookie's name, as the core sets it.
 pub const SESSION_COOKIE: &str = "__Host-wrenway-session";
 
+/// The addresses a test core's scan reads: 14, on the computer's loopback.
+pub const SCAN_RANGE: &str = "127.0.5.0/28";
+
 pub struct TestCore {
     pub mock: Arc<MockHal>,
     /// This core's own browser. `core.get(…)` and the like call the API through it.
     pub client: Client,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The port its scan reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs,
+    /// so that tests running at once, each answering in [`SCAN_RANGE`], never meet.
+    snmp_port: std::net::UdpSocket,
 }
 
 impl TestCore {
@@ -74,7 +85,9 @@ impl TestCore {
     }
 
     async fn with_store(store: SqliteStore) -> Self {
-        let engine = Engine::new(store);
+        let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let scanner = Scanner::snmp(SCAN_RANGE.parse().unwrap(), snmp_port.local_addr().unwrap().port());
+        let engine = Engine::with_scanner(store, scanner);
         let mock = MockHal::new();
         let link = tokio::spawn({
             let (engine, mock) = (engine.clone(), mock.clone());
@@ -92,7 +105,7 @@ impl TestCore {
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client { base, http: reqwest::Client::new(), session: None, from: None };
-        let core = TestCore { mock, client, tasks: vec![link, server] };
+        let core = TestCore { mock, client, tasks: vec![link, server], snmp_port };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
     }
@@ -165,6 +178,24 @@ impl TestCore {
             reached_internet: internet.then_some(now),
         };
         self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease) }));
+    }
+
+    /// Something at `ip_address` (in [`SCAN_RANGE`]) that answers SNMP as a `kind` of `model`, named
+    /// `name`, with the hardware address `mac`, does, until the core stops.
+    pub async fn answering(&mut self, ip_address: &str, kind: Kind, mac: &str, name: &str, model: &str) {
+        let bytes: Vec<u8> = mac.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+        let agent = Agent::answering_as(kind, bytes.try_into().unwrap(), name, model);
+        let port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.tasks.push(tokio::spawn(agent.serve(socket)));
+    }
+
+    /// Starts a scan, and gives its job once it has ended.
+    pub async fn scanned(&self) -> Value {
+        let (status, job) = self.post("/api/v1/infrastructure/scan", json!({})).await;
+        assert_eq!(status, 202, "scanning: {job}");
+        let path = format!("/api/v1/jobs/{}", job["id"].as_str().unwrap());
+        self.get_until(&path, |job| job["status"]["state"] != "running").await
     }
 
     /// `GET path`, again and again until its answer passes `check`, and that answer.

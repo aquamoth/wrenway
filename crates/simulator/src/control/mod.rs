@@ -9,6 +9,7 @@ pub mod areas;
 pub mod clock;
 pub mod devices;
 pub mod ports;
+pub mod snmp;
 
 use std::{path::Path, sync::Arc};
 
@@ -21,6 +22,7 @@ pub struct Control {
     ports: ports::PortsInterface,
     areas: areas::AreasInterface,
     clock: clock::ClockInterface,
+    snmp: snmp::SnmpInterface,
 }
 
 impl Control {
@@ -29,7 +31,8 @@ impl Control {
             devices: devices::DevicesInterface(world.clone()),
             ports: ports::PortsInterface(world.clone()),
             areas: areas::AreasInterface(world.clone()),
-            clock: clock::ClockInterface(world),
+            clock: clock::ClockInterface(world.clone()),
+            snmp: snmp::SnmpInterface(world),
         }
     }
 }

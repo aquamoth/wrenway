@@ -1,9 +1,9 @@
 # The Rust side of Wrenway. See docs/development.md for the commands.
 [workspace]
 resolver = "3"
-members = ["crates/hal", "crates/core", "crates/simulator", "xtask"]
+members = ["crates/hal", "crates/snmp", "crates/core", "crates/simulator", "xtask"]
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner.
-default-members = ["crates/hal", "crates/core", "crates/simulator"]
+default-members = ["crates/hal", "crates/snmp", "crates/core", "crates/simulator"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 wrenway-hal = { path = "crates/hal" }
 wrenway-core = { path = "crates/core" }
+wrenway-snmp = { path = "crates/snmp" }
 
 anyhow = "1"
 argon2 = "0.6"
@@ -21,6 +22,10 @@ axum = { version = "0.8", features = ["ws", "macros"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 jiff = { version = "0.2", features = ["serde"] }
+# SNMP messages, encoded as BER: the scan reads switches and access points with them.
+rasn = { version = "0.30", default-features = false }
+rasn-smi = "0.30"
+rasn-snmp = "0.30"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

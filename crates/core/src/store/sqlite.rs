@@ -5,9 +5,10 @@ use wrenway_hal::Lease;
 
 use super::{Store, StoreError, Window, WindowAfter};
 use crate::{
-    observations::SeenDevice,
+    observations::{SeenDevice, SeenInfrastructure},
     resources::{Author, Revision, RevisionId, RevisionStatus, Via},
-    state::{AccountId, DeviceId, State, WizardPlace},
+    scan::Found,
+    state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, State, WizardPlace},
 };
 
 /// The schema, one migration per file, applied in order. `PRAGMA user_version` says how many a
@@ -18,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_revisions.sql"),
     include_str!("migrations/0004_confirm_window.sql"),
     include_str!("migrations/0005_session_device.sql"),
+    include_str!("migrations/0006_seen_infrastructure.sql"),
 ];
 
 /// The store on SQLite. One connection; the engine serialises the calls.
@@ -72,6 +74,47 @@ impl SqliteStore {
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         rows.into_iter().map(|row| self.seen_device_from(row)).collect()
+    }
+
+    /// The switches and access points whose rows match `tail`, the end of the query.
+    fn select_infrastructure(
+        &self,
+        tail: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<SeenInfrastructure>, StoreError> {
+        let sql = format!(
+            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen FROM seen_infrastructure {tail}"
+        );
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let rows = statement
+            .query_map(params, |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(id, kind, hardware_address, ip_address, name, model, first_seen, last_seen)| {
+                Ok(SeenInfrastructure {
+                    id: InfrastructureId(id.to_string()),
+                    kind: InfrastructureKind::parse(&kind)
+                        .ok_or_else(|| StoreError(format!("infrastructure {id} is a {kind:?}")))?,
+                    hardware_address,
+                    ip_address,
+                    name,
+                    model,
+                    first_seen: timestamp(&first_seen)?,
+                    last_seen: timestamp(&last_seen)?,
+                })
+            })
+            .collect()
     }
 
     /// The revisions whose rows match `tail`, the end of the query (`WHERE …`, `ORDER BY …`), with
@@ -131,6 +174,34 @@ fn write_state(db: &Connection, document: &str) -> Result<(), StoreError> {
 /// A revision's number as SQLite gave it: 1 and up.
 fn revision_id(rowid: i64) -> Result<RevisionId, StoreError> {
     u64::try_from(rowid).map(RevisionId).map_err(|_| StoreError(format!("a revision numbered {rowid}")))
+}
+
+/// The device that has used the hardware address `address` (lowercase), if any has.
+fn device_with(db: &Connection, address: &str) -> Result<Option<i64>, StoreError> {
+    let id = db
+        .query_row("SELECT device_id FROM seen_hardware_addresses WHERE hardware_address = ?1", [address], |r| r.get(0))
+        .optional()?;
+    Ok(id)
+}
+
+/// Adds a device first seen `at`, with the hardware address `address` (lowercase), and answers its id.
+fn insert_device(
+    db: &Connection,
+    address: &str,
+    ip_address: &str,
+    hostname: Option<&str>,
+    at: &str,
+) -> Result<i64, StoreError> {
+    db.execute(
+        "INSERT INTO seen_devices (ip_address, hostname, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
+        params![ip_address, hostname, at],
+    )?;
+    let id = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO seen_hardware_addresses (hardware_address, device_id) VALUES (?1, ?2)",
+        params![address, id],
+    )?;
+    Ok(id)
 }
 
 fn timestamp(text: &str) -> Result<jiff::Timestamp, StoreError> {
@@ -308,12 +379,7 @@ impl Store for SqliteStore {
         let address = lease.hardware_address.to_ascii_lowercase();
         let at = at.to_string();
         let tx = self.db.transaction()?;
-        let known: Option<i64> = tx
-            .query_row("SELECT device_id FROM seen_hardware_addresses WHERE hardware_address = ?1", [&address], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        let id = match known {
+        let id = match device_with(&tx, &address)? {
             Some(id) => {
                 tx.execute(
                     "UPDATE seen_devices
@@ -323,21 +389,60 @@ impl Store for SqliteStore {
                 )?;
                 id
             }
-            None => {
-                tx.execute(
-                    "INSERT INTO seen_devices (ip_address, hostname, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
-                    params![lease.ip_address, lease.hostname, at],
-                )?;
-                let id = tx.last_insert_rowid();
-                tx.execute(
-                    "INSERT INTO seen_hardware_addresses (hardware_address, device_id) VALUES (?1, ?2)",
-                    params![address, id],
-                )?;
-                id
-            }
+            None => insert_device(&tx, &address, &lease.ip_address, lease.hostname.as_deref(), &at)?,
         };
         tx.commit()?;
         self.seen_device_by_rowid(id)?.ok_or_else(|| StoreError(format!("device {id} vanished")))
+    }
+
+    fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError> {
+        let address = found.hardware_address.to_ascii_lowercase();
+        let tx = self.db.transaction()?;
+        let (id, new) = match device_with(&tx, &address)? {
+            Some(id) => (id, false),
+            None => {
+                let ip_address = found.ip_address.to_string();
+                (insert_device(&tx, &address, &ip_address, found.name.as_deref(), &at.to_string())?, true)
+            }
+        };
+        tx.commit()?;
+        let seen = self.seen_device_by_rowid(id)?.ok_or_else(|| StoreError(format!("device {id} vanished")))?;
+        Ok((seen, new))
+    }
+
+    fn seen_infrastructure(&self) -> Result<Vec<SeenInfrastructure>, StoreError> {
+        self.select_infrastructure("ORDER BY id", [])
+    }
+
+    fn seen_infrastructure_item(&self, id: &InfrastructureId) -> Result<Option<SeenInfrastructure>, StoreError> {
+        match id.0.parse::<i64>() {
+            Ok(rowid) => Ok(self.select_infrastructure("WHERE id = ?1", [rowid])?.into_iter().next()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn record_infrastructure(
+        &mut self,
+        found: &Found,
+        kind: InfrastructureKind,
+        at: jiff::Timestamp,
+    ) -> Result<SeenInfrastructure, StoreError> {
+        let address = found.hardware_address.to_ascii_lowercase();
+        self.db.execute(
+            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT (hardware_address) DO UPDATE SET
+                 kind = excluded.kind,
+                 ip_address = excluded.ip_address,
+                 name = coalesce(excluded.name, name),
+                 model = coalesce(excluded.model, model),
+                 last_seen = excluded.last_seen",
+            params![address, kind.as_str(), found.ip_address.to_string(), found.name, found.model, at.to_string()],
+        )?;
+        self.select_infrastructure("WHERE hardware_address = ?1", [&address])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
     }
 }
 
@@ -467,6 +572,114 @@ mod tests {
 
         assert_eq!(store.seen_device(&DeviceId("42".into())).unwrap(), None);
         assert_eq!(store.seen_device(&DeviceId("not-a-number".into())).unwrap(), None);
+    }
+
+    fn found(mac: &str, ip: &str, name: Option<&str>, model: Option<&str>) -> Found {
+        Found {
+            ip_address: ip.parse().unwrap(),
+            hardware_address: mac.into(),
+            kind: None,
+            name: name.map(Into::into),
+            model: model.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_device_a_scan_found_is_a_new_device_at_the_address_it_was_found_at() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+
+        let (seen, new) = store
+            .record_found_device(
+                &found("02:00:00:00:00:31", "192.0.2.31", Some("printer"), None),
+                at("2030-01-01T10:00:00Z"),
+            )
+            .unwrap();
+
+        assert!(new);
+        assert_eq!(
+            seen,
+            SeenDevice {
+                id: seen.id.clone(),
+                hardware_addresses: vec!["02:00:00:00:00:31".into()],
+                ip_address: Some("192.0.2.31".into()),
+                hostname: Some("printer".into()),
+                first_seen: at("2030-01-01T10:00:00Z"),
+                last_seen: at("2030-01-01T10:00:00Z"),
+            }
+        );
+        assert_eq!(store.seen_devices().unwrap(), vec![seen]);
+    }
+
+    #[test]
+    fn a_device_a_scan_finds_that_had_a_lease_is_left_as_it_is() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let leased = store
+            .record_lease(&lease("02:00:00:00:00:31", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"))
+            .unwrap();
+
+        let (seen, new) = store
+            .record_found_device(
+                &found("02:00:00:00:00:31", "192.0.2.31", Some("other"), None),
+                at("2030-01-02T10:00:00Z"),
+            )
+            .unwrap();
+
+        assert!(!new);
+        assert_eq!(seen, leased);
+        assert_eq!(store.seen_devices().unwrap(), vec![leased]);
+    }
+
+    #[test]
+    fn a_switch_a_scan_found_is_kept_and_found_again_with_what_it_answered_now() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        assert_eq!(store.seen_infrastructure().unwrap(), vec![]);
+
+        let first = store
+            .record_infrastructure(
+                &found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), Some("Example GS-8")),
+                InfrastructureKind::Switch,
+                at("2030-01-01T10:00:00Z"),
+            )
+            .unwrap();
+        assert_eq!(
+            first,
+            SeenInfrastructure {
+                id: first.id.clone(),
+                kind: InfrastructureKind::Switch,
+                hardware_address: "02:00:00:00:00:21".into(),
+                ip_address: "192.0.2.21".into(),
+                name: Some("hall-switch".into()),
+                model: Some("Example GS-8".into()),
+                first_seen: at("2030-01-01T10:00:00Z"),
+                last_seen: at("2030-01-01T10:00:00Z"),
+            }
+        );
+
+        // Found again at another address, with no name this time: the name it gave is kept.
+        let again = store
+            .record_infrastructure(
+                &found("02:00:00:00:00:21", "192.0.2.22", None, Some("Example GS-8 v2")),
+                InfrastructureKind::Switch,
+                at("2030-01-02T10:00:00Z"),
+            )
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.ip_address, "192.0.2.22");
+        assert_eq!(again.name.as_deref(), Some("hall-switch"));
+        assert_eq!(again.model.as_deref(), Some("Example GS-8 v2"));
+        assert_eq!((again.first_seen, again.last_seen), (at("2030-01-01T10:00:00Z"), at("2030-01-02T10:00:00Z")));
+
+        let access_point = store
+            .record_infrastructure(
+                &found("02:00:00:00:00:22", "192.0.2.23", None, None),
+                InfrastructureKind::AccessPoint,
+                at("2030-01-02T10:00:00Z"),
+            )
+            .unwrap();
+        assert_eq!(store.seen_infrastructure().unwrap(), vec![again.clone(), access_point.clone()]);
+        assert_eq!(store.seen_infrastructure_item(&access_point.id).unwrap(), Some(access_point));
+        assert_eq!(store.seen_infrastructure_item(&InfrastructureId("42".into())).unwrap(), None);
+        assert_eq!(store.seen_devices().unwrap(), vec![], "a switch is no device");
     }
 
     #[test]
@@ -853,6 +1066,8 @@ mod tests {
             store.save_state(&state).unwrap();
             store.save_wizard_place(&WizardPlace { step: Step::Ready, furthest_step: Step::Ready }).unwrap();
             store.add_session("hash-1", &AccountId::root(), None).unwrap();
+            let switch = found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), None);
+            store.record_infrastructure(&switch, InfrastructureKind::Switch, at("2030-01-01T10:00:00Z")).unwrap();
             seen
         };
 
@@ -862,5 +1077,6 @@ mod tests {
         assert_eq!(store.seen_devices().unwrap(), vec![seen]);
         assert_eq!(store.wizard_place().unwrap().step, Step::Ready);
         assert_eq!(store.session_account("hash-1").unwrap(), Some(AccountId::root()));
+        assert_eq!(store.seen_infrastructure().unwrap().len(), 1);
     }
 }

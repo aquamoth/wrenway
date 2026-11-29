@@ -90,6 +90,10 @@ _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 A switch or access point the appliance doesn't configure. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 _Avoid_: unmanaged, unsupported
 
+**Scan**:
+Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN's addresses. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure; anything else becomes a device in Untrusted.
+_Avoid_: search, network discovery (as a feature name)
+
 **Attachment point**:
 Where a device joins the network: a port on the appliance or on a switch, or an access point's Wi-Fi. A device that moves keeps its access group; only its attachment point changes.
 _Avoid_: level, port (too narrow), location
@@ -183,7 +187,7 @@ A stand-in for the HAL inside the core's unit tests, which answers each hook cal
 _Avoid_: fake HAL, stub HAL
 
 **Hardware simulator**:
-A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
+A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. Its switches, access points and printers answer the core's scan over SNMP from addresses of their own on the computer's loopback. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
 _Avoid_: simulated HAL, fake router, emulator, CLI HAL
 
 **Agent-driven HAL**:

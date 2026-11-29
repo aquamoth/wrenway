@@ -17,12 +17,13 @@ async function onDevicesStep(testbed: Testbed): Promise<Page> {
 
 const row = (page: Page, name: string | RegExp) => page.getByRole('button', { name })
 
-test('the password step goes on to the Devices step, and the Devices step on to Ready', async ({ testbed }) => {
+test('the scan step goes on to the Devices step, and the Devices step on to Ready', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await page.getByRole('button', { name: 'Skip' }).click()
 
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await page.getByRole('button', { name: 'Next', exact: true }).click()

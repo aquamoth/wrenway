@@ -26,7 +26,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::{caller::Caller, session};
 use crate::{
     engine::{Changed, Engine},
-    resources::{ConfirmWindow, Device, Group, Revision, Schedule, Setup, Wan},
+    resources::{ConfirmWindow, Device, Group, Infrastructure, Job, Revision, Schedule, Setup, Wan},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -61,6 +61,10 @@ pub enum Topic {
     /// The device that drove setup hears a takeover here, while the admin password doesn't exist;
     /// once it does, it is signed out instead, and its socket closes.
     Setup,
+    /// Every switch and access point a scan has found.
+    Infrastructure,
+    /// Every job since the appliance started, such as a scan: each as it starts, goes on and ends.
+    Jobs,
 }
 
 /// What a client sends on the socket.
@@ -82,6 +86,8 @@ pub enum ServerMessage {
     Schedules(CollectionEvent<Schedule>),
     ConfirmWindow(CollectionEvent<ConfirmWindow>),
     Setup(CollectionEvent<Setup>),
+    Infrastructure(CollectionEvent<Infrastructure>),
+    Jobs(CollectionEvent<Job>),
 }
 
 /// The kinds of message every topic sends.
@@ -182,6 +188,8 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
             .confirm_window()
             .map(|window| ServerMessage::ConfirmWindow(Snapshot { items: window.into_iter().collect() })),
         Topic::Setup => engine.setup().map(|setup| ServerMessage::Setup(Snapshot { items: vec![setup] })),
+        Topic::Infrastructure => engine.infrastructure().map(|items| ServerMessage::Infrastructure(Snapshot { items })),
+        Topic::Jobs => Ok(ServerMessage::Jobs(Snapshot { items: engine.jobs() })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -203,6 +211,8 @@ fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> 
             (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(CollectionEvent::Snapshot { items: vec![] }))
         }
         Changed::Setup(item) => (Topic::Setup, ServerMessage::Setup(CollectionEvent::Snapshot { items: vec![item] })),
+        Changed::Infrastructure(item) => (Topic::Infrastructure, ServerMessage::Infrastructure(Item { item })),
+        Changed::Job(item) => (Topic::Jobs, ServerMessage::Jobs(Item { item })),
     };
     topics.contains(&topic).then_some(message)
 }

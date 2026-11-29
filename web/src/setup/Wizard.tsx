@@ -21,6 +21,7 @@ import { CheckStep } from './check/CheckStep'
 import { DevicesStep } from './devices/DevicesStep'
 import { PasswordStep } from './password/PasswordStep'
 import { ReadyStep } from './ready/ReadyStep'
+import { ScanStep } from './scan/ScanStep'
 import { ActionSlot, type StepProps } from './step'
 
 type StepPage = { id: Step; title: string; Page: ComponentType<StepProps> }
@@ -28,6 +29,7 @@ type StepPage = { id: Step; title: string; Page: ComponentType<StepProps> }
 const STEPS = [
   { id: 'check', title: 'Checking your router', Page: CheckStep },
   { id: 'password', title: 'Admin password', Page: PasswordStep },
+  { id: 'scan', title: 'Scan your network', Page: ScanStep },
   { id: 'devices', title: 'Your devices', Page: DevicesStep },
   { id: 'ready', title: 'Ready', Page: ReadyStep },
 ] as const satisfies readonly StepPage[]
