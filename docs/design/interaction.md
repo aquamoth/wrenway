@@ -85,6 +85,10 @@ Every action has two separate properties, and each decides one thing:
 - It has nothing to tap, and taps go through it. The page that made the change confirms it by itself; no other page can vouch that the change left that client a way in, so none offers to confirm.
 - It is orange (needs attention), and stays, on every page, until the window closes, confirmed or reverted, however many changes join it: then it is gone at once. A revert shows in the history.
 
+## Refusal
+
+**Refusal**: when the appliance refuses a change a control made at once (a pause button, a group's choice on a device's sheet), the page shows the refusal's message as the appliance wrote it, such as "\"tablet\" is the device you are using: pausing it would cut you off, so you can't pause it.". It is a strip over the bottom of the screen, over an open sheet too, and takes no room: nothing under it moves when it comes or goes, and taps go through it. It is red-tinted (it says no), goes by itself after a few seconds, and the next refusal takes its place. The control keeps the state the appliance has; a group's choice that was refused is outlined red as well. A control whose change has a place of its own for words, such as a sheet's primary button ("Create · …"), keeps them there instead.
+
 ## Fields
 
 - Values are inline fields: a borderless input inside a white card that outlines blue while focused.

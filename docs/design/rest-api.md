@@ -64,7 +64,10 @@ Notes on the nouns:
   - If nobody confirms, the change reverts, every client hears it on the socket, and the revert is a revision of its own.
 - **Changes made while a confirm window is open join it**, whoever makes them, and each restarts the 90 seconds. They are confirmed or reverted together, all or none, and every client shows a warning banner meanwhile. Nothing is refused for being made during the window. A change that arrives once the deadline has passed by the appliance's clock, before the appliance has reverted the window, is too late to join: the window reverts then, and the change is refused, since it was made on top of what reverted.
 - **Two people at once:** a previewed changeset carries the revision it was previewed against, and applying it is refused if anything it touches has changed since. Single writes are last-write-wins per field, and every other client sees the result within a second.
-- **The lockout rules** from the map (nobody can pause or move the device they are using, nobody can pause their own group) are refusals with a clear error. The API knows which device a request comes from by its source address.
+- **The lockout rules** from the map (nobody can pause or move the device they are using, nobody can pause their own group) are refusals with a clear error. The API knows which device a request comes from by its source address. Settled by [#55](https://github.com/aquamoth/wrenway/issues/55):
+  - They are plain rules, with no exceptions: any move of the caller's device to another access group is refused, whichever groups it leaves and joins, and so is pausing it or the group it is in, from a single write, a changeset (and its preview) or a rollback alike, and before Activate too (the device driving setup would be cut off from Activate on). The refusal is `422` with the code `cuts_your_own_access` and a message the web UI shows as it is ("\"tablet\" is the device you are using: pausing it would cut you off, so you can't pause it.").
+  - Every other change that may cut the caller's own management access, such as turning off its group's management access, is not refused: it is risky, says so in its preview ("cuts your own management access"), and goes through the confirm window.
+  - From a device the appliance can't tell (no lease has the request's address), nothing is refused for this.
 
 ## Undoing changes
 

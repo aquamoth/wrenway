@@ -7,7 +7,10 @@ use axum::{Extension, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::error::{ApiError, Json, Path, Query, Rejection};
+use super::{
+    caller::Caller,
+    error::{ApiError, Json, Path, Query, Rejection},
+};
 use crate::{
     engine::Engine,
     resources::{Author, ConfirmWindow, Revision, RevisionId},
@@ -76,14 +79,15 @@ async fn list_revisions(
         (status = 400, description = "The id isn't a revision's id", body = ApiError),
         (status = 404, description = "There is no such revision", body = ApiError),
         (status = 409, description = "It came just after a confirm window ran out, before the appliance had reverted it: the window reverts now, and nothing else changes", body = ApiError),
-        (status = 422, description = "It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware", body = ApiError)
+        (status = 422, description = "It can't be rolled back now: the appliance is as it was then already, the appliance can't reach its hardware, or it would pause or move the device the request comes from, or pause its group (`cuts_your_own_access`)", body = ApiError)
     )
 )]
 async fn roll_back(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<u64>,
     by: Option<Extension<Author>>,
 ) -> Result<(StatusCode, Json<ConfirmWindow>), Rejection> {
-    let window = engine.roll_back(RevisionId(id), by.map(|Extension(author)| author)).await?;
+    let window = engine.roll_back(RevisionId(id), by.map(|Extension(author)| author), caller.device.as_ref()).await?;
     Ok((StatusCode::CREATED, Json(window)))
 }

@@ -1865,7 +1865,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name */
+            /** @description The change can't be made, such as an empty name, or it would pause or move the device the request comes from (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2014,7 +2014,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, or a new name for a group that keeps its own */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, or a pause of the group the device the request comes from is in (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2108,7 +2108,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It can't be rolled back now: the appliance is as it was then already, or the appliance can't reach its hardware */
+            /** @description It can't be rolled back now: the appliance is as it was then already, the appliance can't reach its hardware, or it would pause or move the device the request comes from, or pause its group (`cuts_your_own_access`) */
             422: {
                 headers: {
                     [name: string]: unknown;
