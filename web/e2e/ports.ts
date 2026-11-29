@@ -1,3 +1,4 @@
+import dgram from 'node:dgram'
 import net from 'node:net'
 
 /** A TCP port that nothing listens on right now. */
@@ -8,6 +9,18 @@ export function freePort(): Promise<number> {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address() as net.AddressInfo
       server.close(() => resolve(port))
+    })
+  })
+}
+
+/** A UDP port that nothing listens on right now, on 127.0.0.1. */
+export function freeUdpPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket('udp4')
+    socket.once('error', reject)
+    socket.bind(0, '127.0.0.1', () => {
+      const { port } = socket.address()
+      socket.close(() => resolve(port))
     })
   })
 }

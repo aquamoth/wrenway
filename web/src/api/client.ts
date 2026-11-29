@@ -26,6 +26,8 @@ export type BlockSpec = Schemas['BlockSpec']
 export type Block = Schemas['Block']
 export type Day = Schemas['Day']
 export type OverrideKind = Schemas['OverrideKind']
+export type Infrastructure = Schemas['Infrastructure']
+export type Job = Schemas['Job']
 
 /** The longest name a device or an access group can have, in characters, as the appliance takes it (`MAX_NAME` in crates/core/src/state/mod.rs). */
 export const MAX_NAME = 64

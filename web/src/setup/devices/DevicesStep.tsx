@@ -1,7 +1,7 @@
 // The Devices step, grown from the known-devices step on prototype/first-boot-journey: every
 // device the appliance knows, live, so one that asks for an address meanwhile appears by itself.
-// So far that is every device that asked for an address; the scan, a later slice, adds the ones
-// it finds. Each row tags the device this page is on, and shows the device's access group in a pill and opens the device's bottom
+// That is every device that asked for an address, and every device with a fixed address a scan
+// found; Scan again (or Scan the network, before any scan) looks again from here. Each row tags the device this page is on, and shows the device's access group in a pill and opens the device's bottom
 // sheet, where it is renamed in place and placed in Home, Visitors, Untrusted or the Black hole.
 //
 // Every device starts in Untrusted, but the one driving setup (the one the admin password was saved
@@ -12,11 +12,13 @@ import type { Device } from '../../api/client'
 import { useLive } from '../../api/live'
 import { ThisDeviceTag } from '../../devices/ThisDeviceTag'
 import { GroupPill } from '../../groups/GroupPill'
+import { scanAction, useScan } from '../../infrastructure/scan'
 import { StepActions, type StepProps } from '../step'
 import { DeviceSheet } from './DeviceSheet'
 
 export function DevicesStep({ next }: StepProps) {
   const devices = useLive('devices')
+  const scan = useScan()
   const [openId, setOpenId] = useState<string | null>(null)
   // The sheet keeps showing its device while it slides away.
   const shownId = useRef<string | null>(null)
@@ -33,7 +35,12 @@ export function DevicesStep({ next }: StepProps) {
         </div>
       )}
       {shown && <DeviceSheet key={shown.id} device={shown} open={openId !== null} onClose={close} />}
-      <StepActions actions={[{ label: 'Next', primary: true, leaves: true, onClick: () => void next() }]} />
+      <StepActions
+        actions={[
+          { label: 'Next', primary: true, leaves: true, onClick: () => void next() },
+          scanAction(scan, scan.latest ? 'Scan again' : 'Scan the network'),
+        ]}
+      />
     </div>
   )
 }

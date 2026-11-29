@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { chromium, devices, test as base, type Browser, type Page } from '@playwright/test'
-import { freePort, until } from './ports'
+import { freePort, freeUdpPort, until } from './ports'
 
 export const repo = path.resolve(import.meta.dirname, '../..')
 const bin = path.join(process.env.CARGO_TARGET_DIR ?? path.join(repo, 'target'), 'debug')
@@ -36,16 +36,21 @@ export class Testbed {
   /** The testbed's own session, once `savePassword` gave it one. */
   private session?: string
 
-  /** The core's ports, picked free once, so a restarted core is at the same address. */
+  /**
+   * The core's ports, picked free once, so a restarted core is at the same address; and the port the
+   * simulator's switches, access points and printers answer SNMP on, and the core's scan reads, so
+   * that testbeds of several checkouts at once never meet on the loopback.
+   */
   private constructor(
     private readonly out: string,
     readonly httpsPort: number,
     readonly httpPort: number,
+    readonly snmpPort: number,
   ) {}
 
   static async create(out: string) {
     fs.mkdirSync(out, { recursive: true })
-    return new Testbed(out, await freePort(), await freePort())
+    return new Testbed(out, await freePort(), await freePort(), await freeUdpPort())
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -70,7 +75,7 @@ export class Testbed {
    */
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
-    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, ...options]
+    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...options]
     this.simulator = this.spawn('wrenway-sim', ['--socket', this.halSocket, '--control', this.controlSocket, ...run], log)
     await until('the simulator', async () => fs.existsSync(this.controlSocket))
   }
@@ -203,6 +208,17 @@ export class Testbed {
     return id!
   }
 
+  /**
+   * Something with a fixed address that answers SNMP from `ipAddress` on the computer's loopback, as
+   * a `kind` of `model` named `name`, with the hardware address `hardwareAddress`, does
+   * (`wrenway-sim snmp`). It never asks for an address, so only a scan finds it. The core's scan reads
+   * `127.0.3.0/24`, its default: `await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21',
+   * 'hall-switch', 'Example GS-8')`.
+   */
+  async answering(kind: 'switch' | 'access-point' | 'printer', ipAddress: string, hardwareAddress: string, name: string, model: string) {
+    await this.sim('snmp', kind, ipAddress, hardwareAddress, '--name', name, '--model', model)
+  }
+
   /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
   private async browse(hardwareAddress: string): Promise<string> {
     const { port } = JSON.parse(await this.sim('browse', hardwareAddress)) as { port: number }
@@ -268,7 +284,8 @@ export class Testbed {
   private spawnCore() {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
-    return this.spawn('wrenway-core', ['--db', this.db, '--hal', this.halSocket, ...web], log)
+    const scan = ['--snmp-port', String(this.snmpPort)]
+    return this.spawn('wrenway-core', ['--db', this.db, '--hal', this.halSocket, ...web, ...scan], log)
   }
 
   private spawn(program: string, args: string[], logName: string) {
