@@ -6,21 +6,42 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wrenway_hal::UpstreamLease;
 
-use crate::state::DeviceId;
+use crate::state::{DeviceId, InfrastructureId, InfrastructureKind};
 
-/// A device the HAL has reported, by the leases it got.
+/// A device the HAL has reported, by the leases it got, or that a scan found at a fixed address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenDevice {
     pub id: DeviceId,
     /// Every hardware address it has used, oldest first.
     pub hardware_addresses: Vec<String>,
-    /// Its latest leased address.
+    /// Its latest leased address, or for a device that never asked for one, the address a scan found
+    /// it at.
     pub ip_address: Option<String>,
     /// The latest name it gave for itself.
     pub hostname: Option<String>,
     /// When the appliance first saw it, by the HAL's clock.
     pub first_seen: jiff::Timestamp,
     /// When the appliance last saw it, by the HAL's clock.
+    pub last_seen: jiff::Timestamp,
+}
+
+/// A switch or an access point a scan found, by its hardware address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenInfrastructure {
+    pub id: InfrastructureId,
+    /// What the scan told it is.
+    pub kind: InfrastructureKind,
+    /// Its hardware address, lowercase.
+    pub hardware_address: String,
+    /// The address the scan last found it at.
+    pub ip_address: String,
+    /// The latest name it gave for itself (`sysName`).
+    pub name: Option<String>,
+    /// Its make and model, as it last described itself (`sysDescr`).
+    pub model: Option<String>,
+    /// When a scan first found it, by the HAL's clock.
+    pub first_seen: jiff::Timestamp,
+    /// When a scan last found it, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
 }
 

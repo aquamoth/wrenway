@@ -13,9 +13,10 @@ pub use sqlite::SqliteStore;
 use wrenway_hal::Lease;
 
 use crate::{
-    observations::SeenDevice,
+    observations::{SeenDevice, SeenInfrastructure},
     resources::{Revision, RevisionId, RevisionStatus},
-    state::{AccountId, DeviceId, State, WizardPlace},
+    scan::Found,
+    state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, State, WizardPlace},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -137,4 +138,25 @@ pub trait Store: Send {
     /// Records a lease seen at `at`. A hardware address the store doesn't know is a new device,
     /// first seen then; a known one is the same device, seen again.
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
+    /// Records a device a scan found at `at`, at a fixed address: one that answers but never asked
+    /// for an address. A hardware address the store doesn't know is a new device, first seen then,
+    /// at the address the scan found it at and named as it named itself; a known one is that device,
+    /// left as it is, since its lease says more than a scan. Answers the device, and whether it is
+    /// new.
+    fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError>;
+
+    // ---- observations: switches and access points ----
+
+    /// Every switch and access point a scan has found, in the order they were first found.
+    fn seen_infrastructure(&self) -> Result<Vec<SeenInfrastructure>, StoreError>;
+    fn seen_infrastructure_item(&self, id: &InfrastructureId) -> Result<Option<SeenInfrastructure>, StoreError>;
+    /// Records a switch or access point (`kind`) a scan found at `at`. A hardware address the store
+    /// doesn't know as one is a new item, first seen then; a known one is the same item, found again,
+    /// with what it answered now (a name or a model it no longer gives is kept).
+    fn record_infrastructure(
+        &mut self,
+        found: &Found,
+        kind: InfrastructureKind,
+        at: jiff::Timestamp,
+    ) -> Result<SeenInfrastructure, StoreError>;
 }
