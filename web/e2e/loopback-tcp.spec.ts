@@ -29,6 +29,8 @@ test('over loopback TCP a reported device shows up, keeps its new name across a 
   await name.fill('Kitchen tablet')
   await name.press('Enter')
   await page.keyboard.press('Escape')
+  // Saved before the core restarts: the list has the new name only once the core has it.
+  await expect(row(page, /Kitchen tablet/)).toBeVisible()
 
   await testbed.restartCore()
   await page.reload()
