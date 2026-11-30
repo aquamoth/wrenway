@@ -99,7 +99,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 
 ## The follow-up maps
 
-In order. Each is charted with `/wayfinder` when work on it starts, and starts from this page and the documents it links. None reopens a decision that spans parts. Map 3 needs nothing from maps 1 and 2 and may run alongside them.
+In order. Each is charted with `/wayfinder` when work on it starts, and starts from this page and the documents it links. None reopens a decision that spans parts. Map 3 needs nothing from maps 1 and 2 and may run alongside them, and map 2 waits for it: the alpha is the first build on real hardware.
 
 ### 1. The first build
 
@@ -124,7 +124,7 @@ Open on this map:
 
 ### 2. The MCP server and the agent working the setup
 
-Unblocked by the first build's alpha.
+Unblocked by the alpha: the first build running on real hardware, on the Debian HAL (map 3), not only on the hardware simulator.
 
 - How the MCP server presents the API to agents: tool grain, and how preview, confirm and the revision list become tools.
 - The AI link built from [`design/ai-link.md`](design/ai-link.md), and the offer back on the admin password page.
