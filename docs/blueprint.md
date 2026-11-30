@@ -160,7 +160,8 @@ The decisions the first build doesn't need, gathered into one map:
 - **Backup and restore:** manual and probably automatic backups; statistics copied off the device regularly; restore onto a clean install, for disaster recovery and for moving to new hardware.
 - **The rest of the appliance image:**
   - per-hardware images and install media;
-  - an A/B update spike in QEMU;
+  - an A/B update spike in QEMU, and writing new builds into slot B with `systemd-sysupdate`;
+  - Secure Boot: signing the kernel image and systemd-boot with mkosi, then our own keys enrolled in the firmware or Debian's shim, and who holds the keys; a debug shell as a separate, signed boot entry ([Grilling: the alpha's image and how it gets onto the box](https://github.com/aquamoth/wrenway/issues/73));
   - the exact health timings, and the power-cycle gesture's count and timing;
   - release channels and offline update media;
   - patch duty: which advisories we watch, how fast a rebuilt image ships, which packages we rebuild ourselves;
