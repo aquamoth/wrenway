@@ -36,7 +36,7 @@ How the system is tested, from unit tests to whole images, as settled by [Grilli
 
 This section and the next three ("Topologies", "One suite, three backends" and "Not in lab v1") are the design from [Grilling: design the VM lab](https://github.com/aquamoth/wrenway/issues/17), for scripted tests of whole images.
 - [Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72) took it out of the alpha. Map 4 takes it up or drops it.
-- The hands-on lab, for trying the router by hand with real internet, is a separate thing.
+- The hands-on lab, for trying the router by hand with real internet, is a separate thing: [Grilling: the hands-on lab for the alpha](https://github.com/aquamoth/wrenway/issues/75).
 
 - **The lab tool** is our own thin tool in Rust. It boots images in plain QEMU/KVM, with no libvirt, Vagrant or containerlab.
 - **One lab instance** lives in one unprivileged user and network namespace. Each appliance port is a bridge, and each VM NIC is a tap on it. Nothing is bridged to the host's real network, and the instance disappears when its namespace ends. Instances have names, so several agents can run side by side. Each boots from a read-only base image with a copy-on-write overlay that is thrown away afterwards.
