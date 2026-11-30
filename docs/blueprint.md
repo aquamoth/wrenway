@@ -138,7 +138,7 @@ The real HAL for a two-NIC x86 box on Debian 13, with VM lab v1 (`two-nic`, `two
 
 Open on this map:
 
-- Kea or dnsmasq, and the Debian HAL's other package choices;
+- the Debian HAL's packages (decided in [Grilling: the Debian HAL's packages and how it converges each area](https://github.com/aquamoth/wrenway/issues/71): dnsmasq as a DHCPv4-only server, Unbound as the resolver, networkd, nftables and tc with HTB);
 - the exact systemd confinement of an OS component in its own network namespace;
 - checking the Varlink interface description against the Rust types;
 - a hardware watchdog with a health check into the core.

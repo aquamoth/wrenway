@@ -95,6 +95,6 @@ None of this is needed in the first version, but the hooks must leave room for i
 ## Left open elsewhere
 
 - What a plugin is, when the first one arrives and how plugins are released: [`plugins.md`](plugins.md), from [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31). How plugins are updated, trusted and shown in the web UI, and what a rollback does across a plugin upgrade, wait for the first plugin.
-- Kea or dnsmasq, and the rest of the Debian HAL's choices: the Debian HAL's own follow-up.
+- The Debian HAL's packages were decided in [Grilling: the Debian HAL's packages and how it converges each area](https://github.com/aquamoth/wrenway/issues/71): dnsmasq as a DHCPv4-only server, Unbound as the resolver, networkd, nftables and tc with HTB.
 - The exact systemd confinement of an OS component in its own namespace: to be checked in the VM lab.
 - Checking the Varlink interface description against the Rust types in CI.

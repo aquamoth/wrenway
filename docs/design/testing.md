@@ -81,3 +81,8 @@ These come from the research and belong to the Debian HAL's follow-up, run in th
 - what Unbound's per-group logging costs;
 - the systemd confinement of an OS component in its own network namespace;
 - whether QEMU's `igb` model reports carrier loss on `set_link`, or the lab stays on `virtio-net`.
+- what HTB's rate limits per device cost in CPU on the alpha's box;
+- connection tracking in the bridge table between served ports;
+- the nftables redirect of a group's DNS to its Unbound listener, end to end;
+- the HAL's DHCP probe on bridged ports;
+- the mechanisms the research tested only on a newer kernel, on trixie's own 6.12 ([`research/debian-hal-mechanisms`](https://github.com/aquamoth/wrenway/blob/research/debian-hal-mechanisms/docs/research/debian-hal-mechanisms.md), [`research/dns-resolver-and-dnsmasq`](https://github.com/aquamoth/wrenway/blob/research/dns-resolver-and-dnsmasq/docs/research/dns-resolver-and-dnsmasq.md)).
