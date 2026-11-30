@@ -50,6 +50,10 @@ _Avoid_: guest (ambiguous with Untrusted)
 The access group for devices that must stay off the network for good, such as a visitor who should not come back. A device there seems to be online, but all of its traffic is logged and silently discarded, with no feedback of any kind.
 _Avoid_: blacklist, ban, blocked
 
+**Setup group**:
+The access group every device is in before the owner activates the appliance. It has the captive portal and management access, reaches no other device, has no internet except for the device driving setup, and its dropped traffic is logged. It is built in and exists only until Activate.
+_Avoid_: setup network, onboarding group
+
 **Promotion**:
 Moving a device from Untrusted into another access group, done by a person from a phone.
 _Avoid_: validation, approval
@@ -105,7 +109,7 @@ _Avoid_: level, security level, isolation level
 ## System
 
 **Captive portal**:
-How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is never a login gate for internet access.
+How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is a rule of the setup group. It is never a login gate for internet access.
 _Avoid_: splash page, login page, hotspot portal
 
 **Platform**:

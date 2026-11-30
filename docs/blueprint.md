@@ -78,7 +78,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **Boundaries:** accounts, not people. For now there is the root account (the owner), and the manager role from the daily jobs. Every change in a revision records who made it.
 - **Decided** in [Grilling: how an appliance gets its name and certificate](https://github.com/aquamoth/wrenway/issues/19):
   - The appliance is reached at `router.local` over mDNS, and its own DNS also answers `router.home.arpa`.
-  - It is served over HTTPS from first boot with a plain self-signed certificate, never plain HTTP. The certificate covers both names and the LAN addresses, is valid for many years, is kept in the backup and is replaced by a factory reset.
+  - It is served over HTTPS from first boot with a plain self-signed certificate, never plain HTTP. The certificate covers both names but no LAN address, so a new LAN subnet keeps it ([Grilling: what the contract gains for the alpha](https://github.com/aquamoth/wrenway/issues/70)). It is valid for many years, is kept in the backup and is replaced by a factory reset.
   - Sign-in is a password, suggested at first boot, followed by a long-lived session cookie per device, so nobody types it again. There are no passkeys for now.
 - **Contracts:** the first-boot rules in [`design/first-boot.md`](design/first-boot.md), the `accounts` and `agents` resources and authentication in [`design/rest-api.md`](design/rest-api.md).
 - **Open:** maps 2 and 4.
