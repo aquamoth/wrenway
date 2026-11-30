@@ -75,7 +75,7 @@ A plugin's settings are an opaque blob. The core keeps it in the store and in ea
 
 - **The mock HAL** runs inside the core's unit tests and records each hook call.
 - **One HAL per hardware model** in production.
-- **Every HAL passes one behaviour suite**, run in the VM lab with no core (see [`testing.md`](testing.md)).
+- **Every HAL passes one behaviour suite**, run in containers of its platform's OS with no core (see [`testing.md`](testing.md)).
 - **The hardware simulator** stands in for the HAL over the same socket, so the real core, REST API and web UI run on top of it. An agent drives it to develop complex workflows (the agent-driven HAL), and a person drives it from its command line. See [`testing.md`](testing.md).
 
 The prototype is on `prototype/hal-hooks` ([Prototype: the HAL's hooks in Rust](https://github.com/aquamoth/wrenway/issues/30)); the walkthrough of the parts is on `prototype/plugin-parts`.
@@ -96,5 +96,5 @@ None of this is needed in the first version, but the hooks must leave room for i
 
 - What a plugin is, when the first one arrives and how plugins are released: [`plugins.md`](plugins.md), from [Grilling: the plugin architecture](https://github.com/aquamoth/wrenway/issues/31). How plugins are updated, trusted and shown in the web UI, and what a rollback does across a plugin upgrade, wait for the first plugin.
 - The Debian HAL's packages were decided in [Grilling: the Debian HAL's packages and how it converges each area](https://github.com/aquamoth/wrenway/issues/71): dnsmasq as a DHCPv4-only server, Unbound as the resolver, networkd, nftables and tc with HTB.
-- The exact systemd confinement of an OS component in its own namespace: to be checked in the VM lab.
+- The exact systemd confinement of an OS component in its own namespace: to be checked in the hands-on lab.
 - Checking the Varlink interface description against the Rust types in CI.

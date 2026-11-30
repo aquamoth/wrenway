@@ -1,6 +1,6 @@
-# Testing and the VM lab
+# Testing
 
-How the system is tested, from unit tests to whole images in the VM lab, as settled by [Grilling: design the VM lab](https://github.com/aquamoth/wrenway/issues/17). The facts behind it are in [Research: a VM lab where agents test the appliance](https://github.com/aquamoth/wrenway/issues/14). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
+How the system is tested, from unit tests to whole images, as settled by [Grilling: design the VM lab](https://github.com/aquamoth/wrenway/issues/17) and narrowed for the alpha by [Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72). The facts behind it are in [Research: a VM lab where agents test the appliance](https://github.com/aquamoth/wrenway/issues/14). Vocabulary is in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Principles
 
@@ -16,16 +16,27 @@ How the system is tested, from unit tests to whole images in the VM lab, as sett
 | 1. Unit tests | one crate or module | the HAL (the **mock HAL**) and anything else it calls | Rust, TypeScript |
 | 2. Core development | the core and its REST API and MCP server | the HAL: an agent answers hook calls and sends observations through the **agent-driven HAL**, and calls the core through REST or MCP from the other side | Rust; the agent drives it |
 | 3. Web UI | the web UI | the core: a mock REST API made from the OpenAPI document, or the real core with the mock HAL or the hardware simulator | Playwright (TypeScript), plus manual testing |
-| 4. HAL behaviour suite | one HAL on its real OS, in a VM | the core: the suite plays it over Varlink | Rust |
-| 5. Smoke tests | a whole image, unchanged | the world outside the box: ISP, clients, cables, power | Playwright (TypeScript) |
+| 4. HAL behaviour suite | one HAL with its platform's real packages, in containers of that OS | the core: the suite plays it over Varlink | Rust |
+| 5. Smoke tests (not before map 4) | a whole image, unchanged | the world outside the box: ISP, clients, cables, power | Playwright (TypeScript) |
 
-Only layers 4 and 5 need the VM lab.
+**No layer runs in a VM for the alpha** ([Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72)):
+- The core is tested against the hardware simulator, and the HAL's components in containers.
+- The whole image is tried by hand in the hands-on lab ([Grilling: the hands-on lab for the alpha](https://github.com/aquamoth/wrenway/issues/75)) and on the alpha's box.
+- Scripted VM tests wait for map 4. Updates, trial boots, fallback and power loss are where they pay off.
 
-- **The behaviour suite** boots a lab mkosi profile that has the OS and the HAL but no core and no web UI. The HAL's socket is forwarded to the host over virtio-vsock, and the suite runs on the host as the core. It calls the hooks and checks the effects as real traffic from client namespaces, such as a reachability matrix per access group. Every HAL passes it, a third party's included: that is how a HAL proves itself.
-- **Smoke tests** boot the shipped image of each platform this project builds, unchanged. For now that is Debian 13 with the two-NIC x86 HAL. Nothing test-only goes inside it. Time is set only from outside: the VM's RTC start time, and a fake NTP server that can jump. Updates, trial boots and fallback are exercised the same way, from an update server in the fake internet and power cycles.
+- **The behaviour suite** runs the HAL in containers of its platform's OS (`debian:trixie` for the first), with the exact packages the image ships, on the developer's own kernel.
+  - It tests each component of the HAL against the real tool: networkd in a container running systemd, nftables, tc, dnsmasq and Unbound.
+  - It plays the core over the HAL's Varlink socket, and checks the effects as real traffic between namespaces, such as a reachability matrix per access group.
+  - What only the platform's own kernel shows comes out in the hands-on lab and on real hardware.
+  - Every HAL passes it, a third party's included: that is how a HAL proves itself.
+- **Smoke tests**, if map 4 takes them up, boot the shipped image of each platform this project builds, unchanged. For now that is Debian 13 with the two-NIC x86 HAL. Nothing test-only goes inside it. Time is set only from outside: the VM's RTC start time, and a fake NTP server that can jump. Updates, trial boots and fallback are exercised the same way, from an update server in the fake internet and power cycles.
 - **An agent explores first, then writes it down.** The agent drives the simulated devices with the lab tool and instructs and probes the router through REST. Once a path works, it writes that path as a scripted test anyone can rerun.
 
-## The VM lab
+## The VM lab (deferred to map 4)
+
+This section and the next three ("Topologies", "One suite, three backends" and "Not in lab v1") are the design from [Grilling: design the VM lab](https://github.com/aquamoth/wrenway/issues/17), for scripted tests of whole images.
+- [Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72) took it out of the alpha. Map 4 takes it up or drops it.
+- The hands-on lab, for trying the router by hand with real internet, is a separate thing.
 
 - **The lab tool** is our own thin tool in Rust. It boots images in plain QEMU/KVM, with no libvirt, Vagrant or containerlab.
 - **One lab instance** lives in one unprivileged user and network namespace. Each appliance port is a bridge, and each VM NIC is a tap on it. Nothing is bridged to the host's real network, and the instance disappears when its namespace ends. Instances have names, so several agents can run side by side. Each boots from a read-only base image with a copy-on-write overlay that is thrown away afterwards.
@@ -76,7 +87,7 @@ Each scenario says what it needs. Traffic checks need the VM or the hardware, an
 
 ## Measurements handed to the Debian HAL
 
-These come from the research and belong to the Debian HAL's follow-up, run in the lab once it exists:
+These come from the research and belong to the Debian HAL's follow-up. They are run in the behaviour suite's containers where the host's kernel will do, and otherwise in the hands-on lab or on the alpha's box:
 
 - what Unbound's per-group logging costs;
 - the systemd confinement of an OS component in its own network namespace;

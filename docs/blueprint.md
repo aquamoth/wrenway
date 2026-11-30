@@ -39,7 +39,7 @@ The household's daily jobs are settled in [Grilling: the household's daily jobs]
 Settled in [Grilling: the web UI stack and where TypeScript runs](https://github.com/aquamoth/wrenway/issues/4):
 
 - **In production no TypeScript runs on the appliance.** The web UI is built into static files when the image is built, and the Rust service serves them from the read-only image. There is no Node or other JS runtime on the box, no server-side rendering and no backend-for-frontend. An A/B update replaces the UI together with the API it was built for.
-- **In development** the Vite dev server serves the UI with hot reload and forwards API calls to a running Rust service, on the developer's computer or in the VM lab.
+- **In development** the Vite dev server serves the UI with hot reload and forwards API calls to a running Rust service, on the developer's computer or in the hands-on lab.
 - **React, Vite, Tailwind and pnpm.** The prototypes grow into production code. Preact stays possible if bundle size ever matters.
 - **Generated client.** TypeScript types and the API client are generated from the OpenAPI document. Native apps generate theirs from the same document.
 - **Served over HTTPS** at `router.local` with a self-signed certificate (see Identity). Chrome blocks service workers on it, so the web UI is not an installable app.
@@ -90,10 +90,10 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **Contracts:** [`design/ai-link.md`](design/ai-link.md). The starting point is `prototypes/ai-link-stub` on branch `prototype/ai-link`.
 - **Open:** map 2.
 
-### VM lab and testing
+### Testing
 
 - **Job:** lets agents and developers test every part on their own computer, with no hardware.
-- **Boundaries:** fake everything a test isn't about, in five layers: unit tests with the mock HAL, core development with the agent-driven HAL, the web UI against a mock core or the hardware simulator, the HAL behaviour suite in the VM lab, and smoke tests of each unchanged image. The hardware simulator and the lab tool grow only as tests need them. No CI.
+- **Boundaries:** fake everything a test isn't about, in five layers: unit tests with the mock HAL, core development with the agent-driven HAL, the web UI against a mock core or the hardware simulator, the HAL behaviour suite in containers of the platform's OS, and smoke tests of each unchanged image (not before map 4). The whole image is tried by hand in the hands-on lab. The hardware simulator and the test tooling grow only as tests need them. No CI.
 - **Contracts:** [`design/testing.md`](design/testing.md).
 - **Open:** maps 1, 3, 4, 5 and 6.
 
@@ -134,7 +134,7 @@ Unblocked by the alpha: the first build running on real hardware, on the Debian 
 
 ### 3. The Debian HAL on the first platform
 
-The real HAL for a two-NIC x86 box on Debian 13, with VM lab v1 (`two-nic`, `two-nic-switch`, `one-nic-switch`), the behaviour suite, a lab image profile, and then smoke tests of a real image. It starts from [`design/hal.md`](design/hal.md), [`design/testing.md`](design/testing.md) (including the measurements handed to the Debian HAL) and the stub on `prototype/hal-hooks`.
+The real HAL for a two-NIC x86 box on Debian 13, with the behaviour suite in Debian 13 containers and a hands-on lab where the unchanged image is tried by hand with real internet. Scripted VM tests wait for map 4 ([Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72)). It starts from [`design/hal.md`](design/hal.md), [`design/testing.md`](design/testing.md) (including the measurements handed to the Debian HAL) and the stub on `prototype/hal-hooks`.
 
 Open on this map:
 

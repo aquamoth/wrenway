@@ -199,21 +199,21 @@ The hardware simulator driven by an AI agent, while the same agent drives the co
 _Avoid_: AI HAL, relay
 
 **Behaviour suite**:
-The tests every HAL must pass. They play the core against one HAL on its real operating system and check the effects as real network traffic.
+The tests every HAL must pass. They play the core against one HAL with its platform's real packages and check the effects as real network traffic.
 _Avoid_: conformance tests, HAL tests
 
 **Smoke test**:
 A test of a whole, unchanged image of the appliance, with only the world outside it simulated: the ISP, clients, cables and power.
 _Avoid_: end-to-end test, integration test
 
-**VM lab**:
-Where the appliance's image boots in virtual machines on a developer's computer, with a simulated ISP and clients around it, for behaviour suites and smoke tests. Each run is a **lab instance** with a name of its own.
-_Avoid_: test bench (kept for real hardware), sandbox
+**Lab**:
+Where a person tries the appliance's unchanged image by hand, in virtual machines on a developer's computer with real internet, logging into clients and using the network from behind it. It is for trying the router, not for scripted tests.
+_Avoid_: VM lab (the deferred design for scripted tests), test bench (kept for real hardware), sandbox
 
 **Topology**:
 A description of what a test is wired to: the appliance and its ports, the ISP, the clients and any switches, and what plugs in where.
 _Avoid_: scenario (kept for the test steps), setup, network
 
 **Testbed**:
-What a test drives, whatever backs it: a lab instance, a real bench or the hardware simulator. Tests reach ports, the ISP, clients, cables, power, the console and the appliance's API only through it.
+What a scripted test drives, whatever backs it: the hardware simulator or a real bench, and virtual machines if map 4 brings them back. Tests reach ports, the ISP, clients, cables, power, the console and the appliance's API only through it.
 _Avoid_: target, environment
