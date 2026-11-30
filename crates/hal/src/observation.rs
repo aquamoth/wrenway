@@ -1,0 +1,107 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{ClockReading, Time};
+
+/// Something the HAL saw happen, unasked, on the observation stream.
+///
+/// Exactly one field is set, and its name says what kind of thing happened. (Varlink's interface
+/// language has no enums that carry data, so each kind is an optional field. On the wire an
+/// observation reads `{"lease": {...}}`.) New kinds are new optional fields.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Observation {
+    // A device asked the appliance's DHCP server for an address and got this lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<Lease>,
+    // What one port of the appliance sees upstream now: a lease from a DHCP server there (a
+    // modem, or another router), or none, and whether the internet comes through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Upstream>,
+    // A device, a switch or an access point came onto the network, or left it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<Presence>,
+    // The HAL's clock reached the alarm the core set, or jumped, or the box's time zone changed:
+    // the time now, as Clock.Now would answer. It is about its moment, so a core that starts
+    // observing later doesn't hear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockReading>,
+}
+
+impl Observation {
+    pub fn lease(lease: Lease) -> Self {
+        Observation { lease: Some(lease), ..Observation::default() }
+    }
+
+    pub fn upstream(upstream: Upstream) -> Self {
+        Observation { upstream: Some(upstream), ..Observation::default() }
+    }
+
+    pub fn presence(presence: Presence) -> Self {
+        Observation { presence: Some(presence), ..Observation::default() }
+    }
+
+    pub fn clock(reading: ClockReading) -> Self {
+        Observation { clock: Some(reading), ..Observation::default() }
+    }
+}
+
+/// Whether a hardware address is on the network now, as the HAL sees it (on Linux, its neighbour
+/// table): a device's, or a switch's or an access point's, which the HAL tells apart no more than the
+/// network does. The HAL reports it when it changes, and at the start of the stream for every address
+/// it sees now; one it has never reported is not on the network. A lease alone says nothing about it:
+/// a device keeps its lease for hours after it leaves, and a switch with a fixed address never asks
+/// for one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Presence {
+    // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // Whether it is on the network now.
+    pub online: bool,
+}
+
+/// What one port sees upstream, as it is now. Every port of the appliance listens for an upstream
+/// DHCP server at the same time, so no port waits for another. A new report for a port replaces
+/// the one before it.
+///
+/// The times in it are the HAL's, from when things happened, not from when the core hears of them:
+/// a core that connects later, or again, hears the same times and so picks the same WAN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Upstream {
+    // The port, by the number printed on the box, from 1.
+    pub port: u32,
+    // The lease the appliance's own DHCP client got on this port. Absent when nothing upstream
+    // hands out addresses: no cable, the cable was pulled, or the far end is a device, not a router.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<UpstreamLease>,
+}
+
+/// A lease an upstream DHCP server gave the appliance on one of its ports (DHCPv4), and whether the
+/// internet comes through it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct UpstreamLease {
+    // The IPv4 address leased to the appliance.
+    pub address: String,
+    // The gateway (router) the lease names, if it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
+    // When the appliance got this lease, by the HAL's clock. A renewal of the same lease keeps it.
+    pub obtained: Time,
+    // Whether the internet check passes over this lease now: DNS resolves and HTTPS opens to the
+    // host of the release manifest.
+    pub internet: bool,
+    // When the internet check first passed over this lease, by the HAL's clock; absent until it
+    // has. It stays for as long as the lease lasts, even while the internet is down again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached_internet: Option<Time>,
+}
+
+/// A lease the appliance's DHCP server handed a device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Lease {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The IPv4 address leased to it.
+    pub ip_address: String,
+    // The name the device gave for itself, if it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+}

@@ -1,0 +1,220 @@
+// The check page, the first page of first boot, at phone width: the WAN picks itself from what the
+// hardware simulator reports on each port, and the page follows it live. The owner can set the WAN
+// by hand, and another router handing out addresses on a port is named.
+import type { Locator, Page } from '@playwright/test'
+import { expect, test } from './testbed'
+
+test('with no lease the check asks for the internet cable; a lease, then the internet, turn it green without a refresh', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await expect(page.getByText('No internet cable')).toBeVisible()
+  await expect(page.getByText('Plug the internet cable into a free port')).toBeVisible()
+
+  // A cable to the modem: the modem hands out an address, but its line isn't up yet.
+  await testbed.sim('upstream', '2')
+  await expect(page.getByText('Port 2 · No internet')).toBeVisible()
+  await expect(page.getByText('The internet cable is in, but no internet comes through')).toBeVisible()
+
+  // The modem's line comes up later; the page has nothing to wait for and turns green by itself.
+  await testbed.sim('internet', '2', 'up')
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+  await expect(page.getByText(/no internet comes through/)).toBeHidden()
+})
+
+test('with leases on several ports, the first to reach the internet is the WAN without waiting for the others', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await testbed.sim('upstream', '1')
+  await testbed.sim('upstream', '3')
+  await expect(page.getByText('Port 1 · No internet')).toBeVisible()
+
+  await testbed.sim('upstream', '2', '--internet')
+
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+})
+
+test('moving the cable moves the WAN, and after a restart of the core the check runs again', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await testbed.sim('upstream', '1', '--internet')
+  await expect(page.getByText('Port 1 · Connected')).toBeVisible()
+
+  await testbed.sim('unplug', '1')
+  await expect(page.getByText('No internet cable')).toBeVisible()
+  await testbed.sim('upstream', '2', '--internet')
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+
+  // While the core is stopped, the cable goes back to port 1. The page stays open and reconnects.
+  await testbed.stopCore()
+  await testbed.sim('unplug', '2')
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.startCore()
+
+  await expect(page.getByText('Port 1 · Connected')).toBeVisible()
+})
+
+test('the WAN row names its port, and shows its address and upstream gateway only when asked', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await expect(page.getByText('No internet cable')).toBeVisible()
+  const wan = page.getByRole('button', { name: /Internet/ })
+  const sheet = page.getByRole('dialog', { name: 'Internet' })
+
+  // Without a lease the details are empty, and the box's ports are there to choose the WAN from.
+  await wan.click()
+  await expect(sheet.getByRole('radio')).toHaveText(['1', '2', '3', '4'])
+  await expect(sheet.getByRole('radio', { checked: true })).toHaveCount(0)
+  await expect(sheet.getByText('—')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+
+  await testbed.sim('upstream', '2', '--internet')
+  await expect(wan).toContainText('Port 2 · Connected')
+  await expect(page.getByText('198.51.100.102')).toHaveCount(0)
+
+  await wan.click()
+  await expect(sheet.getByText('198.51.100.102', { exact: true })).toBeVisible()
+  await expect(sheet.getByText('198.51.100.1', { exact: true })).toBeVisible()
+  await expect(sheet.getByRole('radio', { name: 'Port 2' })).toBeChecked()
+})
+
+test('until the core reaches the HAL, the check says it is checking, never that there is no cable', async ({ testbed }) => {
+  await testbed.startCore()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await expect(page.getByText('Checking…')).toBeVisible()
+  await expect(page.getByText('No internet cable')).toHaveCount(0)
+  await expect(page.getByText('Plug the internet cable into a free port')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Internet/ }), 'no ports to choose from yet').toHaveCount(0)
+
+  await testbed.startSimulator()
+
+  await expect(page.getByText('No internet cable')).toBeVisible()
+  await expect(page.getByText('Checking…')).toHaveCount(0)
+})
+
+test('a restart of the core keeps the WAN when no cable moved', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  // An old router on port 1 got its lease first; the modem on port 2 reached the internet first.
+  await testbed.sim('upstream', '1')
+  await testbed.sim('upstream', '2', '--internet')
+  await testbed.sim('internet', '1', 'up')
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+
+  await testbed.restartCore()
+
+  // The new core picks the same port again from what the simulator reports, times included.
+  const wanPort = async () => ((await testbed.get('/api/v1/wans')).body as { items: { spec: { port: number } }[] }).items[0].spec.port
+  await expect.poll(wanPort).toBe(2)
+  await page.reload()
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+})
+
+test('the owner makes a port with no lease the WAN; a later lease elsewhere does not move it, nor does a restart of the core', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await testbed.sim('upstream', '2', '--internet')
+  const wan = page.getByRole('button', { name: /Internet/ })
+  await expect(wan).toContainText('Port 2 · Connected')
+
+  // The owner corrects the pick: the internet is to come in on port 4, where there is no cable yet.
+  await wan.click()
+  const sheet = page.getByRole('dialog', { name: 'Internet' })
+  await sheet.getByRole('radio', { name: 'Port 4' }).click()
+  await expect(sheet.getByRole('radio', { name: 'Port 4' })).toBeChecked()
+  await expect(sheet.getByRole('radio', { name: 'Port 2' })).not.toBeChecked()
+  await expect(sheet.getByText('Port 4 · No internet cable')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(wan).toContainText('Port 4 · No internet cable')
+  await expect(page.getByText('Plug the internet cable into port 4')).toBeVisible()
+  await expect.poll(async () => JSON.parse(await testbed.sim('show')).networks).toEqual({ wan: 4 })
+
+  // A lease that reaches the internet on another port doesn't take the WAN back.
+  await testbed.sim('upstream', '3', '--internet')
+  await expect(otherRouter(page, 3)).toBeVisible()
+  await expect(wan).toContainText('Port 4 · No internet cable')
+  expect(JSON.parse(await testbed.sim('show')).networks).toEqual({ wan: 4 })
+
+  // Nor does a restart of the core, which would pick port 2 by itself.
+  await testbed.restartCore()
+  await page.reload()
+  await expect(wan).toContainText('Port 4 · No internet cable')
+
+  // The cable goes into port 4, and the check turns green by itself.
+  await testbed.sim('upstream', '4', '--internet')
+  await expect(wan).toContainText('Port 4 · Connected')
+})
+
+test('an old router left on a LAN port is named on the check page, and gets no DHCP from the appliance', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await testbed.sim('upstream', '2', '--internet')
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+  const dhcp = async () => JSON.parse(await testbed.sim('show')).dhcp
+  await expect.poll(dhcp).toEqual({ ports: [1, 3, 4] })
+
+  // An old router left on the LAN side hands out addresses on port 3; it has no internet of its own.
+  await testbed.sim('upstream', '3')
+
+  await expect(otherRouter(page, 3)).toBeVisible()
+  await expect(page.getByText('Port 2 · Connected')).toBeVisible()
+  await expect.poll(dhcp).toEqual({ ports: [1, 4] })
+
+  // Unplugged, it is no longer named, and port 3 gets addresses from the appliance again.
+  await testbed.sim('unplug', '3')
+  await expect(page.getByText('Another router is handing out addresses on this port')).toHaveCount(0)
+  await expect.poll(dhcp).toEqual({ ports: [1, 3, 4] })
+})
+
+test('the firmware row, under the internet check, shows the installed version alone, the same with internet and without', async ({ testbed }) => {
+  await testbed.start()
+  const version = ((await testbed.get('/api/v1/system')).body as { status: { version: string } }).status.version
+  const page = await testbed.phone()
+  await page.goto('/')
+  const noCable = page.getByText('No internet cable')
+  await expect(noCable).toBeVisible()
+  const row = firmwareRow(page)
+  const installed = row.getByText(version, { exact: true })
+  await expect(installed).toBeVisible()
+
+  // Nothing about firmware is checked yet, so the row offers nothing and claims nothing.
+  await expect(row).not.toContainText(/update|current|checking|release notes/i)
+  await expect(page.getByRole('button', { name: /firmware|update/i })).toHaveCount(0)
+  const internet = await page.getByRole('button', { name: /Internet/ }).boundingBox()
+  expect((await row.boundingBox())!.y).toBeGreaterThan(internet!.y)
+
+  // In a neutral colour: neither the amber of a check that needs attention nor the green of one
+  // that passed, and the same once the internet comes through.
+  const looks = async () => ({ text: await row.innerText(), color: await colour(installed) })
+  const offline = await looks()
+  expect(offline.color).not.toBe(await colour(noCable))
+  await testbed.sim('upstream', '2', '--internet')
+  const connected = page.getByText('Port 2 · Connected')
+  await expect(connected).toBeVisible()
+  expect(offline.color).not.toBe(await colour(connected))
+  expect(await looks()).toEqual(offline)
+})
+
+/** The firmware row of the check page. */
+function firmwareRow(page: Page) {
+  return page.locator('div').filter({ has: page.getByText('Firmware', { exact: true }) }).last()
+}
+
+/** The colour an element's text is drawn in. */
+function colour(element: Locator) {
+  return element.evaluate((e) => getComputedStyle(e).color)
+}
+
+/** The row that names another router handing out addresses on `port`. */
+function otherRouter(page: Page, port: number) {
+  return page.getByRole('listitem').filter({ hasText: `Port ${port}` }).filter({ hasText: 'Another router is handing out addresses on this port' })
+}

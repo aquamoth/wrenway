@@ -1,0 +1,33 @@
+{
+  "name": "wrenway-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The web UI of a Wrenway appliance: React, Vite and Tailwind, built into static files that the core serves.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "gen:api": "cargo run --quiet --package wrenway-core -- openapi > src/api/openapi.json && openapi-typescript src/api/openapi.json --output src/api/schema.d.ts",
+    "check:api": "openapi-typescript src/api/openapi.json --output src/api/schema.d.ts --check",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.17.0",
+    "qrcode-generator": "2.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "openapi-typescript": "^7.13.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9.3",
+    "vite": "^8.3.8"
+  }
+}

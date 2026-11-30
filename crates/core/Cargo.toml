@@ -1,0 +1,49 @@
+[package]
+name = "wrenway-core"
+description = "The core: decides everything, keeps the store, serves the REST API and the web UI, and hands the HAL its desired state."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wrenway-core"
+path = "src/main.rs"
+
+[dependencies]
+wrenway-hal.workspace = true
+wrenway-snmp.workspace = true
+anyhow.workspace = true
+argon2.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+rcgen.workspace = true
+ring.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+
+# The private key's file permissions on Windows (web/owner_only.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[dev-dependencies]
+wrenway-hal = { workspace = true, features = ["mock"] }
+wrenway-snmp = { workspace = true, features = ["agent"] }
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+tempfile.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tower.workspace = true
+x509-parser.workspace = true

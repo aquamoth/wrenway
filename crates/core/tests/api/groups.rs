@@ -1,0 +1,156 @@
+use serde_json::json;
+
+use crate::support::TestCore;
+
+fn group(id: &str, name: &str, fixed: bool) -> serde_json::Value {
+    json!({
+        "id": id,
+        "spec": { "name": name, "paused": false, "management": id == "home" },
+        "status": { "built_in": true, "fixed": fixed, "access": "free", "limited_by": null, "next_block": null },
+    })
+}
+
+#[tokio::test]
+async fn the_built_in_access_groups_are_listed_in_the_order_they_are_offered() {
+    let core = TestCore::start().await;
+
+    let expected = json!({ "items": [
+        group("home", "Home", false),
+        group("visitors", "Visitors", true),
+        group("untrusted", "Untrusted", true),
+        group("black_hole", "Black hole", false),
+    ]});
+    assert_eq!(core.get("/api/v1/groups").await, (200, expected));
+}
+
+#[tokio::test]
+async fn one_group_is_read_by_its_id_and_one_that_does_not_exist_is_not_found() {
+    let core = TestCore::start().await;
+
+    assert_eq!(core.get("/api/v1/groups/untrusted").await, (200, group("untrusted", "Untrusted", true)));
+    let expected = json!({ "code": "no_such_group", "message": "There is no access group garage." });
+    assert_eq!(core.get("/api/v1/groups/garage").await, (404, expected.clone()));
+    assert_eq!(core.patch("/api/v1/groups/garage", json!({ "spec": { "name": "Garage" } })).await, (404, expected));
+}
+
+#[tokio::test]
+async fn home_is_renamed_in_place_and_the_new_name_stays() {
+    let core = TestCore::start().await;
+
+    let (status, renamed) = core.patch("/api/v1/groups/home", json!({ "spec": { "name": " Family " } })).await;
+
+    assert_eq!((status, &renamed), (200, &group("home", "Family", false)));
+    assert_eq!(core.get("/api/v1/groups/home").await, (200, renamed));
+}
+
+#[tokio::test]
+async fn visitors_and_untrusted_keep_their_names() {
+    let core = TestCore::start().await;
+
+    let (status, error) = core.patch("/api/v1/groups/visitors", json!({ "spec": { "name": "Guests" } })).await;
+
+    assert_eq!(status, 422);
+    assert_eq!(error, json!({ "code": "fixed_group", "message": "Visitors is built in: it keeps its name." }));
+}
+
+#[tokio::test]
+async fn a_change_to_a_field_clients_may_not_set_is_refused() {
+    let core = TestCore::start().await;
+
+    let (status, error) = core.patch("/api/v1/groups/home", json!({ "spec": { "fixed": false } })).await;
+
+    assert_eq!((status, error["code"].as_str()), (422, Some("invalid_request")));
+}
+
+#[tokio::test]
+async fn a_built_in_group_can_not_be_deleted() {
+    let core = TestCore::start().await;
+
+    for (id, name) in
+        [("home", "Home"), ("visitors", "Visitors"), ("untrusted", "Untrusted"), ("black_hole", "Black hole")]
+    {
+        let expected = json!({ "code": "built_in", "message": format!("{name} is built in: it can't be deleted.") });
+        assert_eq!(core.delete(&format!("/api/v1/groups/{id}")).await, (422, expected), "for {id}");
+    }
+    assert_eq!(core.delete("/api/v1/groups/garage").await.0, 404);
+    assert_eq!(core.get("/api/v1/groups").await.1["items"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn once_activated_a_rename_by_the_signed_in_owner_is_made() {
+    let core = TestCore::activated().await;
+
+    let (status, renamed) = core.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
+
+    assert_eq!((status, renamed["spec"]["name"].as_str()), (200, Some("Family")));
+}
+
+#[tokio::test]
+async fn a_subscription_sends_every_group_first_and_then_each_rename() {
+    let core = TestCore::start().await;
+    let (_, list) = core.get("/api/v1/groups").await;
+    let (mut first, mut second) = (core.live().await, core.live().await);
+    for live in [&mut first, &mut second] {
+        live.subscribe("groups").await;
+        assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "snapshot", "items": list["items"] }));
+    }
+
+    let (_, renamed) = core.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await;
+
+    for live in [&mut first, &mut second] {
+        assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": renamed }));
+    }
+}
+
+#[tokio::test]
+async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_hears_it() {
+    let core = TestCore::activated().await;
+    let mut live = core.live().await;
+    live.subscribe("groups").await;
+    live.next().await;
+
+    let (status, paused) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": true } })).await;
+
+    let expected = json!({
+        "id": "untrusted",
+        "spec": { "name": "Untrusted", "paused": true, "management": false },
+        "status": { "built_in": true, "fixed": true, "access": "paused", "limited_by": null, "next_block": null },
+    });
+    assert_eq!((status, &paused), (200, &expected));
+    assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": expected }));
+    assert_eq!(core.get("/api/v1/groups/untrusted").await, (200, expected));
+
+    let (status, resumed) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": false } })).await;
+
+    assert_eq!((status, &resumed), (200, &group("untrusted", "Untrusted", true)));
+    assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": resumed }));
+}
+
+// ---- the lockout rules: nobody pauses the access group the device they are using is in ----
+
+#[tokio::test]
+async fn pausing_the_group_the_requests_device_is_in_is_refused_and_another_group_is_not() {
+    let core = TestCore::activated().await;
+    let (tablet, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
+    assert_eq!(core.patch(&path, json!({ "spec": { "group": "home" } })).await.0, 200);
+
+    assert_eq!(
+        on_the_tablet.patch("/api/v1/groups/home", json!({ "spec": { "paused": true } })).await,
+        (
+            422,
+            json!({
+                "code": "cuts_your_own_access",
+                "message": "The device you are using, \"tablet\", is in access group \"Home\": pausing the group \
+                            would cut you off, so you can't pause it."
+            })
+        )
+    );
+    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["paused"], false);
+
+    let (status, visitors) =
+        on_the_tablet.patch("/api/v1/groups/visitors", json!({ "spec": { "paused": true } })).await;
+    assert_eq!((status, &visitors["spec"]["paused"]), (200, &json!(true)), "another group");
+    let (status, home) = core.patch("/api/v1/groups/home", json!({ "spec": { "paused": true } })).await;
+    assert_eq!((status, &home["spec"]["paused"]), (200, &json!(true)), "from no device");
+}

@@ -1,0 +1,89 @@
+//! What the appliance only observes: the HAL's reports, as the store keeps them, or as the engine
+//! keeps them in memory while one HAL is connected. None of it is part of the state model or of a
+//! revision.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use wrenway_hal::UpstreamLease;
+
+use crate::state::{DeviceId, InfrastructureId, InfrastructureKind};
+
+/// A device the HAL has reported, by the leases it got, or that a scan found at a fixed address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenDevice {
+    pub id: DeviceId,
+    /// Every hardware address it has used, oldest first.
+    pub hardware_addresses: Vec<String>,
+    /// Its latest leased address, or for a device that never asked for one, the address a scan found
+    /// it at.
+    pub ip_address: Option<String>,
+    /// The latest name it gave for itself.
+    pub hostname: Option<String>,
+    /// When the appliance first saw it, by the HAL's clock.
+    pub first_seen: jiff::Timestamp,
+    /// When the appliance last saw it, by the HAL's clock.
+    pub last_seen: jiff::Timestamp,
+}
+
+/// A switch or an access point a scan found, by its hardware address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenInfrastructure {
+    pub id: InfrastructureId,
+    /// What the scan told it is.
+    pub kind: InfrastructureKind,
+    /// Its hardware address, lowercase.
+    pub hardware_address: String,
+    /// Where it was last found: by a scan, or by its latest lease since, for one that asks for an
+    /// address.
+    pub ip_address: String,
+    /// The latest name it gave for itself (`sysName`).
+    pub name: Option<String>,
+    /// Its make and model, as it last described itself (`sysDescr`).
+    pub model: Option<String>,
+    /// When a scan first found it, by the HAL's clock.
+    pub first_seen: jiff::Timestamp,
+    /// When a scan last found it, by the HAL's clock.
+    pub last_seen: jiff::Timestamp,
+}
+
+impl SeenDevice {
+    /// Whether the HAL sees the device on the network now: any of its hardware addresses is online.
+    pub fn is_online(&self, online: &Online) -> bool {
+        self.hardware_addresses.iter().any(|a| online.contains(a))
+    }
+}
+
+/// The hardware addresses the HAL sees on the network now, lowercase: the devices that are online, and
+/// the switches and access points that are reachable.
+///
+/// This is live state, like [`Ports`]: the engine keeps it in memory for as long as one HAL is
+/// connected, never in the store, and the next HAL reports it afresh. While no HAL is connected it
+/// is empty, since nothing is seen.
+pub type Online = BTreeSet<String>;
+
+/// The lease on each port of the appliance that has one, by port number: what each port sees
+/// upstream, as the HAL reported it, with the HAL's times. A port with a lease is a candidate for
+/// the WAN; one that isn't the WAN has another router on it, which hands out addresses there.
+pub type PortLeases = BTreeMap<u32, UpstreamLease>;
+
+/// The box's ports as the connected HAL sees them: which ports the box has, and what each one sees
+/// upstream.
+///
+/// This is live state: the engine keeps it in memory for as long as one HAL is connected, never in
+/// the store, and the next HAL names and reports it afresh. So the WAN check runs again after every
+/// restart of the core or the HAL, and notices a cable that moved in the meantime.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Ports {
+    /// Every port of the box, by the number printed on it, as the HAL named them at its handshake.
+    pub all: Vec<u32>,
+    /// The lease on each port that has one.
+    pub leases: PortLeases,
+}
+
+/// Whether the appliance's latest check of each switch and access point passed, by its id: one it
+/// hasn't checked since the core started has no entry.
+///
+/// This is live state, like [`Online`]: what the appliance read just now, kept in memory, never in
+/// the store. A check that passed lets the owner trust the item; once trusted, it stays trusted (that
+/// is in the state document), and after a restart it is simply not checked yet.
+pub type Checks = BTreeMap<InfrastructureId, bool>;

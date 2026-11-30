@@ -1,0 +1,58 @@
+// The last step: what was set, then Activate, the one-time button that ends first boot. Grown from
+// the Ready page on prototype/first-boot-journey. Each line shows only what this build sets.
+//
+// Activate needs only the admin password: internet is not required, since a router may run in a
+// lab without it, and neither is a WAN. It is the one primary button filled green. Once the
+// appliance says it is activated, the wizard asks where setup is again, and the app leaves it for
+// the daily view.
+import { useState } from 'react'
+import { api } from '../../api/client'
+import { useLive } from '../../api/live'
+import { StepActions, type StepProps } from '../step'
+
+export function ReadyStep({ setup, refresh }: StepProps) {
+  const online = useLive('wans')?.[0]?.status.internet ?? false
+  // The Wi-Fi, once there is one to configure: the wizard then has its step too.
+  const wifi = useLive('wifi')?.[0]
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  // Activate needs only the admin password.
+  const canActivate = setup.status.password_saved
+
+  const activate = async () => {
+    if (busy) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      const { response } = await api.POST('/api/v1/setup/activate')
+      // 409: another browser activated it meanwhile, which is just as done.
+      if (response.ok || response.status === 409) return await refresh()
+      setFailed(true)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const label = !canActivate ? 'Activate · needs a password' : failed ? 'Activate · try again' : 'Activate'
+  return (
+    <>
+      <ul className="divide-y divide-slate-200">
+        <Line done={online}>{online ? 'Internet' : 'No internet yet'}</Line>
+        <Line done={canActivate}>Admin password</Line>
+        {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
+      </ul>
+      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || busy, onClick: activate }]} />
+    </>
+  )
+}
+
+function Line({ done, children }: { done: boolean; children: string }) {
+  return (
+    <li className="flex gap-3 py-2">
+      <span className={done ? 'text-emerald-600' : 'text-slate-300'} aria-hidden="true">{done ? '✓' : '–'}</span>
+      <span className={done ? '' : 'text-slate-500'}>{children}</span>
+    </li>
+  )
+}

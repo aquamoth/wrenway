@@ -1,0 +1,103 @@
+//! Derivation: pure functions from the state and the observations to every resource as clients
+//! see it, and to the desired state of each HAL area. No I/O, and time is an input when a rule
+//! needs it, so everything here is a plain unit test.
+//!
+//! One kind of change is checked here rather than in `state`: an override of a schedule's block
+//! ([`with_override`]), since whether it can be made depends on the blocks, which only derivation
+//! works out.
+
+mod accounts;
+mod alarm;
+mod confirm_window;
+mod devices;
+mod dhcp;
+mod groups;
+mod infrastructure;
+mod internet_off;
+mod networks;
+mod rate_limits;
+mod reachability;
+mod schedules;
+mod setup;
+mod wans;
+mod wifi;
+
+pub use accounts::account;
+pub use alarm::alarm;
+pub use confirm_window::confirm_window;
+pub use devices::{device, devices, spec as device_spec};
+pub use dhcp::dhcp;
+pub use groups::{group, groups};
+pub use infrastructure::{infrastructure, infrastructure_item, spec as infrastructure_spec};
+pub use internet_off::internet_off;
+pub use networks::networks;
+pub use rate_limits::rate_limits;
+pub use reachability::reachability;
+pub use schedules::{blocks, lasting_overrides, schedule, schedules, with_override};
+pub use setup::setup;
+pub use wans::wans;
+pub use wifi::{access_points as wifi_access_points, wifi};
+
+use jiff::Zoned;
+use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, RateLimits, Reachability};
+
+use crate::{
+    observations::{PortLeases, Ports, SeenDevice, SeenInfrastructure},
+    state::State,
+    wan_pick,
+};
+
+/// The desired state of every HAL area: what the core hands the HAL. One field per area, and the
+/// clock's alarm, which says when the core must work it all out again.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Desired {
+    pub networks: Networks,
+    pub reachability: Reachability,
+    pub rate_limits: RateLimits,
+    pub dhcp: Dhcp,
+    pub internet_off: InternetOff,
+    pub alarm: Alarm,
+}
+
+/// What the HAL should have, from the state, what the HAL sees, the switches and access points a
+/// scan found (`infrastructure`), and `now`: the last reading of the HAL's clock, in the appliance's
+/// time zone (`None` while nobody can tell the time). `deadline` is the open confirm window's, which
+/// joins the alarm.
+pub fn desired(
+    state: &State,
+    seen: &[SeenDevice],
+    infrastructure: &[SeenInfrastructure],
+    ports: &Ports,
+    now: Option<&Zoned>,
+    deadline: Option<jiff::Timestamp>,
+) -> Desired {
+    Desired {
+        networks: networks(state, &ports.leases),
+        reachability: reachability(state, seen, infrastructure),
+        rate_limits: rate_limits(state, seen, infrastructure),
+        dhcp: dhcp(state, ports),
+        internet_off: internet_off(state, now),
+        alarm: alarm(state, now, deadline),
+    }
+}
+
+/// The WAN port: the one the owner set by hand, whatever the ports see; until then, the one the WAN
+/// pick chose from the leases (`None` while nobody can tell what the ports see). `None`: no WAN.
+///
+/// Once the appliance is activated the WAN never moves by itself: it is the port fixed at Activate
+/// (or set by hand since), and with none, there is no WAN until someone sets one.
+pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
+    if state.activated {
+        return state.wan_port;
+    }
+    state.wan_port.or_else(|| leases.and_then(wan_pick::pick))
+}
+
+/// The ports, other than the WAN's, where another router hands out addresses: every port with a
+/// lease that isn't the WAN. The appliance can't tell an old router on the LAN side from a modem
+/// that isn't the WAN, and needn't: either hands out addresses there. Empty while nobody can tell
+/// what the ports see.
+pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
+    let wan = wan_port(state, leases);
+    leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
+}

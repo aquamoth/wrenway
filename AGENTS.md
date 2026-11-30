@@ -18,6 +18,10 @@ Use roles (owner, household member, child) and generic examples (`example.com`, 
 - `main` receives nothing until a first stable version, which is merged into it by pull request. The policy after that is still open.
 - Research findings go on throwaway `research/<slug>` branches cut from `development` and are never merged.
 
+## Development
+
+How to build, run and test, and the conventions every slice follows (where a resource, HAL area, simulator command or page goes): [`docs/development.md`](docs/development.md). Before calling a change done, run `cargo xtask test`; it exits 0 only when everything passed and leaves its results in `test-results/`.
+
 ## Agent skills
 
 ### Issue tracker

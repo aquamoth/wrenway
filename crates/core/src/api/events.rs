@@ -1,0 +1,230 @@
+//! `/api/v1/events`: live updates over a WebSocket.
+//!
+//! A client subscribes to a topic; the server sends the topic's current state (`snapshot`), then
+//! each item as it is after every change (`changed`). Every topic has these same kinds, so the
+//! web UI's one live-subscription hook handles them all. Writes never go over the socket: they are
+//! HTTP requests, each with one clear answer.
+//!
+//! **Adding a topic:** a variant in [`Topic`] and in [`ServerMessage`], and its arms in
+//! `snapshot` and `relevant` below.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use axum::{
+    Extension,
+    extract::{
+        State,
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
+    },
+    http::HeaderMap,
+    response::Response,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast::error::RecvError;
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use super::{caller::Caller, session};
+use crate::{
+    engine::{Changed, Engine},
+    resources::{ConfirmWindow, Device, Group, Infrastructure, Job, Revision, Schedule, Setup, Wan, Wifi},
+};
+
+pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
+    OpenApiRouter::new().routes(routes!(events))
+}
+
+/// The close code of a socket whose session ended while it was open, as at a takeover of setup: a
+/// code of the application's own (4000 to 4999 are free for that), so a client tells it from 1008,
+/// a socket that never had a session.
+pub const SESSION_ENDED: u16 = 4001;
+
+/// What can be subscribed to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    /// Every device.
+    Devices,
+    /// Every access group.
+    Groups,
+    /// Every WAN.
+    Wans,
+    /// The revisions: the newest, newest first, as `GET /api/v1/revisions` lists them, then each new
+    /// one as it is made.
+    Revisions,
+    /// Every schedule.
+    Schedules,
+    /// The confirm window: a list of one item while it is open, and of none while it is not. When it
+    /// closes, confirmed or reverted, the topic sends its `snapshot` again, empty.
+    ConfirmWindow,
+    /// Setup: a list of one item, which has no id, so the topic sends its `snapshot` again with every
+    /// change (the wizard moved, the password saved, setup taken over, the appliance activated).
+    /// The device that drove setup hears a takeover here, while the admin password doesn't exist;
+    /// once it does, it is signed out instead, and its socket closes.
+    Setup,
+    /// Every switch and access point a scan has found, each as people change it and as the appliance
+    /// checks it.
+    Infrastructure,
+    /// Every job since the appliance started, such as a scan: each as it starts, goes on and ends.
+    Jobs,
+    /// The household's Wi-Fi: a list of one item once the appliance has Wi-Fi to configure, and of
+    /// none before. The item has no id, so the topic sends its `snapshot` again with every change (its
+    /// name or password changed, an access point that serves it came or went).
+    Wifi,
+}
+
+/// What a client sends on the socket.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// Start receiving a topic: its current state first, then every change.
+    Subscribe { topic: Topic },
+}
+
+/// What the server sends on the socket, by topic.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(tag = "topic", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Devices(CollectionEvent<Device>),
+    Groups(CollectionEvent<Group>),
+    Wans(CollectionEvent<Wan>),
+    Revisions(CollectionEvent<Revision>),
+    Schedules(CollectionEvent<Schedule>),
+    ConfirmWindow(CollectionEvent<ConfirmWindow>),
+    Setup(CollectionEvent<Setup>),
+    Infrastructure(CollectionEvent<Infrastructure>),
+    Jobs(CollectionEvent<Job>),
+    Wifi(CollectionEvent<Wifi>),
+}
+
+/// The kinds of message every topic sends.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CollectionEvent<T> {
+    /// Every item as it is now. Sent first after a subscribe, and again whenever the server can't
+    /// vouch that the client missed nothing, or after an item is gone.
+    Snapshot { items: Vec<T> },
+    /// One item as it is now, after it appeared or changed.
+    Changed { item: T },
+}
+
+/// Live updates: a WebSocket. Send `ClientMessage`s; receive `ServerMessage`s.
+#[utoipa::path(
+    get,
+    path = "/events",
+    tag = "events",
+    responses((status = 101, description = "Switching to the WebSocket protocol"))
+)]
+async fn events(
+    ws: WebSocketUpgrade,
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> Response {
+    // The guard let the socket open. It keeps the session it opened with, to check it again. Which
+    // device it comes from is told once, as it opens: its connection's address stays the same for
+    // as long as it is open, and so does the device holding that address.
+    let token = session::token(&headers).map(str::to_owned);
+    ws.on_upgrade(move |socket| serve(socket, engine, token, caller))
+}
+
+async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>, caller: Caller) {
+    // Subscribed before any snapshot is read, so no change falls in between. A change that is
+    // already in a snapshot may arrive once more as `changed`, which a client takes as it is.
+    let mut changes = engine.subscribe();
+    let mut topics = BTreeSet::new();
+    loop {
+        let outgoing = tokio::select! {
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientMessage>(&text) {
+                    Ok(ClientMessage::Subscribe { topic }) => {
+                        topics.insert(topic);
+                        vec![snapshot(&engine, topic)]
+                    }
+                    Err(e) => {
+                        let reason = format!("not a message this socket takes: {e}");
+                        let frame = CloseFrame { code: close_code::POLICY, reason: reason.into() };
+                        let _ = socket.send(Message::Close(Some(frame))).await;
+                        return;
+                    }
+                },
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => continue,
+            },
+            change = changes.recv() => match change {
+                Ok(change) => relevant(&topics, change).into_iter().map(Some).collect(),
+                // This client fell behind and missed changes: send each topic whole again.
+                Err(RecvError::Lagged(_)) => topics.iter().map(|t| snapshot(&engine, *t)).collect(),
+                Err(RecvError::Closed) => return,
+            },
+        };
+        // Checked again before anything is sent: a socket opened before the admin password existed
+        // has no session, and from then on it hears nothing more (1008). The web UI's live hook then
+        // opens a new one, which carries the session cookie if the browser has one now. A socket
+        // whose session ended, as at a takeover of setup, is told so apart (`SESSION_ENDED`): its
+        // browser is signed out.
+        if outgoing.iter().any(Option::is_some) && !session::admitted(&engine, token.as_deref()).unwrap_or(false) {
+            let frame = match token {
+                Some(_) => CloseFrame { code: SESSION_ENDED, reason: "The session ended: sign in again.".into() },
+                None => {
+                    CloseFrame { code: close_code::POLICY, reason: "Sign in with the admin password first.".into() }
+                }
+            };
+            let _ = socket.send(Message::Close(Some(frame))).await;
+            return;
+        }
+        for message in outgoing.into_iter().flatten() {
+            let text = serde_json::to_string(&caller.mark_message(message)).expect("a server message serialises");
+            if socket.send(Message::text(text)).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// A topic's every item as it is now; `None` when the store can't be read, which is logged.
+fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
+    use CollectionEvent::Snapshot;
+    let message = match topic {
+        Topic::Devices => engine.devices().map(|items| ServerMessage::Devices(Snapshot { items })),
+        Topic::Groups => engine.groups().map(|items| ServerMessage::Groups(Snapshot { items })),
+        Topic::Wans => engine.wans().map(|items| ServerMessage::Wans(Snapshot { items })),
+        Topic::Revisions => engine.latest_revisions(None).map(|items| ServerMessage::Revisions(Snapshot { items })),
+        Topic::Schedules => engine.schedules().map(|items| ServerMessage::Schedules(Snapshot { items })),
+        Topic::ConfirmWindow => engine
+            .confirm_window()
+            .map(|window| ServerMessage::ConfirmWindow(Snapshot { items: window.into_iter().collect() })),
+        Topic::Setup => engine.setup().map(|setup| ServerMessage::Setup(Snapshot { items: vec![setup] })),
+        Topic::Infrastructure => engine.infrastructure().map(|items| ServerMessage::Infrastructure(Snapshot { items })),
+        Topic::Jobs => Ok(ServerMessage::Jobs(Snapshot { items: engine.jobs() })),
+        Topic::Wifi => engine.wifi().map(|wifi| ServerMessage::Wifi(Snapshot { items: wifi.into_iter().collect() })),
+    };
+    message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
+}
+
+/// What a client subscribed to `topics` hears of a change: the item as it is now (every item, after
+/// one is gone), or nothing when it isn't subscribed to the item's topic.
+fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> {
+    use CollectionEvent::Changed as Item;
+    let (topic, message) = match change {
+        Changed::Device(item) => (Topic::Devices, ServerMessage::Devices(Item { item })),
+        Changed::Devices(items) => (Topic::Devices, ServerMessage::Devices(CollectionEvent::Snapshot { items })),
+        Changed::Group(item) => (Topic::Groups, ServerMessage::Groups(Item { item })),
+        Changed::Wan(item) => (Topic::Wans, ServerMessage::Wans(Item { item })),
+        Changed::Revision(item) => (Topic::Revisions, ServerMessage::Revisions(Item { item })),
+        Changed::Schedule(item) => (Topic::Schedules, ServerMessage::Schedules(Item { item })),
+        Changed::Schedules(items) => (Topic::Schedules, ServerMessage::Schedules(CollectionEvent::Snapshot { items })),
+        Changed::ConfirmWindow(Some(item)) => (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(Item { item })),
+        // Closed, confirmed or reverted: the topic has no item left.
+        Changed::ConfirmWindow(None) => {
+            (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(CollectionEvent::Snapshot { items: vec![] }))
+        }
+        Changed::Setup(item) => (Topic::Setup, ServerMessage::Setup(CollectionEvent::Snapshot { items: vec![item] })),
+        Changed::Infrastructure(item) => (Topic::Infrastructure, ServerMessage::Infrastructure(Item { item })),
+        Changed::Job(item) => (Topic::Jobs, ServerMessage::Jobs(Item { item })),
+        // It has no id, so it is sent whole: one item, or none once a rollback took it away.
+        Changed::Wifi(wifi) => {
+            (Topic::Wifi, ServerMessage::Wifi(CollectionEvent::Snapshot { items: wifi.into_iter().collect() }))
+        }
+    };
+    topics.contains(&topic).then_some(message)
+}

@@ -1,0 +1,156 @@
+use serde_json::json;
+
+use crate::support::TestCore;
+
+#[tokio::test]
+async fn with_no_lease_on_any_port_the_one_wan_is_on_no_port() {
+    let core = TestCore::start().await;
+
+    assert_eq!(
+        core.get("/api/v1/wans").await,
+        (
+            200,
+            json!({ "items": [{
+                "id": "1",
+                "spec": { "port": null },
+                "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [] },
+            }]})
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_port_with_a_lease_is_the_wan_with_its_lease_and_internet_in_status() {
+    let core = TestCore::start().await;
+
+    core.report_upstream(2, true);
+
+    let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["internet"] == true).await;
+    assert_eq!(
+        wans,
+        json!({ "items": [{
+            "id": "1",
+            "spec": { "port": 2 },
+            "status": {
+                "checking": false,
+                "lease": { "address": "198.51.100.102", "gateway": "198.51.100.1" },
+                "internet": true,
+                "ports": [1, 2, 3, 4],
+                "other_routers": [],
+            },
+        }]})
+    );
+}
+
+#[tokio::test]
+async fn the_wan_is_read_by_its_id() {
+    let core = TestCore::start().await;
+    let (_, wans) = core.get("/api/v1/wans").await;
+
+    assert_eq!(core.get("/api/v1/wans/1").await, (200, wans["items"][0].clone()));
+    assert_eq!(
+        core.get("/api/v1/wans/2").await,
+        (404, json!({ "code": "no_such_wan", "message": "There is no WAN 2." }))
+    );
+}
+
+#[tokio::test]
+async fn a_subscription_to_the_wans_sends_them_first_then_each_change() {
+    let core = TestCore::start().await;
+    let mut live = core.live().await;
+    live.subscribe("wans").await;
+    let (_, wans) = core.get("/api/v1/wans").await;
+    assert_eq!(live.next().await, json!({ "topic": "wans", "kind": "snapshot", "items": wans["items"] }));
+
+    core.report_upstream(2, false);
+    let leased = live.next().await;
+    assert_eq!(leased["kind"], "changed");
+    assert_eq!(leased["item"]["spec"]["port"], 2);
+    assert_eq!(leased["item"]["status"]["internet"], false);
+
+    core.report_upstream(2, true);
+    let online = live.next().await;
+    assert_eq!(online["item"]["status"]["internet"], true);
+}
+
+#[tokio::test]
+async fn the_owner_sets_the_wan_by_hand_on_a_port_with_no_lease_and_a_later_lease_elsewhere_does_not_move_it() {
+    let core = TestCore::start().await;
+
+    let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 4 } })).await;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        wan,
+        json!({
+            "id": "1",
+            "spec": { "port": 4 },
+            "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [] },
+        })
+    );
+    assert_eq!(core.get("/api/v1/wans/1").await, (200, wan));
+    assert_eq!(core.mock.networks().unwrap().wan, Some(4));
+
+    core.report_upstream(2, true);
+
+    let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["other_routers"] == json!([2])).await;
+    assert_eq!(wans["items"][0]["spec"]["port"], 4);
+    assert_eq!(core.mock.networks().unwrap().wan, Some(4));
+}
+
+#[tokio::test]
+async fn a_port_the_box_does_not_have_is_refused_with_a_clear_message() {
+    let core = TestCore::start().await;
+
+    assert_eq!(
+        core.patch("/api/v1/wans/1", json!({ "spec": { "port": 9 } })).await,
+        (422, json!({ "code": "no_such_port", "message": "The box has no port 9." }))
+    );
+    assert_eq!(core.get("/api/v1/wans/1").await.1["spec"]["port"], json!(null));
+}
+
+#[tokio::test]
+async fn setting_a_wan_that_does_not_exist_or_a_field_that_cannot_be_set_is_refused() {
+    let core = TestCore::start().await;
+
+    let (status, error) = core.patch("/api/v1/wans/2", json!({ "spec": { "port": 2 } })).await;
+    assert_eq!((status, error["code"].as_str()), (404, Some("no_such_wan")));
+
+    let (status, error) = core.patch("/api/v1/wans/1", json!({ "spec": { "automatic": true } })).await;
+    assert_eq!((status, error["code"].as_str()), (422, Some("invalid_request")));
+}
+
+#[tokio::test]
+async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_that_port_gets_no_dhcp() {
+    let core = TestCore::start().await;
+    assert_eq!(core.mock.dhcp().unwrap().ports, vec![1, 2, 3, 4]);
+
+    // The modem on port 2; an old router left on port 3, with no internet of its own.
+    core.report_upstream(2, true);
+    core.report_upstream(3, false);
+
+    let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["other_routers"] == json!([3])).await;
+    assert_eq!(wans["items"][0]["spec"]["port"], 2);
+    assert_eq!(core.mock.dhcp().unwrap().ports, vec![1, 4]);
+}
+
+#[tokio::test]
+async fn subscribers_hear_a_wan_set_by_hand() {
+    let core = TestCore::start().await;
+    let mut live = core.live().await;
+    live.subscribe("wans").await;
+    assert_eq!(live.next().await["kind"], "snapshot");
+
+    let (_, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
+
+    assert_eq!(live.next().await, json!({ "topic": "wans", "kind": "changed", "item": wan }));
+}
+
+#[tokio::test]
+async fn once_activated_the_signed_in_owner_still_sets_the_wan_by_hand() {
+    let core = TestCore::activated().await;
+
+    let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
+
+    assert_eq!((status, &wan["spec"]), (200, &json!({ "port": 3 })));
+}

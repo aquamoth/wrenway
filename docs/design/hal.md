@@ -28,7 +28,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | Networks | interfaces, VLANs and subnets per access group, the WAN port |
 | Reachability | which groups reach which other groups and the appliance's management; pauses of groups and devices; the black hole |
 | Internet off | the groups and devices whose internet is off, each with an optional end time the HAL keeps by itself |
-| Rate limits | speed per access group, including Untrusted's throttle |
+| Rate limits | speed per access group, for each of its devices on its own, including Untrusted's throttle |
 | DNS | filtering per access group, and logging the lookups of devices in Untrusted |
 | DHCP | leases and reservations per subnet |
 | RADIUS | the VLAN for each hardware address, answered to switches and access points |
@@ -54,7 +54,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 
 1. The image boots closed, as at first boot: a static ruleset in the image is loaded before any interface comes up, so nothing is routed.
 2. systemd starts the HAL and the core.
-3. The core reads the last confirmed revision from the store and hands every area to the HAL. A revision that was still pending when the appliance stopped is reverted.
+3. The core reads the last confirmed revision from the store and hands every area to the HAL. The revisions still pending when the appliance stopped are reverted, together.
 4. The HAL converges the OS and starts the OS components the core names.
 
 An update's health check counts a boot as good only once the core has converged, so an update whose core won't start falls back by itself.

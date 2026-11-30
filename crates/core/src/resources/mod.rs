@@ -1,0 +1,32 @@
+//! The REST resources as clients see them: an `id`, the `spec` people set and the `status` the
+//! appliance observes and derives. [`crate::derive`] builds them; the API and the live updates
+//! send them. One file per resource.
+
+mod accounts;
+mod changesets;
+mod devices;
+mod groups;
+mod infrastructure;
+mod jobs;
+mod revisions;
+mod schedules;
+mod setup;
+mod system;
+mod wans;
+mod wifi;
+
+pub use accounts::{Account, AccountSpec, AccountStatus};
+pub use changesets::{
+    AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
+    PreviewStatus, Warning,
+};
+pub use devices::{Device, DeviceStatus};
+pub use groups::{Access, Group, GroupStatus};
+pub use infrastructure::{Check, Infrastructure, InfrastructureStatus};
+pub use jobs::{Job, JobId, JobKind, JobState, JobStatus, Progress, ScanResult};
+pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
+pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
+pub use setup::{Setup, SetupSpec, SetupStatus};
+pub use system::{System, SystemStatus};
+pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
+pub use wifi::{Wifi, WifiStatus};

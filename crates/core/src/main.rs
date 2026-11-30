@@ -1,0 +1,174 @@
+//! `wrenway-core`: starts the core. See `docs/development.md`.
+//!
+//! Exit codes: 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the
+//! certificate, a port), 2 when its command line is wrong, 3 when it refuses the HAL (another
+//! contract version).
+
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+
+use clap::{Parser, Subcommand};
+use wrenway_core::{
+    api,
+    engine::Engine,
+    hal_link,
+    scan::{Range, Scanner},
+    store::SqliteStore,
+    web::{self, Listeners, certificate::Certificate},
+};
+use wrenway_hal::varlink::{Endpoint, VarlinkHal};
+
+/// The core of a Wrenway appliance: the store, the REST API and the web server. It talks to the
+/// hardware only through the HAL's socket.
+#[derive(Debug, Parser)]
+#[command(name = "wrenway-core", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// The store's SQLite database file. It is created when missing. The appliance's certificate
+    /// is kept next to it, made on the first start.
+    #[arg(long, value_name = "FILE", default_value_os_t = default_db())]
+    db: PathBuf,
+
+    /// The HAL's socket: a Unix socket (unix:PATH, or just PATH) or TCP on the loopback
+    /// (tcp:127.0.0.1:PORT). A Unix socket by default, and TCP on Windows.
+    #[arg(long, value_name = "SOCKET", default_value_t = Endpoint::development_default())]
+    hal: Endpoint,
+
+    /// Where to serve HTTPS: the web UI, the REST API and its live updates.
+    #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8443")]
+    https: SocketAddr,
+
+    /// Where to serve plain HTTP, which only ever answers with the doorway to HTTPS.
+    #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8080")]
+    http: SocketAddr,
+
+    /// The built web UI's directory, as `pnpm --dir web build` leaves it.
+    #[arg(long, value_name = "DIR", default_value_os_t = default_ui())]
+    ui: PathBuf,
+
+    /// The addresses a scan reads, as a network (a /16 at the widest). Until the core decides the
+    /// networks itself, they are named here; the default is where the hardware simulator's switches
+    /// and access points answer.
+    #[arg(long, value_name = "NETWORK", default_value = "127.0.3.0/24")]
+    scan_range: Range,
+
+    /// The port a scan reads switches and access points on over SNMP: 161 on real hardware. The
+    /// default is the hardware simulator's, since binding 161 needs privileges.
+    #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
+    snmp_port: u16,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Print the OpenAPI document of the REST API, and exit.
+    Openapi,
+}
+
+/// `$XDG_STATE_HOME/wrenway/store.sqlite`, or `~/.local/state/wrenway/store.sqlite`; on Windows
+/// `%LOCALAPPDATA%\wrenway\store.sqlite`, the user's own application data that stays on this
+/// computer.
+fn default_db() -> PathBuf {
+    let var = |name: &str| std::env::var_os(name).filter(|d| !d.is_empty()).map(PathBuf::from);
+    let state = if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else {
+        var("XDG_STATE_HOME").or_else(|| var("HOME").map(|h| h.join(".local/state")))
+    };
+    state.unwrap_or_else(std::env::temp_dir).join("wrenway").join("store.sqlite")
+}
+
+/// `web/dist` in the checkout this core was built from. An image names its own directory.
+fn default_ui() -> PathBuf {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("web").join("dist")
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Some(Command::Openapi) = cli.command {
+        print!("{}", api::openapi_json());
+        return ExitCode::SUCCESS;
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zlink_core=warn".into()),
+        )
+        // No timestamps: the core reads no time from its OS, not even for its log. A service manager
+        // such as journald stamps each line as it arrives.
+        .without_time()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .init();
+    let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    match runtime.block_on(run(cli)) {
+        Ok(code) => code,
+        Err(e) => {
+            tracing::error!("{e:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
+    tracing::info!("store: {}", cli.db.display());
+    let engine = Engine::with_scanner(store, Scanner::snmp(cli.scan_range, cli.snmp_port));
+    tracing::info!("scan: SNMP on port {} of {}", cli.snmp_port, cli.scan_range);
+
+    let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let certificate = Certificate::load_or_create(store_dir)?;
+    tracing::info!("certificate: {}", certificate.path().display());
+
+    let bind = |address: SocketAddr| {
+        std::net::TcpListener::bind(address).map_err(|e| anyhow::anyhow!("can't listen on {address}: {e}"))
+    };
+    let (https, http) = (bind(cli.https)?, bind(cli.http)?);
+    tracing::info!("web UI and REST API: https://{}", https.local_addr()?);
+    tracing::info!("doorway: http://{}", http.local_addr()?);
+    if !cli.ui.join("index.html").is_file() {
+        tracing::warn!("no built web UI in {}: build it with `pnpm --dir web build`", cli.ui.display());
+    }
+    let server = web::serve(engine.clone(), Listeners { https, http }, certificate, cli.ui);
+
+    tracing::info!("HAL socket: {}", cli.hal);
+    let hal = std::sync::Arc::new(VarlinkHal::new(cli.hal));
+    let link = hal_link::run(engine, hal, Duration::from_millis(500));
+
+    tokio::select! {
+        served = server => {
+            served?;
+            Ok(ExitCode::SUCCESS)
+        }
+        refused = link => {
+            tracing::error!("refusing the HAL: {refused}");
+            Ok(ExitCode::from(3))
+        }
+        () = stopped() => {
+            tracing::info!("stopping");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Ctrl-C, or SIGTERM from a service manager. Every change is in the store before it is answered,
+/// so stopping at once loses nothing.
+async fn stopped() {
+    let interrupt = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
+        tokio::select! {
+            _ = interrupt => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = interrupt.await;
+}

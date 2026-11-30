@@ -1,0 +1,94 @@
+// The hardware simulator's command line against the real core, without the web UI.
+import { expect, test } from './testbed'
+
+test('a device reported from the command line is in Untrusted, and the simulator shows it black-holed', async ({ testbed }) => {
+  await testbed.start()
+
+  const lease = JSON.parse(await testbed.sim('lease', '02:00:00:00:00:0A', '--hostname', 'tv'))
+  expect(lease).toEqual({ hardware_address: '02:00:00:00:00:0a', ip_address: expect.any(String), hostname: 'tv' })
+
+  await expect.poll(async () => ((await testbed.get('/api/v1/devices')).body as { items: unknown[] }).items).toEqual([
+    expect.objectContaining({ spec: { name: 'tv', group: 'untrusted', paused: false } }),
+  ])
+  // Before Activate the access groups are there with their rules, but nobody is routed.
+  await expect.poll(async () => JSON.parse(await testbed.sim('show'))).toEqual({
+    networks: { wan: null },
+    reachability: {
+      groups: [
+        { id: 'home', devices: [], reaches: ['home'], internet: true, management: true },
+        { id: 'visitors', devices: [], reaches: [], internet: true, management: false },
+        { id: 'untrusted', devices: [], reaches: [], internet: true, management: false },
+      ],
+      black_hole: ['02:00:00:00:00:0a'],
+      paused: [],
+    },
+    rate_limits: { groups: [{ id: 'untrusted', devices: [], download_kbps: 1000, upload_kbps: 1000 }] },
+    dhcp: { ports: [1, 2, 3, 4] },
+    internet_off: { groups: [] },
+    alarm: { wake_at: null },
+    // Nothing answers SNMP until `wrenway-sim snmp` says so.
+    snmp: [],
+  })
+})
+
+test('the core hands the simulator a networks state that names the WAN port', async ({ testbed }) => {
+  await testbed.start()
+  const networks = async () => JSON.parse(await testbed.sim('show')).networks
+  await expect.poll(networks).toEqual({ wan: null })
+
+  const reported = JSON.parse(await testbed.sim('upstream', '2'))
+  expect(reported).toEqual({
+    port: 2,
+    lease: { address: '198.51.100.102', gateway: '198.51.100.1', obtained: expect.any(String), internet: false },
+  })
+  await expect.poll(networks).toEqual({ wan: 2 })
+
+  expect(JSON.parse(await testbed.sim('unplug', '2'))).toEqual({ port: 2 })
+  await expect.poll(networks).toEqual({ wan: null })
+})
+
+test('the simulator refuses a cable in a port its box does not have', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('upstream', '5')).rejects.toThrow(/InvalidPort/)
+})
+
+test('the simulator refuses the internet on a port with nothing upstream', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('internet', '3', 'up')).rejects.toThrow(/NoUpstream/)
+})
+
+test('the simulator refuses a hardware address that is not one', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('lease', 'not-an-address')).rejects.toThrow(/InvalidHardwareAddress/)
+})
+
+test('the simulator refuses to take a device off the network that never asked for an address or answers SNMP', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('leave', '02:00:00:00:00:09')).rejects.toThrow(/NoSuchDevice/)
+  await expect(testbed.sim('leave', 'not-an-address')).rejects.toThrow(/InvalidHardwareAddress/)
+})
+
+test('a switch that answers SNMP is on the network until it leaves, and answers again once told to', async ({ testbed }) => {
+  await testbed.start()
+  const answering = async () => JSON.parse(await testbed.sim('show')).snmp
+
+  await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
+  expect(await answering()).toEqual([expect.objectContaining({ hardware_address: '02:00:00:00:00:21', name: 'hall-switch' })])
+
+  expect(JSON.parse(await testbed.sim('leave', '02:00:00:00:00:21'))).toEqual({ hardware_address: '02:00:00:00:00:21', online: false })
+  expect(await answering()).toEqual([])
+
+  // Its address is free again, so it can answer there again.
+  await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
+  expect(await answering()).toHaveLength(1)
+})
+
+test('the core refuses a HAL of another contract version, and stops with exit code 3', async ({ testbed }) => {
+  await testbed.startSimulator(['--contract-version', '999'])
+
+  expect(await testbed.coreExitCode()).toBe(3)
+})

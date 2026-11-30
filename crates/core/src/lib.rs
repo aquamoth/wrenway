@@ -1,0 +1,37 @@
+//! The core: it decides everything. It keeps the store, derives every resource's status and the
+//! desired state of each HAL area, hands that to the HAL, and serves the REST API.
+//!
+//! The parts, each a module:
+//!
+//! - [`state`]: the state model, everything anyone set (pure).
+//! - [`observations`]: what the HAL reported, as the store keeps it.
+//! - [`derive`]: state and observations in, resources and the HAL's desired state out (pure).
+//! - [`store`]: the store, behind a trait, with SQLite underneath.
+//! - [`changeset`]: every change people make as an operation, defined once, and several of them
+//!   applied together, with their preview's diff (pure).
+//! - [`rules`]: whether a change may be made, and whether it is risky (pure).
+//! - [`scan`]: finds switches, access points and devices with a fixed address, over SNMP.
+//! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
+//!   what changed, announces it live.
+//! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
+//! - [`credentials`]: how passwords and session tokens are kept: hashes only.
+//! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document, and who may
+//!   call it (sessions and the anti-forgery header).
+//! - [`web`]: the web server: HTTPS with the appliance's own certificate for the API and the
+//!   built web UI, and the doorway on plain HTTP.
+
+pub mod api;
+pub mod changeset;
+pub mod credentials;
+pub mod derive;
+pub mod engine;
+pub mod hal_link;
+pub mod observations;
+pub mod refusal;
+pub mod resources;
+pub mod rules;
+pub mod scan;
+pub mod state;
+pub mod store;
+pub mod wan_pick;
+pub mod web;

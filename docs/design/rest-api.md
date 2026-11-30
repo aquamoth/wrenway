@@ -23,11 +23,11 @@ Everything sits under `/api/v1`:
 | --- | --- | --- |
 | `accounts` | role, password | sessions (list, sign out) |
 | `agents` | linked agents and their grants | revoke |
-| `devices` | name, icon, type, access group, paused | addresses, attachment point, signal, rate, first and last seen, separation; usage metrics; DNS lookups while in Untrusted |
-| `groups` (access groups) | name, icon, which groups it may reach, management access, filtering, speed, paused; VLAN and subnet (allocated automatically, technical) | paused, limited or free, and its next block; time online |
+| `devices` | name, icon, type, access group, paused | online, addresses, attachment point, signal, rate, first and last seen, separation; usage metrics; DNS lookups while in Untrusted |
+| `groups` (access groups) | name, icon, which groups it may reach, management access, filtering, speed, paused; VLAN and subnet (allocated automatically, technical) | built in (can't be deleted), fixed (keeps its name and rules); paused, limited or free, and its next block; time online |
 | `schedules` | name, access groups, blocks (days, start, end), active | running and next block; `overrides` beneath it: skip the next block, delay by 30 minutes, end the running one |
-| `infrastructure` | kind (appliance, switch, access point), name, adopted or not; access group when not adopted, so the Black hole works for it too | online, model, firmware, separation; `ports` and `radios` beneath it, which are the attachment points; scan and adopt as jobs |
-| `wans` | which port (picked automatically until Activate) | DHCPv4 lease, internet reachable |
+| `infrastructure` | kind (appliance, switch, access point), name, adopted or trusted (Reported) or neither; access group when not adopted, so the Black hole works for it too | online, model, firmware, separation; how the latest check went; `ports` and `radios` beneath it, which are the attachment points; scan and adopt as jobs, and check, a short request ([#49](https://github.com/aquamoth/wrenway/issues/49)) |
+| `wans` | which port (picked automatically until Activate, unless the owner sets it by hand) | DHCPv4 lease, internet reachable; the box's ports, and the other ports where another router hands out addresses |
 | `wifi` | the household network (name, code); the setup Wi-Fi until Activate | which access points serve it |
 | `links` | none | a link between two items of infrastructure, its expected speed, its last test; test as a job |
 | `setup` | the wizard's place | who drives setup; take over, activate |
@@ -51,7 +51,7 @@ Notes on the nouns:
 
 - **Writes and actions go over HTTP:** `POST`, `PATCH` and `DELETE`. Each request gets one clear answer, which matters when a connection drops during a Wi-Fi rename or a confirm window.
 - **Reads go over HTTP `GET`, or by subscribing on the WebSocket** at `/api/v1/events`. A subscription sends the current state and then every change, so the web UI never polls. Events the appliance only observes (a new device, an access point going offline, a confirm window running out) arrive on the same socket.
-- **Long actions are jobs.** Scan, adopt, a link test, a firmware update, and later backup and restore all answer `202` with a job; its progress arrives on the socket.
+- **Long actions are jobs.** Scan, adopt, a link test, a firmware update, and later backup and restore all answer `202` with a job; its progress arrives on the socket. A scan is `POST /infrastructure/scan`; while one runs, starting another answers that one. Checking one switch or access point set up by hand (`POST /infrastructure/{id}/check`) is no job: it reads one address, a second or two at most, and answers when it is done. Jobs are kept only while the appliance runs: what a job did is kept where it belongs, such as the switches and access points a scan found in `infrastructure`, and the devices with a fixed address it found in `devices`.
 - **Authentication:** browsers use their session cookie (HttpOnly, Secure, SameSite=Strict) plus an anti-forgery header. Agents, the CLI and apps use bearer tokens.
 - **Errors per request:** "not allowed for a manager", "would cut your own access", "changed since your preview" and the like map onto HTTP status codes.
 
@@ -59,12 +59,17 @@ Notes on the nouns:
 
 - **A single write applies at once.** It returns the new `spec`. `status` shows applying, applied or failed, and the socket pushes the outcome. A single write is a changeset with one operation.
 - **A changeset** applies several operations at once, all or nothing. It can be **previewed** first: a dry run that returns the diff and warnings such as "this cuts your own management access". This is how agents plan before they act. There are no drafts kept on the appliance.
-- **A risky change** reverts after 90 seconds unless the client that made it confirms. A change is risky when its preview says it may cut the caller's management access, or when it touches the WAN, ports, a group's management access, adoption, or a rollback.
-  - The client confirms by itself as soon as it reaches the appliance under the new state. The web UI does so when its socket reconnects. An agent does so with its next MCP request from the same computer; the appliance's own MCP server can't, because reaching itself proves nothing.
+- **A risky change** reverts after 90 seconds unless a client confirms it from a connection made under the new state. A change is risky when its preview says it may cut the caller's management access, or when it touches the WAN, ports, a group's management access, adoption, or a rollback.
+  - Any client may confirm, not only the one that made the change: what the window guards against is an appliance nobody can manage any more (soft-bricked), so it is enough that some device still reaches the management (the owner's call). A client confirms by itself as soon as it reaches the appliance under the new state: every signed-in page of the web UI does so with a new connection of its own. An agent does so with its next MCP request from the same computer; the appliance's own MCP server can't, because reaching itself proves nothing.
   - If nobody confirms, the change reverts, every client hears it on the socket, and the revert is a revision of its own.
-- **Changes made while a confirm window is open join it**, whoever makes them, and each restarts the 90 seconds. They are confirmed or reverted together, all or none, and every client shows a warning banner meanwhile. Nothing is refused for being made during the window.
+- **Changes made while a confirm window is open join it**, whoever makes them, and each restarts the 90 seconds. They are confirmed or reverted together, all or none, and every client shows a warning banner meanwhile. Nothing is refused for being made during the window. A change that arrives once the deadline has passed by the appliance's clock, before the appliance has reverted the window, is too late to join: the window reverts then, and the change is refused, since it was made on top of what reverted.
 - **Two people at once:** a previewed changeset carries the revision it was previewed against, and applying it is refused if anything it touches has changed since. Single writes are last-write-wins per field, and every other client sees the result within a second.
-- **The lockout rules** from the map (nobody can pause or move the device they are using, nobody can pause their own group) are refusals with a clear error. The API knows which device a request comes from by its source address.
+- **The lockout rules** from the map (nobody can pause or move the device they are using, nobody can pause their own group) are refusals with a clear error. The API knows which device a request comes from by its source address. Settled by [#55](https://github.com/aquamoth/wrenway/issues/55):
+  - A move of the caller's device into an access group where it would no longer reach the management (no management access, or paused) is refused, and so is pausing it or the group it is in, from a single write or a changeset (and its preview) alike, and before Activate too (the device driving setup would be cut off from Activate on). The refusal is `422` with the code `cuts_your_own_access` and a message the web UI shows as it is ("\"tablet\" is the device you are using: pausing it would cut you off, so you can't pause it.").
+  - A move of the caller's device into a group that keeps its management access is allowed, as a risky change: the client confirms it once it reaches the appliance again (a group's own network may give the device a new address). The owner's call: refusing every move of one's own device is too restrictive.
+  - A rollback is never refused by them, even when it moves or pauses the caller's own device: it returns to a setup that worked, and as a risky change it reverts unless confirmed. (The owner's call: a setup that worked before is worth returning to, since changes were made after it.)
+  - Every other change that may cut the caller's own management access, such as turning off its group's management access, is not refused: it is risky, says so in its preview ("cuts your own management access"), and goes through the confirm window.
+  - From a device the appliance can't tell (no lease has the request's address), nothing is refused for this.
 
 ## Undoing changes
 

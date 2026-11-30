@@ -1,0 +1,305 @@
+//! `wrenway-sim`: the hardware simulator. See `docs/development.md`.
+//!
+//! It stands in for the HAL on the HAL's socket, so the real core, REST API and web UI run with
+//! no hardware and no VM. With no subcommand it runs; the other subcommands talk to a running one
+//! through its control socket. Every subcommand exits 0 when it worked and 1 when it didn't.
+
+mod browsers;
+mod control;
+mod hal;
+mod world;
+
+use std::{net::SocketAddr, process::ExitCode, sync::Arc};
+
+use clap::{Parser, Subcommand};
+use wrenway_hal::{
+    CONTRACT_VERSION,
+    varlink::{Endpoint, HalServer, transport::DEVELOPMENT_CONTROL_PORT},
+};
+
+use control::{areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, ports::PortsProxy, snmp::SnmpProxy};
+
+/// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
+/// then drive it with the subcommands from another terminal.
+#[derive(Debug, Parser)]
+#[command(name = "wrenway-sim", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// The HAL's socket, which the core connects to: a Unix socket (unix:PATH, or just PATH) or TCP
+    /// on the loopback (tcp:127.0.0.1:PORT). A Unix socket by default, and TCP on Windows.
+    #[arg(long, global = true, value_name = "SOCKET", default_value_t = Endpoint::development_default())]
+    socket: Endpoint,
+
+    /// The simulator's control socket, which its subcommands (or `varlinkctl`) talk to, written as
+    /// --socket is.
+    #[arg(long, global = true, value_name = "SOCKET", default_value_t = default_control())]
+    control: Endpoint,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the simulator (the same as no subcommand). It prints each desired state the core hands it.
+    Run {
+        /// Answer the handshake with this contract version, to see a core refuse a HAL it
+        /// doesn't support.
+        #[arg(long, value_name = "VERSION", default_value_t = CONTRACT_VERSION)]
+        contract_version: u32,
+        /// Where the core serves HTTPS (its `--https`), which a device's browser reaches (`browse`).
+        #[arg(long, value_name = "ADDRESS", default_value_t = default_core_https())]
+        core_https: SocketAddr,
+        /// The port switches, access points and printers answer SNMP on (`snmp`): the core's
+        /// `--snmp-port`. Not 161, which needs privileges to bind.
+        #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
+        snmp_port: u16,
+    },
+    /// A device asks for an address and gets a lease, which the simulator reports to the core.
+    Lease {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// The name the device gives for itself.
+        #[arg(long)]
+        hostname: Option<String>,
+    },
+    /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
+    /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
+    /// answering SNMP too, until `snmp` starts it again.
+    Leave {
+        /// Its hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+    },
+    /// A browser on a device that has a lease: a port on 127.0.0.1 that reaches the core as that
+    /// device, from its address. Open https://localhost:PORT in a browser of its own. It prints
+    /// the port's address as JSON.
+    Browse {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+    },
+    /// A cable to a router that hands out addresses goes into a port, and its DHCP server gives the
+    /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
+    /// upstream, or an old router left on the LAN side.
+    Upstream {
+        /// The port, by its number on the box, from 1 to 4.
+        port: u32,
+        /// The internet comes through it at once.
+        #[arg(long)]
+        internet: bool,
+    },
+    /// The cable on a port is pulled: its upstream and its lease are gone.
+    Unplug {
+        /// The port, by its number on the box, from 1 to 4.
+        port: u32,
+    },
+    /// The internet beyond a port's upstream comes up or goes down.
+    Internet {
+        /// The port, by its number on the box, from 1 to 4.
+        port: u32,
+        state: UpOrDown,
+    },
+    /// Something with a fixed address answers SNMP from its own address on the computer's loopback,
+    /// as a switch, an access point or a printer does: a scan finds it. It never asks for an
+    /// address, but it is on the network, so the core hears it online, until it leaves (`leave`). It
+    /// prints what answers as JSON.
+    Snmp {
+        kind: SnmpKind,
+        /// Its address on the computer's loopback, in the core's --scan-range, such as 127.0.3.10.
+        ip_address: String,
+        /// Its hardware address, such as 02:00:00:00:00:21.
+        hardware_address: String,
+        /// The name it gives for itself.
+        #[arg(long)]
+        name: String,
+        /// Its make and model, as it describes itself.
+        #[arg(long)]
+        model: String,
+    },
+    /// Print, as JSON, the desired state the core last handed each area (null: not yet), and what
+    /// answers SNMP (`snmp`).
+    Show,
+    /// The box's clock. With TIME it jumps there and runs on; with --zone the box tells the time in
+    /// that zone from now on. Either way the core hears it at once. It prints the clock as JSON.
+    Clock {
+        /// Where the clock jumps to: RFC 3339 (2030-01-07T20:59:30Z, or with an offset), or a time
+        /// on the wall in the box's time zone (2030-01-07T20:59:30).
+        time: Option<String>,
+        /// The time zone the box tells the time in, by its IANA name, such as America/New_York.
+        #[arg(long)]
+        zone: Option<String>,
+    },
+}
+
+/// What answers SNMP, by what it says of itself.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum SnmpKind {
+    Switch,
+    AccessPoint,
+    Printer,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum UpOrDown {
+    Up,
+    Down,
+}
+
+/// Where the core serves HTTPS unless it is told otherwise.
+fn default_core_https() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8443))
+}
+
+/// The control socket unless told otherwise: `simulator.sock` beside the HAL's, or
+/// `tcp:127.0.0.1:8442` on Windows.
+fn default_control() -> Endpoint {
+    Endpoint::development("simulator.sock", DEVELOPMENT_CONTROL_PORT)
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
+    match runtime.block_on(run(cli)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wrenway-sim: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), String> {
+    let run = Command::Run {
+        contract_version: CONTRACT_VERSION,
+        core_https: default_core_https(),
+        snmp_port: wrenway_snmp::DEVELOPMENT_PORT,
+    };
+    match cli.command.unwrap_or(run) {
+        Command::Run { contract_version, core_https, snmp_port } => {
+            serve(cli.socket, cli.control, contract_version, core_https, snmp_port).await
+        }
+        Command::Snmp { kind, ip_address, hardware_address, name, model } => {
+            let kind = match kind {
+                SnmpKind::Switch => wrenway_snmp::Kind::Switch,
+                SnmpKind::AccessPoint => wrenway_snmp::Kind::AccessPoint,
+                SnmpKind::Printer => wrenway_snmp::Kind::Printer,
+            }
+            .name();
+            let mut conn = control::connect(&cli.control).await?;
+            let answered = conn
+                .answer(kind, &ip_address, &hardware_address, &name, &model)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
+            Ok(())
+        }
+        Command::Lease { hardware_address, hostname } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let leased = conn
+                .lease(&hardware_address, hostname.as_deref())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&leased.lease).expect("JSON"));
+            Ok(())
+        }
+        Command::Leave { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let present =
+                conn.leave(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
+            Ok(())
+        }
+        Command::Browse { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let browsing =
+                conn.browse(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
+            Ok(())
+        }
+        Command::Upstream { port, internet } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.upstream(port, Some(internet)).await)
+        }
+        Command::Unplug { port } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.unplug(port).await)
+        }
+        Command::Internet { port, state } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_upstream(conn.internet(port, matches!(state, UpOrDown::Up)).await)
+        }
+        Command::Show => {
+            let mut conn = control::connect(&cli.control).await?;
+            let shown = conn.show().await.map_err(|e| e.to_string())?.map_err(|()| "show failed".to_string())?;
+            // One object: each area, and what answers SNMP beside them.
+            let mut printed = serde_json::to_value(&shown.areas).expect("JSON");
+            printed["snmp"] = serde_json::to_value(&shown.snmp).expect("JSON");
+            println!("{}", serde_json::to_string_pretty(&printed).expect("JSON"));
+            Ok(())
+        }
+        Command::Clock { time, zone } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let read = conn
+                .set(time.as_deref(), zone.as_deref())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&read.clock).expect("JSON"));
+            Ok(())
+        }
+    }
+}
+
+/// Prints what a port sees upstream now, as the simulator reported it, as JSON.
+fn print_upstream(
+    answer: zlink::Result<Result<control::ports::Reported, control::ports::PortsError>>,
+) -> Result<(), String> {
+    let reported = answer.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+    println!("{}", serde_json::to_string_pretty(&reported.upstream).expect("JSON"));
+    Ok(())
+}
+
+/// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM.
+async fn serve(
+    socket: Endpoint,
+    control: Endpoint,
+    contract_version: u32,
+    core_https: SocketAddr,
+    snmp_port: u16,
+) -> Result<(), String> {
+    let world = Arc::new(world::World::new(core_https, snmp_port));
+    let hal = Arc::new(hal::SimHal { world: world.clone(), contract_version });
+    let hal_server = HalServer::bind(hal, &socket).await.map_err(|e| format!("{socket}: {e}"))?;
+    let control_listener = control.bind().await.map_err(|e| format!("{control}: {e}"))?;
+    // Where each listens, with the port it took for a TCP port 0.
+    println!("HAL socket: {}", hal_server.endpoint());
+    println!("control socket: {}", control_listener.endpoint());
+    let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
+
+    // Both servers run on this one thread: a zlink server can't move between threads. So does the
+    // alarm, which wakes the core when the clock reaches the time it asked for. A Unix socket's file
+    // is removed as its server stops.
+    tokio::select! {
+        r = hal_server.run_until(std::future::pending()) => r.map_err(|e| e.to_string()),
+        r = control_server.run() => r.map_err(|e| e.to_string()),
+        () = world.run_alarm() => Ok(()),
+        () = stopped() => Ok(()),
+    }
+}
+
+/// Ctrl-C, or SIGTERM on Unix. (Windows has no SIGTERM: a program stopped there is ended at once,
+/// which the core takes as a HAL that went away.)
+async fn stopped() {
+    let interrupt = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
+        tokio::select! {
+            _ = interrupt => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = interrupt.await;
+}

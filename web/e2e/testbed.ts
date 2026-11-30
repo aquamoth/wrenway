@@ -1,0 +1,362 @@
+// The testbed: what a test drives. Here it is backed by the hardware simulator: each test gets a
+// fresh simulator and a fresh core (its own store, its own certificate, its own ports), and drives
+// the simulator through its command line, as a person or an agent would. The core serves the
+// built web UI over HTTPS, as an image will. Logs, the store and the certificate stay in the
+// test's output directory.
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import https from 'node:https'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { chromium, devices, test as base, type Browser, type Page } from '@playwright/test'
+import { canConnect, freePorts, freeUdpPort, until } from './ports'
+
+export const repo = path.resolve(import.meta.dirname, '../..')
+const bin = path.join(process.env.CARGO_TARGET_DIR ?? path.join(repo, 'target'), 'debug')
+const exe = process.platform === 'win32' ? '.exe' : ''
+const run = promisify(execFile)
+
+/** Vite's own script, run with Node: `node_modules/.bin/vite` is a shell script, which Windows can't run. */
+export const vite = path.join(repo, 'web/node_modules/vite/bin/vite.js')
+
+/**
+ * How the core reaches the simulator, and the simulator's subcommands reach it: a Unix socket, or TCP
+ * on the loopback. The default is each platform's own, as the programs': TCP on Windows, which has no
+ * Unix sockets for them. A spec runs over the other with `test.use({ transport: 'tcp' })`.
+ */
+export type Transport = 'unix' | 'tcp'
+export const DEFAULT_TRANSPORT: Transport = process.platform === 'win32' ? 'tcp' : 'unix'
+
+/** Where the HAL's socket and the simulator's control socket are, as `--socket` and `--control` take them. */
+interface Sockets {
+  hal: string
+  control: string
+  /** Resolves whether something answers on the control socket. */
+  controlAnswers: () => Promise<boolean>
+  /** A temporary directory to remove at the end, for Unix sockets. */
+  dir?: string
+}
+
+async function sockets(transport: Transport): Promise<Sockets> {
+  if (transport === 'tcp') {
+    const [hal, control] = await freePorts(2)
+    return { hal: `tcp:127.0.0.1:${hal}`, control: `tcp:127.0.0.1:${control}`, controlAnswers: () => canConnect(control) }
+  }
+  // In a short temporary directory: a socket path must be under 108 bytes.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrenway-e2e-'))
+  const control = path.join(dir, 'simulator.sock')
+  return { hal: path.join(dir, 'hal.sock'), control, controlAnswers: async () => fs.existsSync(control), dir }
+}
+
+/** The admin password the testbed saves and signs in with, unless a test names another. */
+export const PASSWORD = 'otter-maple-canyon-ember-417'
+
+/** The session cookie's name, as the core sets it. */
+export const SESSION_COOKIE = '__Host-wrenway-session'
+
+export class Testbed {
+  private simulator?: ChildProcess
+  private core?: ChildProcess
+  private coreStarts = 0
+  private simulatorStarts = 0
+  private browser?: Browser
+  /** The testbed's own session, once `savePassword` gave it one. */
+  private session?: string
+
+  /**
+   * The core's ports, picked free once, so a restarted core is at the same address; and the port the
+   * simulator's switches, access points and printers answer SNMP on, and the core's scan reads, so
+   * that testbeds of several checkouts at once never meet on the loopback.
+   */
+  private constructor(
+    private readonly out: string,
+    private readonly sockets: Sockets,
+    readonly httpsPort: number,
+    readonly httpPort: number,
+    readonly snmpPort: number,
+  ) {}
+
+  static async create(out: string, transport: Transport = DEFAULT_TRANSPORT) {
+    fs.mkdirSync(out, { recursive: true })
+    const [https, http] = await freePorts(2)
+    return new Testbed(out, await sockets(transport), https, http, await freeUdpPort())
+  }
+
+  /** The web UI and the REST API over HTTPS, at the appliance's own name. */
+  get url() {
+    return `https://router.local:${this.httpsPort}`
+  }
+
+  /** The core's store; it keeps its certificate next to it. */
+  get db() {
+    return path.join(this.out, 'store.sqlite')
+  }
+
+  /** A simulator, then a core connected to it. */
+  async start() {
+    await this.startSimulator()
+    await this.startCore()
+  }
+
+  /**
+   * The simulator, with `wrenway-sim run` options. Resolves once its control socket answers. It
+   * knows where this testbed's core serves HTTPS, so a device's browser reaches it (`phone({ device })`).
+   */
+  async startSimulator(options: string[] = []) {
+    const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
+    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...options]
+    this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
+    await until('the simulator', this.sockets.controlAnswers)
+  }
+
+  /**
+   * Stops the simulator and starts a fresh one on the same sockets, as a HAL that its service
+   * manager restarted: the core connects to it again by itself. The fresh one knows none of the old
+   * one's leases or upstreams, and its clock tells the computer's time again.
+   */
+  async restartSimulator() {
+    const simulator = this.simulator
+    if (simulator && simulator.exitCode === null) {
+      // Once it has stopped, its sockets are gone (it removes a Unix socket's file as it stops), so the
+      // new one's control socket is the one waited for.
+      const exited = new Promise((resolve) => simulator.once('exit', resolve))
+      simulator.kill('SIGTERM')
+      await exited
+    }
+    await this.startSimulator()
+  }
+
+  /**
+   * Starts the core on the store of this test. Resolves once its API answers over HTTPS, with or
+   * without a session.
+   */
+  async startCore() {
+    this.core = this.spawnCore()
+    await until('the core to answer', async () => [200, 401].includes((await this.get('/api/v1/setup')).status))
+  }
+
+  /** Starts the core and resolves with its exit code, for a core that is expected to stop. */
+  async coreExitCode(): Promise<number | null> {
+    const core = this.spawnCore()
+    return new Promise((resolve) => core.once('exit', (code) => resolve(code)))
+  }
+
+  async stopCore() {
+    const core = this.core
+    this.core = undefined
+    if (!core || core.exitCode !== null) return
+    const exited = new Promise((resolve) => core.once('exit', resolve))
+    core.kill('SIGTERM')
+    await exited
+  }
+
+  async restartCore() {
+    await this.stopCore()
+    await this.startCore()
+  }
+
+  /** Runs a simulator subcommand, as `wrenway-sim <args>`, and gives its output. Throws when it fails. */
+  async sim(...args: string[]): Promise<string> {
+    const { stdout } = await run(path.join(bin, `wrenway-sim${exe}`), ['--control', this.sockets.control, ...args])
+    return stdout
+  }
+
+  /** The certificate the core made on its first start, as PEM text, read from its directory. */
+  certificate(): string {
+    return fs.readFileSync(path.join(this.out, 'certificate.pem'), 'utf8')
+  }
+
+  /**
+   * A new page at phone width, its base URL the web UI: a new device. Its browser trusts this
+   * core's certificate by its pinned fingerprint, never by ignoring certificate errors in general
+   * (see `browserArgs`).
+   *
+   * It has no session, as a device that never signed in. With `signedIn`, it signs in to a session
+   * of its own first, as if someone had typed the admin password on it (`savePassword` must have
+   * saved it).
+   *
+   * Its requests come from `127.0.0.1`, which is no device's address, so the core can't tell which
+   * device it is on. With `device`, the hardware address of a device that has a lease (`device()`),
+   * it is a browser on that device: it reaches the core through the port `wrenway-sim browse` opens
+   * for it, which carries its connections on from the device's address, so the core takes it for
+   * that device, by the source address alone.
+   */
+  async phone({ signedIn = false, device }: { signedIn?: boolean; device?: string } = {}): Promise<Page> {
+    this.browser ??= await chromium.launch({ args: browserArgs(keyPin(this.certificate())) })
+    const url = device ? await this.browse(device) : this.url
+    const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: url })
+    if (signedIn) {
+      const value = await this.newSession()
+      await context.addCookies([{ name: SESSION_COOKIE, value, url, httpOnly: true, secure: true, sameSite: 'Strict' }])
+    }
+    return context.newPage()
+  }
+
+  /**
+   * Saves the admin password (`PASSWORD`), as the password step does, and keeps the session that
+   * gives for the testbed's own requests (`get`, `request`).
+   */
+  async savePassword() {
+    const { status, session } = await this.call('POST', '/api/v1/accounts', { spec: { password: PASSWORD } })
+    if (status !== 201 || !session) throw new Error(`saving the password answered ${status}`)
+    this.session = session
+  }
+
+  /**
+   * Activates the appliance, as Activate on the Ready page does, saving the admin password first
+   * unless `savePassword` already did. First boot is over then: a signed-in phone opens on the daily
+   * view, and every device is routed as its access group says. This is how a test starts from an
+   * appliance in daily use: `await testbed.activate()`, then `testbed.phone({ signedIn: true })`.
+   */
+  async activate() {
+    if (!this.session) await this.savePassword()
+    const { status } = await this.call('POST', '/api/v1/setup/activate')
+    if (status !== 201) throw new Error(`activating answered ${status}`)
+  }
+
+  /**
+   * A device on the network: it asks the simulator for an address as `hostname`, and once the core
+   * lists it, it is moved to the access group `group` (by id, such as `home`) unless it stays in
+   * Untrusted, where every new device lands. Resolves with the device's id. Moving needs a session
+   * once the password is saved: call `savePassword` or `activate` first. This is how a test starts
+   * from an appliance with devices in groups: `await testbed.activate()`, then
+   * `await testbed.device('02:00:00:00:00:01', 'tablet', 'home')`.
+   */
+  async device(hardwareAddress: string, hostname: string, group?: string): Promise<string> {
+    await this.sim('lease', hardwareAddress, '--hostname', hostname)
+    let id: string | undefined
+    await until(`the core to list ${hardwareAddress}`, async () => {
+      const { body } = await this.get('/api/v1/devices')
+      const items = (body as { items?: { id: string; status: { hardware_addresses: string[] } }[] }).items ?? []
+      id = items.find((d) => d.status.hardware_addresses.includes(hardwareAddress))?.id
+      return id !== undefined
+    })
+    if (group) {
+      const { status } = await this.request('PATCH', `/api/v1/devices/${id}`, { spec: { group } })
+      if (status !== 200) throw new Error(`moving ${hostname} to ${group} answered ${status}`)
+    }
+    return id!
+  }
+
+  /**
+   * Something with a fixed address that answers SNMP from `ipAddress` on the computer's loopback, as
+   * a `kind` of `model` named `name`, with the hardware address `hardwareAddress`, does
+   * (`wrenway-sim snmp`). It never asks for an address, so only a scan finds it, but the core hears it
+   * online until `testbed.sim('leave', hardwareAddress)` unplugs it. The core's scan reads
+   * `127.0.3.0/24`, its default: `await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21',
+   * 'hall-switch', 'Example GS-8')`.
+   */
+  async answering(kind: 'switch' | 'access-point' | 'printer', ipAddress: string, hardwareAddress: string, name: string, model: string) {
+    await this.sim('snmp', kind, ipAddress, hardwareAddress, '--name', name, '--model', model)
+  }
+
+  /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
+  private async browse(hardwareAddress: string): Promise<string> {
+    const { port } = JSON.parse(await this.sim('browse', hardwareAddress)) as { port: number }
+    return `https://router.local:${port}`
+  }
+
+  /** Signs the testbed's own requests in with `PASSWORD`, when a page saved it rather than `savePassword`. */
+  async signIn() {
+    this.session = await this.newSession()
+  }
+
+  /** A GET of the REST API over HTTPS, trusting only this core's certificate, with the testbed's session if it has one. */
+  get(apiPath: string): Promise<{ status: number; body: unknown }> {
+    return this.request('GET', apiPath)
+  }
+
+  /** A request to the REST API, as `get`; a write carries the anti-forgery header, as the web UI's do. */
+  async request(method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+    const { status, body: answer } = await this.call(method, apiPath, body)
+    return { status, body: answer }
+  }
+
+  /** Signs in to a new session of the root account, and gives its token. */
+  private async newSession(): Promise<string> {
+    const { status, session } = await this.call('POST', '/api/v1/accounts/root/sessions', { password: PASSWORD })
+    if (status !== 204 || !session) throw new Error(`signing in answered ${status}`)
+    return session
+  }
+
+  private call(method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: unknown; session?: string }> {
+    const headers: Record<string, string> = {}
+    if (this.session) headers.cookie = `${SESSION_COOKIE}=${this.session}`
+    if (method !== 'GET') headers['wrenway-anti-forgery'] = '1'
+    if (body !== undefined) headers['content-type'] = 'application/json'
+    return new Promise((resolve, reject) => {
+      const request = https.request(
+        { method, host: '127.0.0.1', port: this.httpsPort, path: apiPath, servername: 'router.local', ca: this.certificate(), headers },
+        (response) => {
+          let text = ''
+          response.setEncoding('utf8')
+          response.on('data', (chunk) => (text += chunk))
+          response.on('end', () => {
+            const cookie = response.headers['set-cookie']?.find((c) => c.startsWith(`${SESSION_COOKIE}=`))
+            const session = cookie?.split(';')[0].slice(SESSION_COOKIE.length + 1)
+            resolve({ status: response.statusCode ?? 0, body: text ? JSON.parse(text) : null, session })
+          })
+        },
+      )
+      request.on('error', reject)
+      request.end(body === undefined ? undefined : JSON.stringify(body))
+    })
+  }
+
+  async stop() {
+    // Each page's context first: closing one is what lets Playwright keep its trace.
+    for (const context of this.browser?.contexts() ?? []) await context.close()
+    await this.browser?.close()
+    await this.stopCore()
+    this.simulator?.kill('SIGTERM')
+    if (this.sockets.dir) fs.rmSync(this.sockets.dir, { recursive: true, force: true })
+  }
+
+  private spawnCore() {
+    const log = `core-${++this.coreStarts}.log`
+    const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
+    const scan = ['--snmp-port', String(this.snmpPort)]
+    return this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
+  }
+
+  private spawn(program: string, args: string[], logName: string) {
+    const log = fs.openSync(path.join(this.out, logName), 'w')
+    // In UTC whatever the computer's own zone, so a fresh simulator's box tells UTC; a test sets
+    // another with `wrenway-sim clock --zone`.
+    return spawn(path.join(bin, `${program}${exe}`), args, { stdio: ['ignore', log, log], env: { ...process.env, TZ: 'UTC' } })
+  }
+}
+
+/**
+ * How a test's browser is started. Every name reaches this computer, so `router.local` and any
+ * address a test opens over plain HTTP land on this testbed's core, and nothing leaves it.
+ *
+ * The certificate is trusted by a pin, the one way Chromium offers short of the OS's store:
+ * `--ignore-certificate-errors-spki-list` accepts a certificate only when the SHA-256 hash of its
+ * public key is `pin`, so any other certificate still fails (e2e/certificate.spec.ts). The pin
+ * is on the key, and Chromium checks nothing else of a certificate with that key, such as its
+ * names; the core's Rust tests check those strictly, with a client that trusts the certificate.
+ */
+export function browserArgs(pin: string): string[] {
+  return ['--host-resolver-rules=MAP * 127.0.0.1', `--ignore-certificate-errors-spki-list=${pin}`]
+}
+
+/** The base64 SHA-256 hash of a certificate's public key (its SPKI), as Chromium pins it. */
+export function keyPin(certificatePem: string): string {
+  const publicKey = new crypto.X509Certificate(certificatePem).publicKey.export({ type: 'spki', format: 'der' })
+  return crypto.createHash('sha256').update(publicKey).digest('base64')
+}
+
+/** `test` with a testbed, started by each test as it needs, over `transport` (the platform's own unless a spec says). */
+export const test = base.extend<{ testbed: Testbed; transport: Transport }>({
+  transport: [DEFAULT_TRANSPORT, { option: true }],
+  testbed: async ({ transport }, use, testInfo) => {
+    const testbed = await Testbed.create(testInfo.outputPath(), transport)
+    await use(testbed)
+    await testbed.stop()
+  },
+})
+
+export { expect } from '@playwright/test'

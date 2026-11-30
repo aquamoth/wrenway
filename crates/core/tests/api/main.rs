@@ -1,0 +1,21 @@
+//! The REST API at the HTTP and WebSocket level: the real core, with the mock HAL and an
+//! in-memory store, behind a real listener. One module per resource.
+
+mod support;
+
+mod accounts;
+mod anti_forgery;
+mod changesets;
+mod devices;
+mod events;
+mod groups;
+mod infrastructure;
+mod jobs;
+mod openapi;
+mod revisions;
+mod schedules;
+mod sessions;
+mod setup;
+mod system;
+mod wans;
+mod wifi;

@@ -1,0 +1,305 @@
+//! The mock HAL: a stand-in for the HAL inside the core's unit tests. It answers each call and
+//! records it, so a test can check what the core handed the HAL.
+//!
+//! A test drives it: [`MockHal::set_time`] and [`MockHal::set_zone`] set its clock quietly,
+//! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
+//! the alarm, [`MockHal::report`] puts an observation on its stream,
+//! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
+//! [`MockHal::set_ports`] gives its box other ports, and [`MockHal::set_failing`] makes it fail
+//! every area it is handed.
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use futures_util::{StreamExt, stream::BoxStream};
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+
+use crate::{
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
+    RateLimits, Reachability, Time,
+};
+
+/// One call the core made, as the mock recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    Handshake,
+    Now,
+    Observe,
+    ApplyNetworks(Networks),
+    ApplyReachability(Reachability),
+    ApplyRateLimits(RateLimits),
+    ApplyDhcp(Dhcp),
+    ApplyInternetOff(InternetOff),
+    ApplyAlarm(Alarm),
+}
+
+#[derive(Debug)]
+pub struct MockHal {
+    inner: Mutex<Inner>,
+    live: broadcast::Sender<Observation>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    contract_version: u32,
+    /// The ports of the box, as the handshake names them.
+    ports: Vec<u32>,
+    now: jiff::Timestamp,
+    /// The box's time zone, by its IANA name.
+    zone: String,
+    calls: Vec<Call>,
+    /// Whether every `apply_*` call fails.
+    failing: bool,
+    /// Everything reported so far: a new observer gets these first, as from a real HAL.
+    reported: Vec<Observation>,
+}
+
+impl MockHal {
+    /// A mock of the current contract version, on a box with four ports (1 to 4, as the hardware
+    /// simulator's), whose clock stands at 2030-01-01T00:00:00Z until a test moves it.
+    pub fn new() -> Arc<Self> {
+        Arc::new(MockHal {
+            inner: Mutex::new(Inner {
+                contract_version: CONTRACT_VERSION,
+                ports: vec![1, 2, 3, 4],
+                now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
+                zone: "UTC".into(),
+                calls: Vec::new(),
+                failing: false,
+                reported: Vec::new(),
+            }),
+            live: broadcast::channel(64).0,
+        })
+    }
+
+    pub fn set_contract_version(&self, version: u32) {
+        self.lock().contract_version = version;
+    }
+
+    /// The ports of the box, as the handshake names them from now on.
+    pub fn set_ports(&self, ports: Vec<u32>) {
+        self.lock().ports = ports;
+    }
+
+    pub fn set_time(&self, now: jiff::Timestamp) {
+        self.lock().now = now;
+    }
+
+    /// The box's time zone, by its IANA name, such as "America/New_York". It is "UTC" until a test
+    /// sets another.
+    pub fn set_zone(&self, zone: &str) {
+        self.lock().zone = zone.into();
+    }
+
+    /// The clock moves to `now` and the mock says so on the observation stream, as a HAL does when
+    /// its clock jumps or reaches the alarm the core set. Only the observers open now hear it: a
+    /// reading is about its moment, so a later observer doesn't.
+    pub fn jump_to(&self, now: jiff::Timestamp) {
+        let mut inner = self.lock();
+        inner.now = now;
+        let reading = ClockReading { now: Time(now), zone: inner.zone.clone() };
+        let _ = self.live.send(Observation::clock(reading));
+    }
+
+    /// Makes every `apply_*` call fail, as on a HAL whose OS tools said no.
+    pub fn set_failing(&self, failing: bool) {
+        self.lock().failing = failing;
+    }
+
+    /// Puts an observation on the stream of every current observer, and of every later one.
+    pub fn report(&self, observation: Observation) {
+        let mut inner = self.lock();
+        inner.reported.push(observation.clone());
+        // Sent under the lock, so that a new observer sees each observation exactly once.
+        let _ = self.live.send(observation);
+    }
+
+    /// How many observation streams are open right now.
+    pub fn observers(&self) -> usize {
+        self.live.receiver_count()
+    }
+
+    /// Every call recorded so far, oldest first.
+    pub fn calls(&self) -> Vec<Call> {
+        self.lock().calls.clone()
+    }
+
+    /// Forgets the calls recorded so far.
+    pub fn clear_calls(&self) {
+        self.lock().calls.clear();
+    }
+
+    /// The last networks area the core handed over, if any.
+    pub fn networks(&self) -> Option<Networks> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyNetworks(n) => Some(n.clone()),
+            _ => None,
+        })
+    }
+
+    /// The last reachability area the core handed over, if any.
+    pub fn reachability(&self) -> Option<Reachability> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyReachability(r) => Some(r.clone()),
+            _ => None,
+        })
+    }
+
+    /// The last rate limits area the core handed over, if any.
+    pub fn rate_limits(&self) -> Option<RateLimits> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyRateLimits(r) => Some(r.clone()),
+            _ => None,
+        })
+    }
+
+    /// The last DHCP area the core handed over, if any.
+    pub fn dhcp(&self) -> Option<Dhcp> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyDhcp(d) => Some(d.clone()),
+            _ => None,
+        })
+    }
+
+    /// The last internet off area the core handed over, if any.
+    pub fn internet_off(&self) -> Option<InternetOff> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyInternetOff(i) => Some(i.clone()),
+            _ => None,
+        })
+    }
+
+    /// The last alarm the core set, if any.
+    pub fn alarm(&self) -> Option<Alarm> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyAlarm(a) => Some(a.clone()),
+            _ => None,
+        })
+    }
+
+    /// Records an `apply_*` call, which fails when the mock was told to fail.
+    fn applied(&self, call: Call) -> Result<(), HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(call);
+        if inner.failing {
+            return Err(HalError::Failed("the mock HAL was told to fail".into()));
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().expect("the mock HAL's lock")
+    }
+}
+
+#[async_trait]
+impl Hal for MockHal {
+    async fn handshake(&self) -> Result<Handshake, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::Handshake);
+        Ok(Handshake {
+            contract_version: inner.contract_version,
+            product: "mock HAL".into(),
+            ports: inner.ports.clone(),
+        })
+    }
+
+    async fn now(&self) -> Result<ClockReading, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::Now);
+        Ok(ClockReading { now: Time(inner.now), zone: inner.zone.clone() })
+    }
+
+    async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::Observe);
+        let known = futures_util::stream::iter(inner.reported.clone());
+        let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
+        Ok(known.chain(live).boxed())
+    }
+
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        self.applied(Call::ApplyNetworks(desired))
+    }
+
+    async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
+        self.applied(Call::ApplyReachability(desired))
+    }
+
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        self.applied(Call::ApplyRateLimits(desired))
+    }
+
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        self.applied(Call::ApplyDhcp(desired))
+    }
+
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        self.applied(Call::ApplyInternetOff(desired))
+    }
+
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        self.applied(Call::ApplyAlarm(desired))
+    }
+}
+
+impl MockHal {
+    /// Serves this mock on a real socket, for tests of the socket itself: the core's side calls it
+    /// as it would call a HAL program. The server runs on a thread of its own (a zlink server stays
+    /// on the thread that runs it) and stops when the returned guard is stopped or dropped. A TCP
+    /// endpoint on port 0 takes a free port, which [`Served::endpoint`] tells.
+    pub fn serve(self: &Arc<Self>, endpoint: crate::varlink::Endpoint) -> std::io::Result<Served> {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let hal: Arc<dyn Hal> = self.clone();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+            runtime.block_on(async move {
+                let server = match crate::varlink::HalServer::bind(hal, &endpoint).await {
+                    Ok(server) => server,
+                    Err(e) => return ready_tx.send(Err(e)).unwrap_or(()),
+                };
+                let _ = ready_tx.send(Ok(server.endpoint().clone()));
+                let _ = server
+                    .run_until(async {
+                        let _ = stopped.await;
+                    })
+                    .await;
+            });
+        });
+        let endpoint = ready_rx.recv().map_err(std::io::Error::other)??;
+        Ok(Served { endpoint, stop: Some(stop), thread: Some(thread) })
+    }
+}
+
+/// A mock served on a socket, from [`MockHal::serve`].
+#[derive(Debug)]
+pub struct Served {
+    endpoint: crate::varlink::Endpoint,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Served {
+    /// Where it is served.
+    pub fn endpoint(&self) -> &crate::varlink::Endpoint {
+        &self.endpoint
+    }
+
+    /// Stops the server, as when a HAL program goes away: its observation streams end.
+    pub fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

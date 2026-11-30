@@ -1,0 +1,23 @@
+[package]
+name = "wrenway-simulator"
+description = "The hardware simulator: a stand-in for the HAL, in a program of its own, for development. Never in an image."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wrenway-sim"
+path = "src/main.rs"
+
+[dependencies]
+wrenway-hal.workspace = true
+wrenway-snmp = { workspace = true, features = ["agent"] }
+async-trait.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+zlink.workspace = true

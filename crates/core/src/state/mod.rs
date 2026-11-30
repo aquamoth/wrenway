@@ -1,0 +1,158 @@
+//! The state model: the typed document of everything anyone set (intent). The store keeps it as
+//! one document; after Activate each revision is one of these.
+//!
+//! What the appliance only observes, such as which devices it has seen, is not here: that is in
+//! [`crate::observations`]. A resource's `spec` comes from here, its `status` from observations
+//! and derivation. The wizard's place ([`WizardPlace`]) is something people set too, but it is
+//! kept in a row of its own, since no revision holds it.
+//!
+//! The document is stored as JSON. A field added later needs `#[serde(default)]`, so that a
+//! document saved before it still reads.
+
+mod accounts;
+mod devices;
+mod groups;
+mod infrastructure;
+mod schedules;
+mod setup;
+mod wans;
+mod wifi;
+
+pub use accounts::{Account, AccountId, Role, check_password};
+pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
+pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
+pub use infrastructure::{
+    InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch,
+};
+pub use schedules::{
+    BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
+};
+pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open, steps};
+pub use wans::WanSpecPatch;
+pub use wifi::{MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, WifiSpec, WifiSpecPatch};
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::refusal::Refusal;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct State {
+    /// The devices someone set something for. A device that the HAL reported and nobody touched
+    /// has no entry here, and has the default spec (see [`crate::derive::device`]).
+    #[serde(default)]
+    pub devices: BTreeMap<DeviceId, DeviceSpec>,
+    /// The access groups someone set something for, such as a new name. A built-in group nobody
+    /// changed has no entry here, and has its default spec (see [`GroupId::default_spec`]).
+    #[serde(default, deserialize_with = "groups::saved_groups")]
+    pub groups: BTreeMap<GroupId, GroupSpec>,
+    /// The accounts that can sign in. Empty until the admin password is saved, which creates the
+    /// root account; from then on the API needs a session.
+    #[serde(default)]
+    pub accounts: BTreeMap<AccountId, Account>,
+    /// The WAN port the owner set by hand, by the number printed on the box; `None` while the
+    /// appliance picks it by itself. A hand choice is intent, so it is kept here, survives a
+    /// restart, and no lease on another port moves it.
+    #[serde(default)]
+    pub wan_port: Option<u32>,
+    /// Whether the appliance is activated: first boot is over, devices are routed as their access
+    /// groups say, and the WAN no longer moves by itself (`wan_port` is where it stays, or `None`
+    /// for no WAN). Activate sets it once, together with revision 1, so every revision holds it set
+    /// and no rollback can undo it; only a factory reset goes back to first boot.
+    #[serde(default)]
+    pub activated: bool,
+    /// The schedules, by id. Their blocks are worked out from these and the time whenever they are
+    /// needed (see [`crate::derive::blocks`]), never kept, so a restart or a rollback is right at
+    /// once, even in the middle of a block.
+    #[serde(default)]
+    pub schedules: BTreeMap<ScheduleId, ScheduleSpec>,
+    /// The overrides of the schedules' blocks (skip, delay, end). One whose block has passed is
+    /// simply over: it changes nothing any more, and it is dropped at the next change to the
+    /// schedules or their overrides (see [`crate::derive::lasting_overrides`]).
+    #[serde(default)]
+    pub overrides: Vec<Override>,
+    /// The device driving setup: the one the admin password was saved from (the claim, see
+    /// [`crate::rules::claim`]). Until Activate it is the one device that is routed, in Home; every
+    /// other device stays black-holed. `None` before the password is saved, when it was saved from no
+    /// device the appliance can tell, and from Activate on, when first boot is over.
+    #[serde(default)]
+    pub driving_setup: Option<DeviceId>,
+    /// The switches and access points someone set something for: a name, an access group, trust. One
+    /// that a scan found and nobody touched has no entry here, and has the default spec: the name it
+    /// gave for itself, in Untrusted, not trusted (see [`crate::derive::infrastructure_spec`]).
+    #[serde(default)]
+    pub infrastructure: BTreeMap<InfrastructureId, InfrastructureIntent>,
+    /// The household's Wi-Fi: its name and password. `None` until the appliance has Wi-Fi to
+    /// configure, which in this build is the first access point the owner trusts, out of the Black
+    /// hole: that change brings it in with a suggestion (see [`WifiSpec::suggested`]). Once it is
+    /// here it stays, so the wizard's Wi-Fi step stays too.
+    #[serde(default)]
+    pub wifi: Option<WifiSpec>,
+}
+
+impl State {
+    /// Whether the admin password is saved: the root account exists.
+    pub fn password_saved(&self) -> bool {
+        !self.accounts.is_empty()
+    }
+}
+
+/// The longest name a device or an access group can have, in characters.
+pub const MAX_NAME: usize = 64;
+
+/// A name as someone typed it, trimmed, or why it can't be one: it needs 1 to [`MAX_NAME`]
+/// characters. `whose` says whose name it is, as the refusal begins: "A device's".
+fn checked_name(name: &str, whose: &str) -> Result<String, Refusal> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME {
+        return Err(Refusal::invalid("invalid_name", format!("{whose} name needs 1 to {MAX_NAME} characters.")));
+    }
+    Ok(name.to_string())
+}
+
+/// One thing a change did to a device or an access group, as a revision's summary says it. One
+/// change can do several things at once (a client may send a new name and a pause together), so
+/// each has two wordings: `first`, in full, naming the item, for when it comes first ("Paused
+/// device \"tablet\""), and `then`, about "it", for when it follows another ("paused it").
+struct Done {
+    first: String,
+    then: String,
+}
+
+impl Done {
+    /// `item` got a new name. `item` is the item as a summary names it: `device "tablet"`.
+    fn renamed(item: &str, name: &str) -> Done {
+        Done { first: format!("Renamed {item} to \"{name}\""), then: format!("renamed it \"{name}\"") }
+    }
+
+    /// `item` was paused, or resumed.
+    fn paused(item: &str, paused: bool) -> Done {
+        match paused {
+            true => Done { first: format!("Paused {item}"), then: "paused it".into() },
+            false => Done { first: format!("Resumed {item}"), then: "resumed it".into() },
+        }
+    }
+
+    /// `item`'s management access was turned on, or off.
+    fn management(item: &str, on: bool) -> Done {
+        let word = if on { "on" } else { "off" };
+        Done {
+            first: format!("Turned {word} management access for {item}"),
+            then: format!("turned {word} its management access"),
+        }
+    }
+
+    /// The summary of everything one change did, in order, or `None` when it did nothing. A change
+    /// that did three things reads: `Renamed device "tablet" to "Kitchen tablet", moved it to Home
+    /// and paused it`.
+    fn summary(done: &[Done]) -> Option<String> {
+        let (first, rest) = done.split_first()?;
+        let mut text = first.first.clone();
+        for (n, next) in rest.iter().enumerate() {
+            text += if n + 1 == rest.len() { " and " } else { ", " };
+            text += &next.then;
+        }
+        Some(text)
+    }
+}

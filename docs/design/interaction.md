@@ -34,7 +34,7 @@ Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.
 
 ## Principles
 
-1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on.
+1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on, unless its state is what the list is for (the Network tab, which says what is reachable).
 2. **State lives in the control.** A control shows its own state (a version in red, a button that says what it needs). No added status line appears or disappears and moves the layout.
 3. **Plain words.** Labels are verbs that name the result ("Scan", "Update to 0.9.1", "Replace its settings"). "Next" only when the action is just moving on. No "OK", no "Submit".
 
@@ -53,9 +53,11 @@ Every action has two separate properties, and each decides one thing:
 | Scan, after scanning | Scan again (stays) | **Next** (leaves, primary) | Moving on is now recommended |
 | Devices | Scan again (stays) | **Next** (leaves, primary) | Same |
 | Firmware available | **Update to 0.9.1** (stays, primary) | Not now (leaves) | The update runs on this page |
-| Wi-Fi | **Next** (leaves, primary) | Keep Wi-Fi disabled (leaves) | Both leave; primary first |
-| Unit, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
-| Unit, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
+| Wi-Fi | **Next** (leaves, primary) | Keep Wi-Fi disabled (leaves), only for the box's own radios | Both leave; primary first |
+| Switch or access point, set up by hand | **Check its settings** (stays, primary), Move to the Black hole (stays) | | The check runs in the sheet; while it runs the button says "Checking…", and after a check that got no answer "Check again · it didn't answer" |
+| Switch or access point, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
+| Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
+| Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
 
 **A disabled primary button says what it needs** in its own label ("Activate · needs a password").
 
@@ -72,8 +74,22 @@ Every action has two separate properties, and each decides one thing:
 
 - No close ✕. The drag handle, a tap on the backdrop or Esc dismisses the sheet.
 - Edits apply as they are made, so dismissing never loses anything and there is no Save.
-- The head is the item's icon and its name as an inline field.
+- A sheet for an item that doesn't exist yet, such as a new schedule, has nothing to save to: it keeps its fields until its primary action makes the item ("Create", which says what it still needs while it can't be used), and closes once the item is made. Dismissing it drops the item.
+- The head is the item's icon and its name as an inline field, or plain text when the name can't be changed (a built-in group whose name is fixed).
+- A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc dismisses only the top one.
 - The action bar follows the rules above. A leaving action takes effect once the sheet has slid away, so its content never changes during the slide.
+
+## Banner
+
+**Banner**: a slim strip across the very top of the screen that warns about something the appliance is doing to every client at once. So far there is one: while a confirm window is open, every signed-in page says when the risky change reverts unless confirmed, and which change, cut short to one line ("Reverts at 21:31:30 unless confirmed: Rolled back to revision 3"). A change made meanwhile joins the window and restarts its 90 seconds, and the banner follows: it says how many changes revert together, at the new time, and names them oldest first, so the one that opened the window leads ("2 changes revert at 21:32:40 unless confirmed: Rolled back to revision 3, Renamed device …").
+
+- It lies over the page and over an open sheet's backdrop, and takes no room: nothing under it moves when it comes or goes. Every page's heading starts below it, so it covers no control.
+- It has nothing to tap, and taps go through it. Every signed-in page confirms the change by itself once a new connection of its own gets through: any device that still reaches the management proves the appliance can still be managed, which is all the window guards. So the banner only flashes while some page gets through, and stays while none does.
+- It is orange (needs attention), and stays, on every page, until the window closes, confirmed or reverted, however many changes join it: then it is gone at once. A revert shows in the history.
+
+## Refusal
+
+**Refusal**: when the appliance refuses a change a control made at once (a pause button, a group's choice on a device's sheet, a sheet's action that leaves, such as Roll back), the page shows the refusal's message as the appliance wrote it, such as "\"tablet\" is the device you are using: pausing it would cut you off, so you can't pause it.". It is a strip over the bottom of the screen, over an open sheet too, and takes no room: nothing under it moves when it comes or goes, and taps go through it. It is red-tinted (it says no), there is one per page, it goes by itself after a few seconds, and the next refusal, from whichever control, takes its place. The control keeps the state the appliance has; a group's choice that was refused is outlined red as well. A control whose change has a place of its own for words, such as a sheet's primary button ("Create · …"), keeps them there instead.
 
 ## Fields
 
@@ -86,11 +102,18 @@ Every action has two separate properties, and each decides one thing:
 
 - A row that can be acted on has a chevron and opens a bottom sheet for that item.
 - State goes in the status line ("Ready to adopt", "Adopted", "Reported", "Black hole"); membership goes in a pill (the access group).
+- Where a list's one state is whether each row is reachable, as on the Network tab, a dot at the row's end carries it instead: green reachable, red not, grey while the page can't tell. A row that opens nothing has no chevron.
 
 ## Colour
 
 - Green: fine, current, done. Orange: needs attention. Red: severe, act soon. Severity is carried by the colour of the existing value, such as the installed firmware version, never by an extra badge.
 - Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate.
+- A **refusal** is tinted red: pale, with dark red words, since it says no.
+- The one exception is the **pause button** of an access group or a device, as on `prototype/daily-phone-ui` (variant A): filled green while access runs and red while it is paused. Its colour is its state, its label names what a tap does (Pause, Resume), and it keeps its size whichever it says. It is neither a primary nor a text button, so several can share a screen, one on each group's card.
+
+## Sharing
+
+- **The Wi-Fi to a visitor**: its name and password are shown as they are, since a visitor types what they see, with a QR code in the WIFI: format that a phone's camera joins with. **Share** hands both to the phone's share sheet; a browser without one offers **Copy password** instead, which says "Copied" once it has.
 
 ## Motion and focus
 

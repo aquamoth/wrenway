@@ -87,8 +87,12 @@ A switch or access point whose model is on the supported list, so the appliance 
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
-A switch or access point the appliance doesn't configure. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
+A switch or access point the appliance doesn't configure: the owner set it up by hand, the appliance checked that it can read it, and the owner trusted it. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 _Avoid_: unmanaged, unsupported
+
+**Scan**:
+Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN's addresses. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
+_Avoid_: search, network discovery (as a feature name)
 
 **Attachment point**:
 Where a device joins the network: a port on the appliance or on a switch, or an access point's Wi-Fi. A device that moves keeps its access group; only its attachment point changes.
@@ -148,6 +152,10 @@ _Avoid_: bundle, web part, extension
 A plugin that adopts one family of switch or access point models.
 _Avoid_: recipe, driver, infrastructure adapter
 
+**Changeset**:
+Several changes applied together, all or none, as one revision. It can be previewed first: a dry run that says what would change and what it may cut off, and keeps nothing on the appliance. A single change is a changeset of one.
+_Avoid_: batch, transaction, draft
+
 **Revision**:
 The appliance's whole state as anyone set it (configuration, daily state such as pauses and placements, accounts and agent grants), saved each time a change is applied, with when, who and what changed. The appliance keeps as many as its storage allows. What the appliance only observes, such as which devices it has seen, is not part of a revision.
 _Avoid_: version (kept for system versions), snapshot, commit
@@ -155,6 +163,14 @@ _Avoid_: version (kept for system versions), snapshot, commit
 **Rollback**:
 Returning the appliance to an earlier revision, exactly as it was then. A rollback is itself a new revision, so it can be undone.
 _Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)
+
+**Risky change**:
+A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, adoption, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
+_Avoid_: dangerous change, unsafe change
+
+**Confirm window**:
+The time, 90 seconds by the appliance's clock, during which a risky change is pending. Any client that reaches the appliance under the new state confirms it by itself, whichever device made the change: it is enough that some device can still manage the appliance; if nobody confirms, the change reverts, and the revert is a revision of its own. Every change made while it is open joins it, whoever makes it and whether or not it is risky, and restarts the 90 seconds; the changes in it are confirmed or reverted together, all or none. Every client shows a warning banner while it is open.
+_Avoid_: grace period, timeout, trial
 
 **Fallback**:
 Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
@@ -171,7 +187,7 @@ A stand-in for the HAL inside the core's unit tests, which answers each hook cal
 _Avoid_: fake HAL, stub HAL
 
 **Hardware simulator**:
-A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
+A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. Its switches, access points and printers answer the core's scan over SNMP from addresses of their own on the computer's loopback. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
 _Avoid_: simulated HAL, fake router, emulator, CLI HAL
 
 **Agent-driven HAL**:
