@@ -1,10 +1,11 @@
-//! Inside the lab's namespace, which pasta made: wires the cables and the ISP, starts the
-//! machines, says when they run, starts the box again after `lab reset`, and ends when both have
+//! Inside the lab's namespace, which pasta made: wires the cables and the ISP (with its speed
+//! test), starts the machines, says when they run, starts the box again after `lab reset`, and ends when both have
 //! stopped. Its output, and the ISP's, go to `target/lab/lab.log`.
 
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, ExitCode, Stdio},
     thread,
@@ -137,6 +138,7 @@ fn supervise(plan: &Path) -> Result<(), String> {
     if let Ok(Some(status)) = started.0[0].1.try_wait() {
         return Err(format!("the ISP's dnsmasq stopped at once ({status})"));
     }
+    speed_test();
     for machine in &machines {
         fs::File::create(&machine.log).map_err(|e| format!("{}: {e}", machine.log.display()))?;
         started.0.push((machine.name.clone(), machine.start()?));
@@ -286,4 +288,110 @@ fn ip(command: &mut Command) -> Result<(), String> {
     });
     let status = command.stdin(Stdio::null()).status().map_err(|e| format!("can't run {line}: {e}"))?;
     if status.success() { Ok(()) } else { Err(format!("{line} failed ({status})")) }
+}
+
+/// The ISP's speed test, on port 80 of its address: each GET downloads as many zero bytes as its
+/// `bytes=` asks, as `speed.cloudflare.com/__down` does, so a rate limit can be measured from the
+/// client. A download from the internet can't measure one: pasta, which carries it into the
+/// namespace, sends as much as the receiver's window lets it, with no congestion control, and
+/// resends all of it on two duplicate ACKs (no SACK), so behind any bottleneck narrower than the
+/// computer's own link it fills the queue, which drops, and most of what crosses is resent bytes.
+/// The ISP's sender is the namespace's own TCP stack, which backs off as any server does.
+/// Each connection gets its own thread; the listener ends with the lab.
+fn speed_test() {
+    let listener = match TcpListener::bind((ISP, SPEED_TEST_PORT)) {
+        Ok(listener) => listener,
+        Err(e) => return say(&format!("no speed test on {ISP}:{SPEED_TEST_PORT}: {e}")),
+    };
+    thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            thread::spawn(move || {
+                let _ = serve_download(stream);
+            });
+        }
+    });
+    say(&format!("the speed test is at http://{ISP}/__down?bytes=N"));
+}
+
+const SPEED_TEST_PORT: u16 = 80;
+
+/// How long a download is when its request names no size: 100 MB.
+const DOWNLOAD: u64 = 100_000_000;
+
+/// Answers one HTTP request: a download of [`download_size`] zero bytes, then the connection
+/// closes.
+fn serve_download(stream: TcpStream) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request = String::new();
+    reader.read_line(&mut request)?;
+    let mut line = String::new();
+    while reader.read_line(&mut line)? > 0 && !line.trim().is_empty() {
+        line.clear();
+    }
+    let mut out = stream;
+    let Some(size) = download_size(request.trim_end()) else {
+        return out.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    };
+    write!(
+        out,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+    )?;
+    let zeros = [0u8; 64 * 1024];
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(zeros.len() as u64) as usize;
+        out.write_all(&zeros[..n])?;
+        left -= n as u64;
+    }
+    Ok(())
+}
+
+/// How many bytes an HTTP request line asks to download: its query's `bytes`, or [`DOWNLOAD`]
+/// when it names none. None for anything but a GET.
+fn download_size(request: &str) -> Option<u64> {
+    let mut words = request.split_whitespace();
+    if words.next() != Some("GET") {
+        return None;
+    }
+    let target = words.next()?;
+    let query = target.split_once('?').map(|(_, q)| q).unwrap_or_default();
+    Some(query.split('&').find_map(|pair| pair.strip_prefix("bytes=").and_then(|n| n.parse().ok())).unwrap_or(DOWNLOAD))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_download_is_as_long_as_its_bytes_ask() {
+        assert_eq!(download_size("GET /__down?bytes=50000000 HTTP/1.1"), Some(50_000_000));
+        assert_eq!(download_size("GET /?measId=7&bytes=1000 HTTP/1.1"), Some(1000));
+    }
+
+    #[test]
+    fn a_download_that_names_no_size_is_the_default() {
+        assert_eq!(download_size("GET / HTTP/1.1"), Some(DOWNLOAD));
+        assert_eq!(download_size("GET /__down?bytes=lots HTTP/1.1"), Some(DOWNLOAD));
+    }
+
+    #[test]
+    fn a_download_sends_its_head_then_as_many_bytes_as_it_asked() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || serve_download(listener.accept().unwrap().0));
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(b"GET /__down?bytes=200000 HTTP/1.1\r\nHost: 203.0.113.1\r\n\r\n").unwrap();
+        let mut answer = Vec::new();
+        std::io::Read::read_to_end(&mut client, &mut answer).unwrap();
+        server.join().unwrap().unwrap();
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n";
+        assert_eq!(&answer[..head.len()], head);
+        assert_eq!(answer.len() - head.len(), 200_000);
+    }
+
+    #[test]
+    fn anything_but_a_get_is_no_download() {
+        assert_eq!(download_size("POST /__up HTTP/1.1"), None);
+        assert_eq!(download_size(""), None);
+    }
 }
