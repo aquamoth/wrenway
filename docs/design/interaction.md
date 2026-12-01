@@ -62,6 +62,9 @@ Every action has two separate properties, and each decides one thing:
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
 | Router, confirm restart | Cancel (stays) | **Restart now** (leaves, primary) | Restarting leaves the sheet; the banner covers the gap |
 | Router, confirm factory reset | **Erase and shut down** (stays, primary, red), Cancel (stays) | | It waits for the password to be checked; once accepted the page shows only the factory reset |
+| Router, confirm download | **Download** (stays, primary), Cancel (stays) | | It asks for the admin password, which the file is locked with; once saved the sheet is as it was |
+| Router, confirm restore | **Erase and restore** (stays, primary, red), Cancel (stays) | | It asks for the file and the admin password (and the file's own only when the admin password doesn't open it); a file from another box says so in the danger zone, and the button then says "Erase and restore anyway" |
+| Welcome, at first boot | Restore a saved configuration (stays) | **Set up** (leaves, primary) | Restoring asks for the file and its password in place, and the bar turns into **Restore** and Cancel |
 
 **A disabled primary button says what it needs** in its own label ("Activate · needs a password").
 
@@ -133,7 +136,7 @@ The wizard follows the same rules: every move (Next, Skip, Back, Forward) is sav
 ## Colour
 
 - Green: fine, current, done. Orange: needs attention. Red: severe, act soon. Severity is carried by the colour of the existing value, such as the installed firmware version, never by an extra badge.
-- Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate. Filled red only for the factory reset's last step, "Erase and shut down", and red text only for the Factory reset button in its danger zone.
+- Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate. Filled red only for the last step of what erases the router: the factory reset's "Erase and shut down", and a restore's "Erase and restore" in the danger zone and during the recovery. Red text only for the buttons in the danger zone (Restore a configuration, Factory reset) and the recovery's Factory reset.
 - A **refusal** is tinted red: pale, with dark red words, since it says no.
 - The one exception is the **pause button** of an access group or a device, as on `prototype/daily-phone-ui` (variant A): filled green while access runs and red while it is paused. Its colour is its state, its label names what a tap does (Pause, Resume), and it keeps its size whichever it says. It is neither a primary nor a text button, so several can share a screen, one on each group's card.
 

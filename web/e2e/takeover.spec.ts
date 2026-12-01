@@ -35,6 +35,7 @@ test('before the password, a second device takes over setup with a tap, and the 
   const laptopId = await testbed.device(LAPTOP, 'laptop')
   const onTheTablet = await testbed.phone({ device: TABLET })
   await onTheTablet.goto('/')
+  await onTheTablet.getByRole('button', { name: 'Set up' }).click()
   await onTheTablet.getByRole('button', { name: 'Continue without internet' }).click()
   await expect(heading(onTheTablet, 'Admin password')).toBeVisible()
   // The tablet opened setup while nobody drove it, so it drives it now.
@@ -65,6 +66,7 @@ test('after the password, a second device signs in to take over; the first is si
   const laptopId = await testbed.device(LAPTOP, 'laptop')
   const onTheTablet = await testbed.phone({ device: TABLET })
   await onTheTablet.goto('/')
+  await onTheTablet.getByRole('button', { name: 'Set up' }).click()
   await onTheTablet.getByRole('button', { name: 'Continue without internet' }).click()
   await onTheTablet.getByLabel('Admin password').fill(PASSWORD)
   await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()

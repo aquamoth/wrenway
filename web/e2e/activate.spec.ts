@@ -8,6 +8,7 @@ import { PASSWORD, expect, networksArea, test, type Testbed } from './testbed'
  *  `password`, and leaving every device in Untrusted. */
 async function toReady(page: Page, password?: string) {
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   if (password) await page.getByLabel('Admin password').fill(password)
   await page.getByRole('button', { name: 'Next', exact: true }).click()
@@ -110,6 +111,7 @@ test('devices placed on the Devices step are routed by their groups once Activat
   }
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()

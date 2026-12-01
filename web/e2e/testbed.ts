@@ -69,6 +69,10 @@ export class Testbed {
   private coreStarts = 0
   private simulatorStarts = 0
   private browser?: Browser
+  /** Every browser started, each trusting the certificates the core had by then (`phone`). */
+  private browsers: Browser[] = []
+  /** The key pins of every certificate the core has had, which the newest browser trusts. */
+  private pins: string[] = []
   /** The testbed's own session, once `savePassword` gave it one. */
   private session?: string
 
@@ -124,7 +128,7 @@ export class Testbed {
    * manager restarted: the core connects to it again by itself. The fresh one knows none of the old
    * one's leases or upstreams, and its clock tells the computer's time again.
    */
-  async restartSimulator() {
+  async restartSimulator(options: string[] = []) {
     const simulator = this.simulator
     if (simulator && simulator.exitCode === null) {
       // Once it has stopped, its sockets are gone (it removes a Unix socket's file as it stops), so the
@@ -133,7 +137,7 @@ export class Testbed {
       simulator.kill('SIGTERM')
       await exited
     }
-    await this.startSimulator()
+    await this.startSimulator(options)
   }
 
   /**
@@ -226,7 +230,14 @@ export class Testbed {
    * that device, by the source address alone.
    */
   async phone({ signedIn = false, device }: { signedIn?: boolean; device?: string } = {}): Promise<Page> {
-    this.browser ??= await chromium.launch({ args: browserArgs(keyPin(this.certificate())) })
+    // A browser that trusts every certificate this core has had, as an owner's browser that accepted
+    // each once: after a factory reset and a restore, the restored certificate is one it knows.
+    const pin = keyPin(this.certificate())
+    if (!this.pins.includes(pin) || !this.browser) {
+      if (!this.pins.includes(pin)) this.pins.push(pin)
+      this.browser = await chromium.launch({ args: browserArgs(this.pins.join(',')) })
+      this.browsers.push(this.browser)
+    }
     const url = device ? await this.browse(device) : this.url
     const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone })
     if (signedIn) {
@@ -317,6 +328,65 @@ export class Testbed {
     return { status, body: answer }
   }
 
+  /**
+   * Restores a configuration file through the REST API, as a form with the file and `fields`
+   * (`password`, and `file_password` or `another_box` when needed), at `apiPath`, with the testbed's
+   * session if it has one. Once answered 202, the core stops, and the testbed starts it again, as its
+   * unit does.
+   */
+  upload(apiPath: string, file: Buffer, fields: Record<string, string>): Promise<{ status: number; body: unknown }> {
+    const boundary = `wrenway-${crypto.randomUUID()}`
+    const part = (name: string, extra = '') => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"${extra}\r\n\r\n`
+    const body = Buffer.concat([
+      Buffer.from(part('file', '; filename="configuration.age"')),
+      file,
+      Buffer.from('\r\n'),
+      ...Object.entries(fields).map(([name, value]) => Buffer.from(`${part(name)}${value}\r\n`)),
+      Buffer.from(`--${boundary}--\r\n`),
+    ])
+    const headers: Record<string, string> = { 'wrenway-anti-forgery': '1', 'content-type': `multipart/form-data; boundary=${boundary}` }
+    if (this.session) headers.cookie = `${SESSION_COOKIE}=${this.session}`
+    return new Promise((resolve, reject) => {
+      const request = https.request(
+        { method: 'POST', host: '127.0.0.1', port: this.httpsPort, path: apiPath, servername: 'router.local', ca: this.certificate(), headers },
+        (response) => {
+          let text = ''
+          response.setEncoding('utf8')
+          response.on('data', (chunk) => (text += chunk))
+          response.on('end', () => resolve({ status: response.statusCode ?? 0, body: text ? JSON.parse(text) : null }))
+        },
+      )
+      request.on('error', reject)
+      request.end(body)
+    })
+  }
+
+  /**
+   * Downloads the configuration file through the REST API with `password`, with the testbed's
+   * session, as the Router's sheet does.
+   */
+  download(password = PASSWORD): Promise<Buffer> {
+    const headers: Record<string, string> = { 'wrenway-anti-forgery': '1', 'content-type': 'application/json' }
+    if (this.session) headers.cookie = `${SESSION_COOKIE}=${this.session}`
+    return new Promise((resolve, reject) => {
+      const request = https.request(
+        { method: 'POST', host: '127.0.0.1', port: this.httpsPort, path: '/api/v1/system/configuration', servername: 'router.local', ca: this.certificate(), headers },
+        (response) => {
+          const chunks: Buffer[] = []
+          response.on('data', (chunk: Buffer) => chunks.push(chunk))
+          response.on('end', () => (response.statusCode === 200 ? resolve(Buffer.concat(chunks)) : reject(new Error(`downloading answered ${response.statusCode}`))))
+        },
+      )
+      request.on('error', reject)
+      request.end(JSON.stringify({ password }))
+    })
+  }
+
+  /** Forgets the testbed's own session, as after a restore that brought other sessions. */
+  signOut() {
+    this.session = undefined
+  }
+
   /** Signs in to a new session of the root account, and gives its token. */
   private async newSession(): Promise<string> {
     const { status, session } = await this.call('POST', '/api/v1/accounts/root/sessions', { password: PASSWORD })
@@ -350,19 +420,29 @@ export class Testbed {
 
   async stop() {
     // Each page's context first: closing one is what lets Playwright keep its trace.
-    for (const context of this.browser?.contexts() ?? []) await context.close()
-    await this.browser?.close()
+    for (const browser of this.browsers) {
+      for (const context of browser.contexts()) await context.close()
+      await browser.close()
+    }
     await this.stopCore()
     this.simulator?.kill('SIGTERM')
     if (this.sockets.dir) fs.rmSync(this.sockets.dir, { recursive: true, force: true })
   }
 
+  /**
+   * Starts the core. When it exits with 4, as after a restore, it is started again, as its unit on the
+   * box does, unless the test stopped it.
+   */
   private spawnCore() {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
     // The simulator's switches answer on the loopback, not in the LAN subnet the core picked.
     const scan = ['--snmp-port', String(this.snmpPort), '--scan-range', '127.0.3.0/24']
-    return this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
+    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
+    core.once('exit', (code) => {
+      if (code === 4 && this.core === core) this.core = this.spawnCore()
+    })
+    return core
   }
 
   private spawn(program: string, args: string[], logName: string) {

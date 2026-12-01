@@ -16,7 +16,7 @@ test('any plain-HTTP address is redirected to the doorway, which warns about the
   await page.getByRole('link', { name: 'Continue' }).click()
 
   await expect(page).toHaveURL(`${testbed.url}/`)
-  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Welcome to Wrenway' })).toBeVisible()
 })
 
 test('once activated, the doorway opens the router, warns about the certificate only in case, and Open opens the web UI over HTTPS', async ({ testbed }) => {
@@ -41,6 +41,6 @@ test('a browser that arrives over HTTPS goes straight to the web UI, never the d
 
   await page.goto('/')
 
-  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Welcome to Wrenway' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Set up your router' })).toHaveCount(0)
 })

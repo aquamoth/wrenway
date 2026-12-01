@@ -31,7 +31,7 @@ Everything sits under `/api/v1`:
 | `wifi` | the household network (name, code); the setup Wi-Fi until Activate | which access points serve it |
 | `links` | none | a link between two items of infrastructure, its expected speed, its last test; test as a job |
 | `setup` | the wizard's place | who drives setup; take over, activate |
-| `system` | none | version, whether an update exists and how severe; update (job), fallback, restart, factory reset (with the admin password again); `recovery` beneath it: whether it is open to the device asking, and the factory reset without the password, both before sign-in ([#64](https://github.com/aquamoth/wrenway/issues/64)) |
+| `system` | none | version, whether an update exists and how severe; update (job), fallback, restart, factory reset (with the admin password again); `configuration`, the configuration file, downloaded with the admin password, and `restore`, which takes one back ([#118](https://github.com/aquamoth/wrenway/issues/118)); `recovery` beneath it: whether it is open to the device asking, the factory reset without the password, and a restore with the file's password, all before sign-in ([#64](https://github.com/aquamoth/wrenway/issues/64)) |
 | `revisions` | none | list; roll back (owner only) |
 | `changesets` | none | preview, apply, confirm |
 | `jobs` | none | state, progress, result, who started it |
@@ -57,8 +57,8 @@ Notes on the nouns:
   - The core's clock is **a stopwatch, not a time of day**: milliseconds since the core started, moving at the pace of real time whatever the wall clock does (a time zone, the clock set by hand, or stepped by NTP after a boot). So it isn't the HAL's clock, which every time of day the core tells comes from, and setting the simulator's clock doesn't move it. A core that starts again starts it from naught, but no request outlives the core it was sent to: its connection goes with it. The web UI forgets the difference when its socket closes, and takes it afresh from the new socket's first heartbeat, which comes as it opens.
   - The web UI gives each write 6 seconds to arrive, leaving 2 of its 8 for the work and the answer. Before its socket has said the core's clock, a write goes without a deadline.
   - **Without the header a write is taken as before**, whenever it arrives: the CLI, an agent or a script that waits for its answer however long it takes needs none. A deadline that is no number is refused with `400` `invalid_deadline`. Reads never look at it.
-- **Long actions are jobs.** Scan, adopt, a link test, a firmware update, and later backup and restore all answer `202` with a job; its progress arrives on the socket. A scan is `POST /infrastructure/scan`; while one runs, starting another answers that one. Checking one switch or access point set up by hand (`POST /infrastructure/{id}/check`) is no job: it reads one address, a second or two at most, and answers when it is done. Jobs are kept only while the appliance runs: what a job did is kept where it belongs, such as the switches and access points a scan found in `infrastructure`, and the devices with a fixed address it found in `devices`.
-- **Authentication:** browsers use their session cookie (HttpOnly, Secure, SameSite=Strict) plus an anti-forgery header. Agents, the CLI and apps use bearer tokens. Once the admin password exists, only three things answer before sign-in: signing in, and the recovery (`GET /system/recovery`, whose `status.open` says whether the device asking is alone with the box soon after it booted, and `POST /system/recovery/factory-reset`, refused with `422` `not_alone` unless it is). A sign-in from the device the recovery is open to moves it into Home, as a revision by the account that signed in. See Regaining access in [`first-boot.md`](first-boot.md).
+- **Long actions are jobs.** Scan, adopt, a link test and a firmware update answer `202` with a job; its progress arrives on the socket. A scan is `POST /infrastructure/scan`; while one runs, starting another answers that one. Checking one switch or access point set up by hand (`POST /infrastructure/{id}/check`) is no job: it reads one address, a second or two at most, and answers when it is done. Jobs are kept only while the appliance runs: what a job did is kept where it belongs, such as the switches and access points a scan found in `infrastructure`, and the devices with a fixed address it found in `devices`.
+- **Authentication:** browsers use their session cookie (HttpOnly, Secure, SameSite=Strict) plus an anti-forgery header. Agents, the CLI and apps use bearer tokens. Once the admin password exists, only four things answer before sign-in: signing in, and the recovery (`GET /system/recovery`, whose `status.open` says whether the device asking is alone with the box soon after it booted, and `POST /system/recovery/factory-reset` and `POST /system/recovery/restore`, refused with `422` `not_alone` unless it is). A sign-in from the device the recovery is open to moves it into Home, as a revision by the account that signed in. See Regaining access in [`first-boot.md`](first-boot.md).
 - **Errors per request:** "not allowed for a manager", "would cut your own access", "changed since your preview" and the like map onto HTTP status codes.
 
 ## Applying changes
@@ -76,6 +76,16 @@ Notes on the nouns:
   - A rollback is never refused by them, even when it moves or pauses the caller's own device: it returns to a setup that worked, and as a risky change it reverts unless confirmed. (The owner's call: a setup that worked before is worth returning to, since changes were made after it.)
   - Every other change that may cut the caller's own management access, such as turning off its group's management access, is not refused: it is risky, says so in its preview ("cuts your own management access"), and goes through the confirm window.
   - From a device the appliance can't tell (no lease has the request's address), nothing is refused for this.
+
+## The configuration file
+
+Settled by [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/117), built in [#118](https://github.com/aquamoth/wrenway/issues/118). What it holds and where the web UI offers it: "The configuration file" in [`first-boot.md`](first-boot.md).
+
+- **`POST /system/configuration`** takes `{"password"}`, the admin password (a wrong one is `401` `wrong_password`, as at sign-in), and answers the file as an attachment (`application/octet-stream`, `Content-Disposition` with its name).
+- **`POST /system/restore`** is a form (`multipart/form-data`): `file`, `password`, and when needed `file_password` and `another_box`. Before the admin password is saved anyone may call it, and `password` is the file's. Once it is, the caller is signed in and `password` is the admin password (`401` `wrong_password`); it opens the file too unless the file was downloaded with another, which is `422` `file_password_needed` until `file_password` comes (`401` `wrong_file_password` when that is wrong). **`POST /system/recovery/restore`** is the same before sign-in, with the file's password, and only from the device the recovery is open to (`422` `not_alone`).
+- Either refuses a file that isn't a whole configuration file (`422` `not_a_configuration`), one made by a newer Wrenway (`422` `too_new`), and, before anything changes, one made on another box (`409` `another_box`, "This configuration comes from another box: ports and devices may not match."), which goes on once sent again with `another_box` set to `true`. They take up to 256 MiB.
+- `202` once accepted: the core exits and starts again on the file, without a reboot. Then the restore is a risky change: the revision "Restored a configuration" is pending in the confirm window, and unless a client confirms it the router goes back to what it had before the restore, files and all.
+- **No job**: a restore takes a second of scrypt and answers; what follows is the core starting again, which no job outlives.
 
 ## Undoing changes
 
@@ -97,6 +107,6 @@ Notes on the nouns:
 
 ## Left open elsewhere on the map
 
-- Backups, and identity beyond the root account (household members' enrolment, more roles, agent grants' scopes and expiry). The inventory leaves room for both.
+- Automatic backups, and identity beyond the root account (household members' enrolment, more roles, agent grants' scopes and expiry). The inventory leaves room for both.
 - How the MCP server presents this API to agents: tool grain, and how preview and confirm become MCP tools.
 - What the core asks of the HAL to apply, verify and revert a change is in [`docs/design/hal.md`](hal.md).

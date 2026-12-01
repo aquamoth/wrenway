@@ -88,6 +88,7 @@ test('on first boot too the banner says the router can\'t be reached, over the w
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   const heading = page.getByRole('heading', { name: 'Admin password', level: 1 })
   await expect(heading).toBeVisible()

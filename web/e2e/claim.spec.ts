@@ -31,6 +31,7 @@ test('the device that saves the password gets internet in Home, the other stays 
   await testbed.device(LAPTOP, 'laptop')
   const onTheTablet = await testbed.phone({ device: TABLET })
   await onTheTablet.goto('/')
+  await onTheTablet.getByRole('button', { name: 'Set up' }).click()
   await onTheTablet.getByRole('button', { name: 'Continue without internet' }).click()
   await onTheTablet.getByLabel('Admin password').fill(PASSWORD)
   // Before the password is saved nobody is routed, the tablet included: both are in the setup group.

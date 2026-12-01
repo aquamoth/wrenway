@@ -213,7 +213,7 @@ Returning the appliance to an earlier revision, exactly as it was then. A rollba
 _Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)
 
 **Risky change**:
-A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, adoption, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
+A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, adoption, a restore, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
 _Avoid_: dangerous change, unsafe change
 
 **Confirm window**:
@@ -229,8 +229,16 @@ Returning the appliance to first boot: its configuration, accounts, sessions, ag
 _Avoid_: reset (alone), wipe, reinstall, fallback
 
 **Recovery**:
-Regaining access with proof that someone is at the box: for the first 10 minutes after the box boots, when the HAL has heard one device on its ports for a minute and nothing else (no other device, no switch talking, no router upstream), that device may sign in whatever its access group, which moves it into Home (the recovery sign-in), or factory reset the box without the password. From Activate on it reaches the appliance's management meanwhile through the recovery group, which reaches nothing else. Once anything else is heard it stays closed until the box boots again. There is no password reset.
+Regaining access with proof that someone is at the box: for the first 10 minutes after the box boots, when the HAL has heard one device on its ports for a minute and nothing else (no other device, no switch talking, no router upstream), that device may sign in whatever its access group, which moves it into Home (the recovery sign-in), restore a configuration file with that file's password, or factory reset the box without the password. From Activate on it reaches the appliance's management meanwhile through the recovery group, which reaches nothing else. Once anything else is heard it stays closed until the box boots again. There is no password reset.
 _Avoid_: rescue mode, password reset, recovery mode
+
+**Configuration file**:
+The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), the certificate and its private key, and the box it was made on. The owner downloads it from the Router's sheet, and restores it in the danger zone, at first boot, or during a recovery. A restore replaces everything, warns first when the file comes from another box, and is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
+_Avoid_: backup (alone), export, config
+
+**Restore**:
+Putting a configuration file back on a router, in place of everything it has.
+_Avoid_: rollback (kept for revisions), import, load
 
 ## Development and testing
 

@@ -1,0 +1,140 @@
+// Restoring a configuration file, wherever it is offered (docs/design/first-boot.md: The configuration
+// file): the Router sheet's danger zone, the first page of a router at first boot, and the sign-in
+// page during the recovery. Each puts the fields where it shows them and the primary button in its
+// own action bar; this hook keeps what they share:
+//
+// - the file, chosen with a control that then names it;
+// - a password: the admin password once it exists (signed in), otherwise the file's own;
+// - the file's own password too, signed in, only once the appliance said the admin password doesn't
+//   open the file (`file_password_needed`);
+// - a file from another box: the appliance says so before anything changes (`another_box`), the
+//   form shows its words, and the primary button restores it all the same.
+//
+// A wrong password outlines its field red; a file that isn't one, or is from a newer Wrenway, outlines
+// the file's control red and says why over the screen. Once accepted, the button stays pending while
+// the router starts again on it, and the page signs in and reloads (system/configuration.ts).
+import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { refuse, refuseUnreachable } from '../ui/Refusal'
+import { cx } from '../ui/cx'
+import { PasswordField } from '../ui/PasswordField'
+import { restore, signInOnceBack, type RestorePath } from './configuration'
+
+export type Restore = {
+  /** The fields, in a form with the id `form`, which the primary button submits. */
+  fields: ReactNode
+  /** The primary button's label, from `action`: what it still needs, if anything. */
+  label: string
+  ready: boolean
+  pending: boolean
+}
+
+export function useRestore({ path, form, passwordLabel, action }: {
+  path: RestorePath
+  form: string
+  /** "Admin password", or "The file's password" where there is no admin password to type. */
+  passwordLabel: string
+  /** What the primary button does: "Erase and restore", or "Restore" at first boot. */
+  action: string
+}): Restore {
+  const [file, setFile] = useState<File | null>(null)
+  const [password, setPassword] = useState('')
+  const [filePassword, setFilePassword] = useState('')
+  const [askFilePassword, setAskFilePassword] = useState(false)
+  const [anotherBox, setAnotherBox] = useState<string | null>(null)
+  const [wrong, setWrong] = useState<'password' | 'file-password' | 'file' | null>(null)
+  const [pending, setPending] = useState(false)
+  const fileId = useId()
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!file || !password || (askFilePassword && !filePassword) || pending) return
+    setPending(true)
+    const { response, error } = await restore(path, { file, password, filePassword: askFilePassword ? filePassword : undefined, anotherBox: anotherBox !== null })
+    if (response.ok) {
+      // The router's admin password is now the one that opened the file.
+      await signInOnceBack(askFilePassword ? filePassword : password)
+      return
+    }
+    setPending(false)
+    // A request that didn't get through says so over the screen: the password may be right.
+    if (refuseUnreachable(error)) return
+    switch (error?.code) {
+      case 'wrong_password':
+        return setWrong('password')
+      case 'wrong_file_password':
+        return setWrong('file-password')
+      case 'file_password_needed':
+        return setAskFilePassword(true)
+      case 'another_box':
+        return setAnotherBox(error.message)
+      case 'not_a_configuration':
+      case 'too_new':
+        setWrong('file')
+        return refuse(error.message)
+      default:
+        refuse(error?.message ?? 'The router refused.')
+    }
+  }
+
+  let label = action
+  if (!file) label = `${action} · needs the file`
+  else if (!password) label = `${action} · needs the password`
+  else if (askFilePassword && !filePassword) label = `${action} · needs the file's password`
+  else if (anotherBox) label = `${action} anyway`
+  const ready = !!file && !!password && (!askFilePassword || !!filePassword)
+
+  const fields = (
+    <form id={form} onSubmit={submit} className="flex flex-col gap-3">
+      <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+      <label
+        htmlFor={fileId}
+        className={cx(
+          'flex min-h-14 cursor-pointer items-center gap-3 rounded-xl bg-white px-3 shadow-sm ring-2 focus-within:ring-blue-500',
+          wrong === 'file' ? 'ring-red-500' : 'ring-transparent',
+        )}
+      >
+        <span className="text-2xl" aria-hidden="true">📄</span>
+        <span className={cx('min-w-0 flex-1 truncate', file ? 'font-semibold' : 'text-slate-400')}>{file ? file.name : 'Choose the configuration file'}</span>
+        <input
+          id={fileId}
+          type="file"
+          aria-label="Configuration file"
+          aria-invalid={wrong === 'file'}
+          className="sr-only"
+          onChange={(e) => {
+            setFile(e.target.files?.[0] ?? null)
+            setWrong(null)
+            setAnotherBox(null)
+            setAskFilePassword(false)
+          }}
+        />
+      </label>
+      <PasswordField
+        label={passwordLabel}
+        placeholder={passwordLabel}
+        value={password}
+        onChange={(value) => {
+          setPassword(value)
+          setWrong(null)
+        }}
+        autoComplete="current-password"
+        invalid={wrong === 'password'}
+      />
+      {askFilePassword && (
+        <PasswordField
+          label="The file's password"
+          placeholder="The file's password: the admin password it was downloaded with"
+          value={filePassword}
+          onChange={(value) => {
+            setFilePassword(value)
+            setWrong(null)
+          }}
+          autoComplete="current-password"
+          invalid={wrong === 'file-password'}
+        />
+      )}
+      {anotherBox && <p className="font-semibold text-amber-800">{anotherBox}</p>}
+    </form>
+  )
+  return { fields, label: pending ? 'Restoring…' : label, ready, pending }
+}

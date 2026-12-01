@@ -26,6 +26,7 @@ test('the scan comes after the admin password, and Skip goes on to the devices w
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByLabel('Admin password').fill(PASSWORD)
   await page.getByRole('button', { name: 'Next', exact: true }).click()

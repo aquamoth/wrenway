@@ -48,7 +48,7 @@ async function trust(page: Page) {
 test('with no trusted access point the wizard has no Wi-Fi step: Next goes from the scan to the devices', async ({ testbed }) => {
   await testbed.start()
   const page = await scanned(testbed)
-  expect(await bars(page)).toBe(5)
+  expect(await bars(page)).toBe(6)
 
   await button(page, 'Next').click()
 
@@ -62,7 +62,7 @@ test('trusting an access point brings the Wi-Fi step in after the scan, with a s
 
   await trust(page)
 
-  await expect.poll(() => bars(page)).toBe(6)
+  await expect.poll(() => bars(page)).toBe(7)
   await button(page, 'Next').click()
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
   const suggested = (await wifi(testbed)).spec
@@ -152,5 +152,5 @@ test('once it has appeared the Wi-Fi step stays, going back, with its access poi
   await expect(heading(page, 'Scan your network')).toBeVisible()
   await button(page, 'Next').click()
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
-  expect(await bars(page)).toBe(6)
+  expect(await bars(page)).toBe(7)
 })

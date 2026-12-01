@@ -21,6 +21,7 @@ test('the scan step goes on to the Devices step, and the Devices step on to Read
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await page.getByRole('button', { name: 'Skip' }).click()

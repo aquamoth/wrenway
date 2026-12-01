@@ -1,4 +1,4 @@
-// The check page, the first page of first boot, at phone width: the WAN picks itself from what the
+// The check page, first boot's first step past the welcome, at phone width: the WAN picks itself from what the
 // hardware simulator reports on each port, and the page follows it live. The owner can set the WAN
 // by hand, and another router handing out addresses on a port is named.
 import type { Locator, Page } from '@playwright/test'
@@ -8,6 +8,7 @@ test('with no lease the check asks for the internet cable; a lease, then the int
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   await expect(page.getByText('No internet cable')).toBeVisible()
   await expect(page.getByText('Plug the internet cable into a free port')).toBeVisible()
@@ -27,6 +28,7 @@ test('with leases on several ports, the first to reach the internet is the WAN w
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await testbed.sim('upstream', '1')
   await testbed.sim('upstream', '3')
   await expect(page.getByText('Port 1 · No internet')).toBeVisible()
@@ -40,6 +42,7 @@ test('moving the cable moves the WAN, and after a restart of the core the check 
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await testbed.sim('upstream', '1', '--internet')
   await expect(page.getByText('Port 1 · Connected')).toBeVisible()
 
@@ -61,6 +64,7 @@ test('the WAN row names its port, and shows its address and upstream gateway onl
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await expect(page.getByText('No internet cable')).toBeVisible()
   const wan = page.getByRole('button', { name: /Internet/ })
   const sheet = page.getByRole('dialog', { name: 'Internet' })
@@ -87,6 +91,7 @@ test('until the core reaches the HAL, the check says it is checking, never that 
   await testbed.startCore()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await expect(page.getByText('Checking…')).toBeVisible()
   await expect(page.getByText('No internet cable')).toHaveCount(0)
   await expect(page.getByText('Plug the internet cable into a free port')).toHaveCount(0)
@@ -102,6 +107,7 @@ test('a restart of the core keeps the WAN when no cable moved', async ({ testbed
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   // An old router on port 1 got its lease first; the modem on port 2 reached the internet first.
   await testbed.sim('upstream', '1')
   await testbed.sim('upstream', '2', '--internet')
@@ -121,6 +127,7 @@ test('the owner makes a port with no lease the WAN; a later lease elsewhere does
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await testbed.sim('upstream', '2', '--internet')
   const wan = page.getByRole('button', { name: /Internet/ })
   await expect(wan).toContainText('Port 2 · Connected')
@@ -157,6 +164,7 @@ test('an old router left on a LAN port is named on the check page, and gets no D
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await testbed.sim('upstream', '2', '--internet')
   await expect(page.getByText('Port 2 · Connected')).toBeVisible()
   const dhcp = async () => JSON.parse(await testbed.sim('show')).dhcp
@@ -180,6 +188,7 @@ test('the firmware row, under the internet check, shows the installed version al
   const version = ((await testbed.get('/api/v1/system')).body as { status: { version: string } }).status.version
   const page = await testbed.phone()
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   const noCable = page.getByText('No internet cable')
   await expect(noCable).toBeVisible()
   const row = firmwareRow(page)

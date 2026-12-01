@@ -1,12 +1,13 @@
 // The admin password step of first boot, at phone width: the suggestion, saving it, which signs
 // this browser in, and the wizard resuming where it was after a restart of the core. It comes after
-// the check page, which a fresh appliance opens on.
+// the welcome and the check page; a fresh appliance opens on the welcome.
 import type { Page } from '@playwright/test'
 import { expect, PASSWORD, test } from './testbed'
 
 /** Opens the wizard on a fresh appliance and goes on past the check, as the owner does. */
 async function toPasswordStep(page: Page) {
   await page.goto('/')
+  await page.getByRole('button', { name: 'Set up' }).click()
   await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
@@ -152,10 +153,12 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
-  // The check is the first step: nothing to go back to, and nowhere visited to go forward to.
-  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  // The welcome is the first step: nothing to go back to, and nowhere visited to go forward to.
+  await expect(page.getByRole('heading', { name: 'Welcome to Wrenway' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Back' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Forward' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Set up' }).click()
+  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
@@ -199,7 +202,7 @@ test('a test can open a phone that is signed in already', async ({ testbed }) =>
   await page.goto('/')
 
   // Signed in, so no sign-in page: the wizard, where the appliance keeps it.
-  await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Welcome to Wrenway' })).toBeVisible()
   expect((await testbed.get('/api/v1/setup')).status).toBe(200)
   expect(await page.evaluate(async () => (await fetch('/api/v1/devices')).status)).toBe(200)
 })
