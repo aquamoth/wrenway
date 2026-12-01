@@ -64,6 +64,8 @@ pub struct DebianHal {
     heard: std::sync::Mutex<Heard>,
     /// Tells the probe to ask at once: the bridge may have changed.
     ask_now: Notify,
+    /// Whether the LAN bridge reaches sshd too: the debug profile's ([`DebianHal::admitting_ssh`]).
+    ssh: bool,
 }
 
 /// What the core has handed this run, and what the HAL remembers of converging it.
@@ -96,7 +98,14 @@ impl DebianHal {
             observations: Arc::default(),
             heard: std::sync::Mutex::default(),
             ask_now: Notify::new(),
+            ssh: false,
         }
+    }
+
+    /// The same HAL, letting the LAN bridge reach sshd too: the debug profile's, whose HAL is
+    /// started with `--ssh`.
+    pub fn admitting_ssh(self) -> Self {
+        DebianHal { ssh: true, ..self }
     }
 
     /// Its clock, which the program runs on the box's timer ([`Clock::run`]).
@@ -318,6 +327,7 @@ impl DebianHal {
             dhcp,
             reachability: areas.reachability.clone(),
             rate_limits: areas.rate_limits.clone(),
+            ssh: self.ssh,
         };
         render::render(&desired, &self.ports).map(Some).map_err(HalError::Failed)
     }

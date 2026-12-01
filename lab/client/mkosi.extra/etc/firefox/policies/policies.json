@@ -1,0 +1,9 @@
+{
+  "policies": {
+    "Homepage": { "URL": "http://router.local/", "StartPage": "homepage" },
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "DontCheckDefaultBrowser": true,
+    "DisableTelemetry": true
+  }
+}

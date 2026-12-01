@@ -6,8 +6,12 @@
 //! only when every suite passed.
 //!
 //! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
+//!
+//! `cargo xtask lab up [--debug]`, `lab desktop` and `lab down` run the hands-on lab (see `lab.rs`).
 
 mod image;
+#[cfg(unix)]
+mod lab;
 mod layout;
 
 use std::{
@@ -81,9 +85,11 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("test") => test(&args[1..]),
         Some("image") => image::run(&args[1..]),
+        #[cfg(unix)]
+        Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [SUITE ...]\n       cargo xtask image [--debug]\n\nsuites, run in this order (all when none is named):"
+                "usage: cargo xtask test [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | down\n\nsuites, run in this order (all when none is named):"
             );
             for s in here() {
                 eprintln!("  {:<9} {}", s.name, s.about);

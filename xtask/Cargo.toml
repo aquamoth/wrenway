@@ -9,3 +9,5 @@ publish.workspace = true
 serde_json.workspace = true
 # The SHA-256 of what `cargo xtask image` downloads.
 ring.workspace = true
+# Signals for the hands-on lab's processes.
+rustix = { workspace = true, features = ["process"] }

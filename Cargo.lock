@@ -3229,6 +3229,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "ring",
+ "rustix",
  "serde_json",
 ]
 

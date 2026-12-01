@@ -48,6 +48,11 @@ mod linux {
         /// PATH) or TCP on the loopback (tcp:127.0.0.1:PORT).
         #[arg(long, value_name = "SOCKET", default_value = "/run/wrenway/hal.sock")]
         socket: Endpoint,
+
+        /// Let the LAN bridge reach sshd (port 22) too: the debug profile's. The shipped image has
+        /// no sshd and doesn't pass it.
+        #[arg(long)]
+        ssh: bool,
     }
 
     pub fn main() -> ExitCode {
@@ -78,7 +83,8 @@ mod linux {
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&ports));
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
-        let hal = Arc::new(DebianHal::new(ports));
+        let hal = DebianHal::new(ports);
+        let hal = Arc::new(if cli.ssh { hal.admitting_ssh() } else { hal });
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
         // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
         let kept = std::env::var_os("RUNTIME_DIRECTORY").map(|dir| PathBuf::from(dir).join("upstream.json"));

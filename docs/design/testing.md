@@ -120,6 +120,20 @@ The image ([#101](https://github.com/aquamoth/wrenway/issues/101)), both profile
 - **No login on the shipped image:** no getty starts and no login prompt appears on the console; `/bin/login` and sshd aren't installed. The debug profile logs in as root on the serial console with no password.
 - **The machine ID** is the VM's SMBIOS UUID, so it stays the same from boot to boot.
 
+## Checked by hand in the hands-on lab
+
+The lab ([#102](https://github.com/aquamoth/wrenway/issues/102)), as "The hands-on lab" in [`development.md`](../development.md) runs it, on the developer's computer (Ubuntu 24.04, kernel 7.0, QEMU 8.2.2, passt 2024-02), with both profiles:
+
+- **No root:** pasta's namespace, the bridges and taps in it, the ISP's NAT and dnsmasq, and both QEMUs with KVM run as the developer's user.
+- **The ports:** the HAL finds `1 = enp1s0, 2 = enp2s0`, port 1 on the ISP's bridge, as one PCIe root port per NIC gives.
+- **The WAN:** the box takes its lease on port 1 from the ISP, and its internet check (DNS and HTTPS to `github.com`) passes within a second of it.
+- **pasta's stray packet:** passt 2024-02 sends a window update without the ACK flag on a new connection. Connection tracking in the namespace takes it for invalid, so it isn't translated back, and the namespace answers it with a reset that kills the box's connection: the internet check never passed. The lab drops invalid packets from pasta.
+- **The client:** Xfce logs in by itself, and Firefox opens the doorway at `http://router.local/` (mDNS). HTTP and HTTPS reach the core, `ssh router.local` (debug profile) logs in as root with the lab's key through the HAL's `--ssh` rule, and the window closes and opens again with the client running on.
+- **Persistence:** a file in the client's home, the box's store, certificate and journal (with the same machine ID) survive `lab down` and `lab up`; a new build of the image starts the box's disk again.
+- **`lab down`** shuts both machines down by their power buttons in a few seconds. With both QEMUs stopped (`SIGSTOP`), it kills the namespace after its timeouts, and nothing is left.
+- **Not yet end to end: the client's lease.** The core hands the areas in order and stops at the first one the HAL refuses. When this was checked, the Debian HAL didn't converge rate limits ([#97](https://github.com/aquamoth/wrenway/issues/97), merged since) or internet off ([#96](https://github.com/aquamoth/wrenway/issues/96)) yet, so the DHCP area never came: port 2 stayed out of the bridge, and nothing served the LAN. For the client's checks above, port 2 was put in the bridge by hand on the debug console, and the client given an address on the LAN subnet by hand.
+- **mkosi without root loses ownership.** mkosi v26, run without root, maps only the developer's user into its sandbox, so every file in the image belongs to root: a package's own user owns nothing. The client fixes what it needs at boot (`lab/client/mkosi.extra/usr/lib/tmpfiles.d/lab-client.conf`). The box's image has the same: nothing in it was seen to break, but `/usr/lib/dbus-1.0/dbus-daemon-launch-helper`, for one, is `root:root` and not `root:messagebus`.
+
 ## Measurements handed to the Debian HAL
 
 These come from the research and belong to the Debian HAL's follow-up. They are run in the behaviour suite's containers where the host's kernel will do, and otherwise in the hands-on lab or on the alpha's box:

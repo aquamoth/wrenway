@@ -86,7 +86,7 @@ fn build(debug: bool) -> Result<PathBuf, String> {
     let tree = root.join("target/image-build").join(profile);
     remove(&tree)?;
     if debug {
-        developer_key(&tree)?;
+        authorized_keys(&tree)?;
     }
     programs(&root, &cache, &tree)?;
     web_ui(&root, &tree)?;
@@ -162,28 +162,55 @@ fn web_ui(root: &Path, tree: &Path) -> Result<(), String> {
     copy_dir(&root.join("web/dist"), &tree.join("usr/share/wrenway/web"))
 }
 
-/// The developer's public SSH key, the only one the debug image's sshd takes for root:
-/// `WRENWAY_SSH_KEY` names its file, or the first of `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`.
-fn developer_key(tree: &Path) -> Result<(), String> {
+/// The public SSH keys the debug image's sshd takes for root, and no others: the hands-on lab's,
+/// which its client holds ([`lab_key`]), and the developer's, when there is one: `WRENWAY_SSH_KEY`
+/// names its file, or the first of `~/.ssh/id_{ed25519,ecdsa,rsa}.pub`.
+fn authorized_keys(tree: &Path) -> Result<(), String> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME isn't set")?);
-    let key = match std::env::var_os("WRENWAY_SSH_KEY") {
-        Some(path) => PathBuf::from(path),
+    let developer = match std::env::var_os("WRENWAY_SSH_KEY") {
+        Some(path) => Some(PathBuf::from(path)),
         None => ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"]
             .iter()
             .map(|name| home.join(".ssh").join(name))
-            .find(|path| path.exists())
-            .ok_or("the debug image needs your public SSH key: make one with `ssh-keygen -t ed25519`, or name it in WRENWAY_SSH_KEY")?,
+            .find(|path| path.exists()),
     };
-    let text = std::fs::read_to_string(&key).map_err(|e| format!("{}: {e}", key.display()))?;
+    let lab = lab_key()?.with_extension("pub");
+    let mut text = String::new();
+    for key in [Some(lab), developer].into_iter().flatten() {
+        let key_text = std::fs::read_to_string(&key).map_err(|e| format!("{}: {e}", key.display()))?;
+        text.push_str(key_text.trim_end());
+        text.push('\n');
+        step(&format!("the debug image lets {} in as root", key.display()));
+    }
     let dir = tree.join("etc/ssh/authorized_keys.d");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    std::fs::write(dir.join("root"), text).map_err(|e| format!("{}: {e}", dir.display()))?;
-    step(&format!("the debug image lets {} in as root", key.display()));
-    Ok(())
+    std::fs::write(dir.join("root"), text).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// The hands-on lab's own SSH key (its private half), made the first time, in
+/// `$XDG_DATA_HOME/wrenway/lab/` or `~/.local/share/wrenway/lab/`, so it outlives `target/`. The
+/// lab's client image holds it, and the debug image lets its public half in.
+pub(crate) fn lab_key() -> Result<PathBuf, String> {
+    let data = match std::env::var_os("XDG_DATA_HOME") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(std::env::var_os("HOME").ok_or("HOME isn't set")?).join(".local/share"),
+    };
+    let dir = data.join("wrenway/lab");
+    let key = dir.join("id_ed25519");
+    if key.exists() && key.with_extension("pub").exists() {
+        return Ok(key);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for file in [key.clone(), key.with_extension("pub")] {
+        let _ = std::fs::remove_file(file);
+    }
+    step(&format!("making the lab's SSH key, {}", key.display()));
+    execute(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "wrenway-lab", "-f"]).arg(&key))?;
+    Ok(key)
 }
 
 /// mkosi at its pinned release, cloned once into the cache. Gives its program.
-fn mkosi(cache: &Path) -> Result<PathBuf, String> {
+pub(crate) fn mkosi(cache: &Path) -> Result<PathBuf, String> {
     let dir = cache.join(format!("mkosi-{MKOSI_TAG}"));
     if !dir.exists() {
         step(&format!("fetching mkosi {MKOSI_TAG}"));
@@ -210,7 +237,7 @@ fn mkosi(cache: &Path) -> Result<PathBuf, String> {
 
 /// mkosi's tools tree: Debian 13 with every program mkosi runs, built once into the cache. Delete
 /// it to build it again with newer packages.
-fn tools_tree(cache: &Path, mkosi: &Path) -> Result<PathBuf, String> {
+pub(crate) fn tools_tree(cache: &Path, mkosi: &Path) -> Result<PathBuf, String> {
     let name = format!("mkosi-{MKOSI_TAG}-trixie");
     let dir = cache.join("tools");
     let tools = dir.join(&name);
@@ -303,7 +330,7 @@ fn check_layout(raw: &Path) -> Result<(), String> {
 }
 
 /// `$XDG_CACHE_HOME/wrenway`, or `~/.cache/wrenway`.
-fn cache_dir() -> Result<PathBuf, String> {
+pub(crate) fn cache_dir() -> Result<PathBuf, String> {
     let base = match std::env::var_os("XDG_CACHE_HOME") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var_os("HOME").ok_or("HOME isn't set")?).join(".cache"),
@@ -318,7 +345,7 @@ fn step(what: &str) {
 }
 
 /// Runs a command with its output on the terminal.
-fn execute(command: &mut Command) -> Result<(), String> {
+pub(crate) fn execute(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let status = command.stdin(Stdio::null()).status().map_err(|e| format!("can't run {program}: {e}"))?;
     if status.success() { Ok(()) } else { Err(format!("{program} failed ({status})")) }
@@ -334,7 +361,7 @@ fn output(command: &mut Command) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn remove(dir: &Path) -> Result<(), String> {
+pub(crate) fn remove(dir: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", dir.display())),
         _ => Ok(()),

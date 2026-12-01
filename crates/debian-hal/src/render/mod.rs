@@ -79,6 +79,9 @@ pub struct Desired {
     /// The rate limits area, once the core has handed it in this run. Until then the HAL leaves the
     /// shaping as it is.
     pub rate_limits: Option<RateLimits>,
+    /// Whether the LAN bridge reaches sshd too: the debug profile's, which tells the HAL so on its
+    /// command line (`--ssh`). Not the core's to say.
+    pub ssh: bool,
 }
 
 /// The OS configuration that carries the desired state out.
@@ -212,6 +215,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
             if let Some(throttled) = &throttled {
                 rate_limits::firewall(&mut ruleset, throttled);
             }
+            if desired.ssh {
+                ruleset.admit_ssh();
+            }
             Some(ruleset)
         }
         None => None,
@@ -281,6 +287,7 @@ pub(crate) mod tests {
             dhcp: Dhcp { ports: served.to_vec() },
             reachability: None,
             rate_limits: None,
+            ssh: false,
         }
     }
 
@@ -418,5 +425,17 @@ pub(crate) mod tests {
         assert_eq!(netdev.len(), 1);
         assert!(netdev[0].chains.iter().any(|c| c.name == rate_limits::DOWN_CHAIN));
         assert!(netdev[0].sets.iter().any(|s| s.name == black_hole::SET));
+    }
+
+    #[test]
+    fn the_debug_profiles_sshd_is_reached_from_the_lan_only_when_the_hal_is_told_to() {
+        let mut debug = desired(Some(1), &[2]);
+        debug.reachability = Some(super::nftables::tests::reachability());
+        let plain = render(&debug, &ports()).unwrap().firewall.unwrap();
+        debug.ssh = true;
+
+        let mut admitted = plain.clone();
+        admitted.admit_ssh();
+        assert_eq!(render(&debug, &ports()).unwrap().firewall, Some(admitted));
     }
 }

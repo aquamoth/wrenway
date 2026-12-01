@@ -11,7 +11,8 @@
 //!     to another group since, keep the group the connection was opened in.
 //!   - `input` (policy drop): the box's own traffic and the replies to it pass. From the LAN bridge,
 //!     DNS, DHCP, mDNS and ping always pass, and management ([`MANAGEMENT`]) only for a group that
-//!     has it. From any other port nothing passes but the replies to the DHCP client there.
+//!     has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
+//!     any other port nothing passes but the replies to the DHCP client there.
 //!   - `forward` (policy drop): replies pass; a new connection from the LAN goes out of the WAN port
 //!     only for a group that has the internet. Nothing is opened from outside.
 //!   - `postrouting`: NAT out of the WAN port.
@@ -65,6 +66,9 @@ pub const DNS: u16 = 53;
 pub const DHCP_SERVER: u16 = 67;
 pub const MDNS: u16 = 5353;
 pub const DHCP_CLIENT: u16 = 68;
+
+/// The debug profile's sshd, which only a HAL told so lets the LAN bridge reach ([`Ruleset::admit_ssh`]).
+pub const SSH: u16 = 22;
 
 /// The priority of the chains that mark each connection with its group: after connection tracking.
 const MARKING: i32 = -150;
@@ -188,6 +192,20 @@ impl std::fmt::Display for Element {
 pub type SetKey = (Family, String, String);
 
 impl Ruleset {
+    /// Lets the LAN bridge reach sshd ([`SSH`]) too: the debug profile's, which the HAL is told
+    /// about on its command line. The shipped image has no sshd, and its HAL never does this.
+    pub fn admit_ssh(&mut self) {
+        let input = self
+            .tables
+            .iter_mut()
+            .filter(|t| t.family == Family::Inet)
+            .flat_map(|t| t.chains.iter_mut())
+            .find(|c| c.name == "input");
+        if let Some(input) = input {
+            input.rules.push(vec![from_the_lan(), is(payload("tcp", "dport"), json!(SSH)), accept()]);
+        }
+    }
+
     /// The commands that make the tables, their sets (without elements), chains and rules, in that
     /// order, as `nft -j` takes them.
     pub fn structure(&self) -> Vec<Value> {
@@ -803,5 +821,23 @@ pub(crate) mod tests {
             structure[2],
             json!({"add": {"map": {"family": "inet", "table": "wrenway", "name": "groups", "type": "ether_addr", "map": "verdict"}}})
         );
+    }
+
+    #[test]
+    fn admitting_ssh_lets_the_lan_bridge_reach_port_22_and_changes_nothing_else() {
+        let plain = ruleset(Some("wp1"), &reachability()).unwrap();
+        let mut debug = plain.clone();
+
+        debug.admit_ssh();
+
+        let input = |r: &Ruleset| chain(table(r, Family::Inet), "input").rules.clone();
+        let mut expected = input(&plain);
+        expected.push(vec![from_the_lan(), is(payload("tcp", "dport"), json!(22)), accept()]);
+        assert_eq!(input(&debug), expected);
+        assert_eq!(table(&debug, Family::Bridge), table(&plain, Family::Bridge));
+        let others = |r: &Ruleset| -> Vec<Chain> {
+            table(r, Family::Inet).chains.iter().filter(|c| c.name != "input").cloned().collect()
+        };
+        assert_eq!(others(&debug), others(&plain));
     }
 }

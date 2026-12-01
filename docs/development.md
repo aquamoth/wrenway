@@ -14,7 +14,8 @@ How to build, run and test Wrenway on your own computer, with no hardware and no
 | `crates/behaviour` | `wrenway-behaviour`: the behaviour suite. The testbed (`src/`: a container per test, its ports and clients, the core's end of the socket) and the tests (`tests/behaviour/`, one module per area). `container/` holds its Containerfile and its port table. Linux only. |
 | `image` | The appliance's image, for mkosi (see "The image" below): `mkosi.conf`, the image itself (Debian 13, the kernel and boot loader, the kernel command line); `mkosi.conf.d/packages.conf`, the shipped packages, which the behaviour suite's container installs too; `mkosi.extra/`, files at their path in the image that the behaviour suite's container has too (the HAL's units, its group, networkd's run directory and settings, dnsmasq's unit, Unbound's drop-in, avahi-daemon's configuration, `resolv.conf`); `image.extra/`, files only the image has (the closed ruleset, the core's units, the presets, the layout at first boot); `mkosi.repart/`, the partitions; `mkosi.finalize`, which moves `/etc` into `/usr`; `mkosi.profiles/debug/`, the debug profile. |
 | `web` | The web UI: React, Vite, Tailwind and pnpm. `src/api/` holds the generated client and the live hook, `src/setup/` the first-boot wizard with one folder per step, `src/signin/` the sign-in page, `src/daily/` the daily view's frame (its tab bar and its bottom sheets), `src/pages/` one folder per tab of the daily view, `src/devices/`, `src/groups/` and `src/schedules/` the rows and sheets of devices, access groups and schedules that several tabs show, `src/infrastructure/` the switches and access points (a row each, and the bottom sheet each opens: hand setup, the check, Trust, the Black hole) and the scan (its hook and the button that starts it), `src/pages/network/` the Network tab (its rows, the Wi-Fi to share, and `wifiCode.ts`, the Wi-Fi's QR code, which the tests work out too), `src/revisions/` the history (the list of revisions, in its sheet, and each revision's sheet, which rolls back to it), `src/confirm/` the confirm window (its banner, and how the page confirms a risky change it made), `src/ui/` the shared controls, `e2e/` the Playwright tests. |
-| `xtask` | The task runner: `cargo xtask test` runs the tests, `cargo xtask image` builds the image (`image.rs`, and `layout.rs`, which checks its partitions). |
+| `xtask` | The task runner: `cargo xtask test` runs the tests, `cargo xtask image` builds the image (`image.rs`, and `layout.rs`, which checks its partitions), `cargo xtask lab` runs the hands-on lab (`lab.rs`, and `lab/`: the namespace inside, the client's image, QMP). |
+| `lab` | The hands-on lab's own files: `client/`, the mkosi configuration of its desktop client (see "The hands-on lab" below). |
 
 ## Once, on a new computer
 
@@ -29,7 +30,7 @@ pnpm --dir web exec playwright install chromium
 
 On Linux, the behaviour suite also needs rootless podman, once, with root: `podman` and `uidmap` (on Debian and Ubuntu, `sudo apt install podman uidmap`), a subordinate ID range for your user in `/etc/subuid` and `/etc/subgid` (most distributions give new users one; otherwise `sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $USER`), and cgroup v2 with the `memory` and `pids` controllers delegated to your user (systemd's default). Nothing else runs as root. The suite's first run builds its container image, which needs the internet; the tests themselves never reach it. A missing piece fails the suite with what to run.
 
-Building the image (Linux only, see "The image" below) needs that same rootless podman, plus `git`, `curl`, `tar` and Python 3, which most distributions have; trying it needs QEMU and OVMF (on Debian and Ubuntu, `sudo apt install qemu-system-x86 qemu-utils ovmf`).
+Building the image (Linux only, see "The image" below) needs that same rootless podman, plus `git`, `curl`, `tar` and Python 3, which most distributions have; trying it in the hands-on lab needs QEMU, OVMF, pasta, dnsmasq, remote-viewer and nftables (on Debian and Ubuntu, `sudo apt install qemu-system-x86 qemu-utils ovmf passt dnsmasq-base virt-viewer nftables`).
 
 ## Run it
 
@@ -179,7 +180,7 @@ cargo xtask image --debug   # the debug profile:   target/image/wrenway-debug.ra
 - **What it leaves** in `target/image/`: `wrenway-<profile>.raw`, the disk image, and next to it the kernel image (`.efi`), its kernel and initrd, and the manifest of every package in it (`.manifest`, JSON). Each build replaces its own profile's files. The hands-on lab boots the newest build from there.
 - **The profiles:**
   - **shipped:** trixie's 6.12 kernel, `firmware-realtek`, the HAL, the core and the web UI, the packages in `packages.conf`, `avahi-daemon` limited to the LAN bridge, and the host name `router`. There is no login of any kind: no getty, no `/bin/login`, no sshd, and root is locked. There is no polkitd.
-  - **debug:** the same, plus sshd and a root login on the console: root has no password, and is logged in by itself on the first virtual console. sshd takes only your public key (`~/.ssh/id_ed25519.pub`, `id_ecdsa.pub` or `id_rsa.pub`, or the file `WRENWAY_SSH_KEY` names), and listens only on the LAN bridge, `lan`, starting when the HAL makes it.
+  - **debug:** the same, plus sshd and a root login on the console: root has no password, and is logged in by itself on the first virtual console. sshd takes only two public keys: the hands-on lab's (made the first time in `~/.local/share/wrenway/lab/`, so the lab's client can SSH in), and yours when you have one (`~/.ssh/id_ed25519.pub`, `id_ecdsa.pub` or `id_rsa.pub`, or the file `WRENWAY_SSH_KEY` names). It listens only on the LAN bridge, `lan`, starting when the HAL makes it, and the debug profile's HAL (`--ssh`) lets the LAN reach port 22; the shipped HAL lets nothing reach it.
 - **The layout** (ADR 0001):
 
   | Partition | Size | What it is |
@@ -191,7 +192,7 @@ cargo xtask image --debug   # the debug profile:   target/image/wrenway-debug.ra
 
   Root is an empty tmpfs on every boot. `/etc` is the image's own, kept in `/usr/share/factory/etc` and bound read-only over `/etc` by the initrd, so it is checked by verity with `/usr`. The machine ID comes from the firmware (SMBIOS), since `/etc` can't keep one.
 - **How it boots:** `nftables.service` loads the closed ruleset (`/etc/nftables.conf`: nothing forwarded, nothing arriving but on loopback) before any interface is configured, and nothing flushes it, not even a shutdown. Then systemd opens the HAL's socket and ports 443 and 80, and starts the core; the core's first connection starts the HAL. What starts at boot is only what `10-wrenway.preset` names.
-- **Try it in QEMU**, until the hands-on lab exists. It boots on a copy-on-write layer, so the image stays as built; the debug profile's console asks for a login (`root`, no password) on the terminal, and `Ctrl-A x` stops it:
+- **Try it** in the hands-on lab (below). For a quick look at the boot alone, without the lab, it also boots in plain QEMU on a copy-on-write layer, so the image stays as built; the debug profile's console asks for a login (`root`, no password) on the terminal, and `Ctrl-A x` stops it:
 
   ```sh
   dir=$(mktemp -d)
@@ -211,6 +212,28 @@ cargo xtask image --debug   # the debug profile:   target/image/wrenway-debug.ra
   3. Write the image onto the box's internal disk: `sudo dd if=wrenway-shipped.raw of=/dev/DISK bs=4M conv=fsync status=progress`, with the internal disk's name from `lsblk`. The disk must hold at least the image (about 5 GiB); systemd-repart grows `/var` into the rest at first boot.
   4. In the firmware's setup: UEFI boot, Secure Boot off.
   5. Reboot without the stick, and plug the cables in.
+
+## The hands-on lab
+
+The lab boots the image as built, unchanged, in QEMU/KVM on your own computer, with real internet and a Debian desktop on its LAN port, so you can try the router as a household would. It runs without root, on Linux only. `xtask/src/lab.rs` is the tool; `lab/client/` is the client's mkosi configuration.
+
+```sh
+cargo xtask image             # once per change to the image (or --debug)
+cargo xtask lab up            # the shipped image; `lab up --debug` boots the debug one
+cargo xtask lab desktop       # opens the client's window again
+cargo xtask lab down          # stops everything
+```
+
+- **It needs** what building the image needs, and QEMU with KVM (your user in the `kvm` group), OVMF, `pasta`, dnsmasq, `remote-viewer` and nftables: on Debian and Ubuntu, `sudo apt install qemu-system-x86 qemu-utils ovmf passt dnsmasq-base virt-viewer nftables`. Nothing of it runs as root, and the system's dnsmasq service isn't used.
+- **`lab up`** boots the newest build of the image (`target/image/wrenway-shipped.raw`, or `wrenway-debug.raw` with `--debug`) and the client, opens the client's window, and returns once both run. The first time it builds the client's image with mkosi (Debian 13, Xfce, Firefox ESR; a few minutes) into `target/lab/client/`; delete that directory to build it again with Debian's newest packages. A lab that is up already is an error; `lab down` first.
+- **The box** has two virtio-net ports on `q35`, each behind its own PCIe root port, so port 1 is the WAN side and port 2 the LAN, as the HAL numbers them by PCI address. Its machine ID stays the same from boot to boot. Its serial console, which gets systemd's messages, is logged to `target/lab/box-serial.log`; on the debug image it is a root shell too: `socat -,rawer,escape=0x1d UNIX-CONNECT:$XDG_RUNTIME_DIR/wrenway-lab/box.console` (`Ctrl-]` leaves it).
+- **The internet** comes from an ISP on port 1: `203.0.113.1`, whose dnsmasq hands the box its WAN lease and forwards DNS to your computer's own DNS servers, and NAT out through `pasta`, which reaches the internet through your computer's sockets. The ISP reaches no private address (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, link-local), so nothing in the lab touches your home network; its leases are kept in memory only.
+- **The client** is on port 2, with the hardware address `52:54:00:00:02:01`, always, so the box knows it from run to run. It logs in as `user` (no password) into Xfce, and Firefox opens `http://router.local/`. Its desktop opens in a `remote-viewer` window (SPICE, on a Unix socket); closing the window leaves the client running, and `lab desktop` opens it again. On the debug image, `ssh router.local` in its terminal logs into the box as root with the lab's key.
+- **The disks persist** in `target/lab/`: the box's (one per image, `box-shipped.qcow2` and `box-debug.qcow2`) and the client's are copy-on-write layers over their images, with the firmware's variables next to them. A new build of an image starts its disk again, as installing a new build on the box does, so first boot comes again. Delete a disk to start it again by hand.
+- **`lab down`** presses each machine's power button and waits up to 90 seconds for them to shut down, then stops QEMU, and closes the window. With no lab up it does nothing.
+- **Logs** are in `target/lab/`: `lab.log` (the namespace, and the ISP's dnsmasq: the box's lease is the `DHCPACK` line), `box-serial.log`, `client-serial.log`, `box-qemu.log`, `client-qemu.log` and `viewer.log`.
+- **Every command** exits 0 when done, 1 when it couldn't be done (it says why), and 2 when its command line is wrong, and none waits for a keypress, so an agent can drive the lab too. The client runs QEMU's guest agent on `$XDG_RUNTIME_DIR/wrenway-lab/client.agent`, so an agent can run commands in it (`guest-exec`); QMP is on `box.qmp` and `client.qmp` there.
+- **How it is wired:** `pasta` makes one unprivileged user, network and PID namespace, and `cargo xtask lab namespace` runs inside it: a bridge per box port (`port1`, `port2`), a tap per NIC on them, the ISP's address and dnsmasq on `port1`, and the two QEMUs. The lab's sockets and process IDs are in `$XDG_RUNTIME_DIR/wrenway-lab/`. The debug image lets the lab's SSH key in (`~/.local/share/wrenway/lab/id_ed25519`, made the first time an image or the client is built), and the client's image holds it.
 
 ## The REST API and the generated client
 

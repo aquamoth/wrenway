@@ -1,0 +1,13 @@
+#!/bin/sh
+# The household member's account, `user`, with no password: lightdm logs it in by itself. Its home
+# is made at boot (tmpfiles.d/lab-client.conf), with the lab's SSH key from /etc/skel (an extra tree
+# `cargo xtask lab up` passes in).
+set -e
+id user >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --comment "Household member" user
+passwd --delete user
+# The checkout's files may be writable by their group, which ssh refuses in its configuration.
+chmod 0644 /etc/ssh/ssh_config.d/lab-client.conf
+# Names are resolved by systemd-resolved, which asks the box's DHCP-given DNS server, and mDNS for
+# router.local.
+ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+systemctl set-default graphical.target

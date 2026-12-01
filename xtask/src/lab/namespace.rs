@@ -1,0 +1,229 @@
+//! Inside the lab's namespace, which pasta made: wires the cables and the ISP, starts the
+//! machines, says when they run, and ends when both have stopped. Its output, and the ISP's, go to
+//! `target/lab/lab.log`.
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitCode, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+/// The ISP's side of the box's WAN port: its address, and the leases it hands out.
+const ISP: &str = "203.0.113.1";
+const ISP_PREFIX: u8 = 24;
+const ISP_LEASES: &str = "203.0.113.100,203.0.113.199,255.255.255.0,1h";
+
+/// The ISP's NAT out of pasta's interface, which never reaches a private or link-local address: the
+/// lab touches nothing on the computer's own network.
+///
+/// pasta (2024-02) sends a window update without the ACK flag on a new connection. Connection
+/// tracking takes it for invalid, so it isn't translated back and reaches the namespace itself,
+/// which answers with a reset that kills the box's connection. So invalid packets from pasta are
+/// dropped.
+const RULESET: &str = r#"
+table ip lab {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname "uplink" ct state invalid drop
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		oifname "uplink" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop
+	}
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "uplink" masquerade
+	}
+}
+"#;
+
+pub fn run(plan: &Path) -> ExitCode {
+    match supervise(plan) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            say(&e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn say(what: &str) {
+    eprintln!("lab: {what}");
+}
+
+/// A machine as `lab up` planned it.
+struct Machine {
+    name: String,
+    argv: Vec<String>,
+    log: PathBuf,
+    qmp: PathBuf,
+}
+
+/// Children that are killed if the lab doesn't come up.
+struct Started(Vec<(String, Child)>);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        for (_, child) in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn supervise(plan: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(plan).map_err(|e| format!("{}: {e}", plan.display()))?;
+    let plan: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", plan.display()))?;
+    let path = |v: &Value| PathBuf::from(v.as_str().unwrap_or_default());
+    let dns: Vec<String> =
+        plan["dns"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
+    let machines: Vec<Machine> = plan["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| Machine {
+            name: m["name"].as_str().unwrap_or_default().into(),
+            argv: m["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
+            log: path(&m["log"]),
+            qmp: path(&m["qmp"]),
+        })
+        .collect();
+
+    wire()?;
+    let mut started = Started(Vec::new());
+    started.0.push(("ISP's dnsmasq".into(), isp(&dns)?));
+    // dnsmasq stops at once when it can't start.
+    thread::sleep(Duration::from_millis(500));
+    if let Ok(Some(status)) = started.0[0].1.try_wait() {
+        return Err(format!("the ISP's dnsmasq stopped at once ({status})"));
+    }
+    for machine in &machines {
+        let log = fs::File::create(&machine.log).map_err(|e| format!("{}: {e}", machine.log.display()))?;
+        let err = log.try_clone().map_err(|e| e.to_string())?;
+        let child = Command::new(&machine.argv[0])
+            .args(&machine.argv[1..])
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(err)
+            .spawn()
+            .map_err(|e| format!("can't start the {}: {e}", machine.name))?;
+        started.0.push((machine.name.clone(), child));
+    }
+    // Each machine is running once QEMU listens on its QMP socket.
+    let since = Instant::now();
+    for machine in &machines {
+        while !machine.qmp.exists() {
+            for (name, child) in &mut started.0 {
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Err(format!("the {name} stopped at once ({status}); see its log"));
+                }
+            }
+            if since.elapsed() > Duration::from_secs(30) {
+                return Err(format!("the {}'s QEMU didn't start; see {}", machine.name, machine.log.display()));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        say(&format!("the {} is running", machine.name));
+    }
+    let ready = path(&plan["ready"]);
+    fs::write(&ready, "").map_err(|e| format!("{}: {e}", ready.display()))?;
+
+    // The lab runs until both machines have stopped.
+    let mut children = std::mem::take(&mut started.0);
+    let mut isp = children.remove(0).1;
+    while !children.is_empty() {
+        thread::sleep(Duration::from_millis(500));
+        children.retain_mut(|(name, child)| match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                say(&format!("the {name} stopped ({status})"));
+                false
+            }
+            Err(_) => false,
+        });
+    }
+    let _ = isp.kill();
+    let _ = isp.wait();
+    let _ = fs::remove_file(&ready);
+    say("down");
+    Ok(())
+}
+
+/// The cables: a bridge per box port, the machines' taps on them, the ISP's address on port 1, and
+/// forwarding with NAT out of pasta's interface.
+fn wire() -> Result<(), String> {
+    let isp = format!("{ISP}/{ISP_PREFIX}");
+    let steps: &[&[&str]] = &[
+        &["link", "set", "lo", "up"],
+        &["link", "add", "port1", "type", "bridge"],
+        &["link", "add", "port2", "type", "bridge"],
+        &["tuntap", "add", "box1", "mode", "tap"],
+        &["tuntap", "add", "box2", "mode", "tap"],
+        &["tuntap", "add", "client", "mode", "tap"],
+        &["link", "set", "box1", "master", "port1", "up"],
+        &["link", "set", "box2", "master", "port2", "up"],
+        &["link", "set", "client", "master", "port2", "up"],
+        &["link", "set", "port1", "up"],
+        &["link", "set", "port2", "up"],
+        &["address", "add", &isp, "dev", "port1"],
+    ];
+    for step in steps {
+        ip(Command::new("ip").args(*step))?;
+    }
+    fs::write("/proc/sys/net/ipv4/ip_forward", "1").map_err(|e| format!("can't turn forwarding on: {e}"))?;
+    let mut nft = Command::new("nft")
+        .args(["-f", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run nft: {e}"))?;
+    nft.stdin.take().expect("piped").write_all(RULESET.as_bytes()).map_err(|e| format!("nft: {e}"))?;
+    let status = nft.wait().map_err(|e| format!("nft: {e}"))?;
+    if !status.success() {
+        return Err(format!("nft failed ({status})"));
+    }
+    say(&format!("wired: port1 (the ISP, {isp}) and port2"));
+    Ok(())
+}
+
+/// The ISP's dnsmasq on port 1: DHCP for the box's WAN port, and DNS forwarded to the computer's
+/// servers. Its leases are kept in memory only (its AppArmor profile lets it write nowhere of
+/// ours), and its log is copied into ours.
+fn isp(dns: &[String]) -> Result<Child, String> {
+    let mut command = Command::new("dnsmasq");
+    command
+        .args(["--keep-in-foreground", "--conf-file=/dev/null", "--pid-file", "--user=root", "--group="])
+        .args(["--interface=port1", "--bind-interfaces", "--no-hosts", "--no-resolv", "--leasefile-ro"])
+        .arg(format!("--dhcp-range={ISP_LEASES}"))
+        .arg(format!("--dhcp-option=option:router,{ISP}"))
+        .args(["--dhcp-authoritative", "--log-facility=-"]);
+    for server in dns {
+        command.arg(format!("--server={server}"));
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run dnsmasq: {e}"))?;
+    let stderr = child.stderr.take().expect("piped");
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            eprintln!("isp: {line}");
+        }
+    });
+    Ok(child)
+}
+
+fn ip(command: &mut Command) -> Result<(), String> {
+    let line = format!("{} {}", command.get_program().to_string_lossy(), {
+        let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        args.join(" ")
+    });
+    let status = command.stdin(Stdio::null()).status().map_err(|e| format!("can't run {line}: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("{line} failed ({status})")) }
+}
