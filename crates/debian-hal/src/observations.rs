@@ -1,5 +1,6 @@
 //! The observation stream: what the HAL knows now, for a core that starts observing, and each new
-//! thing it sees, for every core observing. So far: what each port sees upstream.
+//! thing it sees, for every core observing. So far: what each port sees upstream, and the leases
+//! the DHCP server hands out.
 
 use std::{
     collections::BTreeMap,
@@ -10,24 +11,39 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use tokio_stream::wrappers::BroadcastStream;
-use wrenway_hal::{Observation, Upstream};
+use wrenway_hal::{Lease, Observation, Upstream};
 
-/// How long a core that starts observing waits for the HAL's first look at its ports, so that it
-/// never hears "nothing upstream" from a HAL that just hasn't looked yet.
+/// How long a core that starts observing waits for the HAL's first look at its ports and at the
+/// lease file, so that it never hears "nothing upstream" or "no leases" from a HAL that just hasn't
+/// looked yet.
 const FIRST_LOOK_WITHIN: Duration = Duration::from_secs(3);
 
 /// What the HAL knows, and the live feed to every observing core.
 pub struct Observations {
-    /// What each port sees upstream now, as last reported.
-    upstream: Mutex<BTreeMap<u32, Upstream>>,
+    known: Mutex<Known>,
     live: broadcast::Sender<Observation>,
     /// Whether the HAL has looked at its ports once.
     looked: watch::Sender<bool>,
+    /// Whether the HAL has read the lease file once.
+    read_leases: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// What each port sees upstream now, as last reported.
+    upstream: BTreeMap<u32, Upstream>,
+    /// Each device's lease now, by its hardware address.
+    leases: BTreeMap<String, Lease>,
 }
 
 impl Default for Observations {
     fn default() -> Self {
-        Observations { upstream: Mutex::default(), live: broadcast::channel(256).0, looked: watch::channel(false).0 }
+        Observations {
+            known: Mutex::default(),
+            live: broadcast::channel(256).0,
+            looked: watch::channel(false).0,
+            read_leases: watch::channel(false).0,
+        }
     }
 }
 
@@ -37,34 +53,71 @@ impl Observations {
     pub fn upstreams(&self, now: Vec<Upstream>) {
         let mut known = self.lock();
         for upstream in now {
-            if known.get(&upstream.port) != Some(&upstream) {
+            if known.upstream.get(&upstream.port) != Some(&upstream) {
                 tracing::info!(
                     "port {}: {}",
                     upstream.port,
                     upstream.lease.as_ref().map_or("no lease".into(), |l| format!("a lease of {}", l.address))
                 );
                 let _ = self.live.send(Observation::upstream(upstream.clone()));
-                known.insert(upstream.port, upstream);
+                known.upstream.insert(upstream.port, upstream);
             }
         }
         self.looked.send_replace(true);
     }
 
-    /// The stream for a core that starts observing now: first what the HAL knows (each port with a
-    /// lease), then each new thing it sees.
+    /// A device got a lease, or renewed it: sent to every observing core, even when it is the same
+    /// lease again, since the device asked again.
+    pub fn leased(&self, lease: Lease) {
+        let mut known = self.lock();
+        tracing::info!("{} has a lease of {}", lease.hardware_address, lease.ip_address);
+        let _ = self.live.send(Observation::lease(lease.clone()));
+        known.leases.insert(lease.hardware_address.clone(), lease);
+    }
+
+    /// The lease of the device with this hardware address ended. The contract has no word for it: a
+    /// core that starts observing later just doesn't hear that lease.
+    pub fn lease_ended(&self, hardware_address: &str) {
+        self.lock().leases.remove(hardware_address);
+    }
+
+    /// The leases in the lease file now, which are the ones dnsmasq holds. Each that is new or
+    /// changed is sent to every observing core; one the HAL knew and the file no longer has is
+    /// forgotten.
+    pub fn leases_in_file(&self, leases: Vec<Lease>) {
+        let mut known = self.lock();
+        let mut now = BTreeMap::new();
+        for lease in leases {
+            if known.leases.get(&lease.hardware_address) != Some(&lease) {
+                tracing::info!("{} has a lease of {} (in the lease file)", lease.hardware_address, lease.ip_address);
+                let _ = self.live.send(Observation::lease(lease.clone()));
+            }
+            now.insert(lease.hardware_address.clone(), lease);
+        }
+        known.leases = now;
+        self.read_leases.send_replace(true);
+    }
+
+    /// The stream for a core that starts observing now: first what the HAL knows (each device's
+    /// lease, and each port with a lease upstream), then each new thing it sees.
     pub async fn observe(&self) -> BoxStream<'static, Observation> {
-        let mut looked = self.looked.subscribe();
-        let _ = tokio::time::timeout(FIRST_LOOK_WITHIN, looked.wait_for(|looked| *looked)).await;
+        let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
+        let first_look = async {
+            let _ = looked.wait_for(|looked| *looked).await;
+            let _ = read.wait_for(|read| *read).await;
+        };
+        let _ = tokio::time::timeout(FIRST_LOOK_WITHIN, first_look).await;
         // Under the lock, so that a report sent meanwhile is heard exactly once.
         let known = self.lock();
-        let first: Vec<Observation> =
-            known.values().filter(|u| u.lease.is_some()).cloned().map(Observation::upstream).collect();
+        let leases = known.leases.values().cloned().map(Observation::lease);
+        let upstream = known.upstream.values().filter(|u| u.lease.is_some()).cloned().map(Observation::upstream);
+        let first: Vec<Observation> = leases.chain(upstream).collect();
         let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
         futures_util::stream::iter(first).chain(live).boxed()
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<u32, Upstream>> {
-        self.upstream.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -85,9 +138,18 @@ mod tests {
         Upstream { port, lease: Some(lease) }
     }
 
+    fn lease(n: u8, ip_address: &str) -> Lease {
+        Lease {
+            hardware_address: format!("02:00:00:00:00:{n:02x}"),
+            ip_address: ip_address.into(),
+            hostname: Some(format!("device-{n}")),
+        }
+    }
+
     #[tokio::test]
     async fn a_core_that_starts_observing_hears_each_lease_first_then_only_what_changes() {
         let observations = Observations::default();
+        observations.leases_in_file(vec![]);
         observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None }]);
 
         let mut stream = observations.observe().await;
@@ -106,5 +168,37 @@ mod tests {
         observations.upstreams(vec![leased(3)]);
 
         assert_eq!(stream.next().await, Some(Observation::upstream(leased(3))));
+    }
+
+    #[tokio::test]
+    async fn a_core_that_starts_observing_hears_every_devices_lease_first_then_each_renewal() {
+        let observations = Observations::default();
+        observations.upstreams(vec![]);
+        observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(2, "192.168.37.11")]);
+        observations.leased(lease(3, "192.168.37.12"));
+        observations.lease_ended("02:00:00:00:00:02");
+
+        let mut stream = observations.observe().await;
+        observations.leased(lease(1, "192.168.37.10"));
+
+        assert_eq!(stream.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))), "renewed");
+    }
+
+    #[tokio::test]
+    async fn reading_the_lease_file_again_tells_only_what_is_new_and_forgets_what_it_no_longer_has() {
+        let observations = Observations::default();
+        observations.upstreams(vec![]);
+        observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(2, "192.168.37.11")]);
+        let mut stream = observations.observe().await;
+        let _known_first = (stream.next().await, stream.next().await);
+
+        observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(3, "192.168.37.12")]);
+        let mut later = observations.observe().await;
+
+        assert_eq!(stream.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));
+        assert_eq!(later.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))));
+        assert_eq!(later.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));
     }
 }

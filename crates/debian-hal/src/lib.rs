@@ -12,11 +12,13 @@
 //! - [`render`]: the renderer: the desired state of every area in, the OS configuration out.
 //! - [`readback`]: each tool's listing parsed, and compared with what was rendered.
 //! - [`upstream`]: what each port sees upstream, folded into `upstream` observations.
+//! - [`leases`]: the leases the DHCP server hands out, from its lease file and its lease signals.
 //!
 //! Edges, kept thin:
 //!
 //! - [`converge`]: the convergers, one per tool, each with the smallest change (its plan is pure).
-//! - [`tools`]: running `ip`, `nft` and `networkctl`, and reading what they list.
+//! - [`tools`]: running `ip`, `nft`, `networkctl` and `systemctl`, and reading what they list.
+//! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
 //! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs.
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
 //!   whatever the timer).
@@ -27,10 +29,13 @@
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
+#[cfg(target_os = "linux")]
+pub mod bus;
 pub mod clock;
 pub mod converge;
 pub mod hal;
 pub mod interfaces;
+pub mod leases;
 pub mod observations;
 pub mod ports;
 pub mod readback;

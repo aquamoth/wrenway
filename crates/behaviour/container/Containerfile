@@ -5,12 +5,22 @@ FROM docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d
 
 # The shipped image's packages, from image/mkosi.conf.d/packages.conf, installed as mkosi
 # installs them. Then the testbed's own tools, which never go in the image: socat for the core's
-# stand-in and for connections from clients, tcpdump for a pcap of each port.
+# stand-in and for connections from clients, tcpdump for a pcap of each port, busybox for its DHCP
+# client (udhcpc), which clients ask for an address with.
 ARG PACKAGES
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump busybox \
  && rm -rf /var/lib/apt/lists/*
+
+# The host's AppArmor profile for dnsmasq (/usr/{bin,sbin}/dnsmasq, on Ubuntu) confines the
+# container's dnsmasq too: it may read no configuration in /run/wrenway-hal, and it takes no signal
+# from the container's systemd, so it could be neither started nor stopped. A profile attaches by
+# the program's real path, so the binary moves, and its path stays as a link: the units run it as
+# the image does, unconfined.
+RUN mkdir -p /usr/lib/wrenway-testbed \
+ && mv /usr/sbin/dnsmasq /usr/lib/wrenway-testbed/dnsmasq \
+ && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq
 
 # The shipped image's own files (image/mkosi.extra): the HAL's units, its group, networkd's
 # directory. The HAL's binary is bind-mounted at /usr/libexec/wrenway/ when a test starts.

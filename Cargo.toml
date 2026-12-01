@@ -41,6 +41,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 utoipa = { version = "6", features = ["jiff_0_2"] }
 utoipa-axum = "0.3"
+# D-Bus, the system bus: the Debian HAL follows dnsmasq's lease signals on it. On Tokio, without its
+# default runtime.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 # Varlink: zlink's core alone, without its `std` feature, which passes file descriptors and so
 # builds only on Unix. Our own transport (`wrenway_hal::varlink::Endpoint`) carries it over a Unix
 # socket or loopback TCP, the same code on Linux and on Windows. Named `zlink`, as its macros expect.

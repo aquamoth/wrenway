@@ -1,5 +1,5 @@
-//! Running the OS's own tools (`ip`, `nft`, `networkctl`), and reading what they list. A thin
-//! edge: what the output means is the readback's (pure) business.
+//! Running the OS's own tools (`ip`, `nft`, `networkctl`, `systemctl`), and reading what they list.
+//! A thin edge: what the output means is the readback's (pure) business.
 
 use std::{collections::BTreeMap, process::Stdio};
 

@@ -12,7 +12,12 @@
 //!
 //! [`networks`] runs them in order, then reads the area back until it matches, within the core's
 //! time limit for the call.
+//!
+//! - [`dnsmasq`]: the DHCP area's server. Its file is written only when it differs, and its unit
+//!   started when it isn't running, or restarted when its file changed (only the LAN subnet changes
+//!   it). Then it is read back.
 
+pub mod dnsmasq;
 pub mod networkd;
 pub mod rules;
 pub mod sysctl;

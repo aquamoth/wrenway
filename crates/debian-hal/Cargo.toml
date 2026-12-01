@@ -26,9 +26,10 @@ tracing-subscriber.workspace = true
 [target.'cfg(unix)'.dependencies]
 sd-notify.workspace = true
 
-# The clock's timer: a timerfd with cancel-on-set.
+# The clock's timer: a timerfd with cancel-on-set; and the system bus, for dnsmasq's lease signals.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["time"] }
+zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

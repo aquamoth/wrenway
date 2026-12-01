@@ -20,6 +20,19 @@ pub struct Prepared {
     pub hal: PathBuf,
     /// `test-results/behaviour/`: where a failing test leaves its evidence.
     pub results: PathBuf,
+    /// How many containers may run at once (see [`containers_at_once`]).
+    pub containers: usize,
+}
+
+/// The inotify instances one container takes at most: systemd as PID 1 and its daemons take
+/// about eight.
+const INOTIFY_PER_CONTAINER: usize = 12;
+
+/// How many containers may run at once, when the user may hold `max` inotify instances and holds
+/// `in_use` now. Every container's systemd counts against the user's own limit
+/// (`fs.inotify.max_user_instances`, often 128), and a container that can't get one stops at boot.
+pub fn containers_at_once(max: usize, in_use: usize) -> usize {
+    (max.saturating_sub(in_use) / INOTIFY_PER_CONTAINER).max(1)
 }
 
 /// The label on every container of the suite: the process id of the run that started it.
@@ -57,7 +70,31 @@ fn prepare() -> Result<Prepared, String> {
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    Ok(Prepared { image, hal, results })
+    let containers = containers();
+    Ok(Prepared { image, hal, results, containers })
+}
+
+/// How many containers may run at once on this host now, written to the run's output.
+fn containers() -> usize {
+    let max = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_instances")
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(128);
+    // Each process of the user's own that holds inotify instances, as far as /proc shows them.
+    let in_use = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|process| std::fs::read_dir(process.path().join("fd")).ok())
+        .flat_map(|fds| fds.flatten())
+        .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == "anon_inode:inotify"))
+        .count();
+    let containers = containers_at_once(max, in_use);
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use)"
+    );
+    containers
 }
 
 /// Rootless podman, with `newuidmap`, a subordinate ID range and cgroup v2 delegated to the user.
@@ -197,5 +234,13 @@ mod tests {
         assert_eq!(glibc_version("glibc 2.41.9000"), Some((2, 41)));
         assert_eq!(glibc_version(""), None);
         assert!(glibc_version("glibc 2.42").unwrap() > TRIXIE_GLIBC);
+    }
+
+    #[test]
+    fn containers_run_at_once_as_far_as_the_free_inotify_instances_go_and_one_always_does() {
+        assert_eq!(containers_at_once(128, 68), 5);
+        assert_eq!(containers_at_once(8192, 68), 677);
+        assert_eq!(containers_at_once(128, 128), 1);
+        assert_eq!(containers_at_once(128, 200), 1);
     }
 }

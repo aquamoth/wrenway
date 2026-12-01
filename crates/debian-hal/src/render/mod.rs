@@ -9,10 +9,16 @@
 //! - **the routing rules** the HAL owns: the connected routes in `main` first, then the WAN's
 //!   table, so the WAN port's lease is the one default route;
 //! - **the nftables ruleset** ([`nftables`]): NAT out of the WAN port;
-//! - **the sysctls** the HAL relies on, each set, never assumed.
+//! - **the sysctls** the HAL relies on, each set, never assumed;
+//!
+//! and the DHCP area's server:
+//!
+//! - **dnsmasq's configuration** ([`dnsmasq`]): DHCPv4 only, on the bridge, from the rest of the
+//!   LAN subnet.
 //!
 //! Later areas add to [`Desired`], to [`Os`] and to the rendering of the tools they share.
 
+pub mod dnsmasq;
 pub mod networkd;
 pub mod nftables;
 
@@ -61,6 +67,8 @@ pub struct Os {
     pub nftables: String,
     /// The sysctls the HAL relies on.
     pub sysctls: Vec<Sysctl>,
+    /// dnsmasq's configuration file: the DHCP server on the LAN bridge.
+    pub dnsmasq: String,
 }
 
 /// The LAN bridge as it should be.
@@ -149,6 +157,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         bridge: Bridge { address, prefix: networks.lan_prefix, members },
         rules,
         nftables: nftables::ruleset(wan.and_then(|p| p.interface.as_deref())),
+        dnsmasq: dnsmasq::config(address, networks.lan_prefix),
         sysctls: sysctls(ports),
     })
 }

@@ -12,7 +12,10 @@
 //!   are in it and no other port is in any bridge;
 //! - **networkd's view** ([`networkd::links`]): every link the HAL configures is configured by the
 //!   HAL's file (a DHCP client may still be waiting for its lease);
-//! - **networkd's files** ([`files::settings`]): exactly the HAL's, as networkd would read them.
+//! - **networkd's files** ([`files::settings`]): exactly the HAL's, as networkd would read them;
+//!
+//! and the DHCP area ([`dhcp`]): dnsmasq's configuration file is the HAL's, which also holds its
+//! locked shape (a `dhcp-script` added by hand is a difference), and its unit is active.
 
 pub mod files;
 pub mod ip;
@@ -23,7 +26,7 @@ use std::collections::BTreeMap;
 use crate::{
     ports::Port,
     render::{
-        BRIDGE, Os,
+        BRIDGE, Os, dnsmasq,
         networkd::{DIRECTORY, port_file},
     },
 };
@@ -112,6 +115,32 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
         differences.push(format!("{DIRECTORY}/{name} isn't the HAL's"));
     }
 
+    differences
+}
+
+/// What the box has of the DHCP server now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenDhcp {
+    /// dnsmasq's configuration file, when it is there.
+    pub config: Option<String>,
+    /// The state of dnsmasq's unit, as systemd says it: `active`, `inactive`, `failed`, ….
+    pub unit: String,
+}
+
+/// How the DHCP area differs from `os`, in the HAL's words; empty when it doesn't. Its ports are the
+/// bridge's members, which the networks area reads back.
+pub fn dhcp(os: &Os, seen: &SeenDhcp) -> Vec<String> {
+    let mut differences = Vec::new();
+    match &seen.config {
+        None => differences.push(format!("{} is missing", dnsmasq::CONFIG)),
+        Some(text) if dnsmasq::settings(text) != dnsmasq::settings(&os.dnsmasq) => {
+            differences.push(format!("{} isn't as the HAL wrote it", dnsmasq::CONFIG))
+        }
+        Some(_) => {}
+    }
+    if seen.unit != "active" {
+        differences.push(format!("{} is {}", dnsmasq::UNIT, seen.unit));
+    }
     differences
 }
 
@@ -214,6 +243,22 @@ mod tests {
                 "networkd has lan configuring",
                 "networkd configures wp2 by no file, not /run/systemd/network/20-wrenway-port-2.network",
             ]
+        );
+    }
+
+    #[test]
+    fn the_dhcp_server_is_as_rendered_when_its_file_is_the_hals_and_its_unit_is_active() {
+        let os = render(&desired(Some(1), &[2]), &ports()).unwrap();
+        let seen = |config: Option<String>, unit: &str| SeenDhcp { config, unit: unit.into() };
+
+        assert_eq!(dhcp(&os, &seen(Some(format!("# a note\n{}", os.dnsmasq)), "active")), Vec::<String>::new());
+        assert_eq!(
+            dhcp(&os, &seen(Some(format!("{}dhcp-script=/bin/sh\n", os.dnsmasq)), "active")),
+            ["/run/wrenway-hal/dnsmasq.conf isn't as the HAL wrote it"]
+        );
+        assert_eq!(
+            dhcp(&os, &seen(None, "failed")),
+            ["/run/wrenway-hal/dnsmasq.conf is missing", "wrenway-dnsmasq.service is failed"]
         );
     }
 

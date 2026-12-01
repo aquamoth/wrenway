@@ -10,13 +10,16 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    sync::{OwnedSemaphorePermit, Semaphore},
+};
 use wrenway_hal::varlink::Endpoint;
 
 use crate::{
@@ -37,6 +40,12 @@ pub const ISP_ROUTER: &str = "198.51.100.1";
 /// Where, inside the container, the evidence of a failing test is gathered.
 const EVIDENCE: &str = "/var/tmp/wrenway-evidence";
 
+/// The testbed's own files inside the container.
+const TESTBED: &str = "/run/wrenway-testbed";
+
+/// The script busybox's DHCP client runs with each lease.
+const UDHCPC_SCRIPT: &str = "/run/wrenway-testbed/udhcpc";
+
 /// Set to `1`, a failing test's container is kept running for a look, and its name printed.
 pub const KEEP: &str = "WRENWAY_BEHAVIOUR_KEEP";
 
@@ -54,6 +63,8 @@ pub struct Testbed {
     record: Arc<Record>,
     /// The port the ISP is plugged into, if it is.
     isp: Mutex<Option<u32>>,
+    /// Its turn among the containers that may run at once, given back once it is removed.
+    _turn: OwnedSemaphorePermit,
 }
 
 impl Testbed {
@@ -61,6 +72,10 @@ impl Testbed {
     /// core's first connection, as on the appliance. Panics when the box can't be made.
     pub async fn start() -> Self {
         let prepared = preflight::prepared();
+        // Only so many containers at once: the rest of the tests wait their turn.
+        static AT_ONCE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+        let turn = AT_ONCE.get_or_init(|| Arc::new(Semaphore::new(prepared.containers))).clone();
+        let turn = turn.acquire_owned().await.expect("the semaphore is never closed");
         static STARTED: AtomicU32 = AtomicU32::new(0);
         let run = std::process::id();
         let container = format!("wrenway-behaviour-{run}-{}", STARTED.fetch_add(1, Ordering::Relaxed));
@@ -89,7 +104,7 @@ impl Testbed {
         podman(&run).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
 
         let test = std::thread::current().name().unwrap_or("unnamed").to_string();
-        let bed = Testbed { container, test, record: Record::new(), isp: Mutex::default() };
+        let bed = Testbed { container, test, record: Record::new(), isp: Mutex::default(), _turn: turn };
         bed.booted().await;
         let mut script = String::from("set -e\nip netns add unplugged\n");
         for n in PORTS {
@@ -99,6 +114,20 @@ impl Testbed {
         script.push_str(&format!(
             "mkdir -p {EVIDENCE}\n\
              systemd-run --quiet --unit=wrenway-pcap tcpdump -Z root -U -n -i any -w {EVIDENCE}/box.pcap\n"
+        ));
+        // What a client's DHCP client does with a lease: it takes the address, and says which.
+        script.push_str(&format!(
+            "mkdir -p {TESTBED}\n\
+             cat > {UDHCPC_SCRIPT} <<'EOF'\n\
+             #!/bin/sh\n\
+             case \"$1\" in\n\
+               deconfig) ip address flush dev \"$interface\" ;;\n\
+               bound|renew) ip address flush dev \"$interface\"\n\
+                 ip address add \"$ip/$mask\" dev \"$interface\"\n\
+                 echo \"leased $ip\" ;;\n\
+             esac\n\
+             EOF\n\
+             chmod +x {UDHCPC_SCRIPT}\n"
         ));
         bed.run(&script).await;
         bed
@@ -131,6 +160,46 @@ impl Testbed {
         address: &str,
         router: &str,
     ) -> Client {
+        let client = self.plug_device(port, name, hardware_address).await;
+        self.run(&format!(
+            "nsenter --net=/run/netns/{name} sh -ec '\
+               ip address add {address} dev eth0\n\
+               ip route add default via {router}'\n"
+        ))
+        .await;
+        client
+    }
+
+    /// Plugs a client into `port` that gets its address by DHCP, as most devices do: a device of
+    /// its own (a network namespace named `name`) with `hardware_address` on `eth0`, and no address
+    /// until it asks for one ([`Testbed::ask_for_address`]).
+    pub async fn plug_dhcp_client(&self, port: u32, name: &str, hardware_address: &str) -> Client {
+        self.plug_device(port, name, hardware_address).await
+    }
+
+    /// `client` asks for an address by DHCP (busybox's `udhcpc`), giving its name as its host name,
+    /// and takes the one it gets: that address, or `None` when no DHCP server answered within nine
+    /// seconds. (Before it offers an address for the first time, dnsmasq pings it and waits three
+    /// seconds for an answer.) It doesn't release the lease.
+    pub async fn ask_for_address(&self, client: &Client) -> Option<String> {
+        let name = &client.name;
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{name} busybox udhcpc -i eth0 -f -q -n -t 3 -T 3 \
+                   -x hostname:{name} -s {UDHCPC_SCRIPT} || true\n"
+            ))
+            .await;
+        out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)
+    }
+
+    /// Kills the DHCP server, as a crash would.
+    pub async fn crash_dhcp_server(&self) {
+        self.run("systemctl kill --signal=KILL wrenway-dnsmasq.service").await;
+    }
+
+    /// A device of its own, a network namespace named `name`, plugged into `port`, with
+    /// `hardware_address` on `eth0`, up, and no address yet.
+    async fn plug_device(&self, port: u32, name: &str, hardware_address: &str) -> Client {
         self.run(&format!(
             "set -e\n\
              ip netns add {name}\n\
@@ -138,10 +207,8 @@ impl Testbed {
              nsenter --net=/run/netns/{name} sh -ec '\
                ip link set cable{port} name eth0\n\
                ip link set eth0 address {hardware_address}\n\
-               ip address add {address} dev eth0\n\
                ip link set eth0 up\n\
-               ip link set lo up\n\
-               ip route add default via {router}'\n"
+               ip link set lo up'\n"
         ))
         .await;
         Client { name: name.into() }
@@ -152,9 +219,8 @@ impl Testbed {
     /// the fake internet: [`INTERNET`], whose port 7 answers each line with the line and where it
     /// came from (`hello from 198.51.100.150`), so a test sees the address NAT gave it.
     ///
-    /// The DHCP server is started once and never stopped: the host's AppArmor profile for dnsmasq,
-    /// which also confines the container's, lets no signal from systemd through. It listens on
-    /// whichever `eth0` the namespace has, so it serves a cable moved to another port too.
+    /// The DHCP server is started once and never stopped. It listens on whichever `eth0` the
+    /// namespace has, so it serves a cable moved to another port too.
     pub async fn plug_isp(&self, port: u32) {
         self.run(&format!(
             "set -e\n\
@@ -277,7 +343,8 @@ impl Testbed {
              for ns in $(ls /run/netns 2>/dev/null); do listings $ns \"nsenter --net=/run/netns/$ns\"; done\n\
              networkctl --json=short status > box.networkd.json 2>&1\n\
              cp -r /run/systemd/network networkd 2>/dev/null || true\n\
-             cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n"
+             cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n\
+             cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n"
         );
         if let Err(e) = exec_blocking(&self.container, &script) {
             let _ = std::fs::write(dir.join("evidence-failed.txt"), e);

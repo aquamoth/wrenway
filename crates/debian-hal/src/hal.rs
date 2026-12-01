@@ -2,9 +2,10 @@
 //!
 //! It answers the handshake with its ports and the clock (the time now, and readings on the
 //! observation stream when the alarm goes off or the clock jumps), reports what each port sees
-//! upstream, and converges the networks area, with the DHCP area's ports forming the LAN bridge. Every area it doesn't converge
-//! yet is refused, saying so, so a core sees at once what is missing. Each area gets a module of
-//! its own as it is built, and its `apply_*` call here.
+//! upstream and each lease its DHCP server hands out, and converges the networks area and the DHCP
+//! area: the DHCP area's ports form the LAN bridge, which dnsmasq serves. Every area it doesn't
+//! converge yet is refused, saying so, so a core sees at once what is missing. Each area gets a
+//! module of its own as it is built, and its `apply_*` call here.
 //!
 //! An area is converged under one lock, so two calls never converge at once: each renders the
 //! whole desired state, converges, and reads the area back before it answers.
@@ -100,8 +101,16 @@ impl DebianHal {
         }
     }
 
-    /// Converges the networks area, once it has been handed, to `areas`.
-    async fn converge_networks(&self, areas: &mut Areas) -> Result<(), HalError> {
+    /// Follows the leases dnsmasq hands out, for as long as the HAL runs, and reports each one.
+    #[cfg(target_os = "linux")]
+    pub async fn follow_leases(&self) {
+        crate::bus::follow_leases(&self.observations).await
+    }
+
+    /// Converges what has been handed in `areas`: the networks area, once it has been handed, then
+    /// the DHCP server on the LAN bridge, once the DHCP area has been handed too. Before that the
+    /// HAL leaves the DHCP server as it is, so a HAL restart changes nothing.
+    async fn converge(&self, areas: &mut Areas) -> Result<(), HalError> {
         let Some(networks) = areas.networks.clone() else { return Ok(()) };
         let dhcp = match &areas.dhcp {
             Some(dhcp) => dhcp.clone(),
@@ -109,10 +118,15 @@ impl DebianHal {
         };
         let desired = Desired { networks, dhcp };
         let os = render::render(&desired, &self.ports).map_err(HalError::Failed)?;
-        converge::networks(&os, &mut areas.converged).await.map_err(|e| {
+        let failed = |e: String| {
             tracing::error!("{e}");
             HalError::Failed(e)
-        })
+        };
+        converge::networks(&os, &mut areas.converged).await.map_err(failed)?;
+        if areas.dhcp.is_some() {
+            converge::dnsmasq::converge(&os).await.map_err(failed)?;
+        }
+        Ok(())
     }
 }
 
@@ -146,7 +160,7 @@ impl Hal for DebianHal {
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         let mut areas = self.areas.lock().await;
         areas.networks = Some(desired);
-        self.converge_networks(&mut areas).await
+        self.converge(&mut areas).await
     }
 
     async fn apply_reachability(&self, _: Reachability) -> Result<(), HalError> {
@@ -157,12 +171,12 @@ impl Hal for DebianHal {
         Err(not_yet("rate limits"))
     }
 
-    /// So far the DHCP area's ports only form the LAN bridge (with the networks area, once it is
-    /// handed); the DHCP server itself comes later.
+    /// The DHCP area's ports form the LAN bridge, and dnsmasq serves the bridge from the rest of the
+    /// LAN subnet. Both wait for the networks area, which holds the subnet.
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         let mut areas = self.areas.lock().await;
         areas.dhcp = Some(desired);
-        self.converge_networks(&mut areas).await
+        self.converge(&mut areas).await
     }
 
     async fn apply_internet_off(&self, _: InternetOff) -> Result<(), HalError> {
