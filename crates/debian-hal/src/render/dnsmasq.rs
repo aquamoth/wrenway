@@ -68,6 +68,17 @@ pub fn settings(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether serving `rendered` where dnsmasq served `on_disk` moves the LAN: the range it hands out,
+/// or the appliance's address it names as the router and the DNS server, is another. A lease from
+/// before then names addresses a device can no longer use. With no file before, dnsmasq has served
+/// nobody since the box booted, so nothing moves.
+pub fn moves(on_disk: Option<&str>, rendered: &str) -> bool {
+    let lan = |text: &str| -> Vec<(String, String)> {
+        settings(text).into_iter().filter(|(key, _)| key == "dhcp-range" || key == "dhcp-option").collect()
+    };
+    on_disk.is_some_and(|before| lan(before) != lan(rendered))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +140,17 @@ mod tests {
 
         assert_eq!(settings(&format!("# a note\n\n{written}")), settings(&written));
         assert_ne!(settings(&format!("{written}dhcp-script=/bin/true\n")), settings(&written));
+    }
+
+    #[test]
+    fn a_new_subnet_or_appliance_address_moves_the_lan_and_nothing_else_does() {
+        let before = lan("192.168.37.1", 24);
+
+        assert!(moves(Some(&before), &lan("10.1.2.1", 24)), "another subnet");
+        assert!(moves(Some(&before), &lan("192.168.37.1", 23)), "another prefix");
+        assert!(moves(Some(&before), &lan("192.168.37.2", 24)), "another address for the appliance");
+        assert!(!moves(Some(&before), &before), "the same LAN");
+        assert!(!moves(Some(&format!("# a note\n{before}dhcp-script=/bin/true\n")), &before), "drift, not a move");
+        assert!(!moves(None, &before), "nobody was served since the box booted");
     }
 }

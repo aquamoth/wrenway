@@ -15,6 +15,9 @@
 //! The resolver, a standing rule, follows the networks area (Unbound listens on the LAN address)
 //! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
 //!
+//! A new LAN subnet takes the devices cabled to the box along: the call that moves the LAN under
+//! dnsmasq ends by dropping the served ports' links for a moment ([`DebianHal::bounce`]).
+//!
 //! An area is converged under one lock, so two calls never converge at once: each renders the
 //! whole desired state, converges, and reads the area back before it answers. The drift loop
 //! ([`DebianHal::watch_drift`]) reads every handed area back on its own, under the same lock, and
@@ -126,6 +129,9 @@ struct Areas {
     converged: Converged,
     /// The `InvocationID` of each daemon's unit when the HAL last converged it or read it back.
     invocations: Invocations,
+    /// Whether the LAN moved under dnsmasq since the served ports' links last dropped: the call
+    /// converging it drops them before it answers ([`DebianHal::bounce`]).
+    moved: bool,
 }
 
 impl DebianHal {
@@ -452,11 +458,43 @@ impl DebianHal {
         // The bridge may have new ports: the probe asks on them at once.
         self.ask_now.notify_one();
         if areas.dhcp.is_some() {
+            areas.moved |= converge::dnsmasq::moves_lan(&os);
             let converged = converge::dnsmasq::converge(&os).await.map_err(failed);
             note_invocation(&mut areas.invocations, render::dnsmasq::UNIT).await;
             converged?;
         }
         Self::traffic(&os, areas).await
+    }
+
+    /// Drops the served ports' links for a moment ([`converge::bounce`]) when the LAN moved under
+    /// dnsmasq since they last dropped, so that a device cabled to the box asks for an address in
+    /// the new subnet. The call that converged the move does it, last, so the device finds the whole
+    /// LAN moved when it asks. The link down is the HAL's own: the ports stay listened on, and the
+    /// drift loop, which waits for the same lock, reads them back only once networkd has them
+    /// configured again. A failure is logged: the areas are converged all the same.
+    async fn bounce(&self, areas: &mut Areas) {
+        if !areas.moved {
+            return;
+        }
+        let ports = self.ports();
+        let os = match self.gather_desired(areas, &ports).await {
+            Ok(Some(os)) => os,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!("can't drop the served ports' links: {e}");
+                return;
+            }
+        };
+        areas.moved = false;
+        let served = ports
+            .iter()
+            .filter(|p| p.interface.as_ref().is_some_and(|i| os.bridge.members.contains(i)))
+            .map(|p| p.number);
+        let until = Instant::now() + converge::BOUNCE_FOR + listening::CARRIER_BACK_WITHIN;
+        self.listening().bounced(served, until);
+        if let Err(e) = converge::bounce(&os).await {
+            tracing::warn!("dropping the served ports' links: {e}");
+        }
     }
 
     /// Converges the firewall and the shaping to `areas`, each once the areas it needs have been
@@ -752,7 +790,9 @@ impl Hal for DebianHal {
             let wan = areas.networks.as_ref().and_then(|n| n.wan);
             areas.forwarders = upstream::wan_dns(&self.ports(), wan, &links);
         }
-        self.converge_resolver(&mut areas).await
+        self.converge_resolver(&mut areas).await?;
+        self.bounce(&mut areas).await;
+        Ok(())
     }
 
     /// Converges the firewall: who reaches what, the pause, the black hole, and the captive groups'
@@ -785,7 +825,9 @@ impl Hal for DebianHal {
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         let mut areas = self.areas.lock().await;
         areas.dhcp = Some(desired);
-        self.converge(&mut areas).await
+        self.converge(&mut areas).await?;
+        self.bounce(&mut areas).await;
+        Ok(())
     }
 
     /// Turns the internet of each group listed off, and of every other group on, in the firewall it

@@ -21,6 +21,9 @@
 //! - [`dnsmasq`]: the DHCP area's server. Its file is written only when it differs, and its unit
 //!   started when it isn't running, or restarted when its file changed (only the LAN subnet changes
 //!   it). Then it is read back.
+//!
+//! [`bounce`] drops the served ports' links for a moment, once the LAN has moved, so that a device
+//! cabled to the box asks for an address in the new subnet.
 
 pub mod dnsmasq;
 pub mod networkd;
@@ -71,6 +74,34 @@ pub async fn firewall(ruleset: &Ruleset, converged: &mut Converged) -> Result<()
 /// Converges the HTB on each interface to `shaping`, then reads it back.
 pub async fn shaping(shaping: &Shaping) -> Result<(), String> {
     tc::converge(shaping).await
+}
+
+/// How long [`bounce`] drops a served port's link: long enough for a device cabled to it to see its
+/// link go, as a cable pulled and plugged in again.
+pub const BOUNCE_FOR: Duration = Duration::from_secs(2);
+
+/// Drops the link of every served port in `os` (the bridge's members, `ip link set down`) for
+/// [`BOUNCE_FOR`], then brings each up again, so that a device cabled to one asks for an address
+/// again: the LAN moved. Each is brought up even when another failed to go down. Then reads the
+/// networks area back until networkd has them configured again.
+pub async fn bounce(os: &Os) -> Result<(), String> {
+    let members: Vec<&str> = os.bridge.members.iter().map(String::as_str).collect();
+    if members.is_empty() {
+        return Ok(());
+    }
+    tracing::info!("the LAN moved: dropping the links of {} for {} s", members.join(", "), BOUNCE_FOR.as_secs());
+    let down = set_links(&members, "down").await;
+    tokio::time::sleep(BOUNCE_FOR).await;
+    let up = set_links(&members, "up").await;
+    down.and(up)?;
+    settled(os, Instant::now() + SETTLE_WITHIN).await
+}
+
+/// `ip link set dev LINK STATE` for each of `links`, in one batch that goes on past a failure (a
+/// NIC unplugged meanwhile).
+async fn set_links(links: &[&str], state: &str) -> Result<(), String> {
+    let batch: String = links.iter().map(|link| format!("link set dev {link} {state}\n")).collect();
+    tools::run_with_input("ip", &["-force", "-batch", "-"], Some(&batch)).await.map(|_| ())
 }
 
 /// How the networks area differs from `os` now, for the drift loop ([`readback::networks_drifted`]).

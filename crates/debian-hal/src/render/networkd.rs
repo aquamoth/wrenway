@@ -9,8 +9,10 @@
 //!   DHCP server (at the LAN address) are denied, in case two of its ports meet on one switch.
 //!
 //! Every port is brought up, so carrier is seen, and has no IPv6 (it is off on the box). The bridge
-//! and its ports are kept up (`ActivationPolicy=always-up`); a port with a DHCP client is only
-//! brought up, since `always-up` would keep its lease, and its address, after its cable is pulled.
+//! is kept up (`ActivationPolicy=always-up`). Every port is only brought up: a port with a DHCP
+//! client since `always-up` would keep its lease, and its address, after its cable is pulled; a
+//! served port so that the HAL can drop its link for a moment when the LAN subnet moves
+//! ([`crate::converge::bounce`]), which `always-up` would undo at once.
 //! Ports are matched by their interface's name, the one it has now or last had ([`Port::name`]): a
 //! port whose NIC is gone keeps its file, so networkd configures the new interface by itself when
 //! the NIC comes back with that name.
@@ -63,7 +65,7 @@ pub fn files(lan: &Lan, ports: &[Port], served: impl Fn(&Port) -> bool) -> Files
         let Some(interface) = &port.name else { continue };
         let name = port_file(port.number);
         let (dhcp_client, text) = if served(port) {
-            (false, format!("{}[Network]\nBridge={BRIDGE}\n{LAN_SIDE}", head(interface, LAN_UP)))
+            (false, format!("{}[Network]\nBridge={BRIDGE}\n{LAN_SIDE}", head(interface, UP)))
         } else {
             let mut text = format!("{}[Network]\nDHCP=ipv4\n{NO_IPV6}\n[DHCPv4]\n", head(interface, UP));
             let _ = write!(text, "RouteTable={}\nUseHostname=no\nDenyList={}\n", TABLES + port.number, lan.address);
@@ -95,10 +97,11 @@ fn head(interface: &str, policy: &str) -> String {
     format!("[Match]\nName={interface}\n\n[Link]\nActivationPolicy={policy}\n\n")
 }
 
-/// The bridge and its ports: up, and brought up again whatever happens.
+/// The bridge: up, and brought up again whatever happens.
 const LAN_UP: &str = "always-up";
 
-/// A port with a DHCP client: brought up. (`always-up` would imply `IgnoreCarrierLoss=yes`.)
+/// A port: brought up. (`always-up` would imply `IgnoreCarrierLoss=yes` for a DHCP client, and
+/// would bring a served port up again while the HAL drops its link.)
 const UP: &str = "up";
 
 /// No IPv6 on any link: it is off on the box.
@@ -130,12 +133,12 @@ mod tests {
     }
 
     #[test]
-    fn a_served_port_joins_the_bridge_kept_up_and_configured_without_carrier() {
+    fn a_served_port_joins_the_bridge_brought_up_and_configured_without_carrier() {
         let files = files(&lan(), &ports(), |p| p.number == 2);
 
         assert_eq!(
             files.files["20-wrenway-port-2.network"],
-            "[Match]\nName=wp2\n\n[Link]\nActivationPolicy=always-up\n\n\
+            "[Match]\nName=wp2\n\n[Link]\nActivationPolicy=up\n\n\
              [Network]\nBridge=lan\nConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n"
         );
         assert_eq!(files.links["wp2"], Link { file: "20-wrenway-port-2.network".into(), dhcp_client: false });

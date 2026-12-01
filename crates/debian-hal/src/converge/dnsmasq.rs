@@ -11,7 +11,7 @@ use crate::{
     readback::{self, SeenDhcp},
     render::{
         Os,
-        dnsmasq::{CONFIG, UNIT, settings},
+        dnsmasq::{CONFIG, UNIT, moves, settings},
     },
     tools,
 };
@@ -81,6 +81,12 @@ pub async fn converge(os: &Os) -> Result<(), String> {
     } else {
         Err(format!("the DHCP area didn't converge: {}", differences.join("; ")))
     }
+}
+
+/// Whether converging to `os` moves the LAN dnsmasq serves ([`moves`]): a new subnet, or a new
+/// address for the appliance, where dnsmasq served before.
+pub fn moves_lan(os: &Os) -> bool {
+    moves(std::fs::read_to_string(CONFIG).ok().as_deref(), &os.dnsmasq)
 }
 
 /// How dnsmasq differs from `os` now, for the drift loop: nothing while systemd starts or stops it

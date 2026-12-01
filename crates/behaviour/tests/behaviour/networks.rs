@@ -3,10 +3,12 @@
 //! WAN port, wherever the WAN is set. Another router on a served port is reported too, from the
 //! offers that answer the HAL's probe, and the box takes nothing from it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use wrenway_behaviour::{Core, FOREIGN_ROUTER, INTERNET, ISP_ROUTER, Testbed, everyone_at_home};
+use wrenway_behaviour::{Client, Core, FOREIGN_ROUTER, INTERNET, ISP_ROUTER, Testbed, everyone_at_home};
 use wrenway_hal::{Dhcp, Hal, Networks, UpstreamLease};
+
+use super::drift::SOON;
 
 /// The LAN the core picked: the appliance's own address on it.
 pub(crate) const LAN: &str = "192.168.37.1";
@@ -81,10 +83,11 @@ async fn setting_the_wan_by_hand_moves_nat_and_the_default_route_without_a_reboo
 }
 
 #[tokio::test]
-async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_and_lease_times() {
+async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_leases_and_links() {
     let bed = Testbed::start().await;
     bed.plug_isp(1).await;
     let tablet = bed.plug_client(2, "tablet", "02:00:00:00:00:01", "192.168.37.10/24", LAN).await;
+    let laptop = bed.plug_dhcp_client_that_follows_its_link(3, "laptop", "02:00:00:00:00:02").await;
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
@@ -92,6 +95,8 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
     core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
     let lease = lease_on(&core, 1, 0).await;
     bed.serve_as_core().await;
+    let laptops = address_in(&bed, &laptop, LAN, Duration::from_secs(15)).await;
+    assert!(laptops.is_some(), "the laptop gets an address");
     let mut to_the_box = bed.connect(&tablet, &format!("{LAN}:80")).await;
     let mut to_the_internet = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
     assert_eq!(to_the_box.exchange("first").await, Ok("first".into()));
@@ -115,6 +120,8 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
     assert_eq!(after_a_restart, (Ok("still".into()), Ok(format!("still from {}", lease.address))));
     // Its internet may have been checked meanwhile; the lease is the same.
     assert_eq!((heard_again.address, heard_again.obtained), (lease.address, lease.obtained), "obtained when it was");
+    assert_eq!(bed.link_drops(&laptop).await, 0, "the LAN didn't move: no link dropped");
+    assert_eq!(bed.address(&laptop).await, laptops, "the laptop keeps its address");
 }
 
 #[tokio::test]
@@ -158,4 +165,72 @@ async fn the_boxs_own_dhcp_server_is_no_other_router() {
 
     assert!(tablets.is_some() && phones.is_some(), "the box's DHCP server answers");
     assert!(reported.is_err(), "a served port reported a lease: {reported:?}");
+}
+
+/// Where the core moves the LAN to: a restore, say.
+const MOVED: &str = "192.168.38.1";
+
+/// Where it moves it to next.
+const MOVED_AGAIN: &str = "192.168.39.1";
+
+fn networks_at(lan_address: &str) -> Networks {
+    Networks { wan: None, lan_address: lan_address.into(), lan_prefix: 24 }
+}
+
+/// The address `client` holds in the /24 of `lan`, once it holds one, within `within`.
+async fn address_in(bed: &Testbed, client: &Client, lan: &str, within: Duration) -> Option<String> {
+    let deadline = Instant::now() + within;
+    let subnet = |address: &str| address.rsplit_once('.').map(|(subnet, _)| subnet.to_string());
+    loop {
+        let held = bed.address(client).await;
+        if held.as_deref().and_then(subnet) == subnet(lan) {
+            return held;
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// The areas, handed as the core hands them, with the LAN at `lan_address` and ports 2 and 3 served.
+async fn hand_over_at(core: &Core, lan_address: &str) {
+    core.apply_networks(networks_at(lan_address)).await.expect("the networks area converges");
+    core.apply_reachability(everyone_at_home()).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.expect("the DHCP area converges");
+}
+
+#[tokio::test]
+async fn a_new_lan_subnet_drops_the_served_ports_links_so_a_laptop_there_gets_an_address_in_it_within_seconds() {
+    let bed = Testbed::start().await;
+    bed.read_back_every(SOON).await;
+    let laptop = bed.plug_dhcp_client_that_follows_its_link(2, "laptop", "02:00:00:00:00:02").await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    hand_over_at(&core, LAN).await;
+    let first = address_in(&bed, &laptop, LAN, Duration::from_secs(15)).await;
+    core.heard(0, Duration::from_secs(10), |o| o.upstream.as_ref().is_some_and(|u| u.port == 2 && u.listened))
+        .await
+        .expect("port 2 is listened on");
+
+    let since = core.heard_so_far();
+    core.apply_networks(networks_at(MOVED)).await.expect("the LAN moves");
+    let moved = address_in(&bed, &laptop, MOVED, Duration::from_secs(10)).await;
+    // A few readbacks, in which nothing drifts.
+    tokio::time::sleep(Duration::from_secs(3 * SOON)).await;
+    let heard = core.heard_after(since);
+    // After a restart, the HAL knows the LAN moved once dnsmasq serves it.
+    bed.restart_hal().await;
+    core.connect().await.unwrap();
+    hand_over_at(&core, MOVED_AGAIN).await;
+    let moved_again = address_in(&bed, &laptop, MOVED_AGAIN, Duration::from_secs(10)).await;
+
+    assert!(first.is_some(), "the laptop gets an address in the LAN");
+    assert!(moved.is_some(), "the laptop has an address in the new subnet within seconds");
+    assert!(moved_again.is_some(), "and again after a restart of the HAL");
+    assert_eq!(bed.link_drops(&laptop).await, 2, "its link dropped once per move, and never at the first");
+    let drifts: Vec<_> = heard.iter().filter_map(|o| o.drift.as_ref()).collect();
+    assert!(drifts.is_empty(), "a link the HAL drops is no drift: {drifts:?}");
+    let unheard = heard.iter().filter_map(|o| o.upstream.as_ref()).find(|u| u.port == 2 && !u.listened);
+    assert_eq!(unheard, None, "port 2 stays listened on: nobody touched its cable");
 }

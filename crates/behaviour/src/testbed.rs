@@ -268,6 +268,56 @@ impl Testbed {
         self.plug_device(port, name, hardware_address).await
     }
 
+    /// Plugs a client into `port` that asks for an address by DHCP each time its link comes up, as
+    /// a laptop does, and again every few seconds until it has one: a device of its own (a network
+    /// namespace named `name`) with `hardware_address`, which keeps its address while its link is
+    /// down. [`Testbed::address`] is its address now, and [`Testbed::link_drops`] how often its link
+    /// went down.
+    pub async fn plug_dhcp_client_that_follows_its_link(
+        &self,
+        port: u32,
+        name: &str,
+        hardware_address: &str,
+    ) -> Client {
+        let client = self.plug_device(port, name, hardware_address).await;
+        self.run(&format!(
+            "set -e\n\
+             cat > {TESTBED}/follow-{name} <<'EOF'\n\
+             up=no leased=no\n\
+             while :; do\n\
+               if ip -o link show eth0 | grep -q LOWER_UP; then\n\
+                 up=yes\n\
+                 if [ $leased = no ]; then\n\
+                   busybox udhcpc -i eth0 -f -q -n -t 3 -T 1 -x hostname:{name} -s {UDHCPC_SCRIPT} \
+                     > /dev/null 2>&1 && leased=yes\n\
+                 fi\n\
+               else\n\
+                 [ $up = no ] || echo down >> {TESTBED}/{name}.drops\n\
+                 up=no leased=no\n\
+               fi\n\
+               sleep 0.2\n\
+             done\n\
+             EOF\n\
+             systemd-run --quiet --unit=wrenway-testbed-{name} \
+               nsenter --net=/run/netns/{name} sh {TESTBED}/follow-{name}\n"
+        ))
+        .await;
+        client
+    }
+
+    /// The IPv4 address `client` holds now, without its prefix, if it holds one.
+    pub async fn address(&self, client: &Client) -> Option<String> {
+        let out = self.run(&format!("nsenter --net=/run/netns/{} ip -4 -o address show dev eth0\n", client.name)).await;
+        let address = out.split_whitespace().skip_while(|word| *word != "inet").nth(1)?;
+        address.split('/').next().map(String::from)
+    }
+
+    /// How often the link of `client` went down, since it was plugged in by
+    /// [`Testbed::plug_dhcp_client_that_follows_its_link`].
+    pub async fn link_drops(&self, client: &Client) -> usize {
+        self.run(&format!("cat {TESTBED}/{}.drops 2> /dev/null || true\n", client.name)).await.lines().count()
+    }
+
     /// `client` asks for an address by DHCP (busybox's `udhcpc`), giving its name as its host name,
     /// and takes the one it gets, with the router it names: that address, or `None` when no DHCP server answered within nine
     /// seconds. (Before it offers an address for the first time, dnsmasq pings it and waits three
