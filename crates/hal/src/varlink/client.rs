@@ -1,10 +1,15 @@
 //! The core's end of the socket.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::{
+    sync::Mutex,
+    time::{Instant, timeout_at},
+};
 use zlink::Call;
 
 use super::{Connection, Endpoint, names};
@@ -13,43 +18,90 @@ use crate::{
     Time,
 };
 
+/// How long the HAL has to answer each call, connecting included. The first call after the core
+/// starts, or after the HAL went away, waits while systemd starts the HAL, so this covers its start.
+pub const CALL_TIME_LIMIT: Duration = Duration::from_secs(10);
+
 /// A HAL on the far end of a socket, seen through the same [`Hal`] trait as the mock.
 ///
 /// Plain calls share one connection, opened on first use and opened again after the HAL went away.
 /// The observation stream gets a connection of its own, since a Varlink connection carries one
-/// streaming call at a time.
+/// streaming call at a time. Each call has [`CALL_TIME_LIMIT`]: one the HAL doesn't answer in time
+/// fails as [`HalError::Unreachable`], so the core takes the HAL for gone and connects again.
 pub struct VarlinkHal {
     endpoint: Endpoint,
+    time_limit: Duration,
+    /// The connection plain calls share. A call takes it out while it waits for its answer and puts
+    /// it back once answered. So a call that runs out of time, or is dropped, takes it along: its
+    /// answer could still come, and the next call would read it as its own.
     conn: Mutex<Option<Connection>>,
 }
 
 impl VarlinkHal {
     pub fn new(endpoint: Endpoint) -> Self {
-        VarlinkHal { endpoint, conn: Mutex::new(None) }
+        VarlinkHal { endpoint, time_limit: CALL_TIME_LIMIT, conn: Mutex::new(None) }
+    }
+
+    /// The same HAL, with another time limit on each call than [`CALL_TIME_LIMIT`]: for tests.
+    pub fn with_time_limit(self, time_limit: Duration) -> Self {
+        VarlinkHal { time_limit, ..self }
     }
 
     /// Calls `method` with `parameters` and reads its one reply as `R`.
     async fn call<R: DeserializeOwned>(&self, method: &str, parameters: Value) -> Result<R, HalError> {
-        let mut guard = self.conn.lock().await;
-        if guard.is_none() {
-            *guard = Some(connect(&self.endpoint).await?);
-        }
-        let conn = guard.as_mut().expect("connected just above");
-        let call = Call::new(MethodCall { method, parameters });
-        let sent = conn.send_call(&call).await;
-        let reply = match sent {
-            Ok(()) => conn.receive_reply::<Value, WireError>().await,
-            Err(e) => Err(e),
+        self.call_on(Reuse::Shared, method, parameters).await
+    }
+
+    /// Calls `method` within the time limit, on the shared connection or a fresh one.
+    async fn call_on<R: DeserializeOwned>(&self, reuse: Reuse, method: &str, parameters: Value) -> Result<R, HalError> {
+        let deadline = Instant::now() + self.time_limit;
+        let late =
+            || HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit));
+        let mut shared = timeout_at(deadline, self.conn.lock()).await.map_err(|_| late())?;
+        let conn = match reuse {
+            Reuse::Shared => shared.take(),
+            Reuse::Fresh => None,
         };
-        match reply {
-            Ok(Ok(reply)) => parse(method, reply.into_parameters().unwrap_or(json!({}))),
-            Ok(Err(error)) => Err(error.into()),
-            Err(e) => {
-                // The connection is broken: forget it, so the next call connects again.
-                *guard = None;
-                Err(HalError::Unreachable(format!("{}: {e}", self.endpoint)))
-            }
-        }
+        let (reply, conn) =
+            timeout_at(deadline, exchange(&self.endpoint, conn, method, parameters)).await.map_err(|_| late())?;
+        *shared = conn;
+        reply
+    }
+}
+
+/// Which connection a call goes over.
+enum Reuse {
+    /// The one plain calls share, or a new one when there is none.
+    Shared,
+    /// A new one: the shared one is dropped.
+    Fresh,
+}
+
+/// One call and its reply, on `conn`, or on a new connection when there is none. The connection
+/// comes back with the reply, unless it broke.
+async fn exchange<R: DeserializeOwned>(
+    endpoint: &Endpoint,
+    conn: Option<Connection>,
+    method: &str,
+    parameters: Value,
+) -> (Result<R, HalError>, Option<Connection>) {
+    let mut conn = match conn {
+        Some(conn) => conn,
+        None => match connect(endpoint).await {
+            Ok(conn) => conn,
+            Err(e) => return (Err(e), None),
+        },
+    };
+    let call = Call::new(MethodCall { method, parameters });
+    let reply = match conn.send_call(&call).await {
+        Ok(()) => conn.receive_reply::<Value, WireError>().await,
+        Err(e) => Err(e),
+    };
+    match reply {
+        Ok(Ok(reply)) => (parse(method, reply.into_parameters().unwrap_or(json!({}))), Some(conn)),
+        Ok(Err(error)) => (Err(error.into()), Some(conn)),
+        // The connection is broken: forget it, so the next call connects again.
+        Err(e) => (Err(HalError::Unreachable(format!("{endpoint}: {e}"))), None),
     }
 }
 
@@ -57,8 +109,7 @@ impl VarlinkHal {
 impl Hal for VarlinkHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
         // A handshake starts a fresh connection, so the core never reuses one to a HAL that left.
-        *self.conn.lock().await = None;
-        self.call(&format!("{}.Handshake", names::CONTRACT), json!({})).await
+        self.call_on(Reuse::Fresh, &format!("{}.Handshake", names::CONTRACT), json!({})).await
     }
 
     async fn now(&self) -> Result<ClockReading, HalError> {
@@ -76,10 +127,17 @@ impl Hal for VarlinkHal {
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
-        let mut conn = connect(&self.endpoint).await?;
         let method = format!("{}.Observe", names::OBSERVATIONS);
-        let call = Call::new(MethodCall { method: &method, parameters: json!({}) }).set_more(true);
-        conn.send_call(&call).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
+        // Opening the stream has the time limit too; the stream itself runs for as long as the HAL.
+        let open = async {
+            let mut conn = connect(&self.endpoint).await?;
+            let call = Call::new(MethodCall { method: &method, parameters: json!({}) }).set_more(true);
+            conn.send_call(&call).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
+            Ok::<_, HalError>(conn)
+        };
+        let conn = tokio::time::timeout(self.time_limit, open).await.map_err(|_| {
+            HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit))
+        })??;
         // The stream owns its connection and reads one reply per observation. It ends when the
         // HAL goes away, or answers something that isn't an observation.
         let stream = futures_util::stream::unfold(Some(conn), |conn| async move {

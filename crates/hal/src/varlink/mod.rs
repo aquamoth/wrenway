@@ -14,7 +14,7 @@ mod client;
 mod server;
 pub mod transport;
 
-pub use client::VarlinkHal;
+pub use client::{CALL_TIME_LIMIT, VarlinkHal};
 pub use server::HalServer;
 pub use transport::{Connection, Endpoint, EndpointError};
 

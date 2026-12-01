@@ -23,5 +23,7 @@ zlink.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Paused time, so a test can wait out the ten seconds a call has without taking them.
+tokio = { workspace = true, features = ["test-util"] }
 # The crate's own tests use the mock HAL.
 wrenway-hal = { path = ".", features = ["mock"] }

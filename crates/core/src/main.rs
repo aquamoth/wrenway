@@ -1,8 +1,9 @@
 //! `wrenway-core`: starts the core. See `docs/development.md`.
 //!
 //! Exit codes: 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the
-//! certificate, a port), 2 when its command line is wrong, 3 when it refuses the HAL (another
-//! contract version).
+//! certificate, a port) or its web server stops, 2 when its command line is wrong, 3 when it
+//! refuses the HAL (another contract version). On the appliance any exit but 0 reboots the box,
+//! through the core's unit.
 
 use std::{
     net::SocketAddr,
@@ -40,11 +41,13 @@ struct Cli {
     #[arg(long, value_name = "SOCKET", default_value_t = Endpoint::development_default())]
     hal: Endpoint,
 
-    /// Where to serve HTTPS: the web UI, the REST API and its live updates.
+    /// Where to serve HTTPS: the web UI, the REST API and its live updates. Unused when systemd
+    /// passes the core its sockets, named https and http, as on the appliance.
     #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8443")]
     https: SocketAddr,
 
-    /// Where to serve plain HTTP, which only ever answers with the doorway to HTTPS.
+    /// Where to serve plain HTTP, which only ever answers with the doorway to HTTPS. Unused when
+    /// systemd passes the core its sockets.
     #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8080")]
     http: SocketAddr,
 
@@ -125,25 +128,35 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let certificate = Certificate::load_or_create(store_dir)?;
     tracing::info!("certificate: {}", certificate.path().display());
 
-    let bind = |address: SocketAddr| {
-        std::net::TcpListener::bind(address).map_err(|e| anyhow::anyhow!("can't listen on {address}: {e}"))
+    let listeners = match web::systemd::listeners()? {
+        Some(passed) => {
+            tracing::info!("ports: passed by systemd");
+            passed
+        }
+        None => {
+            let bind = |address: SocketAddr| {
+                std::net::TcpListener::bind(address).map_err(|e| anyhow::anyhow!("can't listen on {address}: {e}"))
+            };
+            Listeners { https: bind(cli.https)?, http: bind(cli.http)? }
+        }
     };
-    let (https, http) = (bind(cli.https)?, bind(cli.http)?);
-    tracing::info!("web UI and REST API: https://{}", https.local_addr()?);
-    tracing::info!("doorway: http://{}", http.local_addr()?);
+    tracing::info!("web UI and REST API: https://{}", listeners.https.local_addr()?);
+    tracing::info!("doorway: http://{}", listeners.http.local_addr()?);
     if !cli.ui.join("index.html").is_file() {
         tracing::warn!("no built web UI in {}: build it with `pnpm --dir web build`", cli.ui.display());
     }
-    let server = web::serve(engine.clone(), Listeners { https, http }, certificate, cli.ui);
+    let server = web::serve(engine.clone(), listeners, certificate, cli.ui);
 
     tracing::info!("HAL socket: {}", cli.hal);
     let hal = std::sync::Arc::new(VarlinkHal::new(cli.hal));
     let link = hal_link::run(engine, hal, Duration::from_millis(500));
 
     tokio::select! {
+        // The web server serves until the core stops, so its end is a failure, even without an
+        // error: on the appliance only a non-zero exit gets the box going again.
         served = server => {
             served?;
-            Ok(ExitCode::SUCCESS)
+            anyhow::bail!("the web server stopped")
         }
         refused = link => {
             tracing::error!("refusing the HAL: {refused}");

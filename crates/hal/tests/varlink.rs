@@ -406,3 +406,83 @@ async fn a_hal_that_comes_back_on_the_same_port_is_reached_again() {
     client.handshake().await.unwrap();
     assert_eq!(second.calls(), vec![Call::Handshake]);
 }
+
+// A HAL that doesn't answer: each call has a time limit, the connection included.
+
+/// A HAL that never answers, as one systemd is still starting: its socket listens and takes
+/// connections into its backlog, and nothing reads them.
+fn stalled_on(transport: Transport, dir: &tempfile::TempDir) -> (Endpoint, Box<dyn std::any::Any>) {
+    match transport {
+        #[cfg(unix)]
+        Transport::Unix => {
+            let path = dir.path().join("stalled.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            (Endpoint::Unix(path), Box::new(listener))
+        }
+        #[cfg(not(unix))]
+        Transport::Unix => unreachable!("no Unix sockets here"),
+        Transport::Tcp => {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            (Endpoint::Tcp(listener.local_addr().unwrap()), Box::new(listener))
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_call_the_hal_doesnt_answer_in_time_fails_and_says_so() {
+    let transports: &[Transport] = if cfg!(unix) { &[Transport::Unix, Transport::Tcp] } else { &[Transport::Tcp] };
+    for &transport in transports {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, _stalled) = stalled_on(transport, &dir);
+        let client = VarlinkHal::new(endpoint).with_time_limit(Duration::from_millis(200));
+
+        let started = std::time::Instant::now();
+        let err = client.handshake().await.unwrap_err();
+
+        assert!(started.elapsed() >= Duration::from_millis(200), "{transport:?}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{transport:?}");
+        let wrenway_hal::HalError::Unreachable(message) = err else { panic!("{transport:?}: {err:?}") };
+        assert!(message.contains("org.wrenway.hal.Contract.Handshake"), "{transport:?}: {message}");
+        assert!(message.contains("no answer within 200ms"), "{transport:?}: {message}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn each_call_has_ten_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoint, _stalled) = stalled_on(Transport::Unix, &dir);
+    let client = VarlinkHal::new(endpoint);
+
+    let started = tokio::time::Instant::now();
+    let err = client.now().await.unwrap_err();
+
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    assert!(err.to_string().contains("no answer within 10s"), "{err}");
+}
+
+#[tokio::test]
+async fn a_call_after_one_that_ran_out_of_time_gets_its_own_answer() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    client.handshake().await.unwrap();
+
+    // A call dropped after the HAL got it and before its answer is read, as one that ran out of
+    // time is. Its first poll sends it; should the answer already be there to read, try again.
+    let apply = Call::ApplyNetworks(Networks { wan: Some(2) });
+    let mut dropped_unanswered = false;
+    for _ in 0..10 {
+        mock.clear_calls();
+        let mut call = std::pin::pin!(client.apply_networks(Networks { wan: Some(2) }));
+        if futures_util::poll!(call.as_mut()).is_pending() {
+            eventually("the HAL to answer the call", || mock.calls().contains(&apply)).await;
+            dropped_unanswered = true;
+            break;
+        }
+    }
+    assert!(dropped_unanswered);
+
+    let reading = client.now().await.unwrap();
+    assert_eq!(reading.zone, mock.now().await.unwrap().zone);
+}

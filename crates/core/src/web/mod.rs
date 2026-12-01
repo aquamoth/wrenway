@@ -5,11 +5,15 @@
 //!   client can do is here, so a password or a session cookie never travels in plain text.
 //! - **Plain HTTP**: only the [`doorway`]. Whatever host or path a request asks for, it gets the
 //!   one page that sends the browser on to HTTPS.
+//!
+//! On the appliance systemd opens both ports and passes them to the core ([`systemd`]); in
+//! development the core binds its own.
 
 pub mod certificate;
 mod doorway;
 #[cfg(windows)]
 mod owner_only;
+pub mod systemd;
 mod ui;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -20,7 +24,7 @@ use certificate::Certificate;
 use crate::{api, engine::Engine};
 
 /// The two ports the web server answers on, already bound, so the caller knows their addresses
-/// (a test binds port 0 and reads which port it got).
+/// (a test binds port 0 and reads which port it got), or passed by systemd ([`systemd::listeners`]).
 pub struct Listeners {
     /// HTTPS: the web UI, the REST API and its live updates.
     pub https: std::net::TcpListener,

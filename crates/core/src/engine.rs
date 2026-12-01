@@ -1929,6 +1929,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_device_is_found_at_its_leased_address_also_written_as_ipv4_mapped_ipv6() {
+        let (engine, _mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let tablet = Some(engine.devices().unwrap()[0].id.clone());
+
+        assert_eq!(engine.device_at("192.0.2.10".parse().unwrap()).unwrap(), tablet);
+        // As an IPv4 caller of a listener on IPv6 shows.
+        assert_eq!(engine.device_at("::ffff:192.0.2.10".parse().unwrap()).unwrap(), tablet);
+        assert_eq!(engine.device_at("::ffff:192.0.2.11".parse().unwrap()).unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn a_new_device_is_black_holed_at_the_hal() {
         let (engine, mock) = connected_engine().await;
 

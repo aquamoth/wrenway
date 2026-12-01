@@ -16,7 +16,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 - **A process of its own**, started by systemd with the privileges it needs (`CAP_NET_ADMIN` and the right to manage systemd units). The core talks to it over **one Varlink socket** (`zlink` in Rust).
 - **One contract, one version.** The core and the HAL ship together, so the contract has one version number, checked at a handshake when the core connects. A core refuses a HAL whose version it doesn't support.
 - **Capabilities are live, named facts.** The HAL reports what it can do (VLANs on a port, Wi-Fi radios, taking over schedules). A capability it doesn't name counts as unsupported, and the UI hides that feature.
-- **Every call is asynchronous and can fail on its own.** The core puts a time limit on each hook call. A HAL that dies or hangs is restarted by systemd. The core reconnects and re-applies every area from the running revision, and a confirm window keeps running, since its timer is the core's.
+- **Every call is asynchronous and can fail on its own.** The core puts a time limit of 10 seconds on each call, the handshake included. It covers the HAL's start, since the core's first call waits while systemd starts the HAL. A HAL that dies or hangs is restarted by systemd. The core reconnects and re-applies every area from the running revision, and a confirm window keeps running, since its timer is the core's.
 - **Long hooks stream.** A speed test streams its progress, and the observation stream is a long-lived call of its own.
 
 ## The hooks
@@ -53,13 +53,13 @@ The contract between the core and the hardware access layer, as settled by [Gril
 ## Boot
 
 1. The image boots closed, as at first boot: a static ruleset in the image is loaded before any interface comes up, so nothing is routed.
-2. systemd starts the HAL and the core.
+2. systemd starts the core, and passes it ports 443 and 80. The core's first connection to the HAL's socket starts the HAL.
 3. The core reads the last confirmed revision from the store and hands every area to the HAL. The revisions still pending when the appliance stopped are reverted, together.
 4. The HAL converges the OS and starts the OS components the core names.
 
 An update's health check counts a boot as good only once the core has converged, so an update whose core won't start falls back by itself.
 
-**The core crashing is fatal:** the appliance restarts. A HAL may later offer a hardware watchdog with a continuous health check into the core, but that isn't part of the first version.
+**The core crashing is fatal:** the appliance restarts. So does any other exit but 0: a store or certificate it can't open, or a HAL it refuses (`FailureAction=reboot` on its unit). A HAL may later offer a hardware watchdog with a continuous health check into the core, but that isn't part of the first version.
 
 ## Revisions, confirm and drift
 
