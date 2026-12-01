@@ -1,0 +1,3 @@
+# The debug profile's addition to what starts at boot (10-wrenway.preset): a login on the first
+# virtual console. sshd starts with the LAN bridge (90-wrenway-debug-ssh.rules).
+enable getty@.service tty1

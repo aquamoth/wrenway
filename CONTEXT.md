@@ -132,6 +132,14 @@ _Avoid_: splash page, login page, hotspot portal
 A combination of hardware and operating system the appliance runs on, such as a two-port x86 box with a given Linux base.
 _Avoid_: target, device (ambiguous with a household's devices)
 
+**Image**:
+What a platform's disk is written with: the operating system, the HAL, the core and the web UI, read-only and checked. It is built in one of two profiles: shipped, what owners run, with no login of any kind; and debug, the same plus a developer's way in.
+_Avoid_: firmware (in the web UI's words for the installed version), OS image, build
+
+**Slot**:
+One of an image's two read-only system partitions. The image runs from one; an update is written into the other.
+_Avoid_: partition (alone), bank
+
 **Core**:
 Our system code running on the appliance: the plugin host and the hooks it offers, the store, the REST API, the web server and the HAL. It runs no plugin code itself. Its parts with a swappable implementation, such as the HAL and the store, are not plugins.
 _Avoid_: backend, daemon, the system (taken by system versions)

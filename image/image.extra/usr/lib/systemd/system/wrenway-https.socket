@@ -1,0 +1,12 @@
+# Port 443: the web UI and the REST API. IPv4 only, as contract v9 is, so callers arrive as IPv4
+# addresses. The core finds it by its name.
+[Unit]
+Description=Wrenway web UI and REST API (HTTPS)
+
+[Socket]
+ListenStream=0.0.0.0:443
+FileDescriptorName=https
+Service=wrenway-core.service
+
+[Install]
+WantedBy=sockets.target

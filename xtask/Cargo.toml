@@ -7,3 +7,5 @@ publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+# The SHA-256 of what `cargo xtask image` downloads.
+ring.workspace = true

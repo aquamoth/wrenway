@@ -4,6 +4,11 @@
 //! order lint, rust, behaviour (on Linux only), web, e2e. Each suite's output goes to the terminal
 //! and to `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It exits 0
 //! only when every suite passed.
+//!
+//! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
+
+mod image;
+mod layout;
 
 use std::{
     fs::File,
@@ -75,8 +80,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("test") => test(&args[1..]),
+        Some("image") => image::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask test [SUITE ...]\n\nsuites, run in this order (all when none is named):");
+            eprintln!(
+                "usage: cargo xtask test [SUITE ...]\n       cargo xtask image [--debug]\n\nsuites, run in this order (all when none is named):"
+            );
             for s in here() {
                 eprintln!("  {:<9} {}", s.name, s.about);
             }

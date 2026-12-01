@@ -1,0 +1,8 @@
+#!/bin/sh
+# The image ships /usr and /var only: root is an empty tmpfs at boot. So /etc, as the packages, the
+# users and the presets left it, moves into /usr, where verity checks it, and the kernel command
+# line binds it back over /etc, read-only (mkosi.conf).
+set -e
+mkdir -p "$BUILDROOT/usr/share/factory"
+rm -rf "$BUILDROOT/usr/share/factory/etc"
+cp -a "$BUILDROOT/etc" "$BUILDROOT/usr/share/factory/etc"

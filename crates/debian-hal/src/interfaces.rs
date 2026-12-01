@@ -29,10 +29,15 @@ pub fn found(sys: &Path) -> io::Result<Vec<Found>> {
 }
 
 /// Where an interface's device sits: on PCI by its address, on USB by its path under
-/// `/sys/devices`. A virtual interface, such as a veth or a bridge, has no device.
+/// `/sys/devices`. A virtual interface, such as a veth or a bridge, has no device. A VM's
+/// virtio-net NIC sits on the PCI device its virtio device hangs off.
 fn bus(sys: &Path, interface: &Path) -> Option<Nic> {
-    let device = std::fs::canonicalize(interface.join("device")).ok()?;
-    let subsystem = std::fs::canonicalize(device.join("subsystem")).ok()?;
+    let mut device = std::fs::canonicalize(interface.join("device")).ok()?;
+    let mut subsystem = std::fs::canonicalize(device.join("subsystem")).ok()?;
+    if subsystem.file_name()? == "virtio" {
+        device = device.parent()?.to_path_buf();
+        subsystem = std::fs::canonicalize(device.join("subsystem")).ok()?;
+    }
     match subsystem.file_name()?.to_str()? {
         "pci" => Some(Nic::Pci(device.file_name()?.to_str()?.into())),
         "usb" => {
@@ -103,6 +108,22 @@ mod tests {
                 Found { name: "wp1".into(), bus: None },
             ]
         );
+    }
+
+    #[test]
+    fn a_virtio_nic_is_found_at_the_pci_address_of_its_virtio_device() {
+        // A VM's virtio-net NIC (the hands-on lab's box): the interface's device is a virtio device,
+        // which sits on the PCI device.
+        let sys = Sysfs::new();
+        std::fs::create_dir_all(sys.path().join("bus/virtio")).unwrap();
+        let pci = sys.path().join("devices/pci0000:00/0000:00:02.0/0000:01:00.0");
+        std::fs::create_dir_all(&pci).unwrap();
+        symlink(sys.path().join("bus/pci"), pci.join("subsystem")).unwrap();
+        sys.interface("enp1s0", "1", Some(("pci0000:00/0000:00:02.0/0000:01:00.0/virtio1", "virtio")));
+
+        let found = found(sys.path()).unwrap();
+
+        assert_eq!(found, [Found { name: "enp1s0".into(), bus: Some(Nic::Pci("0000:01:00.0".into())) }]);
     }
 
     #[test]
