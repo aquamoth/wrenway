@@ -14,6 +14,10 @@ ExecStart=/usr/bin/rm -f /var/lib/misc/dnsmasq.leases
 # Every journal file is archived, then every archived one deleted (each but the one active file):
 # what is logged after it is only the reset itself and the shutdown.
 ExecStart=/usr/bin/journalctl --rotate --vacuum-files=1
+# journalctl vacuums only this machine's journal. A box whose firmware gives no steady machine ID (an
+# empty SMBIOS UUID; plain QEMU without -uuid) has one directory per boot, each of another machine:
+# they go whole. %m is this machine's ID.
+ExecStart=/usr/bin/find /var/log/journal -mindepth 1 -not -path /var/log/journal/%m -not -path /var/log/journal/%m/* -delete
 
 # Writes only the lease file's directory and the journal's.
 ProtectSystem=strict

@@ -13,7 +13,7 @@
 //
 // Neither is in History: a restart changes nothing, and a factory reset erases History too.
 import { useId, useState, type FormEvent } from 'react'
-import { api } from '../api/client'
+import { api, isUnreachable } from '../api/client'
 import type { SheetProps } from '../daily/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
@@ -27,9 +27,13 @@ export const ROUTER_ICON = '📦'
 /** What the sheet asks to be confirmed, if anything. */
 type Confirming = 'restart' | 'factory-reset' | null
 
+/**
+ * Asks the appliance to restart. Its answer may be lost as the box goes down, which is no refusal: the
+ * banner then says the page can't reach the router, until it is back.
+ */
 async function restart() {
   const { error } = await api.POST('/api/v1/system/restart')
-  if (error) refuse(error.message)
+  if (error && !isUnreachable(error)) refuse(error.message)
 }
 
 export function RouterSheet({ open, onClose }: SheetProps) {
