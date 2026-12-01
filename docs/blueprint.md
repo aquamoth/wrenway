@@ -190,6 +190,7 @@ The first adoption plugin, with the plugin host built for it: prototype, researc
 Open on this map:
 
 - everything under Left for the first plugin in [`design/plugins.md`](design/plugins.md);
+- bouncing the device ports of every adopted switch when the LAN subnet changes, for example after a restore, and when a device moves to another VLAN, since devices behind a switch never see the box's own ports drop (the owner, [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/117));
 - lab topologies with adopted switches and access points;
 - which models get plugins or published guides afterwards.
 
