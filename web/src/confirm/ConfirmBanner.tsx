@@ -21,8 +21,8 @@
 // for it.
 //
 // The same strip says when this page has lost the appliance: once its live socket has been down for
-// two seconds (a shorter blip shows nothing), "Can't reach the router · reconnecting…", gray, until
-// the socket is back. A link that went silent without closing the socket, as when a cable is pulled,
+// two seconds (a shorter blip shows nothing), "Can't reach the router · reconnecting…", dark gray,
+// with a spinner where the other notes have their sign, until the socket is back. A link that went silent without closing the socket, as when a cable is pulled,
 // is noticed once the appliance's heartbeat has been missing for five seconds (api/live.ts), and the
 // strip says so at once then. While it lasts it wins over the confirm window's banner: what the page
 // last heard of the window may be stale by then, and the page can't confirm anything meanwhile
@@ -39,6 +39,7 @@ import { useLive } from '../api/live'
 import type { Lost } from '../api/reach'
 import type { Schemas } from '../api/client'
 import { Lingering } from '../ui/Lingering'
+import { Spinner } from '../ui/Spinner'
 
 type Window = Schemas['ConfirmWindow']
 
@@ -51,7 +52,11 @@ const STRIP = 'pt-safe border-b text-sm'
 const LINE = 'mx-auto block max-w-3xl truncate px-4 py-0.5'
 const AMBER = 'border-amber-300 bg-amber-100 text-amber-950'
 const GREEN = 'border-green-300 bg-green-100 text-green-950'
-const GRAY = 'border-slate-300 bg-slate-100 text-slate-900'
+/**
+ * The page has lost the appliance: gray, as whatever the page can't tell is, but dark, so it stands
+ * out from the page's own pale gray as a strip of its own rather than a header that came loose.
+ */
+const GRAY = 'border-slate-900 bg-slate-800 text-white'
 
 /** The banner, with whether the page has lost the appliance (`useLost`, which the app works out once). */
 export function ConfirmBanner({ reach }: { reach: Lost }) {
@@ -86,8 +91,8 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
         {lost && (
           <div className={`${STRIP} ${GRAY}`}>
             <p className={LINE}>
-              <span aria-hidden="true">🔌 </span>
-              <span className="font-semibold">Can't reach the router</span> · reconnecting…
+              <Spinner className="mr-2 text-slate-400" />
+              <span className="font-semibold">Can't reach the router</span> <span className="text-slate-300">· reconnecting…</span>
             </p>
           </div>
         )}

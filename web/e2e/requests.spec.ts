@@ -10,7 +10,7 @@
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
-const LOST = "🔌 Can't reach the router · reconnecting…"
+const LOST = "Can't reach the router · reconnecting…"
 
 /** A signed-in phone on the scan step, as the owner is once the password is saved. */
 async function onScanStep(testbed: Testbed): Promise<Page> {

@@ -7,7 +7,7 @@
 import type { Page, WebSocketRoute } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
-const LOST = "🔌 Can't reach the router · reconnecting…"
+const LOST = "Can't reach the router · reconnecting…"
 
 /**
  * A signed-in phone on the Home tab, a way to drop the live socket it has now, and how many times it
