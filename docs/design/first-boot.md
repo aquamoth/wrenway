@@ -78,7 +78,11 @@ Settled by [Grilling: our router behind another of our routers](https://github.c
 
 ### Factory reset
 
-- **With the password**: from the web UI.
+- **With the password**: from the web UI, in an obvious danger zone, the owner's decision:
+  - A clear warning says what is lost.
+  - The owner confirms, and types the admin password again.
+  - Once the wipe is done, the box **shuts down**, so it can be packed and handed on with nothing of the old owner on it. It comes up at first boot on its next start.
+- **Restart** sits beside it, outside the danger zone: one "are you sure?" and the box reboots, keeping everything.
 - **Without the password**: a red **Factory reset** button appears under the password field on the normal sign-in page at `router.local`, only while all of these hold:
   - the box booted less than 10 minutes ago;
   - the device asking is on a wired port;
