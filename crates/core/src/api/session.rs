@@ -62,6 +62,7 @@ const BEFORE_SIGN_IN: &[(Method, &str)] = &[
     (Method::POST, "/api/v1/accounts/{id}/sessions"),
     (Method::GET, "/api/v1/system/recovery"),
     (Method::POST, "/api/v1/system/recovery/factory-reset"),
+    (Method::POST, "/api/v1/system/recovery/restore"),
 ];
 
 /// The guard in front of every API route.

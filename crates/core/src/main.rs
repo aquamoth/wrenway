@@ -1,10 +1,15 @@
 //! `wrenway-core`: starts the core. See `docs/development.md`.
 //!
 //! Exit codes: 0 when stopped (Ctrl-C or SIGTERM), or once a factory reset is done and the box
-//! powers off; 1 when it can't start (the store, the certificate, a port), its web server stops, or
-//! the box doesn't power off after a factory reset; 2 when its command line is wrong; 3 when it
-//! refuses the HAL (another contract version). On the appliance any exit but 0 reboots the box,
-//! through the core's unit.
+//! powers off; 1 when it can't start (the store, the certificate, a port, a restored configuration it
+//! can't put in place), its web server stops, or the box doesn't power off after a factory reset; 2
+//! when its command line is wrong; 3 when it refuses the HAL (another contract version); 4 once a
+//! restore was asked for. On the appliance the core's unit starts it again on 4, without a reboot, and
+//! any other exit but 0 reboots the box.
+//!
+//! A restore stops the core too, once its snapshot is written next to the store, and the core puts
+//! it in place as it starts again, before it opens the store (`snapshot::put_in_place`), after a
+//! power cut too.
 //!
 //! A factory reset stops the core: everything it runs stops with its runtime, so the store is
 //! closed, and every connection with it. Then it finishes the factory reset
@@ -25,6 +30,7 @@ use wrenway_core::{
     factory_reset::{self, Files},
     hal_link,
     scan::{Range, Scanner},
+    snapshot,
     store::SqliteStore,
     web::{self, Listeners, certificate::Certificate},
 };
@@ -124,6 +130,15 @@ fn main() -> ExitCode {
         tracing::warn!("a factory reset was under way when the core stopped: finishing it");
         return finish_factory_reset(&files, hal);
     }
+    // A restore that was asked for, or cut off by a power cut while its files were put in place.
+    match snapshot::put_in_place(&files) {
+        Ok(true) => tracing::warn!("a restored configuration is in place"),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::error!("the restored configuration couldn't be put in place: {e}");
+            return ExitCode::from(1);
+        }
+    }
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     let stopped = runtime.block_on(run(cli, files.clone()));
     // Everything the core ran stops with its runtime: the store closes, and every port and
@@ -132,6 +147,7 @@ fn main() -> ExitCode {
     match stopped {
         Ok(Stop::Exit(code)) => code,
         Ok(Stop::FactoryReset) => finish_factory_reset(&files, hal),
+        Ok(Stop::Restore) => ExitCode::from(RESTORED),
         Err(e) => {
             tracing::error!("{e:#}");
             ExitCode::from(1)
@@ -139,12 +155,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// The exit code once a restore was asked for: the core's unit starts it again on that code, without
+/// a reboot, and it puts the restored configuration in place as it starts.
+const RESTORED: u8 = 4;
+
 /// Why the core stopped serving.
 enum Stop {
     /// It exits with this code.
     Exit(ExitCode),
     /// A factory reset was asked for: it is finished next, with the store closed.
     FactoryReset,
+    /// A restore was asked for: the core exits with [`RESTORED`], and starts again on it.
+    Restore,
 }
 
 /// Finishes a factory reset with the HAL at `hal`: the HAL erases its part, the core its files, and
@@ -227,6 +249,10 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             tracing::warn!("stopping, to finish the factory reset");
             Ok(Stop::FactoryReset)
         }
+        () = restore_asked(&engine) => {
+            tracing::warn!("stopping, to start again on the restored configuration");
+            Ok(Stop::Restore)
+        }
         () = stopped() => {
             tracing::info!("stopping");
             Ok(Stop::Exit(ExitCode::SUCCESS))
@@ -238,6 +264,12 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
 /// browser, before every connection closes.
 async fn factory_reset_asked(engine: &Engine) {
     engine.factory_reset_asked().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// Once a restore was asked for, and its answer has had a moment to reach the browser.
+async fn restore_asked(engine: &Engine) {
+    engine.restore_asked().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 

@@ -6,7 +6,7 @@ fn setup(step: &str, password_saved: bool, furthest_step: &str) -> serde_json::V
     json!({
         "spec": { "step": step },
         "status": {
-            "steps": ["check", "password", "scan", "devices", "ready"],
+            "steps": ["welcome", "check", "password", "scan", "devices", "ready"],
             "password_saved": password_saved,
             "furthest_step": furthest_step,
             "activated": false,
@@ -17,15 +17,18 @@ fn setup(step: &str, password_saved: bool, furthest_step: &str) -> serde_json::V
 }
 
 #[tokio::test]
-async fn a_fresh_appliance_is_at_the_check_step_with_no_password() {
+async fn a_fresh_appliance_is_at_the_welcome_step_with_no_password() {
     let core = TestCore::start().await;
 
-    assert_eq!(core.get("/api/v1/setup").await, (200, setup("check", false, "check")));
+    assert_eq!(core.get("/api/v1/setup").await, (200, setup("welcome", false, "welcome")));
 }
 
 #[tokio::test]
-async fn the_wizard_goes_from_the_check_to_the_password_before_any_password_exists() {
+async fn the_wizard_goes_from_the_welcome_to_the_check_and_the_password_before_any_password_exists() {
     let core = TestCore::start().await;
+
+    let check = core.patch("/api/v1/setup", json!({ "spec": { "step": "check" } })).await;
+    assert_eq!(check, (200, setup("check", false, "check")));
 
     let answer = core.patch("/api/v1/setup", json!({ "spec": { "step": "password" } })).await;
 
@@ -42,7 +45,7 @@ async fn the_wizard_can_not_go_past_the_password_before_it_is_saved() {
 
     let expected = json!({ "code": "needs_password", "message": "The admin password comes first: save it to go on." });
     assert_eq!(answer, (422, expected));
-    assert_eq!(core.get("/api/v1/setup").await.1, setup("check", false, "check"));
+    assert_eq!(core.get("/api/v1/setup").await.1, setup("welcome", false, "welcome"));
 }
 
 #[tokio::test]

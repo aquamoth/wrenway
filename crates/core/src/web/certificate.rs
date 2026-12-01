@@ -22,9 +22,9 @@ use rustls::{
 };
 
 /// The file the certificate is kept in, next to the store.
-const CERTIFICATE_FILE: &str = "certificate.pem";
+pub const CERTIFICATE_FILE: &str = "certificate.pem";
 /// The file its private key is kept in, readable only by the core's own user.
-const PRIVATE_KEY_FILE: &str = "private-key.pem";
+pub const PRIVATE_KEY_FILE: &str = "private-key.pem";
 /// Both files, the certificate first: what a factory reset erases, in that order, since a private key
 /// left without its certificate is replaced at the next start, but not the other way round.
 pub const FILES: [&str; 2] = [CERTIFICATE_FILE, PRIVATE_KEY_FILE];
@@ -85,6 +85,19 @@ impl Certificate {
     pub(super) fn tls(&self) -> Arc<ServerConfig> {
         self.tls.clone()
     }
+}
+
+/// Whether `private_key` is the key of `pem`, and both read: what a restore checks before it puts them in
+/// place, since a core refuses to start with a pair that doesn't match.
+pub fn check_pair(pem: &str, private_key: &str) -> Result<(), String> {
+    tls_config(pem, private_key).map(|_| ())
+}
+
+/// Writes a certificate and its private key into `dir`, as they are kept next to the store: the key
+/// readable by the core's own user only. Each file is written whole or not at all.
+pub(crate) fn write_pair(dir: &Path, pem: &str, private_key: &str) -> Result<(), String> {
+    write(&dir.join(PRIVATE_KEY_FILE), private_key, Readable::ByOwnerOnly)?;
+    write(&dir.join(CERTIFICATE_FILE), pem, Readable::ByAnyone)
 }
 
 /// Makes a new key and certificate in `dir`, and gives the certificate's PEM text.

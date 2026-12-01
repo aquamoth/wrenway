@@ -18,6 +18,10 @@
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
+//! - [`configuration`]: the configuration file, the router's whole setup encrypted with the admin
+//!   password, and what it holds read back (pure).
+//! - [`snapshot`]: a store, a certificate and its key next to the store, put in place of the core's
+//!   own as it starts: how a restore is applied, after a power cut too.
 //! - [`recovery`]: regaining access with proof that someone is at the box: when one device alone is
 //!   on the ports soon after boot (pure).
 //! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document, and who may
@@ -27,6 +31,7 @@
 
 pub mod api;
 pub mod changeset;
+pub mod configuration;
 pub mod credentials;
 pub mod derive;
 pub mod engine;
@@ -40,6 +45,7 @@ pub mod refusal;
 pub mod resources;
 pub mod rules;
 pub mod scan;
+pub mod snapshot;
 pub mod state;
 pub mod store;
 pub mod wan_pick;

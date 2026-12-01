@@ -349,3 +349,63 @@ async fn a_core_that_starts_while_a_factory_reset_is_under_way_finishes_it_befor
     let core_files = ["store.sqlite", "certificate.pem", "private-key.pem", "factory-reset"];
     assert_eq!(still_there(&place, &core_files), [false; 4]);
 }
+
+/// The configuration file of another router: a fresh store, and a certificate of its own, encrypted
+/// with `password`. Gives the file and that certificate.
+fn file_of_another_router(password: &str) -> (Vec<u8>, String) {
+    use wrenway_core::{
+        configuration,
+        snapshot::Snapshot,
+        store::{SqliteStore, Store},
+        web::certificate::Certificate,
+    };
+    let other = tempfile::tempdir().unwrap();
+    Certificate::load_or_create(other.path()).unwrap();
+    let read = |name: &str| std::fs::read_to_string(other.path().join(name)).unwrap();
+    let snapshot = Snapshot {
+        store: SqliteStore::open_in_memory().unwrap().image().unwrap(),
+        certificate: read("certificate.pem"),
+        private_key: read("private-key.pem"),
+    };
+    (configuration::export(&snapshot, password), snapshot.certificate)
+}
+
+#[tokio::test]
+async fn a_restore_exits_with_4_and_the_core_starts_again_on_the_restored_store_and_certificate() {
+    let place = Place::new();
+    let hal = MockHal::new();
+    let served = hal.serve(Endpoint::loopback(0)).unwrap();
+    let mut args = place.args();
+    args.hal = served.endpoint().clone();
+    let mut core = place.start(CORE, &args.to_vec());
+    core.doorway(args.http).await;
+    let pem = std::fs::read_to_string(place.path().join("certificate.pem")).unwrap();
+    let (file, restored) = file_of_another_router("otter-maple-canyon-ember-417");
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(trusting(Some(&pem)))
+        .resolve("router.local", args.https)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let form = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(file))
+        .text("password", "otter-maple-canyon-ember-417");
+
+    let answer = client
+        .post(format!("https://router.local:{}/api/v1/system/restore", args.https.port()))
+        .header("Wrenway-Anti-Forgery", "1")
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(answer.status(), 202);
+    assert_eq!(core.exited().code(), Some(4), "{}", core.log());
+    assert!(place.path().join("snapshot").join("complete").exists(), "put in place at the next start");
+    drop(core);
+    let core = place.start(CORE, &args.to_vec());
+    core.doorway(args.http).await;
+    assert_eq!(std::fs::read_to_string(place.path().join("certificate.pem")).unwrap(), restored);
+    assert!(!place.path().join("snapshot").exists());
+    assert!(core.web_ui(args.https).await.contains("Wrenway"), "it serves with the restored certificate");
+}

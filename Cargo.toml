@@ -16,10 +16,13 @@ wrenway-hal = { path = "crates/hal" }
 wrenway-core = { path = "crates/core" }
 wrenway-snmp = { path = "crates/snmp" }
 
+# The configuration file: encrypted with a passphrase (scrypt), in the age format, so the owner can
+# open it with the `age` command too. Without the legacy decryption of old age files.
+age = { version = "0.13", default-features = false }
 anyhow = "1"
 argon2 = "0.6"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["ws", "macros"] }
+axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 clap = { version = "4", features = ["derive"] }
 # DHCPv4 messages, encoded and parsed: the Debian HAL's probe asks for offers on the served ports.
 dhcproto = "0.15"
@@ -40,6 +43,8 @@ libc = "0.2"
 sd-notify = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The files inside the configuration file, as a tar, without extended attributes.
+tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -79,4 +84,19 @@ x509-parser = "0.18"
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+# The same for scrypt, which the configuration file is encrypted with: a second becomes a minute.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
 opt-level = 3

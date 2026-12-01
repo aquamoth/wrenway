@@ -8,7 +8,7 @@
 
 mod sqlite;
 
-pub use sqlite::SqliteStore;
+pub use sqlite::{SCHEMA_VERSION, SqliteStore};
 
 use wrenway_hal::Lease;
 
@@ -71,6 +71,10 @@ pub trait Store: Send {
     /// The current state: everything anyone set. A fresh store has the empty state.
     fn state(&self) -> Result<State, StoreError>;
     fn save_state(&mut self, state: &State) -> Result<(), StoreError>;
+
+    /// The whole store as one SQLite database image, as its file would hold it: everything in it,
+    /// the sessions included, read in one go, so it is consistent. What the configuration file holds.
+    fn image(&mut self) -> Result<Vec<u8>, StoreError>;
 
     // ---- revisions: history, from Activate on ----
 

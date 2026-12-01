@@ -1,10 +1,16 @@
 //! `/api/v1/system`: the appliance itself: the installed firmware's version, restarting it or
-//! returning it to first boot (a factory reset), and the recovery, which a device alone with the box
-//! soon after it booted may use to regain access ([`crate::recovery`]).
+//! returning it to first boot (a factory reset), downloading its configuration file and restoring one
+//! ([`crate::configuration`]), and the recovery, which a device alone with the box soon after it
+//! booted may use to regain access ([`crate::recovery`]), with a factory reset or a restore.
 
 use std::sync::Arc;
 
-use axum::{Extension, extract::State, http::StatusCode};
+use axum::{
+    Extension,
+    extract::{DefaultBodyLimit, Multipart, State, multipart::MultipartRejection},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -24,7 +30,18 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(factory_reset))
         .routes(routes!(get_recovery))
         .routes(routes!(factory_reset_alone))
+        .routes(routes!(download))
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(restore))
+                .routes(routes!(restore_alone))
+                .layer(DefaultBodyLimit::max(MOST_UPLOADED)),
+        )
 }
+
+/// The largest configuration file a restore takes: far more than a store with years of History holds,
+/// and few enough bytes that an upload before sign-in can't fill the box's memory.
+const MOST_UPLOADED: usize = 256 * 1024 * 1024;
 
 /// Read what the appliance knows about itself: the installed firmware's version. Whether an update
 /// exists is not known yet; it needs signed release metadata, which comes later.
@@ -113,5 +130,151 @@ async fn factory_reset_alone(
     Extension(caller): Extension<Caller>,
 ) -> Result<StatusCode, Rejection> {
     engine.factory_reset_alone(caller.device.as_ref()).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// The admin password, typed again for the configuration file, which is encrypted with it.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Download {
+    #[schema(example = "otter-maple-canyon-ember-417")]
+    pub password: String,
+}
+
+/// The configuration file: an age file, encrypted with a password.
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+#[allow(dead_code)]
+pub struct ConfigurationFile(Vec<u8>);
+
+/// Download the configuration file: everything the router keeps (its configuration, accounts,
+/// sessions, History, the devices it has seen) and its certificate with the private key, so a restore
+/// brings it back exactly. It is encrypted with the admin password, which it needs again, in the
+/// age format: `age -d` opens it too, as a tar. Its name says the day, as
+/// `wrenway-configuration-2030-01-07.age`. It changes nothing.
+#[utoipa::path(
+    post,
+    path = "/system/configuration",
+    tag = "system",
+    request_body = Download,
+    responses(
+        (status = 200, description = "The configuration file, as an attachment", content_type = "application/octet-stream", body = ConfigurationFile),
+        (status = 401, description = "That isn't the admin password, or there is none yet (`wrong_password`)", body = ApiError)
+    )
+)]
+async fn download(State(engine): State<Arc<Engine>>, Json(download): Json<Download>) -> Result<Response, Rejection> {
+    let (name, file) = engine.configuration(&download.password).await?;
+    let disposition = format!("attachment; filename=\"{name}\"");
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream".to_owned()), (header::CONTENT_DISPOSITION, disposition)],
+        file,
+    )
+        .into_response())
+}
+
+/// A configuration file to restore, and the password that opens it, as a form.
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+pub struct Restore {
+    /// The configuration file, as downloaded.
+    #[schema(value_type = String, format = Binary)]
+    file: Vec<u8>,
+    /// Before the admin password is saved, the file's password. Once it is, the admin password,
+    /// which opens the file too unless it was downloaded with another.
+    #[schema(example = "otter-maple-canyon-ember-417")]
+    password: String,
+    /// The password the file was downloaded with, only when the admin password doesn't open it.
+    file_password: Option<String>,
+}
+
+/// A configuration file to restore without signing in, and its password, as a form.
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+pub struct RestoreAlone {
+    /// The configuration file, as downloaded.
+    #[schema(value_type = String, format = Binary)]
+    file: Vec<u8>,
+    /// The password the file was downloaded with.
+    #[schema(example = "otter-maple-canyon-ember-417")]
+    password: String,
+}
+
+/// The fields of a restore's form: the file, and the passwords.
+struct Form {
+    file: Vec<u8>,
+    password: String,
+    file_password: Option<String>,
+}
+
+impl Form {
+    async fn read(multipart: Result<Multipart, MultipartRejection>) -> Result<Form, Rejection> {
+        let invalid = |message: String| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message);
+        let mut multipart = multipart.map_err(|e| invalid(e.body_text()))?;
+        let (mut file, mut password, mut file_password) = (None, None, None);
+        while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
+            match field.name() {
+                Some("file") => file = Some(field.bytes().await.map_err(|e| invalid(e.body_text()))?.to_vec()),
+                Some("password") => password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
+                Some("file_password") => file_password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
+                Some(other) => return Err(invalid(format!("There is no field {other:?} in a restore."))),
+                None => return Err(invalid("A field of a restore has no name.".into())),
+            }
+        }
+        let file = file.ok_or_else(|| invalid("A restore needs its file, in the field `file`.".into()))?;
+        let password =
+            password.ok_or_else(|| invalid("A restore needs a password, in the field `password`.".into()))?;
+        Ok(Form { file, password, file_password: file_password.filter(|p| !p.is_empty()) })
+    }
+}
+
+/// Restore a configuration file: everything in it replaces everything the router keeps, its
+/// certificate included, and History becomes the file's. It is no revision; the journal logs it.
+/// Once answered, the core starts again on it, without a reboot, so every client loses the router for
+/// a moment, and signs in again with the password the file was downloaded with. Before the admin
+/// password is saved anyone may restore, with the file's password; once it is, the caller is signed
+/// in and sends the admin password, and the file's own password too, only when the admin password
+/// doesn't open the file.
+#[utoipa::path(
+    post,
+    path = "/system/restore",
+    tag = "system",
+    request_body(content = Restore, content_type = "multipart/form-data"),
+    responses(
+        (status = 202, description = "The core starts again on the restored configuration"),
+        (status = 401, description = "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
+        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); or it was made by a newer version of Wrenway (`too_new`)", body = ApiError)
+    )
+)]
+async fn restore(
+    State(engine): State<Arc<Engine>>,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<StatusCode, Rejection> {
+    let form = Form::read(multipart).await?;
+    engine.restore(form.file, &form.password, form.file_password.as_deref()).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Restore a configuration file without signing in, with the password it was downloaded with, from
+/// the one device alone with the router soon after it started (see `GET /system/recovery`): the way
+/// back for an owner who forgot the router's password. Otherwise as `POST /system/restore`. It
+/// answers before sign-in.
+#[utoipa::path(
+    post,
+    path = "/system/recovery/restore",
+    tag = "system",
+    request_body(content = RestoreAlone, content_type = "multipart/form-data"),
+    responses(
+        (status = 202, description = "The core starts again on the restored configuration"),
+        (status = 401, description = "That isn't the file's password (`wrong_password`)", body = ApiError),
+        (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`)", body = ApiError)
+    )
+)]
+async fn restore_alone(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<StatusCode, Rejection> {
+    let form = Form::read(multipart).await?;
+    engine.restore_alone(caller.device.as_ref(), form.file, &form.password).await?;
     Ok(StatusCode::ACCEPTED)
 }

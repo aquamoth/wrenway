@@ -13,9 +13,10 @@ use crate::refusal::Refusal;
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
-    /// The check: is there internet, and which port is the WAN. It needs no password, so a fresh
-    /// appliance starts here.
+    /// The welcome: set the router up, or restore a configuration file. A fresh appliance starts here.
     #[default]
+    Welcome,
+    /// The check: is there internet, and which port is the WAN. It needs no password.
     Check,
     /// The admin password: the root account.
     Password,
@@ -32,7 +33,8 @@ pub enum Step {
 
 impl Step {
     /// Every step there is, in the wizard's order.
-    const ALL: [Step; 6] = [Step::Check, Step::Password, Step::Scan, Step::Wifi, Step::Devices, Step::Ready];
+    const ALL: [Step; 7] =
+        [Step::Welcome, Step::Check, Step::Password, Step::Scan, Step::Wifi, Step::Devices, Step::Ready];
 }
 
 /// The steps the wizard has now, in its order: every one, but the Wi-Fi only once the appliance has
@@ -72,10 +74,11 @@ impl WizardPlace {
         Ok(WizardPlace { step, furthest_step: self.furthest_step.max(step) })
     }
 
-    /// The wizard started again, as on a device that took setup over: at its first step, with
-    /// Forward still reaching as far as it went.
+    /// The wizard started again, as on a device that took setup over: at the check, past the welcome,
+    /// whose choice was made already (setting up, not restoring), with Forward still reaching as far as
+    /// it went.
     pub fn started_again(self) -> WizardPlace {
-        WizardPlace { step: Step::default(), ..self }
+        WizardPlace { step: Step::Check, furthest_step: self.furthest_step.max(Step::Check) }
     }
 }
 
@@ -135,8 +138,8 @@ mod tests {
     #[test]
     fn without_wifi_to_configure_the_wizard_has_no_wifi_step_and_with_it_the_step_is_between_scan_and_devices() {
         use Step::*;
-        assert_eq!(steps(&saved()), [Check, Password, Scan, Devices, Ready]);
-        assert_eq!(steps(&with_wifi()), [Check, Password, Scan, Wifi, Devices, Ready]);
+        assert_eq!(steps(&saved()), [Welcome, Check, Password, Scan, Devices, Ready]);
+        assert_eq!(steps(&with_wifi()), [Welcome, Check, Password, Scan, Wifi, Devices, Ready]);
     }
 
     #[test]
@@ -155,8 +158,17 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_wizard_is_at_its_first_step() {
-        assert_eq!(WizardPlace::default(), WizardPlace { step: Step::Check, furthest_step: Step::Check });
+    fn a_fresh_wizard_is_at_its_first_step_the_welcome() {
+        assert_eq!(WizardPlace::default(), WizardPlace { step: Step::Welcome, furthest_step: Step::Welcome });
+    }
+
+    #[test]
+    fn started_again_the_wizard_is_at_the_check_past_the_welcome_and_forward_reaches_as_far_as_it_went() {
+        let at_devices = WizardPlace { step: Step::Devices, furthest_step: Step::Ready };
+        let fresh = WizardPlace::default();
+
+        assert_eq!(at_devices.started_again(), WizardPlace { step: Step::Check, furthest_step: Step::Ready });
+        assert_eq!(fresh.started_again(), WizardPlace { step: Step::Check, furthest_step: Step::Check });
     }
 
     #[test]

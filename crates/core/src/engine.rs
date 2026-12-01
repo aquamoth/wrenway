@@ -56,7 +56,7 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, Observation};
 
 use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
-    credentials,
+    configuration, credentials,
     derive::{self, Desired},
     factory_reset, lan_pick,
     observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
@@ -70,6 +70,7 @@ use crate::{
     },
     rules::{self, Verdict},
     scan::{Found, Range, Scanner},
+    snapshot::Snapshot,
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
@@ -155,6 +156,11 @@ pub struct Engine {
     /// Whether a factory reset was asked for: the core then stops serving and finishes it
     /// ([`Engine::factory_reset_asked`]).
     factory_reset: tokio::sync::watch::Sender<bool>,
+    /// Whether a restore was asked for: the core then stops serving, and starts again on what was
+    /// restored ([`Engine::restore_asked`]).
+    restore: tokio::sync::watch::Sender<bool>,
+    /// How many files are encrypted or opened at once: one (see [`Engine::with_scrypt`]).
+    scrypt: tokio::sync::Semaphore,
 }
 
 /// The jobs the engine keeps: the newest, at most [`MOST_JOBS`], oldest first.
@@ -225,6 +231,8 @@ impl Engine {
             checks: Mutex::new(Checks::new()),
             files: std::sync::OnceLock::new(),
             factory_reset: tokio::sync::watch::channel(false).0,
+            restore: tokio::sync::watch::channel(false).0,
+            scrypt: tokio::sync::Semaphore::new(1),
         })
     }
 
@@ -1117,6 +1125,137 @@ impl Engine {
     /// Resolves once a factory reset was asked for ([`Engine::factory_reset`]).
     pub async fn factory_reset_asked(&self) {
         let mut asked = self.factory_reset.subscribe();
+        let _ = asked.wait_for(|asked| *asked).await;
+    }
+
+    /// The configuration file, encrypted with `password`, once it is the admin password: the whole
+    /// store, the certificate and its key ([`crate::configuration`]), with its file name, which says
+    /// the day by the HAL's clock in the appliance's time zone. A wrong password is refused, as at
+    /// sign-in, and so is any before the admin password is saved. It changes nothing.
+    pub async fn configuration(&self, password: &str) -> Result<(String, Vec<u8>), Error> {
+        let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
+        let Some(hash) = hash else {
+            return Err(Refusal::wrong_password().into());
+        };
+        if !self.password_matches(password, &hash).await {
+            return Err(Refusal::wrong_password().into());
+        }
+        let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no certificate to download"))?;
+        let image = self.store().image()?;
+        let snapshot = Snapshot::of(files, image)
+            .map_err(|e| StoreError::new(format!("the certificate couldn't be read for the configuration: {e}")))?;
+        let day = self.clock().as_ref().map(|reading| reading.now.date());
+        let password = password.to_owned();
+        let file = self.with_scrypt(move || configuration::export(&snapshot, &password)).await;
+        tracing::info!("the configuration was downloaded");
+        Ok((configuration::file_name(day), file))
+    }
+
+    /// Restores the configuration file `file`: from now on its snapshot is put in place at the core's
+    /// next start, even after a power cut ([`crate::snapshot`]), and the core stops serving to start
+    /// again on it ([`Engine::restore_asked`]). Everything the file holds replaces what the core has:
+    /// the state, History, the sessions, everything observed, the certificate. It is no revision.
+    ///
+    /// Before the admin password is saved, anyone may restore, as anyone may take setup over:
+    /// `password` is the file's. Once it is saved, the caller is signed in and `password` must be the
+    /// admin password (refused as at sign-in otherwise), which opens the file too, unless the file was
+    /// downloaded with another: then `file_password` opens it, and while there is none the restore is
+    /// refused with 422 `file_password_needed`.
+    pub async fn restore(&self, file: Vec<u8>, password: &str, file_password: Option<&str>) -> Result<(), Error> {
+        let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
+        let snapshot = match hash {
+            None => self.import(file, password).await?,
+            Some(hash) => {
+                if !self.password_matches(password, &hash).await {
+                    return Err(Refusal::wrong_password().into());
+                }
+                match (self.import(file, file_password.unwrap_or(password)).await, file_password) {
+                    (Err(Error::Refused(r)), None) if r.code() == "wrong_password" => {
+                        return Err(Refusal::invalid(
+                            "file_password_needed",
+                            "The admin password doesn't open this file: type the password it was downloaded with.",
+                        )
+                        .into());
+                    }
+                    (Err(Error::Refused(r)), Some(_)) if r.code() == "wrong_password" => {
+                        return Err(Refusal::wrong(
+                            "wrong_file_password",
+                            "That isn't the password this file was downloaded with.",
+                        )
+                        .into());
+                    }
+                    (snapshot, _) => snapshot?,
+                }
+            }
+        };
+        self.begin_restore(&snapshot, "")
+    }
+
+    /// Restores the configuration file `file` without signing in, with the password it was downloaded
+    /// with, from the one device alone with the box soon after it booted ([`Engine::recovery_open`]):
+    /// the way back for an owner who forgot the router's password and has a file whose password they
+    /// know. Otherwise as [`Engine::restore`]. Refused (422 `not_alone`) while the recovery isn't open
+    /// to `caller`.
+    pub async fn restore_alone(&self, caller: Option<&DeviceId>, file: Vec<u8>, password: &str) -> Result<(), Error> {
+        if !self.recovery_open(caller).await? {
+            return Err(Refusal::invalid(
+                "not_alone",
+                "Restoring without the router's password needs this device alone with the router, within 10 \
+                 minutes of starting it: unplug everything else, restart the router, and connect only this device \
+                 by cable.",
+            )
+            .into());
+        }
+        let snapshot = self.import(file, password).await?;
+        self.begin_restore(&snapshot, ", without the router's password, from the one device alone with the box")
+    }
+
+    /// What the configuration file `file` holds, opened with `password`, or why it can't be restored.
+    async fn import(&self, file: Vec<u8>, password: &str) -> Result<Snapshot, Error> {
+        let password = password.to_owned();
+        let imported = self.with_scrypt(move || configuration::import(&file, &password)).await;
+        imported.map_err(|refused| {
+            match refused {
+                configuration::Refused::WrongPassword => {
+                    Refusal::wrong("wrong_password", "That isn't the password this file was downloaded with.")
+                }
+                configuration::Refused::NotAConfiguration => Refusal::invalid(
+                    "not_a_configuration",
+                    "This isn't a Wrenway configuration file, or it is damaged: choose the file you downloaded.",
+                ),
+                configuration::Refused::TooNew => Refusal::invalid(
+                    "too_new",
+                    "This file was made by a newer version of Wrenway: update this router first.",
+                ),
+            }
+            .into()
+        })
+    }
+
+    /// `work`, which runs scrypt, on a thread of its own and one at a time: scrypt takes a second
+    /// and 256 MiB on purpose, and a restore before sign-in needs no session, so without a limit
+    /// anyone on the network could run the router out of memory.
+    async fn with_scrypt<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let _turn = self.scrypt.acquire().await.expect("the semaphore is never closed");
+        tokio::task::spawn_blocking(work).await.expect("scrypt never panics")
+    }
+
+    /// Begins a restore: the snapshot is written next to the store, with its marker, so it is put in
+    /// place at the core's next start even after a power cut, and the core stops serving to start
+    /// again on it ([`Engine::restore_asked`]). `how` says how it was asked for, in the journal.
+    fn begin_restore(&self, snapshot: &Snapshot, how: &str) -> Result<(), Error> {
+        if let Some(files) = self.files.get() {
+            snapshot.write(files).map_err(|e| StoreError::new(format!("the restore couldn't begin: {e}")))?;
+        }
+        tracing::warn!("a configuration is being restored{how}: the core starts again on it");
+        self.restore.send_replace(true);
+        Ok(())
+    }
+
+    /// Resolves once a restore was asked for ([`Engine::restore`]): the core then stops, and starts
+    /// again on what was restored.
+    pub async fn restore_asked(&self) {
+        let mut asked = self.restore.subscribe();
         let _ = asked.wait_for(|asked| *asked).await;
     }
 
@@ -5597,7 +5736,7 @@ mod tests {
         let setup = engine.setup().unwrap();
         assert_eq!(
             setup.status.steps,
-            [Step::Check, Step::Password, Step::Scan, Step::Wifi, Step::Devices, Step::Ready]
+            [Step::Welcome, Step::Check, Step::Password, Step::Scan, Step::Wifi, Step::Devices, Step::Ready]
         );
         let heard: Vec<Changed> = std::iter::from_fn(|| live.try_recv().ok()).collect();
         assert_eq!(

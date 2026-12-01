@@ -29,7 +29,10 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, client::IntoClientRequest},
 };
-use wrenway_core::{api, engine::Engine, factory_reset::Files, hal_link, scan::Scanner, store::SqliteStore};
+use wrenway_core::{
+    api, engine::Engine, factory_reset::Files, hal_link, scan::Scanner, snapshot, store::SqliteStore,
+    web::certificate::Certificate,
+};
 use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::Kind;
@@ -62,10 +65,14 @@ impl TestCore {
         Self::with_store(SqliteStore::open_in_memory().unwrap(), None).await
     }
 
-    /// A core whose store is the file at `db`, and whose factory reset begins next to it. Start another
-    /// on the same file to restart it.
+    /// A core whose store is the file at `db`, with its certificate next to it, as the program keeps
+    /// them, and whose factory reset and restore begin there. Start another on the same file to restart
+    /// it: it puts a restored configuration in place first, as the program does.
     pub async fn start_on(db: &Path) -> Self {
-        Self::with_store(SqliteStore::open(db).unwrap(), Some(Files::beside(db))).await
+        let files = Files::beside(db);
+        snapshot::put_in_place(&files).unwrap();
+        Certificate::load_or_create(db.parent().unwrap()).unwrap();
+        Self::with_store(SqliteStore::open(db).unwrap(), Some(files)).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -300,6 +307,31 @@ impl Client {
         let response = response.unwrap();
         self.keep_session(&response);
         answer(response).await
+    }
+
+    /// Downloads the configuration file with `password`, as the Router's sheet does: the status, the
+    /// file, and the name the answer gives it (from `Content-Disposition`).
+    pub async fn download(&self, password: &str) -> (u16, Vec<u8>, Option<String>) {
+        let response = self
+            .write(Method::POST, "/api/v1/system/configuration")
+            .json(&json!({ "password": password }))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let disposition = response.headers().get("content-disposition").map(|value| value.to_str().unwrap().to_owned());
+        (status, response.bytes().await.unwrap().to_vec(), disposition)
+    }
+
+    /// Restores `file` at `path` (`/api/v1/system/restore` or `/api/v1/system/recovery/restore`), as
+    /// a form with its passwords.
+    pub async fn restore(&self, path: &str, file: &[u8], password: &str, file_password: Option<&str>) -> (u16, Value) {
+        let file = reqwest::multipart::Part::bytes(file.to_vec()).file_name("wrenway-configuration.age");
+        let mut form = reqwest::multipart::Form::new().part("file", file).text("password", password.to_owned());
+        if let Some(file_password) = file_password {
+            form = form.text("file_password", file_password.to_owned());
+        }
+        answer(self.write(Method::POST, path).multipart(form).send().await.unwrap()).await
     }
 
     /// Signs in to the root account, as the sign-in page does, and keeps the session it gives.

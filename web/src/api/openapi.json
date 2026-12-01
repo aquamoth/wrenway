@@ -1462,6 +1462,47 @@
         }
       }
     },
+    "/api/v1/system/configuration": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Download the configuration file: everything the router keeps (its configuration, accounts,\nsessions, History, the devices it has seen) and its certificate with the private key, so a restore\nbrings it back exactly. It is encrypted with the admin password, which it needs again, in the\nage format: `age -d` opens it too, as a tar. Its name says the day, as\n`wrenway-configuration-2030-01-07.age`. It changes nothing.",
+        "operationId": "download",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Download"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The configuration file, as an attachment",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigurationFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "That isn't the admin password, or there is none yet (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/factory-reset": {
       "post": {
         "tags": [
@@ -1540,6 +1581,50 @@
         }
       }
     },
+    "/api/v1/system/recovery/restore": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Restore a configuration file without signing in, with the password it was downloaded with, from\nthe one device alone with the router soon after it started (see `GET /system/recovery`): the way\nback for an owner who forgot the router's password. Otherwise as `POST /system/restore`. It\nanswers before sign-in.",
+        "operationId": "restore_alone",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreAlone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The core starts again on the restored configuration"
+          },
+          "401": {
+            "description": "That isn't the file's password (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/restart": {
       "post": {
         "tags": [
@@ -1563,6 +1648,50 @@
           },
           "422": {
             "description": "The appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/restore": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Restore a configuration file: everything in it replaces everything the router keeps, its\ncertificate included, and History becomes the file's. It is no revision; the journal logs it.\nOnce answered, the core starts again on it, without a reboot, so every client loses the router for\na moment, and signs in again with the password the file was downloaded with. Before the admin\npassword is saved anyone may restore, with the file's password; once it is, the caller is signed\nin and sends the admin password, and the file's own password too, only when the admin password\ndoesn't open the file.",
+        "operationId": "restore",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Restore"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The core starts again on the restored configuration"
+          },
+          "401": {
+            "description": "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); or it was made by a newer version of Wrenway (`too_new`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2846,6 +2975,11 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "ConfigurationFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The configuration file: an age file, encrypted with a password."
+      },
       "Confirm": {
         "type": "object",
         "description": "A confirm: the window it confirms, by its id.",
@@ -3259,6 +3393,20 @@
           }
         ],
         "description": "One item a changeset would change, before and after."
+      },
+      "Download": {
+        "type": "object",
+        "description": "The admin password, typed again for the configuration file, which is encrypted with it.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "example": "otter-maple-canyon-ember-417"
+          }
+        },
+        "additionalProperties": false
       },
       "FactoryReset": {
         "type": "object",
@@ -4124,6 +4272,53 @@
           }
         }
       },
+      "Restore": {
+        "type": "object",
+        "description": "A configuration file to restore, and the password that opens it, as a form.",
+        "required": [
+          "file",
+          "password"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "The configuration file, as downloaded."
+          },
+          "file_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The password the file was downloaded with, only when the admin password doesn't open it."
+          },
+          "password": {
+            "type": "string",
+            "description": "Before the admin password is saved, the file's password. Once it is, the admin password,\nwhich opens the file too unless it was downloaded with another.",
+            "example": "otter-maple-canyon-ember-417"
+          }
+        }
+      },
+      "RestoreAlone": {
+        "type": "object",
+        "description": "A configuration file to restore without signing in, and its password, as a form.",
+        "required": [
+          "file",
+          "password"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "The configuration file, as downloaded."
+          },
+          "password": {
+            "type": "string",
+            "description": "The password the file was downloaded with.",
+            "example": "otter-maple-canyon-ember-417"
+          }
+        }
+      },
       "Revision": {
         "type": "object",
         "description": "A revision: the appliance's whole state as anyone set it, saved when a change was applied, with\nwhen, who and a summary. History starts at Activate, which makes revision 1. The state it holds\nstays in the store (a rollback returns to it); clients see what happened.\n\nIt has no `spec`: nobody sets a revision, the appliance records it.",
@@ -4826,6 +5021,7 @@
         "type": "string",
         "description": "A step of the first-boot wizard. The variants are in the wizard's order, and the order\nmatters: a step after [`Step::Password`] needs the admin password to exist.\n\n**Adding a step:** a variant here, in its place in the wizard's order (the first one is where a\nfresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.",
         "enum": [
+          "welcome",
           "check",
           "password",
           "scan",

@@ -22,6 +22,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0006_seen_infrastructure.sql"),
 ];
 
+/// The version of the store's schema this core knows: how many migrations it has. A store made by a
+/// newer core has more, and this core can't open it.
+pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
 /// The store on SQLite. One connection; the engine serialises the calls.
 pub struct SqliteStore {
     db: Connection,
@@ -234,6 +238,10 @@ impl Store for SqliteStore {
 
     fn save_state(&mut self, state: &State) -> Result<(), StoreError> {
         write_state(&self.db, &serde_json::to_string(state)?)
+    }
+
+    fn image(&mut self) -> Result<Vec<u8>, StoreError> {
+        Ok(self.db.serialize(rusqlite::MAIN_DB)?.to_vec())
     }
 
     fn save_revision(

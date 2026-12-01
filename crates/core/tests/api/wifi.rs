@@ -40,7 +40,7 @@ async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wif
     assert_eq!(core.get("/api/v1/wifi").await, (404, expected.clone()));
     assert_eq!(core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await, (404, expected));
     let (_, setup) = core.get("/api/v1/setup").await;
-    assert_eq!(setup["status"]["steps"], json!(["check", "password", "scan", "devices", "ready"]));
+    assert_eq!(setup["status"]["steps"], json!(["welcome", "check", "password", "scan", "devices", "ready"]));
     let (status, refusal) = core.patch("/api/v1/setup", json!({ "spec": { "step": "wifi" } })).await;
     assert_eq!((status, refusal["code"].as_str()), (422, Some("no_wifi")));
 }
@@ -59,7 +59,7 @@ async fn a_trusted_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wiz
     assert_eq!(wifi["spec"].as_object().unwrap().len(), 2, "a name and a password, no radio details");
     assert_eq!(core.get("/api/v1/wifi").await.1, wifi, "the suggestion is saved once, the same for every read");
     let (_, setup) = core.get("/api/v1/setup").await;
-    assert_eq!(setup["status"]["steps"], json!(["check", "password", "scan", "wifi", "devices", "ready"]));
+    assert_eq!(setup["status"]["steps"], json!(["welcome", "check", "password", "scan", "wifi", "devices", "ready"]));
     let (status, moved) = core.patch("/api/v1/setup", json!({ "spec": { "step": "wifi" } })).await;
     assert_eq!((status, &moved["spec"]["step"]), (200, &json!("wifi")));
 }
@@ -94,7 +94,7 @@ async fn the_wifi_is_changed_in_place_refused_when_it_cannot_be_and_survives_a_r
     let (_, wifi) = core.get("/api/v1/wifi").await;
     assert_eq!(wifi["spec"], json!({ "name": "Attic Loft", "password": "our own words" }));
     let (_, setup) = core.get("/api/v1/setup").await;
-    assert_eq!((&setup["spec"]["step"], setup["status"]["steps"][3].as_str()), (&json!("wifi"), Some("wifi")));
+    assert_eq!((&setup["spec"]["step"], setup["status"]["steps"][4].as_str()), (&json!("wifi"), Some("wifi")));
 }
 
 #[tokio::test]
@@ -107,7 +107,7 @@ async fn the_wifi_and_its_step_stay_once_its_access_point_goes_to_the_black_hole
 
     let (_, wifi) = core.get("/api/v1/wifi").await;
     assert_eq!((&wifi["spec"], &wifi["status"]["access_points"]), (&before["spec"], &json!([])));
-    assert_eq!(core.get("/api/v1/setup").await.1["status"]["steps"][3], "wifi");
+    assert_eq!(core.get("/api/v1/setup").await.1["status"]["steps"][4], "wifi");
 }
 
 #[tokio::test]
@@ -140,7 +140,7 @@ async fn the_wifi_and_the_wizards_new_step_arrive_on_the_live_updates() {
     let wifi = core.get("/api/v1/wifi").await.1;
     assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [wifi] }));
     let setup = live.next().await;
-    assert_eq!((&setup["topic"], &setup["items"][0]["status"]["steps"][3]), (&json!("setup"), &json!("wifi")));
+    assert_eq!((&setup["topic"], &setup["items"][0]["status"]["steps"][4]), (&json!("setup"), &json!("wifi")));
 
     let (_, renamed) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "Attic Loft" } })).await;
     assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [renamed] }));

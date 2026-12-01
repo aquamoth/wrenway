@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 wrenway-hal.workspace = true
 wrenway-snmp.workspace = true
+age.workspace = true
 anyhow.workspace = true
 argon2.workspace = true
 async-trait.workspace = true
@@ -22,10 +23,12 @@ futures-util.workspace = true
 jiff.workspace = true
 rcgen.workspace = true
 ring.workspace = true
-rusqlite.workspace = true
+# serialize: the store as one image, for the configuration file.
+rusqlite = { workspace = true, features = ["serialize"] }
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
@@ -45,7 +48,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 wrenway-hal = { workspace = true, features = ["mock"] }
 wrenway-snmp = { workspace = true, features = ["agent"] }
-reqwest = { workspace = true, features = ["rustls-no-provider"] }
+reqwest = { workspace = true, features = ["rustls-no-provider", "multipart"] }
 tempfile.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true

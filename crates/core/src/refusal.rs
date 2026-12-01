@@ -40,6 +40,12 @@ impl Refusal {
         Refusal { kind: RefusalKind::WrongPassword, code: "wrong_password", message: "That isn't the password.".into() }
     }
 
+    /// A password that isn't the one asked for, with a code and words of its own (401), such as a
+    /// file's password.
+    pub fn wrong(code: &'static str, message: impl Into<String>) -> Self {
+        Refusal { kind: RefusalKind::WrongPassword, code, message: message.into() }
+    }
+
     pub fn not_signed_in() -> Self {
         Refusal {
             kind: RefusalKind::NotSignedIn,

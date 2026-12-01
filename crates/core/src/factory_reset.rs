@@ -41,8 +41,13 @@ impl Files {
     }
 
     /// The directory they are in: the store's.
-    fn dir(&self) -> &Path {
+    pub(crate) fn dir(&self) -> &Path {
         self.store.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    }
+
+    /// The store's own file.
+    pub(crate) fn store(&self) -> &Path {
+        &self.store
     }
 
     fn marker(&self) -> PathBuf {
@@ -73,6 +78,11 @@ impl Files {
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{name}: {e}"))),
             }
         }
+        // A restore's snapshot that wasn't put in place yet holds the old owner's setup too.
+        match std::fs::remove_dir_all(self.dir().join(crate::snapshot::DIR)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         self.sync_dir()
     }
 
@@ -86,7 +96,7 @@ impl Files {
 
     /// Puts the directory's entries on the disk: a file created or deleted is only there for good
     /// once its directory is. Windows has no such call for a directory, and needs none.
-    fn sync_dir(&self) -> io::Result<()> {
+    pub(crate) fn sync_dir(&self) -> io::Result<()> {
         #[cfg(unix)]
         std::fs::File::open(self.dir())?.sync_all()?;
         Ok(())

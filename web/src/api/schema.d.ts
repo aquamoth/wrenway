@@ -591,6 +591,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download the configuration file: everything the router keeps (its configuration, accounts,
+         *     sessions, History, the devices it has seen) and its certificate with the private key, so a restore
+         *     brings it back exactly. It is encrypted with the admin password, which it needs again, in the
+         *     age format: `age -d` opens it too, as a tar. Its name says the day, as
+         *     `wrenway-configuration-2030-01-07.age`. It changes nothing.
+         */
+        post: operations["download"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/factory-reset": {
         parameters: {
             query?: never;
@@ -659,6 +682,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/recovery/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a configuration file without signing in, with the password it was downloaded with, from
+         *     the one device alone with the router soon after it started (see `GET /system/recovery`): the way
+         *     back for an owner who forgot the router's password. Otherwise as `POST /system/restore`. It
+         *     answers before sign-in.
+         */
+        post: operations["restore_alone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/restart": {
         parameters: {
             query?: never;
@@ -673,6 +718,31 @@ export interface paths {
          *     client then loses the appliance until it is back, signed in still. It is no revision.
          */
         post: operations["restart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a configuration file: everything in it replaces everything the router keeps, its
+         *     certificate included, and History becomes the file's. It is no revision; the journal logs it.
+         *     Once answered, the core starts again on it, without a reboot, so every client loses the router for
+         *     a moment, and signs in again with the password the file was downloaded with. Before the admin
+         *     password is saved anyone may restore, with the file's password; once it is, the caller is signed
+         *     in and sends the admin password, and the file's own password too, only when the admin password
+         *     doesn't open the file.
+         */
+        post: operations["restore"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1111,6 +1181,11 @@ export interface components {
             /** @enum {string} */
             kind: "changed";
         };
+        /**
+         * Format: binary
+         * @description The configuration file: an age file, encrypted with a password.
+         */
+        ConfigurationFile: string;
         /** @description A confirm: the window it confirms, by its id. */
         Confirm: {
             id: components["schemas"]["RevisionId"];
@@ -1272,6 +1347,11 @@ export interface components {
             before?: components["schemas"]["Wifi"] | null;
             /** @enum {string} */
             resource: "wifi";
+        };
+        /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
+        Download: {
+            /** @example otter-maple-canyon-ember-417 */
+            password: string;
         };
         /** @description The admin password, typed again for a factory reset. */
         FactoryReset: {
@@ -1692,6 +1772,35 @@ export interface components {
              */
             open: boolean;
         };
+        /** @description A configuration file to restore, and the password that opens it, as a form. */
+        Restore: {
+            /**
+             * Format: binary
+             * @description The configuration file, as downloaded.
+             */
+            file: string;
+            /** @description The password the file was downloaded with, only when the admin password doesn't open it. */
+            file_password?: string | null;
+            /**
+             * @description Before the admin password is saved, the file's password. Once it is, the admin password,
+             *     which opens the file too unless it was downloaded with another.
+             * @example otter-maple-canyon-ember-417
+             */
+            password: string;
+        };
+        /** @description A configuration file to restore without signing in, and its password, as a form. */
+        RestoreAlone: {
+            /**
+             * Format: binary
+             * @description The configuration file, as downloaded.
+             */
+            file: string;
+            /**
+             * @description The password the file was downloaded with.
+             * @example otter-maple-canyon-ember-417
+             */
+            password: string;
+        };
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
          *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
@@ -1938,7 +2047,7 @@ export interface components {
          *     fresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.
          * @enum {string}
          */
-        Step: "check" | "password" | "scan" | "wifi" | "devices" | "ready";
+        Step: "welcome" | "check" | "password" | "scan" | "wifi" | "devices" | "ready";
         /**
          * @description The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
          *     `spec`: only its `status`, at its own path.
@@ -3327,6 +3436,39 @@ export interface operations {
             };
         };
     };
+    download: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Download"];
+            };
+        };
+        responses: {
+            /** @description The configuration file, as an attachment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": components["schemas"]["ConfigurationFile"];
+                };
+            };
+            /** @description That isn't the admin password, or there is none yet (`wrong_password`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     factory_reset: {
         parameters: {
             query?: never;
@@ -3404,6 +3546,46 @@ export interface operations {
             };
         };
     };
+    restore_alone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["RestoreAlone"];
+            };
+        };
+        responses: {
+            /** @description The core starts again on the restored configuration */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That isn't the file's password (`wrong_password`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     restart: {
         parameters: {
             query?: never;
@@ -3430,6 +3612,46 @@ export interface operations {
                 };
             };
             /** @description The appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Restore"];
+            };
+        };
+        responses: {
+            /** @description The core starts again on the restored configuration */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); or it was made by a newer version of Wrenway (`too_new`) */
             422: {
                 headers: {
                     [name: string]: unknown;
