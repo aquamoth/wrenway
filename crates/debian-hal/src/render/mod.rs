@@ -17,10 +17,14 @@
 //!   LAN subnet.
 //!
 //! Later areas add to [`Desired`], to [`Os`] and to the rendering of the tools they share.
+//!
+//! The resolver, a standing rule, renders on its own ([`unbound`]): Unbound's file follows the LAN
+//! address and the WAN lease's DNS servers, which change without a call from the core.
 
 pub mod dnsmasq;
 pub mod networkd;
 pub mod nftables;
+pub mod unbound;
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 

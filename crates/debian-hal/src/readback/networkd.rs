@@ -1,5 +1,6 @@
 //! networkd's own view of its links: `networkctl --json=short status`, which is networkd's
-//! `Describe` over D-Bus. Only the compared fields are kept, and the DHCPv4 lease a link holds.
+//! `Describe` over D-Bus. Only the compared fields are kept, the DHCPv4 lease a link holds, and the
+//! DNS servers that lease named.
 
 use std::net::Ipv4Addr;
 
@@ -15,6 +16,8 @@ pub struct Link {
     pub state: String,
     /// The DHCPv4 lease it holds, if any.
     pub lease: Option<Lease>,
+    /// The DNS servers its DHCPv4 lease named, in its order: none without a lease.
+    pub dns: Vec<Ipv4Addr>,
 }
 
 /// A DHCPv4 lease networkd's client holds on a link.
@@ -45,6 +48,15 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
         addresses: Vec<Address>,
         #[serde(default)]
         routes: Vec<Route>,
+        #[serde(rename = "DNS", default)]
+        dns: Vec<Dns>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Dns {
+        family: u8,
+        address: Vec<u8>,
+        config_source: String,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -87,7 +99,13 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
                     server: a.config_provider.as_deref().and_then(v4),
                 })
             });
-            Link { name: i.name, network_file: i.network_file, state: i.administrative_state, lease }
+            let dns = i
+                .dns
+                .iter()
+                .filter(|d| d.family == IPV4 && dhcp(&d.config_source))
+                .filter_map(|d| v4(&d.address))
+                .collect();
+            Link { name: i.name, network_file: i.network_file, state: i.administrative_state, lease, dns }
         })
         .collect())
 }
@@ -99,15 +117,16 @@ mod tests {
     const STATUS: &str = include_str!("../../testdata/networkctl-status.json");
 
     #[test]
-    fn each_link_reads_with_its_file_its_state_and_the_lease_it_holds() {
+    fn each_link_reads_with_its_file_its_state_and_the_lease_it_holds_with_its_dns_servers() {
         let links = links(STATUS).unwrap();
 
         let file = |name: &str| Some(format!("/run/systemd/network/{name}"));
-        let link = |name: &str, network_file, state: &str, lease| Link {
+        let link = |name: &str, network_file, state: &str, lease: Option<Lease>| Link {
             name: name.into(),
             network_file,
             state: state.into(),
             lease,
+            dns: lease.map(|_| vec!["198.51.100.1".parse().unwrap()]).unwrap_or_default(),
         };
         let lease = Lease {
             address: "198.51.100.192".parse().unwrap(),
@@ -133,5 +152,18 @@ mod tests {
             {"Family":2,"Address":[192,168,37,1],"PrefixLength":24,"ConfigSource":"static"}]}]}"#;
 
         assert_eq!(links(json).unwrap()[0].lease, None);
+    }
+
+    #[test]
+    fn only_the_dns_servers_a_dhcpv4_lease_named_are_kept_in_their_order() {
+        let json = r#"{"Interfaces":[{"Name":"wp1","AdministrativeState":"configured","DNS":[
+            {"Family":2,"Address":[198,51,100,54],"ConfigSource":"DHCPv4"},
+            {"Family":2,"Address":[192,0,2,53],"ConfigSource":"static"},
+            {"Family":2,"Address":[198,51,100,53],"ConfigSource":"DHCPv4"}]}]}"#;
+
+        assert_eq!(
+            links(json).unwrap()[0].dns,
+            ["198.51.100.54".parse::<Ipv4Addr>().unwrap(), "198.51.100.53".parse().unwrap()]
+        );
     }
 }

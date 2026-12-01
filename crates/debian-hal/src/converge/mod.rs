@@ -9,6 +9,8 @@
 //! - [`sysctl`]: writes only the values that differ.
 //! - nftables: the ruleset is loaded whole, and only when it differs from the one the HAL loaded
 //!   last in this run.
+//! - [`unbound`]: the resolver's file and unit, and its forwarders through `unbound-control`, then
+//!   its readback.
 //!
 //! [`networks`] runs them in order, then reads the area back until it matches, within the core's
 //! time limit for the call.
@@ -21,6 +23,7 @@ pub mod dnsmasq;
 pub mod networkd;
 pub mod rules;
 pub mod sysctl;
+pub mod unbound;
 
 use std::time::{Duration, Instant};
 

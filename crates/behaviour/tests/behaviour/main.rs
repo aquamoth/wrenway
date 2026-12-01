@@ -8,3 +8,4 @@ mod clock;
 mod contract;
 mod dhcp;
 mod networks;
+mod resolver;

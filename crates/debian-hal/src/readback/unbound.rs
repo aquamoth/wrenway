@@ -1,0 +1,124 @@
+//! The resolver as Unbound reports it over its control socket: where it forwards (`unbound-control
+//! forward`) and its local data (`unbound-control list_local_data`), compared with what the
+//! renderer says.
+
+use std::{collections::BTreeSet, net::Ipv4Addr};
+
+use crate::render::unbound::{Record, Unbound, ZONE};
+
+/// Where Unbound forwards every lookup, from `unbound-control forward`: its addresses on one line,
+/// or `off (using root hints)` (none: it resolves from the root itself).
+pub fn forwarders(text: &str) -> Result<BTreeSet<Ipv4Addr>, String> {
+    let text = text.trim();
+    if text.starts_with("off") {
+        return Ok(BTreeSet::new());
+    }
+    text.split_whitespace()
+        .map(|word| word.parse().map_err(|_| format!("Unbound forwards to {word:?}, which isn't an IPv4 address")))
+        .collect()
+}
+
+/// Unbound's local data, from `unbound-control list_local_data`: one record a line, `name TTL class
+/// type data`, with blank lines between.
+pub fn local_data(text: &str) -> Result<Vec<Record>, String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                [name, _ttl, _class, kind, data @ ..] if !data.is_empty() => {
+                    Ok(Record { name: (*name).into(), kind: (*kind).into(), data: data.join(" ") })
+                }
+                _ => Err(format!("Unbound's local data has a line the HAL can't read: {line:?}")),
+            }
+        })
+        .collect()
+}
+
+/// How Unbound differs from `unbound`, in the HAL's words; empty when it doesn't. Only the local
+/// data in [`ZONE`] is the HAL's; Unbound's own (`localhost.` and the like) is left alone.
+pub fn resolver(unbound: &Unbound, forwarders: &BTreeSet<Ipv4Addr>, local_data: &[Record]) -> Vec<String> {
+    let mut differences = Vec::new();
+    if forwarders != &unbound.forwarders {
+        differences.push(format!("Unbound forwards to {}, not {}", servers(forwarders), servers(&unbound.forwarders)));
+    }
+    let ours: BTreeSet<&Record> = local_data.iter().filter(|r| in_zone(&r.name)).collect();
+    for record in &ours {
+        if !unbound.local_data.contains(record) {
+            differences.push(format!("Unbound answers {record}, which isn't the HAL's"));
+        }
+    }
+    for record in &unbound.local_data {
+        if !ours.contains(record) {
+            differences.push(format!("Unbound doesn't answer {record}"));
+        }
+    }
+    differences
+}
+
+fn in_zone(name: &str) -> bool {
+    name.eq_ignore_ascii_case(ZONE) || name.to_ascii_lowercase().ends_with(&format!(".{ZONE}"))
+}
+
+fn servers(forwarders: &BTreeSet<Ipv4Addr>) -> String {
+    if forwarders.is_empty() {
+        return "the root itself".into();
+    }
+    forwarders.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(" and ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::unbound::render;
+
+    const LOCAL_DATA: &str = include_str!("../../testdata/unbound-list-local-data.txt");
+
+    fn isp(last: u8) -> Ipv4Addr {
+        Ipv4Addr::new(198, 51, 100, last)
+    }
+
+    fn recorded() -> Unbound {
+        render("192.168.37.1".parse().unwrap(), &[isp(53)])
+    }
+
+    #[test]
+    fn the_forwarders_read_in_any_order_and_off_is_none() {
+        assert_eq!(forwarders("198.51.100.53\n"), Ok([isp(53)].into()));
+        assert_eq!(forwarders("198.51.100.55 198.51.100.54\n"), Ok([isp(54), isp(55)].into()));
+        assert_eq!(forwarders("off (using root hints)\n"), Ok(BTreeSet::new()));
+        assert!(forwarders("ns.example.com. 198.51.100.53\n").is_err());
+    }
+
+    #[test]
+    fn the_local_data_as_recorded_reads_and_is_as_rendered() {
+        let records = local_data(LOCAL_DATA).unwrap();
+
+        assert!(records.iter().any(|r| r.name == "localhost." && r.kind == "A" && r.data == "127.0.0.1"));
+        assert!(records.iter().any(|r| r.kind == "SOA" && r.data.starts_with("localhost. nobody.invalid. 1")));
+        assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records), Vec::<String>::new());
+    }
+
+    #[test]
+    fn other_forwarders_and_a_name_in_the_zone_added_or_missing_are_differences() {
+        let mut records = local_data(LOCAL_DATA).unwrap();
+        records.retain(|r| r.name != "router.home.arpa.");
+        records.push(Record { name: "Printer.Home.Arpa.".into(), kind: "A".into(), data: "192.168.37.9".into() });
+
+        let differences = resolver(&recorded(), &BTreeSet::new(), &records);
+
+        assert_eq!(
+            differences,
+            [
+                "Unbound forwards to the root itself, not 198.51.100.53",
+                "Unbound answers Printer.Home.Arpa. A 192.168.37.9, which isn't the HAL's",
+                "Unbound doesn't answer router.home.arpa. A 192.168.37.1",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_without_its_fields_is_refused() {
+        assert!(local_data("router.home.arpa.\t3600\tIN\n").is_err());
+    }
+}

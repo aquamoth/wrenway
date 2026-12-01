@@ -5,6 +5,8 @@
 //! networkd's own timestamp of a lease, so the HAL keeps when it first got each lease itself: a
 //! lease with the same address from the same server is the same lease, whenever it is seen again.
 //!
+//! The DNS servers the WAN lease named ([`wan_dns`]) are what the resolver forwards to.
+//!
 //! The internet check over each lease, and the probe on bridged ports, come later; until then a
 //! lease never reports internet.
 
@@ -63,10 +65,30 @@ impl Obtained {
     }
 }
 
+/// The DNS servers the WAN lease named, by networkd's `links`: none when there is no WAN, its port
+/// is unplugged, or it holds no lease. The resolver forwards to them.
+pub fn wan_dns(ports: &[Port], wan: Option<u32>, links: &[networkd::Link]) -> Vec<Ipv4Addr> {
+    let interface = ports.iter().find(|p| Some(p.number) == wan).and_then(|p| p.interface.as_ref());
+    interface.and_then(|i| links.iter().find(|l| &l.name == i)).map(|l| l.dns.clone()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::render::tests::ports;
+
+    #[test]
+    fn the_resolver_forwards_to_the_dns_servers_of_the_wans_lease_only() {
+        let isp: Ipv4Addr = "198.51.100.1".parse().unwrap();
+        let mut unplugged = ports();
+        unplugged[0].interface = None;
+
+        assert_eq!(wan_dns(&ports(), Some(1), &recorded()), [isp]);
+        let none: [Ipv4Addr; 0] = [];
+        assert_eq!(wan_dns(&ports(), Some(3), &recorded()), none, "port 3 has no lease");
+        assert_eq!(wan_dns(&ports(), None, &recorded()), none);
+        assert_eq!(wan_dns(&unplugged, Some(1), &recorded()), none);
+    }
 
     const STATUS: &str = include_str!("../testdata/networkctl-status.json");
 

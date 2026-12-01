@@ -1,0 +1,116 @@
+//! The resolver and the appliance's names, standing rules: a client on the LAN resolves names
+//! through the box, which forwards to the DNS servers the WAN lease names, and `router.home.arpa`
+//! to the appliance; `router.local` answers over mDNS on the LAN and never on the WAN; and the
+//! resolver keeps going through new DNS servers (with its cache), its own crash and a HAL restart.
+
+use std::{
+    net::Ipv4Addr,
+    time::{Duration, Instant},
+};
+
+use wrenway_behaviour::{Client, Core, EXAMPLE_AT, ISP_DNS, Testbed};
+use wrenway_hal::{Dhcp, Hal, UpstreamLease};
+
+use crate::networks::{LAN, lease_on, networks, no_lease_on};
+
+fn ip(address: &str) -> Ipv4Addr {
+    address.parse().unwrap()
+}
+
+/// The box with the ISP on port 1, the WAN, and a tablet on port 2, converged, with the WAN's lease.
+async fn the_box() -> (Testbed, Core, Client, UpstreamLease) {
+    let bed = Testbed::start().await;
+    bed.plug_isp(1).await;
+    let tablet = bed.plug_client(2, "tablet", "02:00:00:00:00:01", "192.168.37.10/24", LAN).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(Some(1))).await.expect("the networks area converges, and the resolver with it");
+    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.expect("the bridge follows the DHCP area");
+    let lease = lease_on(&core, 1, 0).await;
+    (bed, core, tablet, lease)
+}
+
+/// Waits until the box answers names under `example.com` from the ISP's DNS server `n`, asking
+/// for a new name each time, so no cache answers.
+async fn resolves_through(bed: &Testbed, client: &Client, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    for attempt in 0.. {
+        let answer = bed.look_up(client, LAN, &format!("try{attempt}.wait.example.com")).await;
+        if answer == Ok(vec![ip(EXAMPLE_AT[n])]) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the box never answered from {} within 15 s: {answer:?}", ISP_DNS[n]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_client_on_the_lan_resolves_names_through_the_box_and_router_home_arpa_to_the_appliance() {
+    let (bed, _core, tablet, _) = the_box().await;
+
+    resolves_through(&bed, &tablet, 0).await;
+    let name = bed.look_up(&tablet, LAN, "www.example.com").await;
+    let appliance = bed.look_up(&tablet, LAN, "router.home.arpa").await;
+    let elsewhere = bed.look_up(&tablet, LAN, "printer.home.arpa").await;
+
+    assert_eq!(name, Ok(vec![ip(EXAMPLE_AT[0])]));
+    assert_eq!(appliance, Ok(vec![ip(LAN)]));
+    assert_eq!(elsewhere, Err("NXDOMAIN".into()), "the box answers for home.arpa itself");
+}
+
+#[tokio::test]
+async fn router_local_answers_over_mdns_on_the_lan_and_nothing_answers_on_the_wan() {
+    let (bed, _core, tablet, lease) = the_box().await;
+    let isp = bed.isp();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let on_the_lan = loop {
+        let answer = bed.look_up_mdns(&tablet, "router.local").await;
+        if answer.is_ok() || Instant::now() > deadline {
+            break answer;
+        }
+    };
+    let mdns_on_the_wan = bed.look_up_mdns(&isp, "router.local").await;
+    let dns_on_the_wan = bed.look_up(&isp, &lease.address, "router.home.arpa").await;
+
+    assert_eq!(on_the_lan, Ok(vec![ip(LAN)]));
+    assert_eq!(mdns_on_the_wan, Err("no answer from 224.0.0.251:5353 within 1 s".into()));
+    assert_eq!(dns_on_the_wan, Err(format!("no answer from {}:53 within 1 s", lease.address)));
+}
+
+#[tokio::test]
+async fn new_dns_servers_from_the_wan_lease_are_used_and_the_cache_survives() {
+    let (bed, core, tablet, _) = the_box().await;
+    resolves_through(&bed, &tablet, 0).await;
+    let before = bed.look_up(&tablet, LAN, "www.example.com").await;
+
+    // The ISP moves to its other DNS server, and its modem restarts: the box takes a new lease.
+    bed.isp_names_dns(ISP_DNS[1]).await;
+    let since = core.heard_so_far();
+    bed.unplug_isp().await;
+    no_lease_on(&core, 1, since).await;
+    bed.replug_isp(1).await;
+    lease_on(&core, 1, since).await;
+    resolves_through(&bed, &tablet, 1).await;
+    let after = bed.look_up(&tablet, LAN, "www.example.com").await;
+
+    assert_eq!(before, Ok(vec![ip(EXAMPLE_AT[0])]));
+    assert_eq!(after, Ok(vec![ip(EXAMPLE_AT[0])]), "the first server's answer, from the cache: no restart");
+}
+
+#[tokio::test]
+async fn the_resolver_comes_back_by_itself_after_a_crash_and_keeps_answering_while_the_hal_restarts() {
+    let (bed, _core, tablet, _) = the_box().await;
+    resolves_through(&bed, &tablet, 0).await;
+
+    bed.crash_resolver().await;
+    // Its unit starts it again, from the file the HAL wrote, forwarders and all.
+    resolves_through(&bed, &tablet, 0).await;
+    let after_the_crash = bed.look_up(&tablet, LAN, "router.home.arpa").await;
+    // Its lifetime isn't the HAL's: with the HAL restarted and handed nothing yet, it still answers.
+    bed.restart_hal().await;
+    let while_the_hal_restarts = bed.look_up(&tablet, LAN, "www.example.com").await;
+
+    assert_eq!(after_the_crash, Ok(vec![ip(LAN)]));
+    assert_eq!(while_the_hal_restarts, Ok(vec![ip(EXAMPLE_AT[0])]));
+}

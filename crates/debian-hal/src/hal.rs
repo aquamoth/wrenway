@@ -7,10 +7,13 @@
 //! converge yet is refused, saying so, so a core sees at once what is missing. Each area gets a
 //! module of its own as it is built, and its `apply_*` call here.
 //!
+//! The resolver, a standing rule, follows the networks area (Unbound listens on the LAN address)
+//! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
+//!
 //! An area is converged under one lock, so two calls never converge at once: each renders the
 //! whole desired state, converges, and reads the area back before it answers.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
@@ -29,7 +32,7 @@ use crate::{
     readback,
     render::{self, Desired},
     tools,
-    upstream::Obtained,
+    upstream::{self, Obtained},
 };
 
 /// What the HAL tells the core it is.
@@ -54,6 +57,8 @@ struct Areas {
     /// The DHCP area, once handed: its ports form the LAN bridge. Until then the bridge keeps the
     /// ports it has.
     dhcp: Option<Dhcp>,
+    /// The DNS servers the WAN lease named when the HAL last looked: the resolver forwards to them.
+    forwarders: Vec<Ipv4Addr>,
     converged: Converged,
 }
 
@@ -98,6 +103,7 @@ impl DebianHal {
                 }
             }
             self.observations.upstreams(upstreams);
+            self.follow_wan_dns(&links).await;
         }
     }
 
@@ -105,6 +111,34 @@ impl DebianHal {
     #[cfg(target_os = "linux")]
     pub async fn follow_leases(&self) {
         crate::bus::follow_leases(&self.observations).await
+    }
+
+    /// Points the resolver at the DNS servers the WAN lease names in `links`, when they changed.
+    /// A call converging now reads them itself, so this waits for nothing.
+    async fn follow_wan_dns(&self, links: &[readback::networkd::Link]) {
+        let Ok(mut areas) = self.areas.try_lock() else { return };
+        let Some(networks) = &areas.networks else { return };
+        let forwarders = upstream::wan_dns(&self.ports, networks.wan, links);
+        if forwarders == areas.forwarders {
+            return;
+        }
+        areas.forwarders = forwarders;
+        // A failure is logged; the next change, or the core's next call, converges it again.
+        let _ = self.converge_resolver(&areas).await;
+    }
+
+    /// Converges the resolver, once the networks area has been handed: Unbound on the LAN address,
+    /// forwarding to the WAN lease's DNS servers.
+    async fn converge_resolver(&self, areas: &Areas) -> Result<(), HalError> {
+        let Some(networks) = &areas.networks else { return Ok(()) };
+        let lan = networks.lan_address.parse().map_err(|_| {
+            HalError::Failed(format!("the LAN address {:?} isn't an IPv4 address", networks.lan_address))
+        })?;
+        let unbound = render::unbound::render(lan, &areas.forwarders);
+        converge::unbound::converge(&unbound).await.map_err(|e| {
+            tracing::error!("{e}");
+            HalError::Failed(e)
+        })
     }
 
     /// Converges what has been handed in `areas`: the networks area, once it has been handed, then
@@ -160,7 +194,13 @@ impl Hal for DebianHal {
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         let mut areas = self.areas.lock().await;
         areas.networks = Some(desired);
-        self.converge(&mut areas).await
+        self.converge(&mut areas).await?;
+        // The resolver follows the LAN address, and the DNS servers the WAN lease names now.
+        if let Ok(links) = tools::networkd_links().await {
+            let wan = areas.networks.as_ref().and_then(|n| n.wan);
+            areas.forwarders = upstream::wan_dns(&self.ports, wan, &links);
+        }
+        self.converge_resolver(&areas).await
     }
 
     async fn apply_reachability(&self, _: Reachability) -> Result<(), HalError> {

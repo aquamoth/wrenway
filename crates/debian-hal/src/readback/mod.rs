@@ -14,12 +14,14 @@
 //!   HAL's file (a DHCP client may still be waiting for its lease);
 //! - **networkd's files** ([`files::settings`]): exactly the HAL's, as networkd would read them;
 //!
-//! and the DHCP area ([`dhcp`]): dnsmasq's configuration file is the HAL's, which also holds its
-//! locked shape (a `dhcp-script` added by hand is a difference), and its unit is active.
+//! the DHCP area ([`dhcp`]): dnsmasq's configuration file is the HAL's, which also holds its
+//! locked shape (a `dhcp-script` added by hand is a difference), and its unit is active; and the
+//! resolver, a standing rule ([`unbound::resolver`]): where Unbound forwards, and its local data.
 
 pub mod files;
 pub mod ip;
 pub mod networkd;
+pub mod unbound;
 
 use std::collections::BTreeMap;
 

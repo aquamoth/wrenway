@@ -8,14 +8,14 @@ use wrenway_behaviour::{Core, INTERNET, ISP_ROUTER, Testbed};
 use wrenway_hal::{Dhcp, Hal, Networks, UpstreamLease};
 
 /// The LAN the core picked: the appliance's own address on it.
-const LAN: &str = "192.168.37.1";
+pub(crate) const LAN: &str = "192.168.37.1";
 
-fn networks(wan: Option<u32>) -> Networks {
+pub(crate) fn networks(wan: Option<u32>) -> Networks {
     Networks { wan, lan_address: LAN.into(), lan_prefix: 24 }
 }
 
 /// The lease `port` reports, among the observations after the first `since`, within seconds.
-async fn lease_on(core: &Core, port: u32, since: usize) -> UpstreamLease {
+pub(crate) async fn lease_on(core: &Core, port: u32, since: usize) -> UpstreamLease {
     let heard = core
         .heard(since, Duration::from_secs(10), |o| {
             o.upstream.as_ref().is_some_and(|u| u.port == port && u.lease.is_some())
@@ -26,7 +26,7 @@ async fn lease_on(core: &Core, port: u32, since: usize) -> UpstreamLease {
 }
 
 /// `port` reports that it has no lease any more, among the observations after the first `since`.
-async fn no_lease_on(core: &Core, port: u32, since: usize) {
+pub(crate) async fn no_lease_on(core: &Core, port: u32, since: usize) {
     core.heard(since, Duration::from_secs(10), |o| {
         o.upstream.as_ref().is_some_and(|u| u.port == port && u.lease.is_none())
     })

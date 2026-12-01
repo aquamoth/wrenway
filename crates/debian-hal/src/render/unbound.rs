@@ -1,0 +1,169 @@
+//! The resolver, a standing rule: Unbound's configuration, which the HAL writes into its own
+//! runtime directory, where Debian's `unbound.service` reads it (a drop-in in the image points it
+//! there).
+//!
+//! - **Iterator only:** Unbound forwards to the DNS servers the WAN lease named, and validates
+//!   nothing itself. With none named (no WAN, or no lease yet), it resolves from the root itself.
+//! - **A normal listener** on the LAN address, which every client on the LAN may ask, and one on the
+//!   loopback for the box's own lookups. Nothing listens on the WAN side. (The captive listener
+//!   and its view come with the reachability area.)
+//! - **`router.home.arpa`** is the appliance, at its LAN address.
+//! - **The forwarders** are written into the file too, so an Unbound that restarts by itself after
+//!   a crash comes back forwarding to them. The HAL changes them with `unbound-control forward`, so
+//!   the cache survives; it restarts Unbound only when the rest of the file changes, which is when
+//!   the LAN subnet does.
+
+use std::{collections::BTreeSet, fmt::Write, net::Ipv4Addr};
+
+/// Where the HAL writes Unbound's configuration: its own runtime directory.
+pub const CONFIG: &str = "/run/wrenway-hal/unbound.conf";
+
+/// Unbound's control socket, which only root and Unbound's group may use.
+pub const CONTROL: &str = "/run/unbound.ctl";
+
+/// The unit that runs Unbound: Debian's.
+pub const UNIT: &str = "unbound.service";
+
+/// The appliance's name in the resolver.
+pub const NAME: &str = "router.home.arpa.";
+
+/// The zone the appliance's name is in. Every name in it is the HAL's: no other answers.
+pub const ZONE: &str = "home.arpa.";
+
+/// The line the forwarders start at. Everything before it is the part a change of restarts Unbound.
+const FORWARDERS: &str = "forward-zone:";
+
+/// Unbound as it should be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unbound {
+    /// Its whole configuration file.
+    pub config: String,
+    /// Where it forwards every lookup: none means it resolves from the root itself.
+    pub forwarders: BTreeSet<Ipv4Addr>,
+    /// Its local data in [`ZONE`].
+    pub local_data: BTreeSet<Record>,
+}
+
+/// A record Unbound answers from its local data: `router.home.arpa.` `A` `192.168.37.1`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Record {
+    pub name: String,
+    pub kind: String,
+    pub data: String,
+}
+
+impl std::fmt::Display for Record {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} {}", self.name, self.kind, self.data)
+    }
+}
+
+/// Unbound for a LAN whose appliance is at `lan`, forwarding to `forwarders`, the WAN lease's DNS
+/// servers.
+pub fn render(lan: Ipv4Addr, forwarders: &[Ipv4Addr]) -> Unbound {
+    let appliance = Record { name: NAME.into(), kind: "A".into(), data: lan.to_string() };
+    let mut config = format!(
+        "# Written by the Wrenway HAL: the resolver. Unbound forwards and validates nothing itself.\n\
+         server:\n\
+         \tmodule-config: \"iterator\"\n\
+         \tdo-ip6: no\n\
+         \tip-freebind: yes\n\
+         \thide-identity: yes\n\
+         \thide-version: yes\n\
+         \t# The box's own lookups.\n\
+         \tinterface: 127.0.0.1\n\
+         \t# The LAN's: every client on it may ask. No access-control line covers the LAN, so each\n\
+         \t# listener keeps its own policy.\n\
+         \tinterface: {lan}\n\
+         \tinterface-action: {lan} allow\n\
+         \t# The appliance's name.\n\
+         \tlocal-zone: \"{ZONE}\" static\n\
+         \tlocal-data: \"{appliance}\"\n\
+         \n\
+         remote-control:\n\
+         \tcontrol-enable: yes\n\
+         \tcontrol-interface: {CONTROL}\n"
+    );
+    let forwarders: BTreeSet<Ipv4Addr> = forwarders.iter().copied().collect();
+    if !forwarders.is_empty() {
+        let _ = write!(config, "\n{FORWARDERS}\n\tname: \".\"\n");
+        for forwarder in &forwarders {
+            let _ = writeln!(config, "\tforward-addr: {forwarder}");
+        }
+    }
+    Unbound { config, forwarders, local_data: [appliance].into() }
+}
+
+/// The part of a configuration file whose change restarts Unbound: all but the forwarders.
+pub fn restarting_part(config: &str) -> &str {
+    let part = match config.find(&format!("\n{FORWARDERS}\n")) {
+        Some(at) => &config[..at],
+        None => config,
+    };
+    part.trim_end()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lan() -> Ipv4Addr {
+        "192.168.37.1".parse().unwrap()
+    }
+
+    fn isp(last: u8) -> Ipv4Addr {
+        Ipv4Addr::new(198, 51, 100, last)
+    }
+
+    #[test]
+    fn unbound_listens_on_the_lan_address_and_the_loopback_only_and_names_the_appliance() {
+        let unbound = render(lan(), &[isp(53)]);
+
+        let lines: Vec<&str> = unbound.config.lines().map(str::trim).collect();
+        assert!(lines.contains(&"module-config: \"iterator\""), "{}", unbound.config);
+        let interfaces: Vec<&&str> = lines.iter().filter(|l| l.starts_with("interface:")).collect();
+        assert_eq!(interfaces, [&"interface: 127.0.0.1", &"interface: 192.168.37.1"]);
+        assert!(lines.contains(&"interface-action: 192.168.37.1 allow"));
+        assert!(!lines.iter().any(|l| l.starts_with("access-control")), "it would override the listeners' policy");
+        assert!(lines.contains(&"local-data: \"router.home.arpa. A 192.168.37.1\""));
+        assert!(lines.contains(&"control-interface: /run/unbound.ctl"));
+        assert_eq!(
+            unbound.local_data,
+            [Record { name: "router.home.arpa.".into(), kind: "A".into(), data: "192.168.37.1".into() }].into()
+        );
+    }
+
+    #[test]
+    fn the_wan_leases_dns_servers_are_the_forwarders_in_the_file_too() {
+        let unbound = render(lan(), &[isp(54), isp(53)]);
+
+        assert_eq!(unbound.forwarders, [isp(53), isp(54)].into());
+        assert!(
+            unbound.config.ends_with(
+                "\nforward-zone:\n\tname: \".\"\n\tforward-addr: 198.51.100.53\n\tforward-addr: 198.51.100.54\n"
+            ),
+            "{}",
+            unbound.config
+        );
+    }
+
+    #[test]
+    fn with_no_dns_servers_unbound_resolves_from_the_root_itself() {
+        let unbound = render(lan(), &[]);
+
+        assert!(unbound.forwarders.is_empty());
+        assert!(!unbound.config.contains("forward-zone"));
+    }
+
+    #[test]
+    fn new_forwarders_change_only_the_part_that_restarts_nothing_but_a_new_lan_address_restarts() {
+        let before = render(lan(), &[isp(53)]);
+        let forwarders = render(lan(), &[isp(54)]);
+        let none = render(lan(), &[]);
+        let moved = render("192.168.38.1".parse().unwrap(), &[isp(53)]);
+
+        assert_eq!(restarting_part(&forwarders.config), restarting_part(&before.config));
+        assert_eq!(restarting_part(&none.config), restarting_part(&before.config));
+        assert_ne!(restarting_part(&moved.config), restarting_part(&before.config));
+    }
+}

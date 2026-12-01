@@ -7,6 +7,7 @@
 //! never `ip netns exec` or `ip -n`, which can't remount `/sys` in a rootless container.
 
 use std::{
+    net::Ipv4Addr,
     path::PathBuf,
     process::Stdio,
     sync::{
@@ -24,6 +25,7 @@ use wrenway_hal::varlink::Endpoint;
 
 use crate::{
     core_end::{Core, Record},
+    dns,
     podman::{exec, exec_blocking, podman},
     preflight::{self, RUN_LABEL},
 };
@@ -36,6 +38,15 @@ pub const INTERNET: &str = "203.0.113.10";
 
 /// The ISP's router and DHCP server, on the ISP's side of the WAN port.
 pub const ISP_ROUTER: &str = "198.51.100.1";
+
+/// The ISP's DNS servers. Its DHCP server names the first, until a test has it name another
+/// ([`Testbed::isp_names_dns`]). Each answers every name under `example.com` with an address of
+/// its own ([`EXAMPLE_AT`]), for ten minutes, so a test tells which one a lookup reached, and
+/// whether the answer came from a cache.
+pub const ISP_DNS: [&str; 2] = ["198.51.100.53", "198.51.100.54"];
+
+/// What each of [`ISP_DNS`] answers for every name under `example.com`.
+pub const EXAMPLE_AT: [&str; 2] = ["203.0.113.53", "203.0.113.54"];
 
 /// Where, inside the container, the evidence of a failing test is gathered.
 const EVIDENCE: &str = "/var/tmp/wrenway-evidence";
@@ -215,36 +226,58 @@ impl Testbed {
     }
 
     /// Plugs the ISP into `port`: a namespace, `isp`, whose DHCP server ([`ISP_ROUTER`]) hands out
-    /// two-minute leases from `198.51.100.100` up, naming itself the router, and behind which lies
-    /// the fake internet: [`INTERNET`], whose port 7 answers each line with the line and where it
-    /// came from (`hello from 198.51.100.150`), so a test sees the address NAT gave it.
+    /// two-minute leases from `198.51.100.100` up, naming itself the router and the first of
+    /// [`ISP_DNS`] the DNS server, and behind which lie those DNS servers and the fake internet:
+    /// [`INTERNET`], whose port 7 answers each line with the line and where it came from (`hello
+    /// from 198.51.100.150`), so a test sees the address NAT gave it.
     ///
-    /// The DHCP server is started once and never stopped. It listens on whichever `eth0` the
-    /// namespace has, so it serves a cable moved to another port too.
+    /// The DHCP server listens on whichever `eth0` the namespace has, so it serves a cable moved to
+    /// another port too.
     pub async fn plug_isp(&self, port: u32) {
+        let [first, second] = ISP_DNS;
+        let dns = |n: usize| {
+            format!(
+                "systemd-run --quiet --unit=wrenway-isp-dns{n} nsenter --net=/run/netns/isp \
+                   dnsmasq --keep-in-foreground --user=root --pid-file= --listen-address={} \
+                     --bind-interfaces --no-resolv --no-hosts --local-ttl=600 --address=/example.com/{} \
+                     --log-queries\n",
+                ISP_DNS[n], EXAMPLE_AT[n]
+            )
+        };
         self.run(&format!(
             "set -e\n\
              ip netns add isp\n\
              nsenter --net=/run/netns/isp sh -ec '\
                ip link set lo up\n\
-               ip address add {INTERNET}/32 dev lo'\n\
+               ip address add {INTERNET}/32 dev lo\n\
+               ip address add {first}/32 dev lo\n\
+               ip address add {second}/32 dev lo'\n\
              systemd-run --quiet --unit=wrenway-internet nsenter --net=/run/netns/isp \
                socat TCP-LISTEN:7,bind={INTERNET},reuseaddr,fork \
-               'SYSTEM:while read line; do echo \"$line from $SOCAT_PEERADDR\"; done'\n"
+               'SYSTEM:while read line; do echo \"$line from $SOCAT_PEERADDR\"; done'\n\
+             {}{}",
+            dns(0),
+            dns(1)
         ))
         .await;
         self.isp_into(port).await;
-        self.run(&format!(
-            "systemd-run --quiet --unit=wrenway-isp-dhcp nsenter --net=/run/netns/isp \
-               dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
-                 --dhcp-range=198.51.100.100,198.51.100.199,2m --dhcp-option=option:router,{ISP_ROUTER} \
-                 --dhcp-option=option:dns-server,{ISP_ROUTER} --leasefile-ro --pid-file= --log-dhcp\n"
-        ))
-        .await;
+        self.run(&isp_dhcp(first)).await;
+    }
+
+    /// Has the ISP's DHCP server name `dns` as the DNS server from now on, as an ISP changing its
+    /// servers does. A lease the box holds keeps the old one until the box asks again.
+    pub async fn isp_names_dns(&self, dns: &str) {
+        self.run(&format!("systemctl stop wrenway-isp-dhcp\n{}", isp_dhcp(dns))).await;
     }
 
     /// Moves the ISP's cable to `port`, as an owner plugging the modem into another port does.
     pub async fn move_isp(&self, port: u32) {
+        self.unplug_isp().await;
+        self.isp_into(port).await;
+    }
+
+    /// Pulls the ISP's cable out of its port, as a modem that restarts does for a moment.
+    pub async fn unplug_isp(&self) {
         let from = self.isp.lock().unwrap().take().expect("the ISP is plugged in");
         self.run(&format!(
             "set -e\n\
@@ -252,7 +285,59 @@ impl Testbed {
              nsenter --net=/run/netns/unplugged ip link set eth0 name cable{from}\n"
         ))
         .await;
+    }
+
+    /// Plugs the ISP's cable, unplugged, back into `port`.
+    pub async fn replug_isp(&self, port: u32) {
         self.isp_into(port).await;
+    }
+
+    /// The ISP, as a device on the WAN side of the box that asks it things ([`Self::look_up`]).
+    pub fn isp(&self) -> Client {
+        Client { name: "isp".into() }
+    }
+
+    /// Kills the resolver, as a crash would.
+    pub async fn crash_resolver(&self) {
+        self.run("systemctl kill --signal=KILL unbound.service").await;
+    }
+
+    /// Asks `server` (an address, on port 53) from `from` for `name`'s IPv4 addresses, over UDP,
+    /// and waits a second for the answer: the addresses, or why there are none.
+    pub async fn look_up(&self, from: &Client, server: &str, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        self.ask(from, &format!("{server}:53"), name).await
+    }
+
+    /// Asks the LAN `from` is on over mDNS (`224.0.0.251`, port 5353) for `name`'s IPv4 addresses,
+    /// and waits a second for an answer: the addresses, or why there are none.
+    pub async fn look_up_mdns(&self, from: &Client, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        self.ask(from, "224.0.0.251:5353", name).await
+    }
+
+    /// Sends a query for `name` from `from`'s `eth0` to `to`, and reads the first answer, from
+    /// whichever address it comes.
+    async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        static QUERIES: AtomicU32 = AtomicU32::new(1);
+        let id = (QUERIES.fetch_add(1, Ordering::Relaxed) & 0xffff) as u16;
+        let mut child = tokio::process::Command::new("podman")
+            .args(["exec", "--interactive", &self.container])
+            .args(["nsenter", &format!("--net=/run/netns/{}", from.name)])
+            .args(["socat", "-t", "1", "-", &format!("UDP4-DATAGRAM:{to},so-bindtodevice=eth0")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("podman");
+        let mut input = child.stdin.take().expect("piped");
+        input.write_all(&dns::query(id, name)).await.map_err(|e| format!("can't send: {e}"))?;
+        drop(input);
+        let out = child.wait_with_output().await.map_err(|e| format!("can't ask: {e}"))?;
+        if out.stdout.is_empty() {
+            let why = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("no answer from {to} within 1 s {}", why.trim()).trim_end().into());
+        }
+        dns::addresses(id, &out.stdout)
     }
 
     /// The ISP's end of `port`'s cable, into the ISP's namespace.
@@ -343,6 +428,8 @@ impl Testbed {
              for ns in $(ls /run/netns 2>/dev/null); do listings $ns \"nsenter --net=/run/netns/$ns\"; done\n\
              networkctl --json=short status > box.networkd.json 2>&1\n\
              cp -r /run/systemd/network networkd 2>/dev/null || true\n\
+             unbound-control -c /run/wrenway-hal/unbound.conf forward > unbound-forward.txt 2>&1\n\
+             unbound-control -c /run/wrenway-hal/unbound.conf list_local_data > unbound-local-data.txt 2>&1\n\
              cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n\
              cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n"
         );
@@ -376,6 +463,18 @@ impl Drop for Testbed {
         let _ = podman(&["rm", "--force", "--time", "0", &self.container]);
         let _ = std::fs::remove_dir_all(socket_dir(&self.container));
     }
+}
+
+/// Starts the ISP's DHCP server, naming `dns` the DNS server. It is authoritative, so a box that
+/// asks again for the address it had gets it at once, from a server that has just started.
+fn isp_dhcp(dns: &str) -> String {
+    format!(
+        "systemd-run --quiet --unit=wrenway-isp-dhcp nsenter --net=/run/netns/isp \
+           dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
+             --dhcp-range=198.51.100.100,198.51.100.199,2m --dhcp-option=option:router,{ISP_ROUTER} \
+             --dhcp-option=option:dns-server,{dns} --dhcp-authoritative --leasefile-ro --pid-file= \
+             --log-dhcp\n"
+    )
 }
 
 /// A client: a device of its own, plugged into a port.
