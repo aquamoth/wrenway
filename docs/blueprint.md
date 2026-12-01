@@ -158,7 +158,7 @@ The decisions the first build doesn't need, gathered into one map:
 - **Configuration as code:** exporting and importing the appliance's whole state as a file.
 - **Backup and restore:** manual and probably automatic backups; statistics copied off the device regularly; restore onto a clean install, for disaster recovery and for moving to new hardware.
 - **The rest of the appliance image:**
-  - per-hardware images and install media: the USB stick the alpha runs from becomes an installer onto the internal disk;
+  - per-hardware images and install media: the USB stick the alpha runs from becomes an installer onto the internal disk. Open: whether the install media fit a 512 MB or 1 GB stick, with only the boot partition and a `/usr` shrunk to its content on the stick (systemd-repart's `Minimize=`), and slot B and `/var` made at their full sizes on the internal disk at install (`systemd-repart --copy-from`). The alpha's image holds about 520 MB of data, 142 MB of it the kernel image, mostly an untrimmed initrd. The slots' sizes must be settled before boxes get A/B updates, since they are fixed on a box's disk from then on;
   - an A/B update spike in QEMU, and writing new builds into slot B with `systemd-sysupdate`;
   - Secure Boot: signing the kernel image and systemd-boot with mkosi, then our own keys enrolled in the firmware or Debian's shim, and who holds the keys; a debug shell as a separate, signed boot entry ([Grilling: the alpha's image and how it gets onto the box](https://github.com/aquamoth/wrenway/issues/73));
   - the exact health timings, and the power-cycle gesture's count and timing;
