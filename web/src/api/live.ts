@@ -10,6 +10,11 @@
 // `onSignedOut(listener)` hears when the appliance closes the socket because its session ended, as
 // at a takeover of setup (close code `SESSION_ENDED`). `useReachable()` says whether the socket is
 // open now: whether this page reaches the appliance.
+//
+// The appliance sends a heartbeat on the socket every 2 seconds, so the socket is never silent while
+// the link works. A link that dies without closing it, as when a cable is pulled, goes silent: after
+// 5 seconds without a word (`SILENT_FOR`) the page gives that socket up, counts the appliance lost
+// since it last heard it (`lostSince()`), and opens a new one.
 import { useCallback, useSyncExternalStore } from 'react'
 import type { Schemas } from './client'
 
@@ -28,18 +33,37 @@ const idOf = (item: Item) => (item as { id?: string }).id
  */
 const SESSION_ENDED = 4001
 
+/**
+ * How long the page may hear nothing on its socket before it takes the appliance for lost, in
+ * milliseconds. The appliance sends a heartbeat every 2 seconds (`HEARTBEAT` in
+ * crates/core/src/api/events.rs), so this is two missed in a row, and some. A link that dies without
+ * closing the socket, as when a cable is pulled, goes silent: the page gives that socket up and opens
+ * a new one. A new socket that hasn't opened by then is given up too, and tried again.
+ */
+const SILENT_FOR = 5000
+
 class LiveSocket {
   private socket: WebSocket | null = null
   private retry: ReturnType<typeof setTimeout> | null = null
+  private watchdog: ReturnType<typeof setTimeout> | null = null
   private failures = 0
+  /** When the page last heard the appliance on its socket, or started a new one. */
+  private heard = 0
   /** Each topic's items, in the server's order; `undefined` until its first snapshot. */
   private items = new Map<Topic, Item[]>()
   private listeners = new Map<Topic, Set<() => void>>()
   /** Who hears that this browser's session ended. */
   private signedOut = new Set<() => void>()
-  /** Whether the socket is open now, and who hears when that changes. */
+  /** Whether the socket is open now, since when it is not, and who hears when that changes. */
   private opened = false
+  private lost = Date.now()
   private openListeners = new Set<() => void>()
+
+  constructor() {
+    // A page that was hidden may have been frozen, and heard nothing meanwhile: the socket gets a
+    // fresh while to prove itself once it shows again.
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => void (this.heard = Date.now()))
+  }
 
   onOpenChanged(listener: () => void): () => void {
     this.openListeners.add(listener)
@@ -48,6 +72,11 @@ class LiveSocket {
 
   get isOpen(): boolean {
     return this.opened
+  }
+
+  /** When the page last heard the appliance on a socket that was open, before it lost it. */
+  get lostSince(): number {
+    return this.lost
   }
 
   private setOpen(open: boolean) {
@@ -81,20 +110,48 @@ class LiveSocket {
     this.retry = null
     const socket = new WebSocket(eventsUrl())
     this.socket = socket
+    this.heard = Date.now()
+    this.watch(socket)
     socket.onopen = () => {
+      this.heard = Date.now()
       this.failures = 0
       this.setOpen(true)
       for (const topic of this.listeners.keys()) this.send(topic)
     }
-    socket.onmessage = (event) => this.receive(JSON.parse(event.data) as Message)
-    socket.onclose = (event) => {
-      this.socket = null
-      this.setOpen(false)
-      if (event.code === SESSION_ENDED) for (const listener of this.signedOut) listener()
-      // Try again soon, then less often: 0.25 s, 0.5 s, 1 s, 2 s, 2 s, …
-      const delay = Math.min(2000, 250 * 2 ** this.failures++)
-      this.retry = setTimeout(() => this.connect(), delay)
+    socket.onmessage = (event) => {
+      this.heard = Date.now()
+      this.receive(JSON.parse(event.data) as Message)
     }
+    socket.onclose = (event) => this.closed(socket, Date.now(), event.code)
+  }
+
+  /** Gives `socket` up once it has been silent for `SILENT_FOR`, opening or open. */
+  private watch(socket: WebSocket) {
+    const quiet = Date.now() - this.heard
+    if (quiet < SILENT_FOR) {
+      this.watchdog = setTimeout(() => this.watch(socket), SILENT_FOR - quiet)
+      return
+    }
+    // Its close may never get through either: the page stops listening to it, and goes on.
+    const heard = this.heard
+    socket.close()
+    this.closed(socket, heard)
+  }
+
+  /** `socket` is gone; the page last heard the appliance on it at `heard`. Opens another soon. */
+  private closed(socket: WebSocket, heard: number, code?: number) {
+    socket.onopen = socket.onmessage = socket.onclose = null
+    if (this.watchdog) clearTimeout(this.watchdog)
+    this.watchdog = null
+    this.socket = null
+    if (this.opened) {
+      this.lost = heard
+      this.setOpen(false)
+    }
+    if (code === SESSION_ENDED) for (const listener of this.signedOut) listener()
+    // Try again soon, then less often: 0.25 s, 0.5 s, 1 s, 2 s, 2 s, …
+    const delay = Math.min(2000, 250 * 2 ** this.failures++)
+    this.retry = setTimeout(() => this.connect(), delay)
   }
 
   private send(topic: Topic) {
@@ -102,6 +159,8 @@ class LiveSocket {
   }
 
   private receive(message: Message) {
+    // A heartbeat only says the appliance is there, which hearing it already told.
+    if (message.topic === 'heartbeat') return
     const { topic } = message
     if (message.kind === 'snapshot') {
       this.items.set(topic, message.items)
@@ -144,6 +203,15 @@ export function useReachable(): boolean {
 const subscribeOpen = (listener: () => void) => live.onOpenChanged(listener)
 
 /**
+ * When the page last heard the appliance on its live socket, before it last lost it: when the socket
+ * closed, or, for a link that went silent, its last heartbeat. A page that missed the appliance for a
+ * while before it noticed says so at once.
+ */
+export function lostSince(): number {
+  return live.lostSince
+}
+
+/**
  * Opens a connection of its own to the appliance, beside the page's live socket, and gives the first
  * snapshot of `topic` it receives, then closes it; `null` when it can't get through. A new connection
  * that gets through proves this browser reaches the appliance as it is now: one opened before a
@@ -162,7 +230,7 @@ export function probe<T extends Topic>(topic: T): Promise<ItemOf<T>[] | null> {
     socket.onopen = () => socket.send(JSON.stringify({ type: 'subscribe', topic }))
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data) as Message
-      if (message.topic === topic && message.kind === 'snapshot') finish(message.items as ItemOf<T>[])
+      if (message.topic === topic && 'kind' in message && message.kind === 'snapshot') finish(message.items as ItemOf<T>[])
     }
     socket.onclose = () => finish(null)
   })

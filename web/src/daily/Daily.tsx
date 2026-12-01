@@ -3,7 +3,7 @@
 // of a phone's screen, and the bottom sheets any tab opens (sheets.tsx).
 //
 // While a confirm window is open, or the page has lost the appliance, the banner lies over the top of
-// every tab and sheet (confirm/).
+// every tab and sheet (confirm/; the app shows it, App.tsx).
 //
 // Each tab's page is a folder under pages/ and an entry in TABS. The tab shown is kept in the
 // address (`#family`), so a reload stays on it.
@@ -12,7 +12,6 @@ import { HomeTab } from '../pages/home/HomeTab'
 import { FamilyTab } from '../pages/family/FamilyTab'
 import { NetworkTab } from '../pages/network/NetworkTab'
 import { DevicesTab } from '../pages/devices/DevicesTab'
-import { ConfirmBanner } from '../confirm/ConfirmBanner'
 import { ConfirmWhenReached } from '../confirm/confirm'
 import { cx } from '../ui/cx'
 import { SheetHost } from './sheets'
@@ -39,7 +38,6 @@ export function Daily() {
   const { Page } = current
   return (
     <SheetHost>
-      <ConfirmBanner />
       <ConfirmWhenReached />
       <div className="min-h-dvh">
         <main className="pt-safe mx-auto w-full max-w-3xl px-4 pb-28">

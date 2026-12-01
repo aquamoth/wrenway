@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use serde_json::json;
 
+use wrenway_core::api::events::HEARTBEAT;
 use wrenway_hal::{Observation, Presence};
 
 use crate::support::TestCore;
@@ -88,4 +91,20 @@ async fn a_subscription_from_a_device_marks_that_device_in_the_snapshot_and_in_e
 
     assert_eq!(from_the_tablet.next().await["item"]["status"]["this_device"], true);
     assert_eq!(from_elsewhere.next().await["item"]["status"]["this_device"], false);
+}
+
+#[tokio::test]
+async fn every_socket_hears_a_heartbeat_every_two_seconds_whether_or_not_it_is_subscribed() {
+    let core = TestCore::start().await;
+    let mut quiet = core.live().await;
+    let mut subscribed = core.live().await;
+    subscribed.subscribe("devices").await;
+    subscribed.next().await;
+
+    for live in [&mut quiet, &mut subscribed] {
+        for _ in 0..2 {
+            let message = live.next_message(HEARTBEAT + Duration::from_millis(500)).await;
+            assert_eq!(message, Some(json!({ "topic": "heartbeat" })));
+        }
+    }
 }

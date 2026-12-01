@@ -156,8 +156,24 @@ export class Testbed {
     this.core = undefined
     if (!core || core.exitCode !== null) return
     const exited = new Promise((resolve) => core.once('exit', resolve))
+    // A frozen core hears SIGTERM only once it runs again.
+    if (process.platform !== 'win32') core.kill('SIGCONT')
     core.kill('SIGTERM')
     await exited
+  }
+
+  /**
+   * Freezes the core (SIGSTOP), as a link that dies without closing anything looks to a browser: its
+   * connections stay open, and nothing more comes over them, not even the socket's heartbeat. New
+   * connections are taken in by the kernel and wait. `thawCore` lets it run on. Not on Windows,
+   * which has no such signals.
+   */
+  freezeCore() {
+    this.core?.kill('SIGSTOP')
+  }
+
+  thawCore() {
+    this.core?.kill('SIGCONT')
   }
 
   async restartCore() {

@@ -53,7 +53,10 @@ use crate::engine::Engine;
         version = "1",
         description = "The REST API of a Wrenway appliance. Every resource has a `spec` that \
             clients write and a `status` that only the appliance writes. Live updates arrive over \
-            the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s.\n\n\
+            the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s. \
+            Every two seconds the socket also sends a heartbeat, `{\"topic\": \"heartbeat\"}`, \
+            whatever it is subscribed to: a client that hears nothing for about five seconds has \
+            lost the appliance, even when the socket seems open, and should open a new one.\n\n\
             Every write (`POST`, `PATCH`, `DELETE`) carries the `anti_forgery` header, or it is \
             refused with 403. Until the admin password is saved, nothing else is needed. Once it \
             is, every request and every live subscription needs the `session` cookie, or it is \

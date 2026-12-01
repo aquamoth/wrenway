@@ -91,6 +91,8 @@ Every action has two separate properties, and each decides one thing:
 
 The banner also says when the page has lost the appliance, as while it restarts: once the page's live connection has been down for about 2 seconds (a shorter blip shows nothing), gray "Can't reach the router · reconnecting…", with nothing to tap, until the connection is back. Screen readers hear it as a status.
 
+- It shows on first boot's pages too (the wizard, and the page that offers to take setup over), not only in the daily view: a pulled cable matters there as much. It fits above the wizard's row of Back and the progress bars, so it covers nothing there either. The sign-in page follows nothing live, and has no such banner.
+- A link that dies without closing the connection, as when a cable is pulled or the appliance hangs, goes silent: the appliance sends a heartbeat every 2 seconds, and a page that has heard nothing for 5 seconds takes it as lost, shows the banner at once (it has missed the appliance for longer than 2 seconds by then), and connects again.
 - While it lasts it wins over the confirm window's banner: what the page last heard of the window may be stale, and the page can't confirm anything meanwhile anyway.
 - Once the connection is back, the page hears the window as it is now and shows its banner again, or how it ended. Otherwise the banner says green "Connected again" for about 3 seconds, a lingering note.
 

@@ -353,40 +353,68 @@ async fn answer(response: reqwest::Response) -> (u16, Value) {
 
 pub struct Live(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
+/// The heartbeat the server sends every two seconds on every socket, as it is on the wire.
+const HEARTBEAT: &str = r#"{"topic":"heartbeat"}"#;
+
 impl Live {
     pub async fn subscribe(&mut self, topic: &str) {
         let message = json!({ "type": "subscribe", "topic": topic }).to_string();
         self.0.send(Message::text(message)).await.unwrap();
     }
 
-    /// The next message from the server, within a second.
+    /// The next message from the server but a heartbeat, within a second.
     pub async fn next(&mut self) -> Value {
+        let within = tokio::time::Instant::now() + Duration::from_secs(1);
         loop {
-            let message = tokio::time::timeout(Duration::from_secs(1), self.0.next())
+            let message = tokio::time::timeout_at(within, self.0.next())
                 .await
                 .expect("a message within a second")
                 .expect("the socket stays open")
                 .unwrap();
-            if let Message::Text(text) = message {
+            if let Message::Text(text) = message
+                && text.as_str() != HEARTBEAT
+            {
                 return serde_json::from_str(&text).unwrap();
             }
         }
     }
 
-    /// The close code the server ends the socket with, within a second; `None` when a message
-    /// comes instead.
-    pub async fn closed(&mut self) -> Option<u16> {
-        let message =
-            tokio::time::timeout(Duration::from_secs(1), self.0.next()).await.expect("an answer within a second");
-        match message {
-            Some(Ok(Message::Close(Some(frame)))) => Some(frame.code.into()),
-            _ => None,
+    /// The next message from the server, a heartbeat too, or `None` when none comes `within`.
+    pub async fn next_message(&mut self, within: Duration) -> Option<Value> {
+        let within = tokio::time::Instant::now() + within;
+        loop {
+            let message =
+                tokio::time::timeout_at(within, self.0.next()).await.ok()?.expect("the socket stays open").unwrap();
+            if let Message::Text(text) = message {
+                return Some(serde_json::from_str(&text).unwrap());
+            }
         }
     }
 
-    /// Nothing more arrives for a while.
+    /// The close code the server ends the socket with, within a second; `None` when a message
+    /// other than a heartbeat comes instead.
+    pub async fn closed(&mut self) -> Option<u16> {
+        let within = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            let message = tokio::time::timeout_at(within, self.0.next()).await.expect("an answer within a second");
+            match message {
+                Some(Ok(Message::Close(Some(frame)))) => return Some(frame.code.into()),
+                Some(Ok(Message::Text(text))) if text.as_str() == HEARTBEAT => continue,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Nothing more arrives for a while, but heartbeats.
     pub async fn is_quiet(&mut self) -> bool {
-        tokio::time::timeout(Duration::from_millis(200), self.0.next()).await.is_err()
+        let within = tokio::time::Instant::now() + Duration::from_millis(200);
+        loop {
+            match tokio::time::timeout_at(within, self.0.next()).await {
+                Err(_) => return true,
+                Ok(Some(Ok(Message::Text(text)))) if text.as_str() == HEARTBEAT => continue,
+                Ok(_) => return false,
+            }
+        }
     }
 }
 

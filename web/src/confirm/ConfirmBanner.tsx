@@ -22,12 +22,19 @@
 //
 // The same strip says when this page has lost the appliance: once its live socket has been down for
 // two seconds (a shorter blip shows nothing), "Can't reach the router · reconnecting…", gray, until
-// the socket is back. While it lasts it wins over the confirm window's banner: what the page last
-// heard of the window may be stale by then, and the page can't confirm anything meanwhile anyway.
-// Once back, the page hears the window as it is now: its banner again, or how it ended. Otherwise
-// the strip says "Connected again" for a few seconds, as a lingering note.
+// the socket is back. A link that went silent without closing the socket, as when a cable is pulled,
+// is noticed once the appliance's heartbeat has been missing for five seconds (api/live.ts), and the
+// strip says so at once then. While it lasts it wins over the confirm window's banner: what the page
+// last heard of the window may be stale by then, and the page can't confirm anything meanwhile
+// anyway. Once back, the page hears the window as it is now: its banner again, or how it ended.
+// Otherwise the strip says "Connected again" for a few seconds, as a lingering note.
+//
+// The app shows it wherever it follows the appliance live (App.tsx): in the daily view, and on first
+// boot's pages, where a pulled cable matters as much. There is no confirm window before Activate, so
+// there it only ever says whether the page reaches the appliance. It fits above the wizard's row of
+// Back and the progress bars too, so it covers nothing there either.
 import { useEffect, useRef, useState } from 'react'
-import { useLive, useReachable } from '../api/live'
+import { lostSince, useLive, useReachable } from '../api/live'
 import type { Schemas } from '../api/client'
 import { Lingering } from '../ui/Lingering'
 
@@ -110,11 +117,15 @@ function useLost() {
   const reachable = useReachable()
   const [lost, setLost] = useState(false)
   const [back, setBack] = useState(false)
+  const [shown] = useState(Date.now)
   useEffect(() => {
     if (reachable) return
-    const t = setTimeout(() => setLost(true), LOST_AFTER)
+    // Counted from when the page last heard the appliance: a link that went silent was noticed only
+    // after a few seconds, which already count. Never from before the banner was there to say so.
+    const missed = Date.now() - Math.max(lostSince(), shown)
+    const t = setTimeout(() => setLost(true), Math.max(0, LOST_AFTER - missed))
     return () => clearTimeout(t)
-  }, [reachable])
+  }, [reachable, shown])
   // Back: set as the page renders, so the strip never says "lost" once the socket is open.
   if (reachable && lost) {
     setLost(false)

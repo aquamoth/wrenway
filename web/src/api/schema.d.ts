@@ -1725,7 +1725,7 @@ export interface components {
         ScheduleUpdate: {
             spec: components["schemas"]["ScheduleSpecPatch"];
         };
-        /** @description What the server sends on the socket, by topic. */
+        /** @description What the server sends on the socket, by topic, and the heartbeat, which is none. */
         ServerMessage: (components["schemas"]["CollectionEvent_Device"] & {
             /** @enum {string} */
             topic: "devices";
@@ -1756,7 +1756,10 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Wifi"] & {
             /** @enum {string} */
             topic: "wifi";
-        });
+        }) | {
+            /** @enum {string} */
+            topic: "heartbeat";
+        };
         /**
          * @description First boot: the wizard's place, and what setup has done so far. There is one, so it has no id:
          *     its path names it.

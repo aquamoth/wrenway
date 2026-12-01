@@ -9,9 +9,14 @@
 //
 // When the appliance says over the live socket that this browser's session ended, as at a takeover
 // of setup, it shows that at once.
+//
+// On first boot and in the daily view the page follows the appliance live, and the banner at the top
+// (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. The sign-in page
+// follows nothing, and has no banner.
 import { useCallback, useEffect, useState } from 'react'
 import { api, type Setup } from './api/client'
 import { onSignedOut } from './api/live'
+import { ConfirmBanner } from './confirm/ConfirmBanner'
 import { Daily } from './daily/Daily'
 import { FirstBoot } from './setup/FirstBoot'
 import { TakeOverPage } from './setup/takeover/TakeOverPage'
@@ -57,6 +62,11 @@ function Gated() {
   // Nothing until the appliance has answered, so the page never shows the wrong thing first.
   if (gate.kind === 'asking') return null
   if (gate.kind === 'sign-in') return drove ? <TakeOverPage moved signIn onTookOver={show} onRefused={ask} /> : <SignInPage onSignedIn={ask} />
-  if (gate.setup.status.activated) return <Daily />
-  return <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />
+  // The banner follows the appliance live, as both do: it says when this page has lost it.
+  return (
+    <>
+      <ConfirmBanner />
+      {gate.setup.status.activated ? <Daily /> : <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />}
+    </>
+  )
 }

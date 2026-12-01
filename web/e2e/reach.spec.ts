@@ -1,7 +1,9 @@
 // The banner at phone width when the page loses the appliance: once its live socket has been down for
 // about two seconds, the strip at the top says it can't reach the router and is reconnecting, without
 // moving anything; once the socket is back it says "Connected again" for a few seconds. A shorter
-// blip shows nothing. While it lasts it wins over a confirm window's banner.
+// blip shows nothing. While it lasts it wins over a confirm window's banner. It shows on first boot's
+// pages too, and a link that goes silent without closing the socket, as when a cable is pulled, shows
+// it as well: the appliance's heartbeat stops.
 import type { Page, WebSocketRoute } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -79,4 +81,53 @@ test('while the page can\'t reach the router, that wins over the confirm window\
 
   await expect(page.getByRole('status')).toHaveText(LOST, { timeout: 3_000 })
   await expect(page.getByRole('alert')).toBeHidden()
+})
+
+test('on first boot too the banner says the router can\'t be reached, over the wizard\'s top row without moving it', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue without internet' }).click()
+  const heading = page.getByRole('heading', { name: 'Admin password', level: 1 })
+  await expect(heading).toBeVisible()
+  // The step has slid in.
+  await page.waitForFunction(() => document.getAnimations().length === 0)
+  const back = page.getByRole('button', { name: 'Back', exact: true })
+  const before = { heading: await heading.boundingBox(), back: await back.boundingBox() }
+  const status = page.getByRole('status')
+
+  await testbed.stopCore()
+  await expect(status).toHaveText(LOST, { timeout: 3_000 })
+
+  expect({ heading: await heading.boundingBox(), back: await back.boundingBox() }, 'the banner moves nothing under it').toEqual(before)
+  const strip = await status.locator(':scope > div').boundingBox()
+  expect(strip!.y + strip!.height, 'it covers nothing: Back starts below it').toBeLessThanOrEqual(before.back!.y)
+
+  await testbed.startCore()
+  await expect(status).toHaveText('✅ Connected again')
+  await expect(status).toBeEmpty({ timeout: 5_000 })
+  await expect(heading).toBeVisible()
+})
+
+test('a link that goes silent without closing the socket shows the banner within seconds, and it recovers', async ({ testbed }) => {
+  test.skip(process.platform === 'win32', 'the core is frozen with SIGSTOP, which Windows has not')
+  await testbed.start()
+  await testbed.activate()
+  // Straight to the core, not through Playwright's routing of the socket, which would carry the heartbeats.
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  // The browser's pointer rests mid-screen, not over the banner, where it would keep its note.
+  await page.mouse.move(200, 400)
+  const status = page.getByRole('status')
+
+  // Frozen, the core keeps every connection open and sends nothing more, not even a heartbeat.
+  testbed.freezeCore()
+  const frozenAt = Date.now()
+  await expect(status).toHaveText(LOST, { timeout: 6_000 })
+  expect(Date.now() - frozenAt, 'not before the heartbeat was missed').toBeGreaterThanOrEqual(2_000)
+
+  testbed.thawCore()
+  await expect(status).toHaveText('✅ Connected again', { timeout: 10_000 })
+  await expect(status).toBeEmpty({ timeout: 5_000 })
 })
