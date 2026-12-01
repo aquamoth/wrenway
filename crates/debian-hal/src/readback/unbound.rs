@@ -74,6 +74,12 @@ fn compare<'a>(
     }
 }
 
+/// The settings in Unbound's file, as Unbound reads them: each line trimmed, without comments and
+/// blank lines.
+pub fn settings(text: &str) -> Vec<&str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect()
+}
+
 fn in_zone(name: &str) -> bool {
     name.eq_ignore_ascii_case(ZONE) || name.to_ascii_lowercase().ends_with(&format!(".{ZONE}"))
 }
@@ -156,6 +162,28 @@ mod tests {
             ]
         );
         assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records, &[]).len(), 2, "no view");
+    }
+
+    #[test]
+    fn a_comment_in_the_file_is_no_change_and_a_line_added_by_hand_is() {
+        let config = recorded().config;
+
+        assert_eq!(
+            settings(&format!(
+                "# a note
+
+{config}"
+            )),
+            settings(&config)
+        );
+        assert_ne!(
+            settings(&format!(
+                "{config}server:
+	interface: 0.0.0.0
+"
+            )),
+            settings(&config)
+        );
     }
 
     #[test]

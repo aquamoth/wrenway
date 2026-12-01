@@ -13,7 +13,9 @@
 //! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
 //!
 //! An area is converged under one lock, so two calls never converge at once: each renders the
-//! whole desired state, converges, and reads the area back before it answers.
+//! whole desired state, converges, and reads the area back before it answers. The drift loop
+//! ([`DebianHal::watch_drift`]) reads every handed area back on its own, under the same lock, and
+//! puts back and reports what drifted.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +42,7 @@ use wrenway_hal::{
 use crate::{
     clock::{Clock, Timer},
     converge::{self, Converged},
+    drift::{self, Area, Change, Found, Invocations, Scope},
     internet::{self, Schedule},
     internet_off::Off,
     observations::Observations,
@@ -93,6 +96,8 @@ struct Areas {
     /// comes. Until it is handed the firewall keeps the groups it has, as after a restart.
     internet_off: Option<Off>,
     converged: Converged,
+    /// The `InvocationID` of each daemon's unit when the HAL last converged it or read it back.
+    invocations: Invocations,
 }
 
 impl DebianHal {
@@ -270,21 +275,16 @@ impl DebianHal {
         }
         areas.forwarders = forwarders;
         // A failure is logged; the next change, or the core's next call, converges it again.
-        let _ = self.converge_resolver(&areas).await;
+        let _ = self.converge_resolver(&mut areas).await;
     }
 
     /// Converges the resolver, once the networks area has been handed: Unbound on the LAN address,
     /// forwarding to the WAN lease's DNS servers.
-    async fn converge_resolver(&self, areas: &Areas) -> Result<(), HalError> {
-        let Some(networks) = &areas.networks else { return Ok(()) };
-        let lan = networks.lan_address.parse().map_err(|_| {
-            HalError::Failed(format!("the LAN address {:?} isn't an IPv4 address", networks.lan_address))
-        })?;
-        let unbound = render::unbound::render(lan, &areas.forwarders);
-        converge::unbound::converge(&unbound).await.map_err(|e| {
-            tracing::error!("{e}");
-            HalError::Failed(e)
-        })
+    async fn converge_resolver(&self, areas: &mut Areas) -> Result<(), HalError> {
+        let Some(unbound) = resolver(areas)? else { return Ok(()) };
+        let converged = converge::unbound::converge(&unbound).await.map_err(failed);
+        note_invocation(&mut areas.invocations, render::unbound::UNIT).await;
+        converged
     }
 
     /// Converges what has been handed in `areas`: the networks area, once it has been handed; then
@@ -299,7 +299,9 @@ impl DebianHal {
         // The bridge may have new ports: the probe asks on them at once.
         self.ask_now.notify_one();
         if areas.dhcp.is_some() {
-            converge::dnsmasq::converge(&os).await.map_err(failed)?;
+            let converged = converge::dnsmasq::converge(&os).await.map_err(failed);
+            note_invocation(&mut areas.invocations, render::dnsmasq::UNIT).await;
+            converged?;
         }
         Self::traffic(&os, areas).await
     }
@@ -377,6 +379,153 @@ impl DebianHal {
             }
         }
     }
+
+    /// The drift loop, for as long as the HAL runs ([`crate::drift`]): it reads back every area the
+    /// core has handed in this run `every` so often, the firewall at once on any change to the
+    /// ruleset, and the firewall and the rate limits when a link appears, each event after a
+    /// second of quiet. What differs is converged back and reported.
+    #[cfg(target_os = "linux")]
+    pub async fn watch_drift(&self, every: Duration) {
+        use crate::{drift::Pending, events};
+
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let follow = async {
+            tokio::join!(events::follow_nftables(&sender), events::follow_links(&sender));
+        };
+        let watch = async {
+            let mut pending = Pending::default();
+            let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                let due = pending.due();
+                let (scope, by) = tokio::select! {
+                    _ = timer.tick() => (Scope::ALL, None),
+                    Some(event) = events.recv() => {
+                        pending.add(event, Instant::now());
+                        continue;
+                    }
+                    () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now).into()), if due.is_some() => {
+                        pending.take()
+                    }
+                };
+                self.read_back(scope, by.as_ref()).await;
+            }
+        };
+        tokio::select! {
+            () = follow => {}
+            () = watch => {}
+        }
+    }
+
+    /// Reads back what `scope` names of the areas the core has handed in this run, converges each
+    /// tool that differs back, and sends one drift per area that did; `by` changed the ruleset
+    /// last, when the kernel said. Under the areas' lock, so it never reads an area half converged,
+    /// nor races a call of the core or the internet off area's timer.
+    pub async fn read_back(&self, scope: Scope, by: Option<&Change>) {
+        let mut areas = self.areas.lock().await;
+        let os = match self.render(&areas).await {
+            Ok(Some(os)) => os,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::debug!("can't read back: {e}");
+                return;
+            }
+        };
+        let mut found = Found::default();
+        if scope.networks {
+            match converge::networks_drifted(&os).await {
+                Ok(differences) if !differences.is_empty() => {
+                    let repaired = converge::networks(&os).await.map_err(failed).is_ok();
+                    self.ask_now.notify_one();
+                    found.add(Area::Networks, differences, repaired, false);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!("can't read the networks area back: {e}"),
+            }
+        }
+        if scope.dhcp && areas.dhcp.is_some() {
+            restarted(&mut areas.invocations, render::dnsmasq::UNIT).await;
+            match converge::dnsmasq::drifted(&os).await {
+                Ok(differences) if !differences.is_empty() => {
+                    let repaired = converge::dnsmasq::converge(&os).await.map_err(failed).is_ok();
+                    note_invocation(&mut areas.invocations, render::dnsmasq::UNIT).await;
+                    found.add(Area::Dhcp, differences, repaired, false);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!("can't read the DHCP server back: {e}"),
+            }
+        }
+        if scope.resolver
+            && let Ok(Some(unbound)) = resolver(&areas)
+        {
+            restarted(&mut areas.invocations, render::unbound::UNIT).await;
+            match converge::unbound::drifted(&unbound).await {
+                Ok(differences) if !differences.is_empty() => {
+                    let repaired = self.converge_resolver(&mut areas).await.is_ok();
+                    found.add(Area::Standing, differences, repaired, false);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!("can't read the resolver back: {e}"),
+            }
+        }
+        if let Some(firewall) = os.firewall.as_ref().filter(|_| scope.firewall) {
+            match converge::firewall_drifted(firewall, &areas.converged).await {
+                Ok(Some(differences)) if !differences.is_empty() => {
+                    let repaired = converge::firewall(firewall, &mut areas.converged).await.map_err(failed).is_ok();
+                    let mut by_area: BTreeMap<Area, Vec<String>> = BTreeMap::new();
+                    for (set, difference) in differences {
+                        by_area.entry(drift::firewall_area(set.as_deref())).or_default().push(difference);
+                    }
+                    for (area, differences) in by_area {
+                        found.add(area, differences, repaired, true);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!("can't read the firewall back: {e}"),
+            }
+        }
+        if let Some(shaping) = os.shaping.as_ref().filter(|_| scope.shaping) {
+            match converge::tc::drifted(shaping).await {
+                Ok(differences) if !differences.is_empty() => {
+                    let repaired = converge::shaping(shaping).await.map_err(failed).is_ok();
+                    found.add(Area::RateLimits, differences, repaired, false);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!("can't read the rate limits back: {e}"),
+            }
+        }
+        for drift in found.drifts(Time(jiff::Timestamp::now()), by) {
+            self.observations.drift(drift);
+        }
+    }
+}
+
+/// The resolver for `areas`, once the networks area has been handed: Unbound on the LAN address,
+/// forwarding to the WAN lease's DNS servers.
+fn resolver(areas: &Areas) -> Result<Option<render::unbound::Unbound>, HalError> {
+    let Some(networks) = &areas.networks else { return Ok(None) };
+    let lan = networks
+        .lan_address
+        .parse()
+        .map_err(|_| HalError::Failed(format!("the LAN address {:?} isn't an IPv4 address", networks.lan_address)))?;
+    Ok(Some(render::unbound::render(lan, &areas.forwarders)))
+}
+
+/// Remembers the run `unit` is in now, after the HAL converged it.
+async fn note_invocation(invocations: &mut Invocations, unit: &str) {
+    if let Ok(id) = tools::invocation(unit).await {
+        invocations.seen(unit, &id);
+    }
+}
+
+/// Logs it when `unit` was started again since the HAL last looked: by systemd after a crash, or by
+/// a person. Not a drift by itself: what it runs is read back next.
+async fn restarted(invocations: &mut Invocations, unit: &str) {
+    if let Ok(id) = tools::invocation(unit).await
+        && invocations.seen(unit, &id)
+    {
+        tracing::info!("{unit} was started again behind the HAL's back: reading it back");
+    }
 }
 
 /// How soon [`DebianHal::keep_internet_off`] tries again when the firewall failed to converge.
@@ -429,7 +578,7 @@ impl Hal for DebianHal {
             let wan = areas.networks.as_ref().and_then(|n| n.wan);
             areas.forwarders = upstream::wan_dns(&self.ports, wan, &links);
         }
-        self.converge_resolver(&areas).await
+        self.converge_resolver(&mut areas).await
     }
 
     /// Converges the firewall: who reaches what, the pause, the black hole, and the captive groups'

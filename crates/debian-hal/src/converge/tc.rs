@@ -104,6 +104,11 @@ pub async fn converge(desired: &Shaping) -> Result<(), String> {
     }
 }
 
+/// How the HTBs differ from `desired` now, for the drift loop.
+pub async fn drifted(desired: &Shaping) -> Result<Vec<String>, String> {
+    Ok(readback::shaping(desired, &listings(desired).await?))
+}
+
 /// What tc lists on each interface the HAL shapes, and on each it doesn't that is there now.
 async fn listings(desired: &Shaping) -> Result<BTreeMap<String, Listing>, String> {
     let mut seen = BTreeMap::new();

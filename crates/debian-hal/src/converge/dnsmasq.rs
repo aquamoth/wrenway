@@ -83,6 +83,16 @@ pub async fn converge(os: &Os) -> Result<(), String> {
     }
 }
 
+/// How dnsmasq differs from `os` now, for the drift loop: nothing while systemd starts or stops it
+/// on its own (as after a crash), which the next readback looks at again.
+pub async fn drifted(os: &Os) -> Result<Vec<String>, String> {
+    let seen = seen().await?;
+    if crate::drift::unit_settling(&seen.unit) {
+        return Ok(Vec::new());
+    }
+    Ok(readback::dhcp(os, &seen))
+}
+
 /// `systemctl VERB` on dnsmasq's unit, waiting for systemd to carry it out: once started, dnsmasq is
 /// on the bus (`Type=dbus`).
 async fn systemctl(verb: &str) -> Result<(), String> {

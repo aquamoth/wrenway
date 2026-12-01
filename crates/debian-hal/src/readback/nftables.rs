@@ -75,7 +75,14 @@ pub fn listing(json: &str) -> Result<Listing, String> {
 /// How the ruleset as listed (`seen`) differs from `rendered`, in the HAL's words; empty when it
 /// doesn't. Chains, rules and set declarations are compared with `baseline` when there is one.
 pub fn firewall(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) -> Vec<String> {
+    by_set(rendered, baseline, seen).into_iter().map(|(_, difference)| difference).collect()
+}
+
+/// As [`firewall`], each difference with the name of the set or map it is about, if it is about
+/// one: the drift loop tells the areas that share the ruleset apart by it.
+pub fn by_set(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) -> Vec<(Option<String>, String)> {
     let mut differences = Vec::new();
+    let mut about_sets = Vec::new();
     let ours: BTreeSet<(String, String)> =
         rendered.tables.iter().map(|t| (t.family.as_str().to_string(), TABLE.to_string())).collect();
     for (family, name) in seen.tables.difference(&ours) {
@@ -85,10 +92,14 @@ pub fn firewall(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing
         differences.push(format!("the table {family} {name} is missing"));
     }
     if let Some(baseline) = baseline {
+        // A table that is missing, or isn't the HAL's, says it all: not each of its chains again.
+        let present: BTreeSet<&(String, String)> = ours.intersection(&seen.tables).collect();
+        let counts = |(family, table, _): &(String, String, String)| present.contains(&(family.clone(), table.clone()));
         let seen = &seen.structure;
-        differ("chain", &baseline.chains, &seen.chains, &mut differences);
-        differ("set", &baseline.sets, &seen.sets, &mut differences);
-        for chain in baseline.rules.keys().chain(seen.rules.keys()).collect::<BTreeSet<_>>() {
+        differ("chain", &baseline.chains, &seen.chains, counts, &mut differences);
+        differ("set", &baseline.sets, &seen.sets, counts, &mut differences);
+        let chains = baseline.rules.keys().chain(seen.rules.keys()).filter(|c| counts(c));
+        for chain in chains.collect::<BTreeSet<_>>() {
             if baseline.rules.get(chain) != seen.rules.get(chain) {
                 differences.push(format!("the rules of {} aren't as the HAL loaded them", name(chain)));
             }
@@ -96,20 +107,21 @@ pub fn firewall(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing
     }
     for (key, desired) in rendered.elements() {
         let at = listed_key(&key);
+        let mut about = |difference: String| about_sets.push((Some(at.2.clone()), difference));
         let Some(listed) = seen.elements.get(&at) else {
             if baseline.is_none() {
-                differences.push(format!("the set {} is missing", name(&at)));
+                about(format!("the set {} is missing", name(&at)));
             }
             continue;
         };
         for element in desired.difference(listed) {
-            differences.push(format!("{} lacks {element}", name(&at)));
+            about(format!("{} lacks {element}", name(&at)));
         }
         for element in listed.difference(desired) {
-            differences.push(format!("{} has {element}, which isn't the HAL's", name(&at)));
+            about(format!("{} has {element}, which isn't the HAL's", name(&at)));
         }
     }
-    differences
+    differences.into_iter().map(|d| (None, d)).chain(about_sets).collect()
 }
 
 /// The family, table and name of a set, as listed.
@@ -121,9 +133,10 @@ fn differ(
     what: &str,
     baseline: &BTreeMap<(String, String, String), Value>,
     seen: &BTreeMap<(String, String, String), Value>,
+    counts: impl Fn(&(String, String, String)) -> bool,
     differences: &mut Vec<String>,
 ) {
-    for key in baseline.keys().chain(seen.keys()).collect::<BTreeSet<_>>() {
+    for key in baseline.keys().chain(seen.keys()).filter(|k| counts(k)).collect::<BTreeSet<_>>() {
         match (baseline.get(key), seen.get(key)) {
             (Some(_), None) => differences.push(format!("the {what} {} is missing", name(key))),
             (None, Some(_)) => differences.push(format!("the {what} {} isn't the HAL's", name(key))),
@@ -271,6 +284,33 @@ mod tests {
         assert_eq!(
             firewall(&ruleset(Some("wp1"), &more).unwrap(), Some(&seen.structure), &seen),
             ["bridge wrenway paused lacks 02:00:00:00:00:03"]
+        );
+    }
+
+    #[test]
+    fn a_flushed_ruleset_is_its_missing_tables_and_nothing_more() {
+        let (rendered, seen) = recorded();
+
+        assert_eq!(
+            firewall(&rendered, Some(&seen.structure), &Listing::default()),
+            ["the table bridge wrenway is missing", "the table inet wrenway is missing",]
+        );
+    }
+
+    #[test]
+    fn a_difference_in_a_set_names_the_set_and_one_in_the_rules_none() {
+        let (rendered, seen) = recorded();
+        let mut edited = seen.clone();
+        let input = ("inet".to_string(), "wrenway".to_string(), "input".to_string());
+        edited.structure.rules.get_mut(&input).unwrap().clear();
+        edited.elements.get_mut(&("bridge".into(), "wrenway".into(), "paused".into())).unwrap().clear();
+
+        assert_eq!(
+            by_set(&rendered, Some(&seen.structure), &edited),
+            [
+                (None, "the rules of inet wrenway input aren't as the HAL loaded them".to_string()),
+                (Some("paused".to_string()), "bridge wrenway paused lacks 02:00:00:00:00:02".to_string()),
+            ]
         );
     }
 

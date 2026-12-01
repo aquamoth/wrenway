@@ -70,8 +70,34 @@ pub async fn shaping(shaping: &Shaping) -> Result<(), String> {
     tc::converge(shaping).await
 }
 
+/// How the networks area differs from `os` now, for the drift loop ([`readback::networks_drifted`]).
+pub async fn networks_drifted(os: &Os) -> Result<Vec<String>, String> {
+    Ok(readback::networks_drifted(os, &tools::seen().await?))
+}
+
+/// How the ruleset differs from `ruleset` now, for the drift loop, each difference with the set it
+/// is about ([`readback::nftables::by_set`]). None before the HAL first loaded it in this run: until
+/// then it stands as the HAL found it.
+pub async fn firewall_drifted(
+    ruleset: &Ruleset,
+    converged: &Converged,
+) -> Result<Option<Vec<(Option<String>, String)>>, String> {
+    let Some(loaded) = &converged.firewall else { return Ok(None) };
+    let seen = tools::nft_listing().await?;
+    Ok(Some(readback::nftables::by_set(ruleset, Some(&loaded.baseline), &seen)))
+}
+
+/// Whether networkd configures `link` by a file other than the HAL's (`ours`): one put there by hand
+/// and removed since, which networkd keeps until the link is reconfigured.
+fn by_another(link: &readback::networkd::Link, ours: &crate::render::networkd::Link) -> bool {
+    link.network_file
+        .as_deref()
+        .is_some_and(|file| file != format!("{}/{}", crate::render::networkd::DIRECTORY, ours.file))
+}
+
 /// Reads the networks area back until it matches `os`, or `deadline` passes. A link networkd left
-/// unmanaged (as it may leave a port that just left the bridge) is reconfigured.
+/// unmanaged (as it may leave a port that just left the bridge), or configured by a file that
+/// isn't the HAL's, is reconfigured.
 async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
     let mut nudged = Instant::now();
     loop {
@@ -86,11 +112,13 @@ async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
         let unmanaged: Vec<&str> = seen
             .networkd
             .iter()
-            .filter(|l| l.state == "unmanaged" && os.networkd.links.contains_key(&l.name))
+            .filter(|l| {
+                os.networkd.links.get(&l.name).is_some_and(|ours| l.state == "unmanaged" || by_another(l, ours))
+            })
             .map(|l| l.name.as_str())
             .collect();
         if !unmanaged.is_empty() && nudged.elapsed() > Duration::from_secs(1) {
-            tracing::info!("networkd left {} unmanaged: reconfiguring", unmanaged.join(", "));
+            tracing::info!("networkd left {} unmanaged or by another file: reconfiguring", unmanaged.join(", "));
             networkd::reconfigure(&unmanaged).await?;
             nudged = Instant::now();
         }

@@ -1,6 +1,6 @@
 //! The observation stream: what the HAL knows now, for a core that starts observing, and each new
 //! thing it sees, for every core observing. So far: what each port sees upstream, the leases the
-//! DHCP server hands out, and which hardware addresses are on the LAN.
+//! DHCP server hands out, which hardware addresses are on the LAN, and each drift the HAL finds.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +11,7 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use tokio_stream::wrappers::BroadcastStream;
-use wrenway_hal::{Lease, Observation, Presence, Upstream};
+use wrenway_hal::{Drift, Lease, Observation, Presence, Upstream};
 
 /// How long a core that starts observing waits for the HAL's first look at its ports, at the
 /// lease file and at the neighbour table, so that it never hears "nothing upstream", "no leases"
@@ -120,6 +120,18 @@ impl Observations {
             tracing::info!("{} is {now}", presence.hardware_address);
             let _ = self.live.send(Observation::presence(presence));
         }
+    }
+
+    /// The HAL found an area no longer as the core handed it, and converged it back (or tried to):
+    /// sent to every observing core, and logged. It is about its moment, so nothing is kept.
+    pub fn drift(&self, drift: Drift) {
+        let Drift { area, detail, repaired, .. } = &drift;
+        if *repaired {
+            tracing::warn!("drift in {area}, put back: {detail}");
+        } else {
+            tracing::error!("drift in {area}, not put back: {detail}");
+        }
+        let _ = self.live.send(Observation::drift(drift));
     }
 
     /// The HAL has read the neighbour table once, and told each hardware address on the LAN.

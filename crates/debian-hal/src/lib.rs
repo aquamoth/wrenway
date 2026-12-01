@@ -20,6 +20,8 @@
 //!   DHCPDISCOVER, which it never takes.
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
 //!   to make managed or forget.
+//! - [`drift`]: when the drift loop reads which areas back, which area a difference belongs to, and
+//!   the process behind a change to the ruleset.
 //!
 //! Edges, kept thin:
 //!
@@ -28,6 +30,8 @@
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
 //! - `packet`: the probe's packet socket, on `ETH_P_ALL` (Linux).
 //! - `neighbours`: the neighbour table over rtnetlink, which presence follows (Linux).
+//! - `events`: the changes to the nftables ruleset and the new links, which the drift loop follows
+//!   (Linux).
 //! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs.
 //! - [`internet::check`]: the internet check itself, over sockets bound to one port (Linux).
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
@@ -44,6 +48,9 @@
 pub mod bus;
 pub mod clock;
 pub mod converge;
+pub mod drift;
+#[cfg(target_os = "linux")]
+pub mod events;
 pub mod hal;
 pub mod interfaces;
 pub mod internet;

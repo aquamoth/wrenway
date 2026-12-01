@@ -79,15 +79,45 @@ pub async fn converge(unbound: &Unbound) -> Result<(), String> {
         control(&forward).await?;
     }
 
-    let forwarders = readback::unbound::forwarders(&control(&["forward"]).await?)?;
-    let local_data = readback::unbound::local_data(&control(&["list_local_data"]).await?)?;
-    let captive_data = readback::unbound::local_data(&control(&["view_list_local_data", VIEW]).await?)?;
-    let differences = readback::unbound::resolver(unbound, &forwarders, &local_data, &captive_data);
+    let differences = read_back(unbound).await?;
     if differences.is_empty() {
         Ok(())
     } else {
         Err(format!("the resolver didn't converge: {}", differences.join("; ")))
     }
+}
+
+/// How Unbound differs from `unbound` now, over its control socket.
+async fn read_back(unbound: &Unbound) -> Result<Vec<String>, String> {
+    let forwarders = readback::unbound::forwarders(&control(&["forward"]).await?)?;
+    let local_data = readback::unbound::local_data(&control(&["list_local_data"]).await?)?;
+    let captive_data = readback::unbound::local_data(&control(&["view_list_local_data", VIEW]).await?)?;
+    Ok(readback::unbound::resolver(unbound, &forwarders, &local_data, &captive_data))
+}
+
+/// How Unbound differs from `unbound` now, for the drift loop: its unit, its file (edited but not
+/// loaded yet counts too), and what it says over its control socket. Nothing while systemd starts
+/// or stops it on its own (as after a crash), which the next readback looks at again.
+pub async fn drifted(unbound: &Unbound) -> Result<Vec<String>, String> {
+    let state = tools::run("systemctl", &["show", "--property=ActiveState", "--value", UNIT]).await?;
+    let state = state.trim();
+    if crate::drift::unit_settling(state) {
+        return Ok(Vec::new());
+    }
+    if state != "active" {
+        return Ok(vec![format!("{UNIT} is {state}")]);
+    }
+    let mut differences = Vec::new();
+    match std::fs::read_to_string(CONFIG) {
+        Ok(text) if readback::unbound::settings(&text) != readback::unbound::settings(&unbound.config) => {
+            differences.push(format!("{CONFIG} isn't as the HAL wrote it"));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => differences.push(format!("{CONFIG} is missing")),
+        Err(e) => return Err(format!("{CONFIG}: {e}")),
+    }
+    differences.extend(read_back(unbound).await?);
+    Ok(differences)
 }
 
 /// `unbound-control` with the HAL's file, which names the control socket.

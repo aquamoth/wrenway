@@ -2,8 +2,8 @@
 //! and compared with what the renderer says the box should be. It returns the differences, in the
 //! HAL's words; none means the area is as the core handed it.
 //!
-//! The HAL reads an area back right after converging it, and a difference fails the call. (The
-//! drift loop, which reads back on its own, comes later.)
+//! The HAL reads an area back right after converging it, and a difference fails the call. The
+//! drift loop ([`crate::drift`]) reads the same back on its own, and converges what differs back.
 //!
 //! So far it reads the networks area back:
 //!
@@ -124,6 +124,21 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
     }
 
     differences
+}
+
+/// As [`networks`], for the drift loop, which reads back at any moment: a link networkd is still on
+/// its way to configuring ([`crate::drift::link_settling`]) is no difference yet, unless it goes by
+/// a file that isn't the HAL's. The next readback looks again.
+pub fn networks_drifted(os: &Os, seen: &Seen) -> Vec<String> {
+    let mut seen = seen.clone();
+    for link in &mut seen.networkd {
+        let Some(ours) = os.networkd.links.get(&link.name) else { continue };
+        if crate::drift::link_settling(&link.state) {
+            link.state = "configured".into();
+            link.network_file.get_or_insert_with(|| format!("{DIRECTORY}/{}", ours.file));
+        }
+    }
+    networks(os, &seen)
 }
 
 /// What the box has of the DHCP server now.
@@ -250,6 +265,27 @@ mod tests {
             [
                 "networkd has lan configuring",
                 "networkd configures wp2 by no file, not /run/systemd/network/20-wrenway-port-2.network",
+            ]
+        );
+    }
+
+    #[test]
+    fn to_the_drift_loop_a_link_networkd_is_still_configuring_is_no_drift_but_one_by_a_foreign_file_is() {
+        let (os, mut seen) = recorded();
+        seen.networkd[2].state = "pending".into();
+        seen.networkd[2].network_file = None;
+        seen.networkd[4].state = "configuring".into();
+        let mut foreign = seen.clone();
+        foreign.networkd[2].network_file = Some("/run/systemd/network/05-by-hand.network".into());
+        foreign.networkd[3].state = "unmanaged".into();
+
+        assert_eq!(networks_drifted(&os, &seen), Vec::<String>::new());
+        assert_eq!(
+            networks_drifted(&os, &foreign),
+            [
+                "networkd configures wp2 by /run/systemd/network/05-by-hand.network, not \
+                 /run/systemd/network/20-wrenway-port-2.network",
+                "networkd has wp3 unmanaged",
             ]
         );
     }

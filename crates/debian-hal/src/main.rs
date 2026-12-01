@@ -2,9 +2,10 @@
 //!
 //! It takes its socket from systemd (or binds `--socket` when started by hand), finds its ports,
 //! tells systemd it is ready, then serves the core, telling systemd every 10 seconds that it is
-//! alive, runs the clock and the internet off area's timer, and follows what each port sees
-//! upstream (asking on the served ports itself, with the probe) and the leases its DHCP server
-//! hands out. It changes nothing on the box when it starts: it waits for the core.
+//! alive, runs the clock and the internet off area's timer, follows what each port sees upstream
+//! (asking on the served ports itself, with the probe) and the leases its DHCP server hands out,
+//! and reads back what it converged, putting back what drifted (the drift loop). It changes
+//! nothing on the box when it starts: it waits for the core.
 //!
 //! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, its
 //! timers) or a timer fails, 2 when its command line is wrong.
@@ -26,6 +27,7 @@ mod linux {
 
     use clap::Parser;
     use wrenway_debian_hal::{
+        drift,
         hal::DebianHal,
         interfaces,
         ports::{Port, PortTable},
@@ -90,6 +92,8 @@ mod linux {
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
         // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
         let kept = std::env::var_os("RUNTIME_DIRECTORY").map(|dir| PathBuf::from(dir).join("upstream.json"));
+        // The behaviour suite reads back sooner; the image never sets it.
+        let every = drift::read_back_every(std::env::var(drift::READ_BACK_EVERY_VARIABLE).ok().as_deref());
         let server = HalServer::listen(hal.clone(), listener);
         if let Err(e) = systemd::ready() {
             tracing::warn!("can't tell systemd the HAL is ready: {e}");
@@ -105,6 +109,7 @@ mod linux {
             () = hal.follow_leases() => Ok(()),
             () = hal.probe() => Ok(()),
             () = hal.follow_presence() => Ok(()),
+            () = hal.watch_drift(every) => Ok(()),
         }
     }
 

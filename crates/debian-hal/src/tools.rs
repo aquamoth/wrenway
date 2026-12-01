@@ -94,3 +94,9 @@ pub async fn tc_listing(interface: &str) -> Result<tc::Listing, String> {
 pub async fn tc_batch(lines: &[String]) -> Result<(), String> {
     run_with_input("tc", &["-batch", "-"], Some(&format!("{}\n", lines.join("\n")))).await.map(drop)
 }
+
+/// The `InvocationID` of `unit`'s current run: a new one each time systemd starts it. Empty when it
+/// has never run.
+pub async fn invocation(unit: &str) -> Result<String, String> {
+    Ok(run("systemctl", &["show", "--property=InvocationID", "--value", unit]).await?.trim().to_string())
+}

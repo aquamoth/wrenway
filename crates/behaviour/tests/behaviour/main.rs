@@ -9,6 +9,7 @@ mod captive;
 mod clock;
 mod contract;
 mod dhcp;
+mod drift;
 mod internet_off;
 mod networks;
 mod observations;

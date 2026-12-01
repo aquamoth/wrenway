@@ -173,8 +173,8 @@ fn address(ip: IpAddr) -> NeighbourAddress {
     }
 }
 
-/// The netlink connection's task, stopped when presence stops following it.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+/// A netlink connection's task, stopped when whoever follows it stops.
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
