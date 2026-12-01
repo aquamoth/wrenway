@@ -967,6 +967,11 @@ impl Engine {
         Ok(self.store().state()?.activated)
     }
 
+    /// The appliance's own address on the LAN, once it has picked a LAN subnet.
+    pub fn lan_address(&self) -> Result<Option<std::net::Ipv4Addr>, Error> {
+        Ok(self.store().state()?.lan.map(|lan| lan.address()))
+    }
+
     /// The account signed in by the session with this token, if it is one.
     pub fn session_account(&self, token: &str) -> Result<Option<AccountId>, Error> {
         Ok(self.store().session_account(&credentials::token_hash(token))?)

@@ -5,16 +5,32 @@
 //! `https://router.local`. What it says follows the appliance: until Activate it is the way into
 //! setup, and warns that the next page needs a certificate warning accepted, so the warning doesn't
 //! look like an attack; from Activate on it is the way in to manage the router, and mentions the
-//! warning only in case the browser shows one. Every request gets this page, whatever its host,
-//! path or method: the REST API and its live updates are never served over plain HTTP.
+//! warning only in case the browser shows one.
+//!
+//! A request for one of the appliance's own names (`router.local`, `router.home.arpa`, its LAN
+//! address, or this computer's) gets the page, whatever its path or method. A request for any other
+//! host is a captive device's request for some other site, its system's captive-portal probe
+//! among them: it gets `302 Found` to `http://router.local/`, and so lands on the page. Windows,
+//! Android and Apple's systems report "sign in to this network" only when their probe is
+//! redirected; a page in its place reads as no internet (`docs/design/first-boot.md`, Doorway).
+//! Before Activate this is every web address of a captive device; from Activate on the HAL
+//! redirects no one's plain HTTP here, so only the appliance's own names arrive, but the rule is
+//! the same. The REST API and its live updates are never served over plain HTTP.
 
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 
 use axum::{
     Router,
-    http::header::{CACHE_CONTROL, CONTENT_TYPE},
+    extract::Request,
+    http::{
+        StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE, HOST, LOCATION},
+        uri::Authority,
+    },
+    response::{IntoResponse, Response},
 };
 
+use super::certificate::NAMES;
 use crate::engine::Engine;
 
 /// The page, with `{{title}}`, `{{note}}`, `{{action}}` and `{{continue}}` (the HTTPS address) to
@@ -62,16 +78,57 @@ fn page(activated: bool, https_port: u16) -> String {
         .replace("{{continue}}", &https_address(https_port))
 }
 
-/// The doorway, sending browsers to the HTTPS listener on `https_port`. Each request reads whether
-/// the appliance is activated, so the page changes the moment it is.
-pub(super) fn router(engine: Arc<Engine>, https_port: u16) -> Router {
+/// Where a request for another host is sent: the doorway itself, by the appliance's name, on the
+/// plain-HTTP listener.
+fn doorway_address(port: u16) -> String {
+    match port {
+        80 => "http://router.local/".to_owned(),
+        port => format!("http://router.local:{port}/"),
+    }
+}
+
+/// Whether `host` (a `Host` header: a name or address, maybe with a port) is one of the
+/// appliance's own names: one its certificate covers, or its address on the LAN (`lan`). Case and
+/// a trailing dot don't matter.
+fn is_own(host: &str, lan: Option<IpAddr>) -> bool {
+    let Ok(authority) = host.parse::<Authority>() else { return false };
+    let name = authority.host().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    let name = name.to_ascii_lowercase();
+    NAMES.contains(&name.as_str()) || lan.is_some_and(|lan| name.parse::<IpAddr>() == Ok(lan))
+}
+
+/// The host a request asks for: its `Host` header, or the host of an absolute URI. None for an
+/// HTTP/1.0 request that names none.
+fn asked_for(request: &Request) -> Option<String> {
+    match request.headers().get(HOST) {
+        Some(host) => Some(String::from_utf8_lossy(host.as_bytes()).into_owned()),
+        None => request.uri().authority().map(|authority| authority.to_string()),
+    }
+}
+
+/// The doorway, on the plain-HTTP listener on `http_port`, sending browsers to the HTTPS listener
+/// on `https_port`. Each request reads whether the appliance is activated, so the page changes the
+/// moment it is, and its LAN address, which may move.
+pub(super) fn router(engine: Arc<Engine>, http_port: u16, https_port: u16) -> Router {
     // Never cached: a browser must not keep showing the doorway for some other site's address, nor
     // the setup page after Activate.
     let headers = [(CONTENT_TYPE, "text/html; charset=utf-8"), (CACHE_CONTROL, "no-store")];
-    Router::new().fallback(move || {
-        // A store that can't be read leaves the setup page, whose button leads to HTTPS all the same.
-        let activated = engine.activated().unwrap_or(false);
-        async move { (headers, page(activated, https_port)) }
+    Router::new().fallback(move |request: Request| {
+        let lan = engine.lan_address().ok().flatten().map(IpAddr::V4);
+        let response: Response = match asked_for(&request) {
+            Some(host) if !is_own(&host, lan) => {
+                let to = doorway_address(http_port);
+                let body = format!("<!doctype html><a href=\"{to}\">{to}</a>\n");
+                (StatusCode::FOUND, [(LOCATION, to.clone())], headers, body).into_response()
+            }
+            _ => {
+                // A store that can't be read leaves the setup page, whose button leads to HTTPS all
+                // the same.
+                let activated = engine.activated().unwrap_or(false);
+                (headers, page(activated, https_port)).into_response()
+            }
+        };
+        async move { response }
     })
 }
 
@@ -85,6 +142,47 @@ mod tests {
         assert!(page(false, 8443).contains(r#"<a href="https://router.local:8443/">Continue</a>"#));
         assert!(page(true, 443).contains(r#"<a href="https://router.local/">Open</a>"#));
         assert!(page(true, 8443).contains(r#"<a href="https://router.local:8443/">Open</a>"#));
+    }
+
+    #[test]
+    fn the_appliances_own_names_are_its_certificates_and_its_lan_address() {
+        let lan = Some("192.168.37.1".parse().unwrap());
+        let own = [
+            "router.local",
+            "ROUTER.local:80",
+            "router.local.",
+            "router.home.arpa",
+            "192.168.37.1",
+            "192.168.37.1:8080",
+            "localhost:8080",
+            "127.0.0.1",
+            "[::1]:8080",
+        ];
+        let foreign = [
+            "www.msftconnecttest.com",
+            "connectivitycheck.gstatic.com",
+            "captive.apple.com",
+            "router.local.example.com",
+            "192.168.37.2",
+            "203.0.113.10:80",
+            "[2001:db8::1]",
+            "not a host",
+            "",
+        ];
+
+        for host in own {
+            assert!(is_own(host, lan), "{host} is the appliance");
+        }
+        for host in foreign {
+            assert!(!is_own(host, lan), "{host} is some other host");
+        }
+        assert!(!is_own("192.168.37.1", None), "no LAN address before a LAN subnet is picked");
+    }
+
+    #[test]
+    fn a_request_for_another_host_is_sent_to_the_doorway_by_name_on_its_own_port() {
+        assert_eq!(doorway_address(80), "http://router.local/");
+        assert_eq!(doorway_address(8080), "http://router.local:8080/");
     }
 
     #[test]

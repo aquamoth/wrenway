@@ -3,12 +3,13 @@
 // The browser trusts the core's certificate by its pinned key, as every test's browser does.
 import { expect, test } from './testbed'
 
-test('any plain-HTTP address lands on the doorway, which warns about the certificate, then Continue opens the web UI over HTTPS', async ({ testbed }) => {
+test('any plain-HTTP address is redirected to the doorway, which warns about the certificate, then Continue opens the web UI over HTTPS', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
 
-  // A captive portal probe, say: some other host, some other path.
+  // A captive portal probe, say: some other host, some other path, redirected to the appliance.
   await page.goto(`http://connectivitycheck.example.com:${testbed.httpPort}/generate_204`)
+  await expect(page).toHaveURL(`http://router.local:${testbed.httpPort}/`)
   await expect(page.getByRole('heading', { name: 'Set up your router' })).toBeVisible()
   await expect(page.getByText("On the next page your browser warns that the router's certificate isn't trusted.")).toBeVisible()
 

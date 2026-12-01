@@ -3,8 +3,9 @@
 //! - **HTTPS**, with the appliance's own [`certificate`]: the REST API under `/api/v1`, its live
 //!   updates over the WebSocket, and the built web UI as static files ([`ui`]). Everything a
 //!   client can do is here, so a password or a session cookie never travels in plain text.
-//! - **Plain HTTP**: only the [`doorway`]. Whatever host or path a request asks for, it gets the
-//!   one page that sends the browser on to HTTPS.
+//! - **Plain HTTP**: only the [`doorway`]. A request for the appliance's own name gets the one page
+//!   that sends the browser on to HTTPS, whatever its path; a request for any other host is
+//!   redirected to that page, so a captive device's system sees a captive portal.
 //!
 //! On the appliance systemd opens both ports and passes them to the core ([`systemd`]); in
 //! development the core binds its own.
@@ -40,7 +41,7 @@ pub async fn serve(
     certificate: Certificate,
     ui: PathBuf,
 ) -> std::io::Result<()> {
-    let doorway = doorway::router(engine.clone(), https.local_addr()?.port());
+    let doorway = doorway::router(engine.clone(), http.local_addr()?.port(), https.local_addr()?.port());
     let app = api::router(engine).merge(ui::router(&ui));
 
     // Tokio waits for connections without blocking a thread, so it needs the listeners in

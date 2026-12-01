@@ -129,7 +129,7 @@ _Avoid_: level, security level, isolation level
 ## System
 
 **Captive portal**:
-How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is a rule of the setup group. At the HAL the setup group is captive: the appliance's DNS answers every name with the appliance, at a TTL of 0, and plain HTTP to any address lands on the doorway. It is never a login gate for internet access.
+How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is a rule of the setup group. At the HAL the setup group is captive: the appliance's DNS answers every name with the appliance, at a TTL of 0, and plain HTTP to any address reaches the doorway. The doorway answers a request for any host but the appliance's own names with `302 Found` to `http://router.local/`, never cached, because a redirected probe is what Windows, Android, Apple's systems and Firefox report as "sign in to this network"; a page in its place left Windows saying only "no internet". The rule and its sources (Microsoft's NCSI documentation, AOSP, Apple, Mozilla, RFC 8908, 8910 and 8952) are in `docs/design/first-boot.md`, "The doorway and the captive portal". It is never a login gate for internet access.
 _Avoid_: splash page, login page, hotspot portal
 
 **Platform**:

@@ -17,7 +17,7 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use tokio_tungstenite::WebSocketStream;
 use wrenway_core::{
     engine::Engine,
-    state::State,
+    state::{LanSubnet, State},
     store::{SqliteStore, Store},
     web::{self, Listeners, certificate::Certificate},
 };
@@ -63,6 +63,16 @@ impl TestWeb {
     pub async fn activated() -> Self {
         let mut store = SqliteStore::open_in_memory().unwrap();
         store.save_state(&State { activated: true, ..State::default() }).unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let mut web = Self::start_with(store_dir.path(), store).await;
+        web._dirs.push(store_dir);
+        web
+    }
+
+    /// A web server whose appliance has picked `lan` as its LAN subnet, and so has an address there.
+    pub async fn with_lan(lan: LanSubnet) -> Self {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        store.save_state(&State { lan: Some(lan), ..State::default() }).unwrap();
         let store_dir = tempfile::tempdir().unwrap();
         let mut web = Self::start_with(store_dir.path(), store).await;
         web._dirs.push(store_dir);
@@ -129,9 +139,14 @@ impl TestWeb {
             .unwrap()
     }
 
-    /// A plain-HTTP client. (reqwest is built with TLS, so it needs a TLS configuration even here.)
+    /// A plain-HTTP client that doesn't follow redirects, so a test sees them. (reqwest is built
+    /// with TLS, so it needs a TLS configuration even here.)
     pub fn http_client(&self) -> reqwest::Client {
-        reqwest::Client::builder().use_preconfigured_tls(trusting(&self.certificate)).build().unwrap()
+        reqwest::Client::builder()
+            .use_preconfigured_tls(trusting(&self.certificate))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
     }
 
     /// A WebSocket at `path` over HTTPS, trusting only this server's certificate.

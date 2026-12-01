@@ -30,7 +30,7 @@ const PRIVATE_KEY_FILE: &str = "private-key.pem";
 /// and its own DNS also answers `router.home.arpa`. `localhost` and the loopback addresses are
 /// for a browser or tool on the same computer, as in development. No LAN address: the LAN subnet
 /// may move, and the certificate stays.
-const NAMES: [&str; 5] = ["router.local", "router.home.arpa", "localhost", "127.0.0.1", "::1"];
+pub(super) const NAMES: [&str; 5] = ["router.local", "router.home.arpa", "localhost", "127.0.0.1", "::1"];
 
 #[derive(Debug, thiserror::Error)]
 #[error("the certificate in {dir}: {reason}")]
