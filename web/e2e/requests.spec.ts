@@ -6,8 +6,10 @@
 // request on its way shows in the control that sent it.
 //
 // The core is frozen (SIGSTOP), as when a cable is pulled: connections stay open, and what the
-// browser sends waits in the kernel until it is thawed.
+// browser sends waits in the kernel until it is thawed. A write the page gave up meanwhile reaches the
+// core then, past the deadline the page gave it, and the core refuses it: the router doesn't change.
 import type { Page } from '@playwright/test'
+import type { Setup } from '../src/api/client'
 import { expect, test, type Testbed } from './testbed'
 
 const LOST = "Can't reach the router · reconnecting…"
@@ -59,7 +61,7 @@ test('while the banner says the router can\'t be reached, Scan is grayed out, do
   await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
 })
 
-test('a request the core doesn\'t answer in time is given up with a message, and its late answer moves nothing', async ({ testbed }) => {
+test('a request the core doesn\'t answer in time is given up with a message, and once the core has it, it is refused as too late and changes nothing', async ({ testbed }) => {
   test.skip(process.platform === 'win32', 'the core is frozen with SIGSTOP, which Windows has not')
   await testbed.start()
   const page = await onScanStep(testbed)
@@ -75,11 +77,13 @@ test('a request the core doesn\'t answer in time is given up with a message, and
   await expect(button(page, 'Skip')).not.toHaveAttribute('aria-busy')
   await expect(heading).toBeVisible()
 
-  // Thawed, the core still takes the request that waited in the kernel for it (the appliance's step
-  // moves on), but the page never hears its answer, and stays where it was.
+  // Thawed, the core reads the request that waited in the kernel for it, past its deadline: it refuses
+  // it, and the appliance's step stays where it was. The page never hears the answer, and stays too.
   testbed.thawCore()
   await expect(page.getByRole('status')).toHaveText('✅ Connected again', { timeout: 10_000 })
   await page.waitForTimeout(2_000)
+  expect(((await testbed.get('/api/v1/setup')).body as Setup).spec.step, 'the router didn\'t move on').toBe('scan')
+  expect(testbed.coreLog(), 'the core had it, and refused it').toMatch(/refused a write that arrived \d+ ms after its deadline: PATCH \/api\/v1\/setup/)
   await expect(heading).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toHaveCount(0)
 })

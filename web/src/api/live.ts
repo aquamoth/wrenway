@@ -15,6 +15,9 @@
 // the link works. A link that dies without closing it, as when a cable is pulled, goes silent: after
 // 5 seconds without a word (`SILENT_FOR`) the page gives that socket up, counts the appliance lost
 // since it last heard it (`lostSince()`), and opens a new one.
+//
+// Each heartbeat also says what the core's clock reads: the page keeps the difference to its own, so
+// it can give each write a deadline in the core's time (`coreClock()`, api/client.ts).
 import { useCallback, useSyncExternalStore } from 'react'
 import type { Schemas } from './client'
 
@@ -49,6 +52,12 @@ class LiveSocket {
   private failures = 0
   /** When the page last heard the appliance on its socket, or started a new one. */
   private heard = 0
+  /**
+   * The core's clock less the page's, as the open socket's latest heartbeat said it; `undefined`
+   * until a socket has said it, and again once it is gone: a core that started again has a clock of
+   * its own.
+   */
+  private offset: number | undefined
   /** Each topic's items, in the server's order; `undefined` until its first snapshot. */
   private items = new Map<Topic, Item[]>()
   private listeners = new Map<Topic, Set<() => void>>()
@@ -72,6 +81,11 @@ class LiveSocket {
 
   get isOpen(): boolean {
     return this.opened
+  }
+
+  /** What the core's clock reads now, as far as the page can tell; `undefined` while it can't. */
+  get coreClock(): number | undefined {
+    return this.offset === undefined ? undefined : Date.now() + this.offset
   }
 
   /** When the page last heard the appliance on a socket that was open, before it lost it. */
@@ -142,6 +156,7 @@ class LiveSocket {
   private closed(socket: WebSocket, heard: number, code?: number) {
     socket.onopen = socket.onmessage = socket.onclose = null
     if (this.watchdog) clearTimeout(this.watchdog)
+    this.offset = undefined
     this.watchdog = null
     this.socket = null
     if (this.opened) {
@@ -159,8 +174,11 @@ class LiveSocket {
   }
 
   private receive(message: Message) {
-    // A heartbeat only says the appliance is there, which hearing it already told.
-    if (message.topic === 'heartbeat') return
+    // A heartbeat says the appliance is there, which hearing it already told, and what its clock reads.
+    if (message.topic === 'heartbeat') {
+      this.offset = message.now - Date.now()
+      return
+    }
     const { topic } = message
     if (message.kind === 'snapshot') {
       this.items.set(topic, message.items)
@@ -239,4 +257,14 @@ export function probe<T extends Topic>(topic: T): Promise<ItemOf<T>[] | null> {
 /** Calls `listener` whenever the appliance says this browser's session ended. Gives the call that stops it. */
 export function onSignedOut(listener: () => void): () => void {
   return live.onSignedOut(listener)
+}
+
+/**
+ * What the core's clock reads now, in milliseconds, as its latest heartbeat on the page's live socket
+ * said it, moved on by the page's own clock since: `undefined` while the page has no socket that said
+ * it. The two clocks never have to agree: only the difference between them counts, and it is taken
+ * afresh every two seconds. A heartbeat that took a while to arrive makes it read a little early.
+ */
+export function coreClock(): number | undefined {
+  return live.coreClock
 }

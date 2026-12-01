@@ -13,6 +13,9 @@
 //! request needs a session, except the few that setup must answer before sign-in, which that
 //! module lists. A new route is guarded without doing anything.
 //!
+//! **A write that arrives after its deadline** is refused in [`deadline::refuse_late`], the outermost
+//! layer, so a client that gave a request up can be sure it never acts later.
+//!
 //! **Which device a request comes from** is told in one place too, [`caller::resolve`], another
 //! layer on every route: by the source address of the connection alone. A handler takes it as
 //! `Extension(caller): Extension<Caller>`; every device that goes out to a
@@ -22,6 +25,7 @@
 mod accounts;
 mod caller;
 mod changesets;
+mod deadline;
 mod devices;
 mod error;
 pub mod events;
@@ -54,9 +58,17 @@ use crate::engine::Engine;
         description = "The REST API of a Wrenway appliance. Every resource has a `spec` that \
             clients write and a `status` that only the appliance writes. Live updates arrive over \
             the WebSocket at `/api/v1/events`: send a `ClientMessage`, receive `ServerMessage`s. \
-            Every two seconds the socket also sends a heartbeat, `{\"topic\": \"heartbeat\"}`, \
-            whatever it is subscribed to: a client that hears nothing for about five seconds has \
-            lost the appliance, even when the socket seems open, and should open a new one.\n\n\
+            As it opens, and every two seconds from then on, the socket also sends a heartbeat, \
+            `{\"topic\": \"heartbeat\", \"now\": …}`, whatever it is subscribed to: a client that \
+            hears nothing for about five seconds has lost the appliance, even when the socket seems \
+            open, and should open a new one.\n\n\
+            A write may carry a deadline, the `Wrenway-Deadline` header, in milliseconds on the \
+            core's clock, which each heartbeat's `now` reads: a stopwatch since the core started, \
+            not a time of day. A write that arrives after its deadline is refused with 412 \
+            `too_late`, and nothing is done, so a client that gave a request up can be sure it \
+            never acts later. The client keeps the difference between `now` and its own clock, so \
+            the two clocks never have to agree. A write without the header is taken whenever it \
+            arrives.\n\n\
             Every write (`POST`, `PATCH`, `DELETE`) carries the `anti_forgery` header, or it is \
             refused with 403. Until the admin password is saved, nothing else is needed. Once it \
             is, every request and every live subscription needs the `session` cookie, or it is \
@@ -126,11 +138,15 @@ pub fn openapi_json() -> String {
 /// The REST API's router, with its OpenAPI document at `/api/v1/openapi.json`. The web server
 /// ([`crate::web`]) serves it over HTTPS only.
 pub fn router(engine: Arc<Engine>) -> axum::Router {
+    // The core's clock starts with the API.
+    deadline::now();
     let (api, _) = routes().split_for_parts();
     let document = Arc::new(openapi());
     api.route("/api/v1/openapi.json", get(move || async move { Json(document.as_ref().clone()) }))
         // Every route above, and only those: the web UI's own files need no session.
         .route_layer(middleware::from_fn_with_state(engine.clone(), session::guard))
         .route_layer(middleware::from_fn_with_state(engine.clone(), caller::resolve))
+        // Outermost: a write past its deadline is refused as it arrives, before anything else.
+        .route_layer(middleware::from_fn(deadline::refuse_late))
         .with_state(engine)
 }

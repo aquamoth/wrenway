@@ -364,8 +364,10 @@ async fn answer(response: reqwest::Response) -> (u16, Value) {
 
 pub struct Live(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
-/// The heartbeat the server sends every two seconds on every socket, as it is on the wire.
-const HEARTBEAT: &str = r#"{"topic":"heartbeat"}"#;
+/// Whether `text` is the heartbeat the server sends every two seconds on every socket.
+fn is_heartbeat(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|m| m["topic"] == "heartbeat")
+}
 
 impl Live {
     pub async fn subscribe(&mut self, topic: &str) {
@@ -383,9 +385,26 @@ impl Live {
                 .expect("the socket stays open")
                 .unwrap();
             if let Message::Text(text) = message
-                && text.as_str() != HEARTBEAT
+                && !is_heartbeat(text.as_str())
             {
                 return serde_json::from_str(&text).unwrap();
+            }
+        }
+    }
+
+    /// What the core's clock reads, as the next heartbeat says, within the time between two.
+    pub async fn clock(&mut self) -> u64 {
+        let within = tokio::time::Instant::now() + Duration::from_millis(2_500);
+        loop {
+            let message = tokio::time::timeout_at(within, self.0.next())
+                .await
+                .expect("a heartbeat within two seconds")
+                .expect("the socket stays open")
+                .unwrap();
+            if let Message::Text(text) = message
+                && is_heartbeat(text.as_str())
+            {
+                return serde_json::from_str::<Value>(&text).unwrap()["now"].as_u64().expect("the core's clock");
             }
         }
     }
@@ -410,7 +429,7 @@ impl Live {
             let message = tokio::time::timeout_at(within, self.0.next()).await.expect("an answer within a second");
             match message {
                 Some(Ok(Message::Close(Some(frame)))) => return Some(frame.code.into()),
-                Some(Ok(Message::Text(text))) if text.as_str() == HEARTBEAT => continue,
+                Some(Ok(Message::Text(text))) if is_heartbeat(text.as_str()) => continue,
                 _ => return None,
             }
         }
@@ -422,7 +441,7 @@ impl Live {
         loop {
             match tokio::time::timeout_at(within, self.0.next()).await {
                 Err(_) => return true,
-                Ok(Some(Ok(Message::Text(text)))) if text.as_str() == HEARTBEAT => continue,
+                Ok(Some(Ok(Message::Text(text)))) if is_heartbeat(text.as_str()) => continue,
                 Ok(_) => return false,
             }
         }

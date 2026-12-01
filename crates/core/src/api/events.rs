@@ -5,11 +5,11 @@
 //! web UI's one live-subscription hook handles them all. Writes never go over the socket: they are
 //! HTTP requests, each with one clear answer.
 //!
-//! Every two seconds ([`HEARTBEAT`]) the server also sends `{"topic": "heartbeat"}`, from the moment
-//! the socket opens, whatever it is subscribed to: a link that dies without closing the socket (a
-//! cable pulled, the appliance frozen) goes silent, and a client that hears nothing for a few
-//! heartbeats knows it has lost the appliance and opens a new socket. It is the one message that is
-//! no topic.
+//! As the socket opens, and every two seconds ([`HEARTBEAT`]) from then on, the server also sends
+//! `{"topic": "heartbeat", "now": …}`, with what the core's clock reads (see [`super::deadline`]),
+//! whatever it is subscribed to: a link that dies without closing the socket (a cable pulled, the
+//! appliance frozen) goes silent, and a client that hears nothing for a few heartbeats knows it has
+//! lost the appliance and opens a new socket. It is the one message that is no topic.
 //!
 //! **Adding a topic:** a variant in [`Topic`] and in [`ServerMessage`], and its arms in
 //! `snapshot` and `relevant` below.
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{caller::Caller, session};
+use super::{caller::Caller, deadline, session};
 use crate::{
     engine::{Changed, Engine},
     resources::{ConfirmWindow, Device, Group, Infrastructure, Job, Revision, Schedule, Setup, Wan, Wifi},
@@ -103,9 +103,14 @@ pub enum ServerMessage {
     Infrastructure(CollectionEvent<Infrastructure>),
     Jobs(CollectionEvent<Job>),
     Wifi(CollectionEvent<Wifi>),
-    /// The socket is alive: sent every two seconds (`HEARTBEAT`), subscribed or not. It is no topic:
-    /// nobody subscribes to it, and it carries nothing.
-    Heartbeat,
+    /// The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,
+    /// subscribed or not. It is no topic: nobody subscribes to it.
+    Heartbeat {
+        /// What the core's clock reads, in milliseconds: a stopwatch since the core started, not a
+        /// time of day. A client that gives requests up after a while keeps the difference to its own
+        /// clock, and tells a write's deadline by it (`Wrenway-Deadline`).
+        now: u64,
+    },
 }
 
 /// The kinds of message every topic sends.
@@ -144,8 +149,9 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
     // already in a snapshot may arrive once more as `changed`, which a client takes as it is.
     let mut changes = engine.subscribe();
     let mut topics = BTreeSet::new();
-    // The first heartbeat one period after the socket opens; a late one delays the next, never bunches.
-    let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+    // The first heartbeat as the socket opens, so the client knows the core's clock at once; a late
+    // one delays the next, never bunches.
+    let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let outgoing = tokio::select! {
@@ -171,9 +177,10 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
                 Err(RecvError::Lagged(_)) => topics.iter().map(|t| snapshot(&engine, *t)).collect(),
                 Err(RecvError::Closed) => return,
             },
-            // It carries nothing, so it needs no session: it is sent as it is, not checked below.
+            // It carries nothing of the household, so it needs no session: it is sent as it is, not
+            // checked below.
             _ = heartbeat.tick() => {
-                let text = serde_json::to_string(&ServerMessage::Heartbeat).expect("a heartbeat serialises");
+                let text = serde_json::to_string(&ServerMessage::Heartbeat { now: deadline::now() }).expect("a heartbeat serialises");
                 if socket.send(Message::text(text)).await.is_err() {
                     return;
                 }

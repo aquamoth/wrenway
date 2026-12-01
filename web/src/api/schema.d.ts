@@ -1805,6 +1805,13 @@ export interface components {
             /** @enum {string} */
             topic: "wifi";
         }) | {
+            /**
+             * Format: int64
+             * @description What the core's clock reads, in milliseconds: a stopwatch since the core started, not a
+             *     time of day. A client that gives requests up after a while keeps the difference to its own
+             *     clock, and tells a write's deadline by it (`Wrenway-Deadline`).
+             */
+            now: number;
             /** @enum {string} */
             topic: "heartbeat";
         };

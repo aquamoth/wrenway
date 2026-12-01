@@ -6,6 +6,7 @@ mod support;
 mod accounts;
 mod anti_forgery;
 mod changesets;
+mod deadline;
 mod devices;
 mod events;
 mod groups;

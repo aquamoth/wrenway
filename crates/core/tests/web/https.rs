@@ -35,11 +35,15 @@ async fn live_updates_are_served_over_https() {
 
     live.send(Message::text(json!({ "type": "subscribe", "topic": "devices" }).to_string())).await.unwrap();
 
-    let Some(Ok(Message::Text(first))) = live.next().await else { panic!("a message") };
-    assert_eq!(
-        serde_json::from_str::<Value>(&first).unwrap(),
-        json!({ "topic": "devices", "kind": "snapshot", "items": [] })
-    );
+    // The first message but the heartbeats, one of which comes as the socket opens.
+    let first = loop {
+        let Some(Ok(Message::Text(text))) = live.next().await else { panic!("a message") };
+        let message = serde_json::from_str::<Value>(&text).unwrap();
+        if message["topic"] != "heartbeat" {
+            break message;
+        }
+    };
+    assert_eq!(first, json!({ "topic": "devices", "kind": "snapshot", "items": [] }));
 }
 
 #[tokio::test]

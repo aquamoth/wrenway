@@ -94,17 +94,26 @@ async fn a_subscription_from_a_device_marks_that_device_in_the_snapshot_and_in_e
 }
 
 #[tokio::test]
-async fn every_socket_hears_a_heartbeat_every_two_seconds_whether_or_not_it_is_subscribed() {
+async fn every_socket_hears_a_heartbeat_as_it_opens_and_every_two_seconds_whether_or_not_it_is_subscribed() {
     let core = TestCore::start().await;
     let mut quiet = core.live().await;
+    let first = quiet.next_message(Duration::from_millis(500)).await.expect("a heartbeat as the socket opens");
+    assert_eq!(first["topic"], "heartbeat");
     let mut subscribed = core.live().await;
     subscribed.subscribe("devices").await;
     subscribed.next().await;
 
     for live in [&mut quiet, &mut subscribed] {
+        let mut last = None;
         for _ in 0..2 {
-            let message = live.next_message(HEARTBEAT + Duration::from_millis(500)).await;
-            assert_eq!(message, Some(json!({ "topic": "heartbeat" })));
+            let message = live.next_message(HEARTBEAT + Duration::from_millis(500)).await.expect("a heartbeat");
+            let now = message["now"].as_u64().expect("it says what the core's clock reads");
+            assert_eq!(message, json!({ "topic": "heartbeat", "now": now }));
+            assert!(
+                last.is_none_or(|last| now >= last + 1_500),
+                "two seconds apart, by the core's clock: {last:?}, {now}"
+            );
+            last = Some(now);
         }
     }
 }

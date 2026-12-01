@@ -6,11 +6,30 @@
 // answers it itself with `UNREACHABLE`, as an error, and nothing that comes later reaches the page. A
 // request that waited in the browser while a cable was out, and got through once it was back, would
 // otherwise move the page on half a minute after the tap (docs/design/interaction.md: Requests).
+//
+// Abandoning a request in the browser doesn't stop its bytes: they may still reach the appliance once
+// the link is back. So every write carries a deadline (`Wrenway-Deadline`), by the core's own clock as
+// its heartbeat tells it (api/live.ts), and the core refuses one that arrives later, doing nothing:
+// what the page gave up never acts. The deadline leaves room for the work and the answer within
+// `REQUEST_WITHIN` (`ARRIVE_WITHIN`). Before the page has heard the core's clock, a write goes without.
 import createClient from 'openapi-fetch'
+import { coreClock } from './live'
 import type { components, paths } from './schema'
 
 /** How long a request to the appliance may take, answer included, in milliseconds. */
 export const REQUEST_WITHIN = 8_000
+
+/**
+ * How long a write may take to reach the appliance, in milliseconds: the rest of `REQUEST_WITHIN` is
+ * for its work and its answer. One that arrives later is refused by the core, and does nothing.
+ */
+const ARRIVE_WITHIN = 6_000
+
+/** The header a write's deadline goes in (`DEADLINE` in crates/core/src/api/deadline.rs). */
+const DEADLINE = 'Wrenway-Deadline'
+
+/** Requests that only read: they need no deadline, since one that comes late changes nothing. */
+const READS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 /**
  * What the client answers, as an error, for a request that didn't get through, or wasn't answered in
@@ -25,10 +44,13 @@ export const isUnreachable = (error: unknown): boolean => (error as { code?: unk
 const NO_BODY = new Set([101, 204, 205, 304])
 
 /**
- * Sends `request` and reads its answer whole, both within `REQUEST_WITHIN`, or answers `UNREACHABLE`.
+ * Sends `request`, with its deadline when it writes, and reads its answer whole, both within
+ * `REQUEST_WITHIN`, or answers `UNREACHABLE`.
  * The abort drops the request in the browser, so an answer that comes later is never seen.
  */
 async function timed(request: Request): Promise<Response> {
+  const now = coreClock()
+  if (now !== undefined && !READS.has(request.method)) request.headers.set(DEADLINE, String(Math.floor(now + ARRIVE_WITHIN)))
   try {
     const response = await fetch(request, { signal: AbortSignal.timeout(REQUEST_WITHIN) })
     const body = await response.arrayBuffer()
