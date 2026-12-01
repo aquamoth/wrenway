@@ -41,6 +41,7 @@ mod tests {
             all: vec![1, 2, 3, 4],
             leases: leased.iter().map(|p| (*p, lease(*p))).collect(),
             listened: [1, 2, 3, 4].into(),
+            hearing: None,
         }
     }
 

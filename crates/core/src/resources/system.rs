@@ -23,3 +23,23 @@ impl System {
         Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned() } }
     }
 }
+
+/// The recovery, as the device asking sees it: whether it may regain access with proof that someone
+/// is at the box. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+/// only its `status`, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Recovery {
+    pub status: RecoveryStatus,
+}
+
+/// Whether the recovery is open to the device asking. Only the appliance writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RecoveryStatus {
+    /// Whether the device asking is alone with the router, soon after it started: the router booted
+    /// less than 10 minutes ago, and for a minute at least it has heard this device on one of its
+    /// ports and nothing else (no other device, no switch talking, no router upstream). While it is,
+    /// signing in on it moves it into Home whatever its access group, and it may factory reset the
+    /// router without the admin password. Always `false` before the admin password exists, and for a
+    /// request from no device the appliance can tell.
+    pub open: bool,
+}

@@ -311,16 +311,22 @@ impl Testbed {
 
     /// Plugs an unmanaged switch into `port`: a namespace of its own (`switchN`) holding a plain
     /// bridge, which clients are plugged into ([`Testbed::plug_client_into`]). Clients behind the
-    /// same switch reach each other without the box, as they would at home.
+    /// same switch reach each other without the box, as they would at home. Like an unmanaged
+    /// switch, it has no IP of its own: IPv6 is off in its namespace, and none of its interfaces
+    /// joins a multicast group (no IGMP report), so it says nothing itself.
     pub async fn plug_switch(&self, port: u32) -> Switch {
         let name = format!("switch{port}");
         self.run(&format!(
             "set -e\n\
              ip netns add {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6\n\
+               echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6'\n\
              nsenter --net=/run/netns/unplugged ip link set cable{port} netns {name}\n\
              nsenter --net=/run/netns/{name} sh -ec '\
                ip link add br0 type bridge\n\
-               ip link set cable{port} master br0\n\
+               ip link set br0 multicast off\n\
+               ip link set cable{port} multicast off master br0\n\
                ip link set cable{port} up\n\
                ip link set br0 up'\n\
              {}{}",
@@ -329,6 +335,13 @@ impl Testbed {
         ))
         .await;
         Switch { name }
+    }
+
+    /// `switch` starts to speak spanning tree, as a managed switch does: every two seconds it sends a
+    /// BPDU out of each of its ports, from that port's own hardware address, to the bridges' group
+    /// address, which no bridge passes on. Nothing behind it needs to talk for the box to hear it.
+    pub async fn speak_spanning_tree(&self, switch: &Switch) {
+        self.run(&format!("nsenter --net=/run/netns/{} ip link set br0 type bridge stp_state 1\n", switch.name)).await;
     }
 
     /// Plugs a client into `switch`, as [`Testbed::plug_client`] plugs one into a port. `name` has
@@ -347,7 +360,7 @@ impl Testbed {
              ip netns add {name}\n\
              nsenter --net=/run/netns/{switch} sh -ec '\
                ip link add sw-{name} type veth peer name eth0 netns {name}\n\
-               ip link set sw-{name} master br0\n\
+               ip link set sw-{name} multicast off master br0\n\
                ip link set sw-{name} up'\n\
              nsenter --net=/run/netns/{name} sh -ec '\
                ip link set eth0 address {hardware_address}\n\
@@ -372,7 +385,7 @@ impl Testbed {
              ip netns add {name}\n\
              nsenter --net=/run/netns/{switch} sh -ec '\
                ip link add sw-{name} type veth peer name eth0 netns {name}\n\
-               ip link set sw-{name} master br0\n\
+               ip link set sw-{name} multicast off master br0\n\
                ip link set sw-{name} up'\n\
              nsenter --net=/run/netns/{name} sh -ec '\
                ip link set eth0 address {hardware_address}\n\

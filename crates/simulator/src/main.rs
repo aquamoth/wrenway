@@ -135,11 +135,15 @@ enum Command {
         unrepaired: bool,
     },
     /// The box's clock, which runs on UTC. With TIME it jumps there and runs on, and the core hears
-    /// it at once. It prints the clock as JSON.
+    /// it at once. With --since-boot the box booted that long ago, and the core hears that too. It
+    /// prints the clock as JSON.
     Clock {
         /// Where the clock jumps to: RFC 3339 (2030-01-07T20:59:30Z, or with an offset), or a time
         /// without an offset, in UTC (2030-01-07T20:59:30).
         time: Option<String>,
+        /// How long ago the box booted, from now on: 90s, 2m, 1h 5m or PT2M. It runs on from there.
+        #[arg(long)]
+        since_boot: Option<String>,
     },
 }
 
@@ -262,9 +266,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&reported.drift).expect("JSON"));
             Ok(())
         }
-        Command::Clock { time } => {
+        Command::Clock { time, since_boot } => {
             let mut conn = control::connect(&cli.control).await?;
-            let read = conn.set(time.as_deref()).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            let read = conn
+                .set(time.as_deref(), since_boot.as_deref())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&read.clock).expect("JSON"));
             Ok(())
         }

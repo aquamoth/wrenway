@@ -614,6 +614,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read whether the recovery is open to the device asking: the router booted less than 10 minutes
+         *     ago, and for a minute at least it has heard this device on one of its ports and nothing else.
+         *     While it is, signing in on this device moves it into Home, and it may factory reset the router
+         *     without the admin password. It answers before sign-in, since a device that lost its session, or
+         *     whose owner forgot the password, asks it from the sign-in page.
+         */
+        get: operations["get_recovery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/recovery/factory-reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The last resort, for an owner who forgot the admin password: a factory reset without it, from the
+         *     one device alone with the router soon after it started (see `GET /system/recovery`). It erases
+         *     what a factory reset with the password erases, and the box powers off once it is done. It
+         *     answers before sign-in.
+         */
+        post: operations["factory_reset_alone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/restart": {
         parameters: {
             query?: never;
@@ -1626,6 +1671,26 @@ export interface components {
             done: number;
             /** Format: int32 */
             total: number;
+        };
+        /**
+         * @description The recovery, as the device asking sees it: whether it may regain access with proof that someone
+         *     is at the box. There is one, nobody sets anything on it, and it answers before sign-in, so it has
+         *     only its `status`, at its own path.
+         */
+        Recovery: {
+            status: components["schemas"]["RecoveryStatus"];
+        };
+        /** @description Whether the recovery is open to the device asking. Only the appliance writes it. */
+        RecoveryStatus: {
+            /**
+             * @description Whether the device asking is alone with the router, soon after it started: the router booted
+             *     less than 10 minutes ago, and for a minute at least it has heard this device on one of its
+             *     ports and nothing else (no other device, no switch talking, no router upstream). While it is,
+             *     signing in on it moves it into Home whatever its access group, and it may factory reset the
+             *     router without the admin password. Always `false` before the admin password exists, and for a
+             *     request from no device the appliance can tell.
+             */
+            open: boolean;
         };
         /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
@@ -3284,6 +3349,52 @@ export interface operations {
             };
             /** @description That isn't the admin password, or there is none yet (`wrong_password`) */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Recovery"];
+                };
+            };
+        };
+    };
+    factory_reset_alone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The factory reset is under way; the box powers off once it is done */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The recovery isn't open to this device (`not_alone`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

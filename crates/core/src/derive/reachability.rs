@@ -77,6 +77,37 @@ pub fn reachability(state: &State, seen: &[SeenDevice], infrastructure: &[SeenIn
     Reachability { groups, default_group: default_group.0, black_hole, paused }
 }
 
+/// The reachability area with `admitted`, the hardware address the recovery admits now
+/// ([`crate::recovery::alone`]), let through to the appliance's management, and to nothing more.
+///
+/// Before Activate it changes nothing: the setup group has management access already, and nothing
+/// is black-holed or paused. From Activate on, a device whose own group reaches the management, and
+/// isn't paused, stays where it is; any other (in a group without it, paused, or in the Black hole)
+/// leaves its place for the recovery group ([`GroupId::recovery`]): management access, no internet,
+/// reaching no group, itself included. It is there only while the rule holds: the next area handed
+/// once it no longer does puts the device back where its group says.
+pub fn admitting(mut reach: Reachability, state: &State, admitted: Option<&str>) -> Reachability {
+    let Some(address) = admitted.filter(|_| state.activated) else {
+        return reach;
+    };
+    let managed = reach.groups.iter().any(|g| g.management && g.devices.iter().any(|d| d == address));
+    if managed && !reach.paused.iter().any(|d| d == address) {
+        return reach;
+    }
+    for members in reach.groups.iter_mut().map(|g| &mut g.devices).chain([&mut reach.black_hole, &mut reach.paused]) {
+        members.retain(|d| d != address);
+    }
+    reach.groups.push(AccessGroup {
+        id: GroupId::recovery().0,
+        devices: vec![address.to_string()],
+        reaches: vec![],
+        internet: false,
+        management: true,
+        captive: false,
+    });
+    reach
+}
+
 /// The setup group's rules: captive, with management access, no internet, reaching no group.
 fn setup_group() -> AccessGroup {
     AccessGroup {
@@ -517,5 +548,58 @@ mod tests {
         let reach = reachability(&state, &[], &switches);
         assert_eq!(reach.groups, groups(&[], &[], &["02:00:00:00:00:21"]));
         assert_eq!(reach.paused, strings(&["02:00:00:00:00:21"]));
+    }
+
+    // ---- the recovery ----
+
+    fn recovery(devices: &[&str]) -> AccessGroup {
+        AccessGroup {
+            id: "recovery".into(),
+            devices: strings(devices),
+            reaches: vec![],
+            internet: false,
+            management: true,
+            captive: false,
+        }
+    }
+
+    #[test]
+    fn from_activate_the_device_the_recovery_admits_leaves_its_place_for_the_recovery_group_black_hole_and_pause_included()
+     {
+        let mut state = State { activated: true, ..State::default() };
+        placed(&mut state, "1", GroupId::black_hole());
+        placed(&mut state, "2", GroupId::visitors());
+        state.devices.get_mut(&DeviceId("2".into())).unwrap().paused = true;
+        let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"])];
+        let reach = || reachability(&state, &devices, &[]);
+
+        let black_holed = admitting(reach(), &state, Some("02:00:00:00:00:01"));
+        let paused = admitting(reach(), &state, Some("02:00:00:00:00:02"));
+        let unheard_of = admitting(reach(), &state, Some("02:00:00:00:00:09"));
+
+        assert_eq!(black_holed.black_hole, Vec::<String>::new());
+        assert_eq!(black_holed.groups.last(), Some(&recovery(&["02:00:00:00:00:01"])));
+        assert_eq!(paused.paused, Vec::<String>::new());
+        assert_eq!(paused.groups.iter().find(|g| g.id == "visitors").unwrap().devices, Vec::<String>::new());
+        assert_eq!(paused.groups.last(), Some(&recovery(&["02:00:00:00:00:02"])));
+        assert_eq!(
+            unheard_of.groups.last(),
+            Some(&recovery(&["02:00:00:00:00:09"])),
+            "one the core has no lease of yet"
+        );
+        assert_eq!(admitting(reach(), &state, None), reach(), "nobody admitted: nothing changes");
+    }
+
+    #[test]
+    fn a_device_whose_group_reaches_the_management_unpaused_stays_and_before_activate_nothing_changes() {
+        let mut state = State { activated: true, ..State::default() };
+        placed(&mut state, "1", GroupId::home());
+        let devices = [seen("1", &["02:00:00:00:00:01"])];
+        let reach = reachability(&state, &devices, &[]);
+        assert_eq!(admitting(reach.clone(), &state, Some("02:00:00:00:00:01")), reach);
+
+        let before = driven_by("2");
+        let reach = reachability(&before, &devices, &[]);
+        assert_eq!(admitting(reach.clone(), &before, Some("02:00:00:00:00:01")), reach, "the setup group has it");
     }
 }

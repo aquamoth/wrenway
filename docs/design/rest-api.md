@@ -31,7 +31,7 @@ Everything sits under `/api/v1`:
 | `wifi` | the household network (name, code); the setup Wi-Fi until Activate | which access points serve it |
 | `links` | none | a link between two items of infrastructure, its expected speed, its last test; test as a job |
 | `setup` | the wizard's place | who drives setup; take over, activate |
-| `system` | none | version, whether an update exists and how severe; update (job), fallback, restart, factory reset (with the admin password again) |
+| `system` | none | version, whether an update exists and how severe; update (job), fallback, restart, factory reset (with the admin password again); `recovery` beneath it: whether it is open to the device asking, and the factory reset without the password, both before sign-in ([#64](https://github.com/aquamoth/wrenway/issues/64)) |
 | `revisions` | none | list; roll back (owner only) |
 | `changesets` | none | preview, apply, confirm |
 | `jobs` | none | state, progress, result, who started it |
@@ -58,7 +58,7 @@ Notes on the nouns:
   - The web UI gives each write 6 seconds to arrive, leaving 2 of its 8 for the work and the answer. Before its socket has said the core's clock, a write goes without a deadline.
   - **Without the header a write is taken as before**, whenever it arrives: the CLI, an agent or a script that waits for its answer however long it takes needs none. A deadline that is no number is refused with `400` `invalid_deadline`. Reads never look at it.
 - **Long actions are jobs.** Scan, adopt, a link test, a firmware update, and later backup and restore all answer `202` with a job; its progress arrives on the socket. A scan is `POST /infrastructure/scan`; while one runs, starting another answers that one. Checking one switch or access point set up by hand (`POST /infrastructure/{id}/check`) is no job: it reads one address, a second or two at most, and answers when it is done. Jobs are kept only while the appliance runs: what a job did is kept where it belongs, such as the switches and access points a scan found in `infrastructure`, and the devices with a fixed address it found in `devices`.
-- **Authentication:** browsers use their session cookie (HttpOnly, Secure, SameSite=Strict) plus an anti-forgery header. Agents, the CLI and apps use bearer tokens.
+- **Authentication:** browsers use their session cookie (HttpOnly, Secure, SameSite=Strict) plus an anti-forgery header. Agents, the CLI and apps use bearer tokens. Once the admin password exists, only three things answer before sign-in: signing in, and the recovery (`GET /system/recovery`, whose `status.open` says whether the device asking is alone with the box soon after it booted, and `POST /system/recovery/factory-reset`, refused with `422` `not_alone` unless it is). A sign-in from the device the recovery is open to moves it into Home, as a revision by the account that signed in. See Regaining access in [`first-boot.md`](first-boot.md).
 - **Errors per request:** "not allowed for a manager", "would cut your own access", "changed since your preview" and the like map onto HTTP status codes.
 
 ## Applying changes

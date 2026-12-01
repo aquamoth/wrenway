@@ -285,3 +285,51 @@ async fn a_reapply_of_the_same_state_or_a_restart_of_the_hal_changes_nothing() {
     assert_eq!(after_a_restart, (true, Ok("still".into())));
     expect(&bed, still_paused("after a restart")).await;
 }
+
+/// The recovery's shape, as the core hands it while one device is alone with the box soon after it
+/// booted: that device in a group of its own that reaches the management and nothing else, the rest
+/// in Untrusted, where an address in no list lands too.
+fn recovering(untrusted: &[&str], recovery: &[&str]) -> Reachability {
+    let mut groups = vec![group("untrusted", untrusted, &[], true, false)];
+    if !recovery.is_empty() {
+        groups.push(group("recovery", recovery, &[], false, true));
+    }
+    Reachability { groups, default_group: "untrusted".into(), black_hole: vec![], paused: vec![] }
+}
+
+#[tokio::test]
+async fn the_device_the_recovery_admits_reaches_the_management_and_nothing_else_until_it_is_handed_back() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    let (alone, stranger_address) = ("02:00:00:00:00:01", "02:00:00:00:00:02");
+    the_box(&bed, &core, recovering(&[stranger_address], &[alone])).await;
+    let laptop = bed.plug_client(2, "laptop", alone, &format!("{}/24", at(10)), LAN).await;
+    let stranger = bed.plug_client(3, "stranger", stranger_address, &format!("{}/24", at(11)), LAN).await;
+
+    expect(
+        &bed,
+        vec![
+            (&laptop, "the admitted laptop to management over HTTPS", tcp(format!("{LAN}:443")), true),
+            (&laptop, "the admitted laptop to management over HTTP", tcp(format!("{LAN}:80")), true),
+            (&laptop, "the admitted laptop to DNS", Probe::Dns(LAN.into()), true),
+            (&laptop, "the admitted laptop to the internet", tcp(format!("{INTERNET}:7")), false),
+            (&laptop, "the admitted laptop to the stranger", tcp(format!("{}:7", at(11))), false),
+            (&stranger, "the stranger, in Untrusted, to management", tcp(format!("{LAN}:443")), false),
+            (&stranger, "the stranger to the admitted laptop", tcp(format!("{}:7", at(10))), false),
+        ],
+    )
+    .await;
+
+    // The recovery closes (a second device was heard, or the ten minutes are up): the core hands
+    // the laptop back to Untrusted.
+    core.apply_reachability(recovering(&[alone, stranger_address], &[])).await.expect("the recovery closed");
+
+    expect(
+        &bed,
+        vec![
+            (&laptop, "the laptop, back in Untrusted, to management", tcp(format!("{LAN}:443")), false),
+            (&laptop, "the laptop, back in Untrusted, to the internet", tcp(format!("{INTERNET}:7")), true),
+        ],
+    )
+    .await;
+}

@@ -28,6 +28,10 @@ pub struct Observation {
     // hear it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<Drift>,
+    // Every hardware address the HAL has heard on the box's ports since it started, as it is now: a
+    // new report replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<Heard>,
 }
 
 impl Observation {
@@ -49,6 +53,10 @@ impl Observation {
 
     pub fn drift(drift: Drift) -> Self {
         Observation { drift: Some(drift), ..Observation::default() }
+    }
+
+    pub fn heard(heard: Heard) -> Self {
+        Observation { heard: Some(heard), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift), so that a core that starts
@@ -147,4 +155,32 @@ pub struct Lease {
     // The name the device gave for itself, if it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
+}
+
+/// What the HAL has heard on the box's ports since it started: every hardware address a frame came
+/// in from, but the box's own, each with the port it was first heard on. A new report replaces the
+/// one before, and a core that starts observing hears the latest first.
+///
+/// The HAL listens on every port from its start, whatever the port's role (the WAN, a served port,
+/// one with another router on it), and hears a frame before anything else on the box sees it, so a
+/// black-holed device is heard too, and so is a switch that only talks to other switches (LLDP,
+/// spanning tree). It sends the first report, with nobody in it, as soon as it listens, and another
+/// each time it hears a new address. A HAL that hasn't sent one isn't listening. Nothing is ever
+/// taken out: whoever left is still heard, until the HAL starts again.
+///
+/// It is the fact the recovery's proof of presence rests on: the core decides from it whether one
+/// device is alone with the box (`docs/design/first-boot.md`, "Regaining access").
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Heard {
+    // Each hardware address heard, in the order the HAL first heard them.
+    pub addresses: Vec<HeardAddress>,
+}
+
+/// One hardware address the HAL heard, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct HeardAddress {
+    // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The port it was first heard on, by the number printed on the box.
+    pub port: u32,
 }

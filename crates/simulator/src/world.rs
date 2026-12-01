@@ -5,14 +5,15 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddr},
     sync::{Mutex, MutexGuard},
+    time::Instant,
 };
 
 use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Drift, InternetOff, Lease, Networks, Observation, Presence, RateLimits, Reachability,
-    Time, Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, Presence,
+    RateLimits, Reachability, Time, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -23,6 +24,10 @@ pub const PORTS: std::ops::RangeInclusive<u32> = 1..=4;
 /// computer's loopback, so a connection can come from each of them (`crate::browsers`), and the
 /// core tells devices apart by the source address, as on a real appliance.
 const FIRST_DEVICE_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 100);
+
+/// The port every device, switch, access point and printer the simulator puts on the network is
+/// heard on: as if all of them were behind one cable. Upstreams have ports of their own.
+pub const HEARD_ON: u32 = 1;
 
 #[derive(Debug)]
 pub struct World {
@@ -39,7 +44,7 @@ pub struct World {
     power: watch::Sender<Power>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Inner {
     /// Every lease handed out so far. A core that connects hears them first.
     leases: Vec<Lease>,
@@ -61,6 +66,28 @@ struct Inner {
     snmp: Vec<(Answering, tokio::task::JoinHandle<()>)>,
     /// How many times the box restarted since the simulator started (`reboot`).
     reboots: u32,
+    /// How long ago the box booted: this much when `booted` was, and it runs on from there.
+    since_boot: (SignedDuration, Instant),
+    /// Every hardware address the HAL heard since the box booted, in the order it first did. A core
+    /// that connects hears them first.
+    heard: Vec<HeardAddress>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Inner {
+            leases: Vec::new(),
+            online: BTreeSet::new(),
+            upstreams: BTreeMap::new(),
+            offset: SignedDuration::ZERO,
+            areas: Areas::default(),
+            browsers: BTreeMap::new(),
+            snmp: Vec::new(),
+            reboots: 0,
+            since_boot: (SignedDuration::ZERO, Instant::now()),
+            heard: Vec::new(),
+        }
+    }
 }
 
 /// Why a device has no browser.
@@ -125,6 +152,7 @@ impl World {
             None => inner.leases.push(lease.clone()),
         }
         let _ = self.live.send(Observation::lease(lease.clone()));
+        self.hear(&mut inner, &hardware_address);
         if inner.online.insert(hardware_address.clone()) {
             let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
         }
@@ -209,6 +237,7 @@ impl World {
         };
         let mut inner = self.lock();
         inner.snmp.push((answering.clone(), agent));
+        self.hear(&mut inner, &hardware_address);
         if inner.online.insert(hardware_address.clone()) {
             let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
         }
@@ -281,7 +310,9 @@ impl World {
         let upstreams = PORTS.map(|port| {
             Observation::upstream(Upstream { port, lease: inner.upstreams.get(&port).cloned(), listened: true })
         });
-        (leases.chain(online).chain(upstreams).collect(), self.live.subscribe())
+        // It has listened from the start too, and says what it heard, nobody included.
+        let heard = Observation::heard(Heard { addresses: inner.heard.clone() });
+        (leases.chain(online).chain(upstreams).chain([heard]).collect(), self.live.subscribe())
     }
 
     // ---- the clock ----
@@ -299,6 +330,17 @@ impl World {
         let reading = inner.reading();
         let _ = self.live.send(Observation::clock(reading.clone()));
         self.rearm.notify_one();
+        reading
+    }
+
+    /// The box booted `since_boot` ago, and its clock since boot runs on from there; the core hears
+    /// it at once, with a clock reading. A real box's never jumps: this is how a test makes the time
+    /// since boot pass, or turns it back as if the box had just started.
+    pub fn set_since_boot(&self, since_boot: SignedDuration) -> ClockReading {
+        let mut inner = self.lock();
+        inner.since_boot = (since_boot, Instant::now());
+        let reading = inner.reading();
+        let _ = self.live.send(Observation::clock(reading.clone()));
         reading
     }
 
@@ -390,8 +432,17 @@ impl World {
     /// The box has started again: a fresh HAL, which has been handed nothing and holds no alarm. The
     /// world around it (the devices and their leases, the upstreams, the clock, what answers SNMP)
     /// is as it was.
+    /// It booted just now, and its HAL hears again every device, switch and access point on the
+    /// network, since they go on talking.
     pub fn booted(&self) {
-        self.lock().areas = Areas::default();
+        let mut inner = self.lock();
+        inner.areas = Areas::default();
+        inner.since_boot = (SignedDuration::ZERO, Instant::now());
+        inner.heard = inner
+            .online
+            .iter()
+            .map(|address| HeardAddress { hardware_address: address.clone(), port: HEARD_ON })
+            .collect();
         self.rearm.notify_one();
     }
 
@@ -415,6 +466,16 @@ impl World {
         drift
     }
 
+    /// The HAL heard `hardware_address` on [`HEARD_ON`]: every observing core hears what it heard,
+    /// when it is new. Called under the lock, as [`World::report`] is.
+    fn hear(&self, inner: &mut Inner, hardware_address: &str) {
+        if inner.heard.iter().any(|h| h.hardware_address == hardware_address) {
+            return;
+        }
+        inner.heard.push(HeardAddress { hardware_address: hardware_address.to_string(), port: HEARD_ON });
+        let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
+    }
+
     /// Sends what a port sees upstream to every observing core. Called under the lock, so that a
     /// core that starts observing sees each report exactly once.
     fn report(&self, upstream: Upstream) -> Upstream {
@@ -435,7 +496,9 @@ impl Inner {
     }
 
     fn reading(&self) -> ClockReading {
-        ClockReading { now: Time(self.now()) }
+        let (since_boot, at) = self.since_boot;
+        let since_boot = since_boot.checked_add(SignedDuration::try_from(at.elapsed()).unwrap_or_default());
+        ClockReading::new(self.now(), since_boot.unwrap_or(SignedDuration::MAX))
     }
 }
 

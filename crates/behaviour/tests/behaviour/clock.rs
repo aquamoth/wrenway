@@ -51,3 +51,29 @@ async fn an_alarm_2_seconds_ahead_brings_one_clock_reading_no_earlier_than_it_an
     assert!(heard_at < wake_at + Duration::from_secs(1), "it was heard at {heard_at}, a second after {wake_at}");
     assert!(another.is_err(), "it went off again: {another:?}");
 }
+
+/// How long ago the host booted, which the container shares: `/proc/uptime`, which is
+/// `CLOCK_BOOTTIME`.
+fn host_uptime() -> jiff::SignedDuration {
+    let uptime = std::fs::read_to_string("/proc/uptime").unwrap();
+    let seconds: f64 = uptime.split_whitespace().next().unwrap().parse().unwrap();
+    jiff::SignedDuration::try_from_secs_f64(seconds).unwrap()
+}
+
+#[tokio::test]
+async fn each_reading_says_how_long_ago_the_box_booted_which_runs_on() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.expect("the HAL answers");
+
+    let before = host_uptime();
+    let first = core.now().await.expect("the HAL tells the time");
+    let after = host_uptime();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let second = core.now().await.unwrap();
+
+    let slack = jiff::SignedDuration::from_secs(1);
+    let since_boot = first.since_boot();
+    assert!(before - slack <= since_boot && since_boot <= after + slack, "{since_boot:?} is not {before:?}");
+    assert!(second.since_boot() - since_boot >= jiff::SignedDuration::from_secs(1), "it runs on");
+}

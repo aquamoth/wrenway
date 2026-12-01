@@ -1,5 +1,6 @@
-//! `/api/v1/system`: the appliance itself: the installed firmware's version, and restarting it or
-//! returning it to first boot (a factory reset).
+//! `/api/v1/system`: the appliance itself: the installed firmware's version, restarting it or
+//! returning it to first boot (a factory reset), and the recovery, which a device alone with the box
+//! soon after it booted may use to regain access ([`crate::recovery`]).
 
 use std::sync::Arc;
 
@@ -7,14 +8,22 @@ use axum::{Extension, extract::State, http::StatusCode};
 use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::error::{ApiError, Json, Rejection};
+use super::{
+    caller::Caller,
+    error::{ApiError, Json, Rejection},
+};
 use crate::{
     engine::Engine,
-    resources::{Author, System},
+    resources::{Author, Recovery, RecoveryStatus, System},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(get_system)).routes(routes!(restart)).routes(routes!(factory_reset))
+    OpenApiRouter::new()
+        .routes(routes!(get_system))
+        .routes(routes!(restart))
+        .routes(routes!(factory_reset))
+        .routes(routes!(get_recovery))
+        .routes(routes!(factory_reset_alone))
 }
 
 /// Read what the appliance knows about itself: the installed firmware's version. Whether an update
@@ -69,5 +78,40 @@ async fn factory_reset(
     Json(reset): Json<FactoryReset>,
 ) -> Result<StatusCode, Rejection> {
     engine.factory_reset(&reset.password).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Read whether the recovery is open to the device asking: the router booted less than 10 minutes
+/// ago, and for a minute at least it has heard this device on one of its ports and nothing else.
+/// While it is, signing in on this device moves it into Home, and it may factory reset the router
+/// without the admin password. It answers before sign-in, since a device that lost its session, or
+/// whose owner forgot the password, asks it from the sign-in page.
+#[utoipa::path(get, path = "/system/recovery", tag = "system", responses((status = 200, body = Recovery)))]
+async fn get_recovery(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Json<Recovery>, Rejection> {
+    let open = engine.recovery_open(caller.device.as_ref()).await?;
+    Ok(Json(Recovery { status: RecoveryStatus { open } }))
+}
+
+/// The last resort, for an owner who forgot the admin password: a factory reset without it, from the
+/// one device alone with the router soon after it started (see `GET /system/recovery`). It erases
+/// what a factory reset with the password erases, and the box powers off once it is done. It
+/// answers before sign-in.
+#[utoipa::path(
+    post,
+    path = "/system/recovery/factory-reset",
+    tag = "system",
+    responses(
+        (status = 202, description = "The factory reset is under way; the box powers off once it is done"),
+        (status = 422, description = "The recovery isn't open to this device (`not_alone`)", body = ApiError)
+    )
+)]
+async fn factory_reset_alone(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<StatusCode, Rejection> {
+    engine.factory_reset_alone(caller.device.as_ref()).await?;
     Ok(StatusCode::ACCEPTED)
 }

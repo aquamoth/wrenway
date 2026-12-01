@@ -1,5 +1,6 @@
-//! The clock: the time now, and the core's alarm. The box runs on UTC, kept by systemd-timesyncd;
-//! a reading is a moment only.
+//! The clock: the time now, how long ago the box booted, and the core's alarm. The box runs on UTC,
+//! kept by systemd-timesyncd; a reading is a moment, and the time since boot ([`since_boot`]), which
+//! no jump moves.
 //!
 //! One timer does both of the clock's jobs: it is armed at the alarm (or never, when there is
 //! none), and it says so when the clock jumps, as when NTP steps it ([`Tick`]). What each tick and
@@ -16,9 +17,9 @@
 
 use std::{future::Future, io, time::Instant};
 
-use jiff::{Timestamp, Unit};
+use jiff::{SignedDuration, Timestamp, Unit};
 use tokio::sync::{broadcast, watch};
-use wrenway_hal::{Alarm, ClockReading, Time};
+use wrenway_hal::{Alarm, ClockReading};
 
 /// What the timer says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,9 +54,9 @@ impl Default for Clock {
 }
 
 impl Clock {
-    /// The time now, in UTC.
+    /// The time now, in UTC, and how long ago the box booted.
     pub fn now(&self) -> ClockReading {
-        ClockReading { now: Time(Timestamp::now()) }
+        ClockReading::new(Timestamp::now(), since_boot())
     }
 
     /// The core's alarm, which replaces the one before. [`Clock::run`] acts on it.
@@ -85,9 +86,9 @@ impl Clock {
                 tracing::info!("the clock jumped to {} (was about {})", seconds(now), seconds(was));
             }
             last = (now, Instant::now());
-            if let Some(reading) = on(&mut alarm, event, now) {
+            if let Some(now) = on(&mut alarm, event, now) {
                 // Nobody listening is no failure: no core is connected.
-                let _ = self.readings.send(reading);
+                let _ = self.readings.send(ClockReading::new(now, since_boot()));
             }
             timer.arm(alarm)?;
             event = tokio::select! {
@@ -111,9 +112,23 @@ enum Event {
     Ticked(Tick),
 }
 
-/// What `event` at `now` means: the reading to send the core, if any, with `alarm` (when it is
-/// set) left as it is now.
-fn on(alarm: &mut Option<Timestamp>, event: Event, now: Timestamp) -> Option<ClockReading> {
+/// How long ago the box booted: `CLOCK_BOOTTIME`, which runs on while the box sleeps and which no
+/// jump of the clock moves. Zero where there is none (not Linux), which no box runs.
+pub fn since_boot() -> SignedDuration {
+    #[cfg(target_os = "linux")]
+    {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+        SignedDuration::new(t.tv_sec, i32::try_from(t.tv_nsec).unwrap_or(0))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        SignedDuration::ZERO
+    }
+}
+
+/// What `event` at `now` means: the moment to send the core a reading of, if any, with `alarm`
+/// (when it is set) left as it is now.
+fn on(alarm: &mut Option<Timestamp>, event: Event, now: Timestamp) -> Option<Timestamp> {
     let jumped = match event {
         Event::Handed(handed) => {
             *alarm = handed.wake_at.map(|t| t.0);
@@ -126,7 +141,7 @@ fn on(alarm: &mut Option<Timestamp>, event: Event, now: Timestamp) -> Option<Clo
     if goes_off {
         *alarm = None;
     }
-    (goes_off || jumped).then_some(ClockReading { now: Time(now) })
+    (goes_off || jumped).then_some(now)
 }
 
 #[cfg(test)]
@@ -136,13 +151,15 @@ pub(crate) mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+    use wrenway_hal::Time;
 
     fn at(time: &str) -> Timestamp {
         time.parse().unwrap()
     }
 
-    fn reading(time: &str) -> ClockReading {
-        ClockReading { now: Time(at(time)) }
+    /// The moment a reading tells, which is what these tests check: the time since boot is the box's.
+    fn reading(time: &str) -> Time {
+        Time(at(time))
     }
 
     fn alarm(time: &str) -> Alarm {
@@ -220,8 +237,8 @@ pub(crate) mod tests {
         }
 
         /// Every reading sent so far, which are all sent before the clock arms its timer.
-        fn sent(&mut self) -> Vec<ClockReading> {
-            std::iter::from_fn(|| self.readings.try_recv().ok()).collect()
+        fn sent(&mut self) -> Vec<Time> {
+            std::iter::from_fn(|| self.readings.try_recv().ok()).map(|r| r.now).collect()
         }
     }
 
@@ -321,6 +338,6 @@ pub(crate) mod tests {
         });
 
         assert_eq!(armed.recv().await, Some(None));
-        assert_eq!(readings.try_recv(), Ok(reading("2030-01-01T00:00:00Z")));
+        assert_eq!(readings.try_recv().map(|r| r.now), Ok(reading("2030-01-01T00:00:00Z")));
     }
 }

@@ -1,7 +1,8 @@
 //! The mock HAL: a stand-in for the HAL inside the core's unit tests. It answers each call and
 //! records it, so a test can check what the core handed the HAL.
 //!
-//! A test drives it: [`MockHal::set_time`] sets its clock quietly,
+//! A test drives it: [`MockHal::set_time`] sets its clock quietly, [`MockHal::set_since_boot`] how
+//! long ago its box booted (an hour, until a test says),
 //! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
@@ -18,7 +19,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
-    RateLimits, Reachability, Time,
+    RateLimits, Reachability,
 };
 
 /// One call the core made, as the mock recorded it.
@@ -50,6 +51,8 @@ struct Inner {
     /// The ports of the box, as the handshake names them.
     ports: Vec<u32>,
     now: jiff::Timestamp,
+    /// How long ago the box booted, as its clock readings say.
+    since_boot: jiff::SignedDuration,
     calls: Vec<Call>,
     /// Whether every `apply_*` call fails.
     failing: bool,
@@ -68,6 +71,7 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
+                since_boot: jiff::SignedDuration::from_hours(1),
                 calls: Vec::new(),
                 failing: false,
                 panicking: false,
@@ -90,13 +94,19 @@ impl MockHal {
         self.lock().now = now;
     }
 
+    /// How long ago the box booted, as every clock reading from now on says. It is set quietly, as
+    /// [`MockHal::set_time`] sets the time: [`MockHal::jump_to`] says so.
+    pub fn set_since_boot(&self, since_boot: jiff::SignedDuration) {
+        self.lock().since_boot = since_boot;
+    }
+
     /// The clock moves to `now` and the mock says so on the observation stream, as a HAL does when
     /// its clock jumps or reaches the alarm the core set. Only the observers open now hear it: a
     /// reading is about its moment, so a later observer doesn't.
     pub fn jump_to(&self, now: jiff::Timestamp) {
         let mut inner = self.lock();
         inner.now = now;
-        let reading = ClockReading { now: Time(now) };
+        let reading = ClockReading::new(now, inner.since_boot);
         let _ = self.live.send(Observation::clock(reading));
     }
 
@@ -218,7 +228,7 @@ impl Hal for MockHal {
     async fn now(&self) -> Result<ClockReading, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::Now);
-        Ok(ClockReading { now: Time(inner.now) })
+        Ok(ClockReading::new(inner.now, inner.since_boot))
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {

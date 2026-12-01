@@ -18,6 +18,8 @@
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
+//! - [`recovery`]: regaining access with proof that someone is at the box: when one device alone is
+//!   on the ports soon after boot (pure).
 //! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document, and who may
 //!   call it (sessions and the anti-forgery header).
 //! - [`web`]: the web server: HTTPS with the appliance's own certificate for the API and the
@@ -33,6 +35,7 @@ pub mod hal_link;
 pub mod lan_pick;
 pub mod observations;
 pub mod random;
+pub mod recovery;
 pub mod refusal;
 pub mod resources;
 pub mod rules;

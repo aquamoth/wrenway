@@ -54,9 +54,15 @@ pub fn set_cookie(token: &str) -> String {
 /// such as saving the admin password.)
 pub const ANTI_FORGERY: &str = "Wrenway-Anti-Forgery";
 
-/// What setup must answer before sign-in, once the admin password exists: the sign-in itself. Each
-/// is a method and a route, as the router names it.
-const BEFORE_SIGN_IN: &[(Method, &str)] = &[(Method::POST, "/api/v1/accounts/{id}/sessions")];
+/// What must answer before sign-in, once the admin password exists: the sign-in itself, and the
+/// recovery, which a device alone with the box soon after it booted uses when its owner can't sign
+/// in ([`crate::recovery`]): whether it is open to that device, and the factory reset without the
+/// password. Each is a method and a route, as the router names it.
+const BEFORE_SIGN_IN: &[(Method, &str)] = &[
+    (Method::POST, "/api/v1/accounts/{id}/sessions"),
+    (Method::GET, "/api/v1/system/recovery"),
+    (Method::POST, "/api/v1/system/recovery/factory-reset"),
+];
 
 /// The guard in front of every API route.
 ///

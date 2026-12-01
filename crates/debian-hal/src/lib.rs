@@ -22,6 +22,8 @@
 //!   tell whether another router is there.
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
 //!   to make managed or forget.
+//! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
+//!   lets the HAL hear only someone new.
 //! - [`drift`]: when the drift loop reads which areas back, which area a difference belongs to, and
 //!   the process behind a change to the ruleset.
 //!
@@ -30,7 +32,7 @@
 //! - [`converge`]: the convergers, one per tool, each with the smallest change (its plan is pure).
 //! - [`tools`]: running `ip`, `nft`, `tc`, `networkctl` and `systemctl`, and reading what they list.
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
-//! - `packet`: the probe's packet socket, on `ETH_P_ALL` (Linux).
+//! - `packet`: the packet sockets of the probe and of hearing, on `ETH_P_ALL` (Linux).
 //! - `neighbours`: the neighbour table over rtnetlink, which presence follows (Linux).
 //! - `events`: the changes to the nftables ruleset and the new links, which the drift loop follows
 //!   (Linux).
@@ -56,6 +58,7 @@ pub mod drift;
 #[cfg(target_os = "linux")]
 pub mod events;
 pub mod hal;
+pub mod hearing;
 pub mod interfaces;
 pub mod internet;
 pub mod internet_off;

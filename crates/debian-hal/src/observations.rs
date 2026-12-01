@@ -1,6 +1,7 @@
 //! The observation stream: what the HAL knows now, for a core that starts observing, and each new
 //! thing it sees, for every core observing. So far: what each port sees upstream, the leases the
-//! DHCP server hands out, which hardware addresses are on the LAN, and each drift the HAL finds.
+//! DHCP server hands out, which hardware addresses are on the LAN, every hardware address heard on
+//! the ports, and each drift the HAL finds.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +12,7 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use tokio_stream::wrappers::BroadcastStream;
-use wrenway_hal::{Drift, Lease, Observation, Presence, Upstream};
+use wrenway_hal::{Drift, Heard, Lease, Observation, Presence, Upstream};
 
 /// How long a core that starts observing waits for the HAL's first look at its ports, at the
 /// lease file and at the neighbour table, so that it never hears "nothing upstream", "no leases"
@@ -38,6 +39,8 @@ struct Known {
     leases: BTreeMap<String, Lease>,
     /// The hardware addresses on the LAN now.
     online: BTreeSet<String>,
+    /// Every hardware address heard on the ports, once the HAL listens.
+    heard: Option<Heard>,
 }
 
 impl Default for Observations {
@@ -123,6 +126,15 @@ impl Observations {
         }
     }
 
+    /// What the HAL has heard on the ports now: sent to every observing core when it changed.
+    pub fn heard(&self, heard: Heard) {
+        let mut known = self.lock();
+        if known.heard.as_ref() != Some(&heard) {
+            let _ = self.live.send(Observation::heard(heard.clone()));
+            known.heard = Some(heard);
+        }
+    }
+
     /// The HAL found an area no longer as the core handed it, and converged it back (or tried to):
     /// sent to every observing core, and logged. It is about its moment, so nothing is kept.
     pub fn drift(&self, drift: Drift) {
@@ -141,7 +153,8 @@ impl Observations {
     }
 
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
-    /// lease, each hardware address on the LAN, and each port with a lease upstream or listened on),
+    /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, and
+    /// what it heard on the ports, once it listens),
     /// then each new thing it sees.
     pub async fn observe(&self) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
@@ -159,7 +172,8 @@ impl Observations {
             known.online.iter().map(|a| Observation::presence(Presence { hardware_address: a.clone(), online: true }));
         let upstream =
             known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
-        let first: Vec<Observation> = leases.chain(online).chain(upstream).collect();
+        let heard = known.heard.clone().map(Observation::heard);
+        let first: Vec<Observation> = leases.chain(online).chain(upstream).chain(heard).collect();
         let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
         futures_util::stream::iter(first).chain(live).boxed()
     }

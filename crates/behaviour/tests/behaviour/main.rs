@@ -11,6 +11,7 @@ mod contract;
 mod dhcp;
 mod drift;
 mod first_boot;
+mod hearing;
 mod internet_off;
 mod networks;
 mod observations;

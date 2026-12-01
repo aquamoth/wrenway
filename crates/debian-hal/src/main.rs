@@ -126,6 +126,7 @@ mod linux {
             () = restarting("the leases", || hal.follow_leases()) => Ok(()),
             () = restarting("the probe", || hal.probe()) => Ok(()),
             () = restarting("presence", || hal.follow_presence()) => Ok(()),
+            () = restarting("hearing", || hal.hear()) => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }
     }

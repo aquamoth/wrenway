@@ -8,8 +8,9 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Drift, GroupRateLimit, Hal, HalError, InternetOff,
-    InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Drift, GroupRateLimit, Hal, HalError, Heard,
+    HeardAddress, InternetOff, InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits, Reachability,
+    Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -101,15 +102,17 @@ async fn a_hal_of_another_contract_version_says_so_in_the_handshake() {
 }
 
 #[tokio::test]
-async fn the_clock_is_the_hals_and_tells_only_the_moment() {
+async fn the_clock_is_the_hals_and_tells_the_moment_and_how_long_ago_the_box_booted() {
     let mock = MockHal::new();
     let then: jiff::Timestamp = "2031-02-03T04:05:06Z".parse().unwrap();
     mock.set_time(then);
+    mock.set_since_boot(jiff::SignedDuration::from_millis(95_250));
     let served = Served::start(mock);
 
     let reading = served.client().now().await.unwrap();
 
-    assert_eq!(reading, ClockReading { now: Time(then) });
+    assert_eq!(reading, ClockReading { now: Time(then), since_boot_ms: 95_250 });
+    assert_eq!(reading.since_boot(), jiff::SignedDuration::from_millis(95_250));
 }
 
 #[tokio::test]
@@ -152,7 +155,7 @@ async fn a_clock_that_jumps_says_so_on_the_observation_stream_and_only_to_those_
     let then: jiff::Timestamp = "2030-03-31T00:59:59Z".parse().unwrap();
     mock.jump_to(then);
 
-    let reading = ClockReading { now: Time(then) };
+    let reading = ClockReading::new(then, jiff::SignedDuration::from_hours(1));
     assert_eq!(stream.next().await, Some(Observation::clock(reading.clone())));
     assert_eq!(served.client().now().await.unwrap(), reading, "the clock stays where it jumped to");
     // A reading is about its moment: a core that starts observing later doesn't hear it.
@@ -291,6 +294,32 @@ async fn a_device_coming_and_going_crosses_the_socket() {
 
     assert_eq!(stream.next().await, Some(presence(true)));
     assert_eq!(stream.next().await, Some(presence(false)));
+}
+
+#[tokio::test]
+async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_hears_the_latest_first() {
+    let heard = |addresses: &[(&str, u32)]| {
+        Observation::heard(Heard {
+            addresses: addresses
+                .iter()
+                .map(|(address, port)| HeardAddress { hardware_address: address.to_string(), port: *port })
+                .collect(),
+        })
+    };
+    let mock = MockHal::new();
+    mock.report(heard(&[]));
+    mock.report(heard(&[("02:00:00:00:00:01", 2)]));
+    let served = Served::start(mock);
+
+    let mut stream = served.client().observe().await.unwrap();
+
+    assert_eq!(stream.next().await, Some(heard(&[])));
+    assert_eq!(stream.next().await, Some(heard(&[("02:00:00:00:00:01", 2)])));
+    assert_eq!(
+        serde_json::to_value(heard(&[("02:00:00:00:00:01", 2)])).unwrap(),
+        serde_json::json!({ "heard": { "addresses": [{ "hardware_address": "02:00:00:00:00:01", "port": 2 }] } }),
+        "on the wire"
+    );
 }
 
 fn drift(area: &str, repaired: bool) -> Observation {

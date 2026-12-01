@@ -1,11 +1,13 @@
-//! The probe's socket (Linux): an `AF_PACKET` socket on `ETH_P_ALL`, on every interface. A thin
-//! edge: what a frame says is [`crate::probe`]'s business.
+//! The packet sockets (Linux): an `AF_PACKET` socket on `ETH_P_ALL`, on every interface, for the
+//! probe and for hearing. A thin edge: what a frame says is [`crate::probe`]'s and
+//! [`crate::hearing`]'s business.
 //!
 //! A frame that comes in on a port in the bridge is handed to the bridge, and never reaches a
 //! socket of one protocol, such as a DHCP client's `ETH_P_IP` one. A socket on `ETH_P_ALL` sees it
-//! before the bridge does. A filter in the kernel lets only IPv4 UDP to port 68 (DHCP replies)
-//! through, so the HAL never wakes for the rest of the box's traffic. The socket sends whole
-//! frames, out of one interface.
+//! before the bridge does, and before the `netdev` chains. A filter in the kernel lets only what the
+//! socket's user wants through, so the HAL never wakes for the rest of the box's traffic: for the
+//! probe, IPv4 UDP to port 68 (DHCP replies, [`DHCP_REPLIES`]); for hearing, frames from someone not
+//! heard yet. The socket sends whole frames, out of one interface.
 
 use std::{
     io,
@@ -24,12 +26,12 @@ pub struct Received {
     pub outgoing: bool,
 }
 
-/// The probe's packet socket.
+/// A packet socket.
 pub struct PacketSocket(AsyncFd<OwnedFd>);
 
 /// `ip and udp dst port 68`, as `tcpdump -dd` compiles it: IPv4, UDP, no fragment but the first,
-/// to port 68.
-const DHCP_REPLIES: [(u16, u8, u8, u32); 11] = [
+/// to port 68. The probe's filter.
+pub const DHCP_REPLIES: [(u16, u8, u8, u32); 11] = [
     (0x28, 0, 0, 0x0000_000c),
     (0x15, 0, 8, 0x0000_0800),
     (0x30, 0, 0, 0x0000_0017),
@@ -44,8 +46,8 @@ const DHCP_REPLIES: [(u16, u8, u8, u32); 11] = [
 ];
 
 impl PacketSocket {
-    /// Opens the socket, with its filter. It needs `CAP_NET_RAW`.
-    pub fn open() -> io::Result<Self> {
+    /// Opens the socket, with `filter` (as `tcpdump -dd` writes one). It needs `CAP_NET_RAW`.
+    pub fn open(filter: &[(u16, u8, u8, u32)]) -> io::Result<Self> {
         let all = (libc::ETH_P_ALL as u16).to_be();
         // SAFETY: plain system calls on a descriptor this function owns; each result is checked.
         let fd = unsafe {
@@ -59,25 +61,15 @@ impl PacketSocket {
             }
             OwnedFd::from_raw_fd(fd)
         };
-        let mut program: Vec<libc::sock_filter> =
-            DHCP_REPLIES.iter().map(|&(code, jt, jf, k)| libc::sock_filter { code, jt, jf, k }).collect();
-        let filter = libc::sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };
-        // SAFETY: `filter` points at `program`, which outlives the call; the kernel copies it.
-        let attached = unsafe {
-            libc::setsockopt(
-                fd.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_ATTACH_FILTER,
-                (&raw const filter).cast(),
-                size_of::<libc::sock_fprog>() as libc::socklen_t,
-            )
-        };
-        if attached < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        attach(&fd, filter)?;
         // SAFETY: an `OwnedFd` keeps its descriptor open, and the same, until it is dropped.
         let fd = unsafe { AsyncFd::register(fd) }.map_err(|e| e.into_parts().1)?;
         Ok(PacketSocket(fd))
+    }
+
+    /// Replaces the socket's filter with `filter`.
+    pub fn set_filter(&self, filter: &[(u16, u8, u8, u32)]) -> io::Result<()> {
+        attach(self.0.get_ref(), filter)
     }
 
     /// Reads the next frame: where it came from, and the frame.
@@ -140,4 +132,23 @@ impl PacketSocket {
             })
             .await
     }
+}
+
+/// Attaches `filter` to the socket `fd`, in place of the one it had.
+fn attach(fd: &OwnedFd, filter: &[(u16, u8, u8, u32)]) -> io::Result<()> {
+    let mut program: Vec<libc::sock_filter> =
+        filter.iter().map(|&(code, jt, jf, k)| libc::sock_filter { code, jt, jf, k }).collect();
+    let len = u16::try_from(program.len()).map_err(|_| io::Error::other("a filter of more than 65535 instructions"))?;
+    let filter = libc::sock_fprog { len, filter: program.as_mut_ptr() };
+    // SAFETY: `filter` points at `program`, which outlives the call; the kernel copies it.
+    let attached = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ATTACH_FILTER,
+            (&raw const filter).cast(),
+            size_of::<libc::sock_fprog>() as libc::socklen_t,
+        )
+    };
+    if attached < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }

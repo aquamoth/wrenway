@@ -49,6 +49,15 @@ impl GroupId {
         GroupId("setup".into())
     }
 
+    /// The recovery group: from Activate on, the one device the recovery admits while it is alone
+    /// with the box soon after boot ([`crate::recovery`]), when its own group wouldn't let it reach
+    /// the management. It reaches the management and nothing else. Like the setup group it exists
+    /// only in what the HAL is handed (see `derive::reachability`), and nobody can place a device in
+    /// it.
+    pub fn recovery() -> Self {
+        GroupId("recovery".into())
+    }
+
     /// The access groups every appliance has from the start, in the order they are offered. So
     /// far they are the only ones; groups that owners create join them later.
     pub fn built_in() -> [GroupId; 4] {

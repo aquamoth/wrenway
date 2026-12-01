@@ -9,6 +9,9 @@
 //! its `until` by the HAL's own timer ([`DebianHal::keep_internet_off`]). Each area has a module of
 //! its own, and its `apply_*` call here.
 //!
+//! It hears every hardware address a frame comes in from on its ports ([`DebianHal::hear`]), and
+//! says how long ago the box booted with each clock reading.
+//!
 //! The resolver, a standing rule, follows the networks area (Unbound listens on the LAN address)
 //! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
 //!
@@ -49,6 +52,7 @@ use crate::{
     clock::{Clock, Timer},
     converge::{self, Converged},
     drift::{self, Area, Change, Found, Invocations, Scope},
+    hearing::{self, Frame, Hearing},
     interfaces,
     internet::{self, Schedule},
     internet_off::Off,
@@ -84,6 +88,9 @@ pub struct DebianHal {
     heard: std::sync::Mutex<Heard>,
     /// Which ports the HAL has listened on long enough, since their link came up.
     listening: std::sync::Mutex<Listening>,
+    /// Every hardware address heard on the ports since the HAL started, kept here so that a hearing
+    /// task started again after a panic goes on from it.
+    hearing: std::sync::Mutex<Hearing>,
     /// Tells the probe to ask at once: the bridge may have changed, or a link came up.
     ask_now: Notify,
     /// Whether the LAN bridge reaches sshd too: the debug profile's ([`DebianHal::admitting_ssh`]).
@@ -131,6 +138,7 @@ impl DebianHal {
             observations: Arc::default(),
             heard: std::sync::Mutex::default(),
             listening: std::sync::Mutex::default(),
+            hearing: std::sync::Mutex::default(),
             ask_now: Notify::new(),
             ssh: false,
             internet_off_handed: Notify::new(),
@@ -256,7 +264,7 @@ impl DebianHal {
         use crate::{packet::PacketSocket, probe::Look, readback::ip};
 
         let socket = loop {
-            match PacketSocket::open() {
+            match PacketSocket::open(&crate::packet::DHCP_REPLIES) {
                 Ok(socket) => break socket,
                 Err(e) => tracing::warn!("can't open the probe's packet socket: {e}"),
             }
@@ -312,6 +320,63 @@ impl DebianHal {
                 }
             }
         }
+    }
+
+    /// Hears every hardware address a frame comes in from on the box's ports, for as long as the HAL
+    /// runs, and reports what it heard: once as soon as it listens, with nobody in it, and again each
+    /// time it hears someone new ([`crate::hearing`]). The links are listed again when a frame comes
+    /// in on an interface the HAL doesn't know, which a NIC plugged in since makes.
+    #[cfg(target_os = "linux")]
+    pub async fn hear(&self) {
+        use crate::{packet::PacketSocket, readback::ip};
+
+        let list = || async {
+            match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
+                Ok(links) => self.hearing().links(&self.ports(), &links),
+                Err(e) => tracing::warn!("hearing can't list the links: {e}"),
+            }
+        };
+        list().await;
+        let socket = loop {
+            match PacketSocket::open(&self.hearing().filter()) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the packet socket to hear the ports on: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        self.observations.heard(self.hearing().report());
+        loop {
+            let (received, frame) = match socket.receive().await {
+                Ok(received) => received,
+                Err(e) => {
+                    tracing::warn!("the packet socket the ports are heard on: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            let Some(source) = hearing::source(&frame).filter(|_| !received.outgoing) else { continue };
+            let mut heard = self.hearing().frame(received.index, source);
+            if heard == Frame::NoPort {
+                list().await;
+                heard = self.hearing().frame(received.index, source);
+                if heard == Frame::NoPort {
+                    self.hearing().elsewhere(source);
+                }
+            }
+            if heard == Frame::New {
+                tracing::info!("heard {source} on a port");
+                self.observations.heard(self.hearing().report());
+            }
+            if heard != Frame::Known
+                && let Err(e) = socket.set_filter(&self.hearing().filter())
+            {
+                tracing::warn!("can't tell the packet socket whom it has heard: {e}");
+            }
+        }
+    }
+
+    fn hearing(&self) -> std::sync::MutexGuard<'_, Hearing> {
+        self.hearing.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn heard(&self) -> std::sync::MutexGuard<'_, Heard> {

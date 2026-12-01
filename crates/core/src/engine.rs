@@ -61,11 +61,12 @@ use crate::{
     factory_reset, lan_pick,
     observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
     random,
+    recovery::{self, Hearing},
     refusal::Refusal,
     resources::{
         Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
         Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, Revision,
-        RevisionId, RevisionStatus, ScanResult, Schedule, Setup, Wan, WanId, Wifi,
+        RevisionId, RevisionStatus, ScanResult, Schedule, Setup, Via, Wan, WanId, Wifi,
     },
     rules::{self, Verdict},
     scan::{Found, Range, Scanner},
@@ -136,7 +137,7 @@ pub struct Engine {
     /// connected since the core started, since then nobody can tell the time. It is read when a HAL
     /// connects, when a schedule changes, and whenever the HAL sends a reading (its alarm, a jump).
     /// It is kept while the HAL is away, as the best there is, and read afresh when one connects.
-    clock: Mutex<Option<Zoned>>,
+    clock: Mutex<Option<Reading>>,
     live: broadcast::Sender<Changed>,
     /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
     hashing: tokio::sync::Semaphore,
@@ -173,6 +174,14 @@ const MOST_JOBS: usize = 16;
 /// could start enough sign-ins at once to run a small router out of memory. Past the limit, a
 /// sign-in waits its turn.
 const HASHES_AT_ONCE: usize = 2;
+
+/// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
+/// how long ago the box booted then.
+#[derive(Debug, Clone)]
+struct Reading {
+    now: Zoned,
+    since_boot: jiff::SignedDuration,
+}
 
 /// The engine's side of the link to the HAL.
 struct HalConnection {
@@ -423,7 +432,7 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
         let operation = Operation::OverrideBlock { id: id.clone(), kind, block };
-        let now = self.read_clock(&conn).await.or_else(|| self.now());
+        let now = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
         let context = changeset::Context { now: now.as_ref(), ..Default::default() };
         let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
@@ -459,7 +468,7 @@ impl Engine {
     /// `caller` is the device the request comes from, when the core can tell.
     pub async fn preview(&self, changeset: &ChangesetSpec, caller: Option<&DeviceId>) -> Result<Preview, Error> {
         let conn = self.connection.lock().await;
-        let now = self.read_clock(&conn).await.or_else(|| self.now());
+        let now = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
         let current = self.current()?;
         self.check_base(changeset, &current)?;
         let context = current.context(now.as_ref());
@@ -502,7 +511,7 @@ impl Engine {
     ) -> Result<AppliedChangeset, Error> {
         let mut conn = self.connection.lock().await;
         // The time an override is worked out at, as for a single one.
-        let now = self.read_clock(&conn).await.or_else(|| self.now());
+        let now = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
         let current = self.current()?;
         self.check_base(changeset, &current)?;
         let before = &current.state;
@@ -674,7 +683,7 @@ impl Engine {
     /// Whatever it finds is stamped with the time the scan started, by the HAL's clock, or the last
     /// reading of it while no HAL is connected; with no reading at all it is refused (422 `no_hal`).
     pub async fn scan(self: &Arc<Self>, by: Option<Author>) -> Result<Job, Error> {
-        let fresh = self.read_clock(&*self.connection.lock().await).await;
+        let fresh = self.read_clock(&*self.connection.lock().await).await.map(|r| r.now);
         let at = fresh.or_else(|| self.now()).ok_or_else(|| no_hal("it can't scan"))?.timestamp();
         let range = self.scan_range()?;
         let total = range.map_or(0, |r| r.len());
@@ -885,8 +894,15 @@ impl Engine {
                 store.save_wizard_place(&place)?;
             }
             let ports = self.ports().clone().unwrap_or_default();
-            let desired =
-                derive::desired(&state, &seen, &store.seen_infrastructure()?, &ports, self.now().as_ref(), None);
+            let desired = derive::desired(
+                &state,
+                &seen,
+                &store.seen_infrastructure()?,
+                &ports,
+                self.now().as_ref(),
+                self.since_boot(),
+                None,
+            );
             (derive::setup(&state, &place), desired, before, state)
         };
         // Clients hear of both devices and of setup. The first device's live sockets, their session
@@ -950,6 +966,7 @@ impl Engine {
                     &store.seen_infrastructure()?,
                     &ports,
                     self.now().as_ref(),
+                    self.since_boot(),
                     None,
                 ),
             )
@@ -1042,12 +1059,59 @@ impl Engine {
         if !self.password_matches(password, &hash).await {
             return Err(Refusal::wrong_password().into());
         }
+        self.begin_factory_reset("with the admin password")
+    }
+
+    /// Starts a factory reset without the password, the last resort for an owner who forgot it, once
+    /// the recovery is open to `caller`, the device asking ([`Engine::recovery_open`]): it is alone
+    /// with the box, soon after the box booted. From then on it goes as with the password: under
+    /// way even across a power cut, and the box powers off once it is done. Refused (422
+    /// `not_alone`) while the recovery isn't open to that device. It is no revision either.
+    pub async fn factory_reset_alone(&self, caller: Option<&DeviceId>) -> Result<(), Error> {
+        if !self.recovery_open(caller).await? {
+            return Err(Refusal::invalid(
+                "not_alone",
+                "A factory reset without the password needs this device alone with the router, within 10 minutes \
+                 of starting it: unplug everything else, restart the router, and connect only this device by \
+                 cable.",
+            )
+            .into());
+        }
+        self.begin_factory_reset("without the password, from the one device alone with the box")
+    }
+
+    /// Begins the factory reset: its marker is written, so it is finished even after a power cut, and
+    /// the core stops serving to finish it ([`Engine::factory_reset_asked`]). `how` says how it was
+    /// asked for, in the journal.
+    fn begin_factory_reset(&self, how: &str) -> Result<(), Error> {
         if let Some(files) = self.files.get() {
             files.begin().map_err(|e| StoreError::new(format!("the factory reset couldn't begin: {e}")))?;
         }
-        tracing::warn!("a factory reset was asked for, with the admin password");
+        tracing::warn!("a factory reset was asked for, {how}");
         self.factory_reset.send_replace(true);
         Ok(())
+    }
+
+    /// Whether the recovery is open to `caller`, the device a request comes from: the box booted
+    /// less than 10 minutes ago, and the HAL has heard that device, and nothing else, on its ports for
+    /// a minute at least ([`recovery::alone`]). The HAL's clock is read afresh, so the ten minutes
+    /// are the box's own, to the moment. `false` from no device the core can tell, while no HAL is
+    /// connected, and when its clock can't be read: the recovery opens only on proof.
+    pub async fn recovery_open(&self, caller: Option<&DeviceId>) -> Result<bool, Error> {
+        let Some(caller) = caller else { return Ok(false) };
+        let Some(hal) = self.connection.lock().await.hal.clone() else { return Ok(false) };
+        let since_boot = match hal.now().await {
+            Ok(reading) => reading.since_boot(),
+            Err(e) => {
+                tracing::warn!("the HAL's clock couldn't be read, so the recovery stays closed: {e}");
+                return Ok(false);
+            }
+        };
+        let store = self.store();
+        let state = store.state()?;
+        let ports = self.ports().clone().unwrap_or_default();
+        let Some(admitted) = recovery::alone(&state, &ports, Some(since_boot)) else { return Ok(false) };
+        Ok(store.seen_device(caller)?.is_some_and(|device| device.hardware_addresses.contains(&admitted)))
     }
 
     /// Resolves once a factory reset was asked for ([`Engine::factory_reset`]).
@@ -1068,9 +1132,48 @@ impl Engine {
         if !self.password_matches(password, &hash).await {
             return Err(Refusal::wrong_password().into());
         }
+        if let Some(device) = device
+            && self.activated()?
+            && self.recovery_open(Some(device)).await?
+        {
+            self.recover(device, id).await?;
+        }
         let (token, token_hash) = credentials::new_session();
         self.store().add_session(&token_hash, id, device)?;
         Ok(token)
+    }
+
+    /// The recovery sign-in: `device`, alone with the box soon after it booted, signed in to
+    /// `account`, so it moves into Home, resumed, as the owner's trusted device. Everything else is
+    /// kept. It is a revision by that account, which History lists. A move the rules refuse (Home has
+    /// no management access) is logged and left: the device still reaches the management while the
+    /// recovery lasts.
+    async fn recover(&self, device: &DeviceId, account: &AccountId) -> Result<(), Error> {
+        let mut conn = self.connection.lock().await;
+        let (seen, before) = {
+            let store = self.store();
+            (store.seen_devices()?, store.state()?)
+        };
+        let patch = DeviceSpecPatch { group: Some(GroupId::home()), paused: Some(false), ..Default::default() };
+        let operation = Operation::UpdateDevice { id: device.clone(), spec: patch };
+        let context = changeset::Context { seen: &seen, ..Default::default() };
+        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
+            return Ok(());
+        };
+        let by = Author { account: account.clone(), via: Via::Web };
+        let summary = format!("{summary}, signing in on it alone with the router");
+        let desired = match self.commit_change(&mut conn, Some(by), &state, summary, false, Some(device)).await {
+            Err(Error::Refused(refusal)) => {
+                tracing::warn!("the recovery sign-in couldn't move {device} into Home: {refusal}");
+                return Ok(());
+            }
+            desired => desired?,
+        };
+        tracing::warn!("{device} signed in alone with the box, and is in Home now");
+        let seen = seen.iter().find(|seen| seen.id == *device).ok_or_else(|| no_device(device))?;
+        let moved = derive::device(&state, seen, &self.online());
+        self.saved(&mut conn, desired, Changed::Device(moved)).await;
+        Ok(())
     }
 
     /// Saves the admin password, which creates the root account, and starts a session for the
@@ -1121,8 +1224,15 @@ impl Engine {
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root, caller.map(|device| &device.id))?;
             let ports = self.ports().clone().unwrap_or_default();
-            let desired =
-                derive::desired(&state, &seen, &store.seen_infrastructure()?, &ports, self.now().as_ref(), None);
+            let desired = derive::desired(
+                &state,
+                &seen,
+                &store.seen_infrastructure()?,
+                &ports,
+                self.now().as_ref(),
+                self.since_boot(),
+                None,
+            );
             let setup = derive::setup(&state, &store.wizard_place()?);
             (account, token, desired, before, state, setup, earlier)
         };
@@ -1262,6 +1372,7 @@ impl Engine {
             &store.seen_infrastructure()?,
             &ports,
             self.now().as_ref(),
+            self.since_boot(),
             deadline,
         ))
     }
@@ -1475,7 +1586,7 @@ impl Engine {
         if let Some(reading) = &reading {
             changed.extend(self.change_clock(reading.clone())?);
         }
-        match (conn.connected_since_start, reading.map(|r| r.timestamp())) {
+        match (conn.connected_since_start, reading.map(|r| r.now.timestamp())) {
             (true, Some(now)) => changed.extend(self.check_window(now)?),
             (true, None) => {}
             (false, Some(now)) => changed.extend(self.revert(now, Unconfirmed::Restart)?),
@@ -1535,7 +1646,10 @@ impl Engine {
             if let Some(handed) = conn.handed.as_mut() {
                 handed.alarm = Alarm::default();
             }
-            changed.extend(self.change_clock(self.in_the_time_zone(reading.now.0))?);
+            changed.extend(self.change_clock(Reading {
+                now: self.in_the_time_zone(reading.now.0),
+                since_boot: reading.since_boot(),
+            })?);
             changed.extend(self.check_window(reading.now.0)?);
         }
         if let Some(lease) = &observation.lease {
@@ -1571,6 +1685,18 @@ impl Engine {
                 }
             })?);
         }
+        if let Some(heard) = observation.heard {
+            // The HAL has listened at least since the core first heard from it: how long ago the box
+            // booted then, by a fresh reading, is kept for as long as this HAL is connected.
+            let kept = self.ports().as_ref().and_then(|p| p.hearing.as_ref()).map(|h| h.since);
+            let since = match kept {
+                Some(since) => since,
+                None => hal.now().await?.since_boot(),
+            };
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).hearing = Some(Hearing::new(since, heard.addresses));
+            })?);
+        }
         let mut settled = Ok(());
         if let Some(upstream) = observation.upstream {
             changed.extend(self.change_ports(|known| {
@@ -1599,9 +1725,9 @@ impl Engine {
     /// Makes `reading` the time from now on, and gives the announcements for every access group and
     /// schedule that changed with it, such as a group whose block began. As with the ports, the
     /// change is made even when the store can't be read.
-    fn change_clock(&self, reading: Zoned) -> Result<Vec<Changed>, Error> {
+    fn change_clock(&self, reading: Reading) -> Result<Vec<Changed>, Error> {
         let state = self.store().state();
-        let earlier = self.clock().replace(reading);
+        let earlier = self.clock().replace(reading).map(|r| r.now);
         let state = state?;
         Ok(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())))
     }
@@ -1674,6 +1800,7 @@ impl Engine {
             &store.seen_infrastructure()?,
             &ports,
             self.now().as_ref(),
+            self.since_boot(),
             deadline,
         ))
     }
@@ -1681,10 +1808,12 @@ impl Engine {
     /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
     /// time zone. `None`, with a warning, when it can't tell: then the last reading stands, and
     /// whatever asked goes on without a fresh one.
-    async fn read_clock(&self, conn: &HalConnection) -> Option<Zoned> {
+    async fn read_clock(&self, conn: &HalConnection) -> Option<Reading> {
         let hal = conn.hal.clone()?;
         match hal.now().await {
-            Ok(reading) => Some(self.in_the_time_zone(reading.now.0)),
+            Ok(reading) => {
+                Some(Reading { now: self.in_the_time_zone(reading.now.0), since_boot: reading.since_boot() })
+            }
             Err(e) => {
                 tracing::warn!("the HAL's clock couldn't be read; the last reading stands: {e}");
                 None
@@ -1711,17 +1840,25 @@ impl Engine {
     /// taken before the clock.
     fn rezone_clock(&self, state: &state::State) -> Option<Zoned> {
         let mut clock = self.clock();
-        let rezoned = clock.as_ref().map(|now| now.timestamp().to_zoned(state.time_zone()));
-        std::mem::replace(&mut *clock, rezoned)
+        let rezoned = clock
+            .as_ref()
+            .map(|r| Reading { now: r.now.timestamp().to_zoned(state.time_zone()), since_boot: r.since_boot });
+        std::mem::replace(&mut *clock, rezoned).map(|r| r.now)
     }
 
     /// The last reading of the HAL's clock, in the appliance's time zone; `None` while nobody can
     /// tell the time.
     fn now(&self) -> Option<Zoned> {
-        self.clock().clone()
+        self.clock().as_ref().map(|r| r.now.clone())
     }
 
-    fn clock(&self) -> MutexGuard<'_, Option<Zoned>> {
+    /// How long ago the box booted, by the last reading of the HAL's clock; `None` while nobody can
+    /// tell.
+    fn since_boot(&self) -> Option<jiff::SignedDuration> {
+        self.clock().as_ref().map(|r| r.since_boot)
+    }
+
+    fn clock(&self) -> MutexGuard<'_, Option<Reading>> {
         // Every change to it is one whole assignment, so a poisoned lock is still safe to use.
         self.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -3583,7 +3720,10 @@ mod tests {
     /// The HAL's clock reaches `at`, and says so: its alarm went off, or it jumped.
     async fn clock_at(engine: &Engine, mock: &MockHal, at: &str) {
         mock.set_time(utc(at));
-        engine.observed(Observation::clock(ClockReading { now: Time(utc(at)) })).await.unwrap();
+        engine
+            .observed(Observation::clock(ClockReading::new(utc(at), jiff::SignedDuration::from_hours(1))))
+            .await
+            .unwrap();
     }
 
     /// An activated appliance whose HAL's clock stands at `at`.
@@ -5551,5 +5691,252 @@ mod tests {
         assert_eq!((before.spec.name.as_str(), after.spec.name.as_str()), ("Attic Loft", "Cellar"));
         assert_eq!(preview.status.summary.as_deref(), Some("Renamed the Wi-Fi to \"Cellar\""));
         assert!(!preview.status.risky);
+    }
+
+    // ---- the recovery: one device alone with the box soon after boot ----
+
+    const ALONE: &str = "02:00:00:00:00:01";
+
+    fn secs(s: i64) -> jiff::SignedDuration {
+        jiff::SignedDuration::from_secs(s)
+    }
+
+    /// The HAL reports it heard these addresses, each on port 2.
+    fn heard(addresses: &[&str]) -> Observation {
+        Observation::heard(wrenway_hal::Heard {
+            addresses: addresses
+                .iter()
+                .map(|a| wrenway_hal::HeardAddress { hardware_address: a.to_string(), port: 2 })
+                .collect(),
+        })
+    }
+
+    /// The HAL's clock reads `at`, `since_boot` after the box booted, and wakes the core with it, as
+    /// at its alarm.
+    async fn woken(engine: &Engine, mock: &MockHal, at: &str, since_boot: jiff::SignedDuration) {
+        let at: jiff::Timestamp = at.parse().unwrap();
+        mock.set_time(at);
+        mock.set_since_boot(since_boot);
+        engine.observed(Observation::clock(ClockReading::new(at, since_boot))).await.unwrap();
+    }
+
+    /// An activated appliance with the tablet in Untrusted, whose box booted 30 seconds ago at
+    /// noon, and whose HAL has heard only the tablet so far.
+    async fn tablet_alone() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        woken(&engine, &mock, "2030-01-07T12:00:00Z", secs(30)).await;
+        engine.observed(heard(&[ALONE])).await.unwrap();
+        (engine, mock, tablet)
+    }
+
+    fn recovery_group(mock: &MockHal) -> Option<AccessGroup> {
+        mock.reachability().unwrap().groups.into_iter().find(|g| g.id == "recovery")
+    }
+
+    #[tokio::test]
+    async fn a_device_heard_alone_for_a_minute_after_boot_reaches_the_management_and_nothing_more() {
+        let (engine, mock, _tablet) = tablet_alone().await;
+        assert_eq!(recovery_group(&mock), None, "not before a minute of listening");
+        assert_eq!(
+            mock.alarm().unwrap().wake_at,
+            Some(Time("2030-01-07T12:01:00Z".parse().unwrap())),
+            "the core is woken once the minute is up"
+        );
+
+        woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+
+        let reach = mock.reachability().unwrap();
+        assert_eq!(
+            recovery_group(&mock),
+            Some(AccessGroup {
+                id: "recovery".into(),
+                devices: vec![ALONE.into()],
+                reaches: vec![],
+                internet: false,
+                management: true,
+                captive: false,
+            })
+        );
+        let untrusted = reach.groups.iter().find(|g| g.id == "untrusted").unwrap();
+        assert!(untrusted.devices.is_empty(), "it left Untrusted for as long as the recovery lasts");
+        assert_eq!(
+            mock.alarm().unwrap().wake_at,
+            Some(Time("2030-01-07T12:09:30Z".parse().unwrap())),
+            "and again once the ten minutes since boot are up"
+        );
+    }
+
+    #[tokio::test]
+    async fn ten_minutes_after_boot_the_device_is_back_in_its_own_group() {
+        let (engine, mock, _tablet) = tablet_alone().await;
+        woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+
+        woken(&engine, &mock, "2030-01-07T12:09:30Z", secs(600)).await;
+
+        assert_eq!(recovery_group(&mock), None);
+        let reach = mock.reachability().unwrap();
+        assert_eq!(reach.groups.iter().find(|g| g.id == "untrusted").unwrap().devices, vec![ALONE.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_second_device_heard_closes_the_recovery_until_the_box_boots_again() {
+        let (engine, mock, _tablet) = tablet_alone().await;
+        woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+        assert!(recovery_group(&mock).is_some());
+
+        engine.observed(heard(&[ALONE, "02:00:00:00:00:02"])).await.unwrap();
+
+        assert_eq!(recovery_group(&mock), None);
+        assert_eq!(mock.alarm().unwrap().wake_at, None);
+    }
+
+    #[tokio::test]
+    async fn a_lease_upstream_closes_it_too() {
+        let (engine, mock, _tablet) = tablet_alone().await;
+        woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+
+        engine.observed(upstream(1, 0, None, false)).await.unwrap();
+
+        assert_eq!(recovery_group(&mock), None);
+    }
+
+    #[tokio::test]
+    async fn a_device_whose_group_reaches_the_management_stays_where_it_is() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
+        woken(&engine, &mock, "2030-01-07T12:00:00Z", secs(30)).await;
+        engine.observed(heard(&[ALONE])).await.unwrap();
+
+        woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+
+        assert_eq!(recovery_group(&mock), None);
+        assert!(engine.recovery_open(Some(&tablet)).await.unwrap(), "the recovery is open to it all the same");
+    }
+
+    #[tokio::test]
+    async fn before_activate_nobody_is_moved_since_the_setup_group_reaches_the_management_already() {
+        let (engine, mock) = engine_with_password().await;
+        engine.observed(lease(ALONE, "tablet")).await.unwrap();
+        let tablet = engine.devices().unwrap()[0].id.clone();
+        woken(&engine, &mock, "2030-01-07T12:00:00Z", secs(30)).await;
+        engine.observed(heard(&[ALONE])).await.unwrap();
+
+        woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+
+        assert_eq!(recovery_group(&mock), None);
+        assert!(engine.recovery_open(Some(&tablet)).await.unwrap(), "but the recovery is open to it");
+    }
+
+    #[tokio::test]
+    async fn the_recovery_is_open_only_to_the_device_heard_alone_and_only_by_the_hals_clock_now() {
+        let (engine, mock, tablet) = tablet_alone().await;
+        engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+        let laptop = engine.devices().unwrap()[1].id.clone();
+        assert!(!engine.recovery_open(Some(&tablet)).await.unwrap(), "not before a minute of listening");
+
+        // No alarm needed: the HAL's clock is read afresh.
+        mock.set_since_boot(secs(90));
+
+        assert!(engine.recovery_open(Some(&tablet)).await.unwrap());
+        assert!(!engine.recovery_open(Some(&laptop)).await.unwrap(), "a device the HAL never heard");
+        assert!(!engine.recovery_open(None).await.unwrap(), "a request from no device the core can tell");
+        mock.set_since_boot(secs(600));
+        assert!(!engine.recovery_open(Some(&tablet)).await.unwrap(), "ten minutes up");
+    }
+
+    #[tokio::test]
+    async fn a_hal_that_never_said_what_it_heard_opens_no_recovery() {
+        let (engine, mock, tablet) = activated_with_a_tablet().await;
+        mock.set_since_boot(secs(90));
+
+        assert!(!engine.recovery_open(Some(&tablet)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_hal_that_connects_again_must_listen_its_minute_again() {
+        let (engine, mock, tablet) = tablet_alone().await;
+        mock.set_since_boot(secs(90));
+        assert!(engine.recovery_open(Some(&tablet)).await.unwrap());
+
+        engine.disconnected().await;
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+        engine.observed(heard(&[ALONE])).await.unwrap();
+
+        assert!(!engine.recovery_open(Some(&tablet)).await.unwrap());
+        mock.set_since_boot(secs(150));
+        assert!(engine.recovery_open(Some(&tablet)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn signing_in_on_the_device_alone_moves_it_into_home_resumed_as_a_revision_and_keeps_everything_else() {
+        let (engine, mock, tablet) = tablet_alone().await;
+        engine
+            .update_device(
+                &tablet,
+                &DeviceSpecPatch { paused: Some(true), ..Default::default() },
+                root_on_the_web(),
+                None,
+            )
+            .await
+            .unwrap();
+        woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+
+        engine.sign_in(&AccountId::root(), PASSWORD, Some(&tablet)).await.unwrap();
+
+        let device = engine.device(&tablet).unwrap();
+        assert_eq!((device.spec.group, device.spec.paused), (GroupId::home(), false));
+        assert_eq!(
+            summaries(&engine).last().map(String::as_str),
+            Some("Moved device \"tablet\" to Home and resumed it, signing in on it alone with the router")
+        );
+        let revision = engine.revisions().unwrap().pop().unwrap();
+        assert_eq!(revision.status.made_by, Some(Author { account: AccountId::root(), via: Via::Web }));
+        let reach = mock.reachability().unwrap();
+        assert_eq!(recovery_group(&mock), None, "it reaches the management from Home now, with the internet");
+        assert_eq!(reach.groups.iter().find(|g| g.id == "home").unwrap().devices, vec![ALONE.to_string()]);
+        assert!(reach.paused.is_empty());
+    }
+
+    #[tokio::test]
+    async fn signing_in_on_a_device_that_is_not_alone_moves_nothing() {
+        let (engine, mock, tablet) = tablet_alone().await;
+        engine.observed(heard(&[ALONE, "02:00:00:00:00:02"])).await.unwrap();
+        mock.set_since_boot(secs(90));
+        let revisions = summaries(&engine).len();
+
+        engine.sign_in(&AccountId::root(), PASSWORD, Some(&tablet)).await.unwrap();
+
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::untrusted());
+        assert_eq!(summaries(&engine).len(), revisions);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_on_the_device_alone_moves_nothing() {
+        let (engine, mock, tablet) = tablet_alone().await;
+        mock.set_since_boot(secs(90));
+
+        let refused = engine.sign_in(&AccountId::root(), "not-the-password", Some(&tablet)).await;
+
+        assert!(matches!(refused, Err(Error::Refused(_))));
+        assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::untrusted());
+    }
+
+    #[tokio::test]
+    async fn the_factory_reset_without_the_password_is_refused_unless_the_device_asking_is_alone() {
+        let (engine, mock, tablet) = tablet_alone().await;
+
+        let Err(Error::Refused(refusal)) = engine.factory_reset_alone(Some(&tablet)).await else {
+            panic!("not before a minute of listening")
+        };
+        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "not_alone"));
+        assert!(matches!(engine.factory_reset_alone(None).await, Err(Error::Refused(_))));
+        let asked = tokio::time::timeout(std::time::Duration::from_millis(50), engine.factory_reset_asked()).await;
+        assert!(asked.is_err(), "nothing was asked");
+
+        mock.set_since_boot(secs(90));
+        engine.factory_reset_alone(Some(&tablet)).await.unwrap();
+
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(1), engine.factory_reset_asked()).await;
+        assert!(asked.is_ok(), "the factory reset is under way");
     }
 }

@@ -2,16 +2,35 @@
 // password, and nothing else. A real `current-password` field with a hidden `root` username, so a
 // password manager fills in the right thing. A wrong password outlines the field red: the state
 // is in the control.
+//
+// The recovery (docs/design/first-boot.md: Regaining access): while this device is alone with the
+// router, soon after it started (signin/recovery.ts), the same page offers both ways back in, and the
+// controls say which is which, with no line of their own:
+//
+// - **Signing in** with the password is the recovery sign-in: it makes this device trusted, in
+//   Home, whatever its access group, and keeps everything else. The button says so: "Sign in and
+//   trust this device".
+// - **Factory reset**, a red text button under the password field, is the last resort for a
+//   password that is gone too. It needs no password, and leads to a page of its own that explains
+//   what is lost (signin/FactoryResetPage.tsx).
+//
+// Both are gone again as soon as the recovery closes.
 import { useState, type FormEvent } from 'react'
 import { api } from '../api/client'
 import { ActionBar } from '../ui/ActionBar'
 import { PasswordField } from '../ui/PasswordField'
 import { refuseUnreachable } from '../ui/Refusal'
+import { FactoryResetPage } from './FactoryResetPage'
+import { useRecoveryOpen } from './recovery'
 
 export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
   const [password, setPassword] = useState('')
   const [wrong, setWrong] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const alone = useRecoveryOpen()
+
+  if (resetting && alone) return <FactoryResetPage onBack={() => setResetting(false)} />
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -27,6 +46,8 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
     }
   }
 
+  // Without a password the label says only what it needs, on one line at phone width.
+  const signIn = alone ? 'Sign in and trust this device' : 'Sign in'
   return (
     <div className="pt-safe">
       <form id="sign-in" onSubmit={submit} className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pt-6">
@@ -45,9 +66,21 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
             autoComplete="current-password"
             invalid={wrong}
           />
+          {alone && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur()
+                setResetting(true)
+              }}
+              className="mt-4 min-h-11 w-full rounded-xl font-semibold text-red-600 active:bg-red-50"
+            >
+              Factory reset
+            </button>
+          )}
         </div>
         <div className="pb-safe sticky bottom-0 -mx-5 bg-slate-100/95 px-5 pt-3 pb-5 backdrop-blur">
-          <ActionBar actions={[{ label: password ? 'Sign in' : 'Sign in · needs the password', primary: true, leaves: true, disabled: !password, pending: busy, form: 'sign-in' }]} />
+          <ActionBar actions={[{ label: password ? signIn : 'Sign in · needs the password', primary: true, leaves: true, disabled: !password, pending: busy, form: 'sign-in' }]} />
         </div>
       </form>
     </div>

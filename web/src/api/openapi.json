@@ -1496,6 +1496,50 @@
         }
       }
     },
+    "/api/v1/system/recovery": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Read whether the recovery is open to the device asking: the router booted less than 10 minutes\nago, and for a minute at least it has heard this device on one of its ports and nothing else.\nWhile it is, signing in on this device moves it into Home, and it may factory reset the router\nwithout the admin password. It answers before sign-in, since a device that lost its session, or\nwhose owner forgot the password, asks it from the sign-in page.",
+        "operationId": "get_recovery",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recovery"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/recovery/factory-reset": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "The last resort, for an owner who forgot the admin password: a factory reset without it, from the\none device alone with the router soon after it started (see `GET /system/recovery`). It erases\nwhat a factory reset with the password erases, and the box powers off once it is done. It\nanswers before sign-in.",
+        "operationId": "factory_reset_alone",
+        "responses": {
+          "202": {
+            "description": "The factory reset is under way; the box powers off once it is done"
+          },
+          "422": {
+            "description": "The recovery isn't open to this device (`not_alone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/restart": {
       "post": {
         "tags": [
@@ -4052,6 +4096,31 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "Recovery": {
+        "type": "object",
+        "description": "The recovery, as the device asking sees it: whether it may regain access with proof that someone\nis at the box. There is one, nobody sets anything on it, and it answers before sign-in, so it has\nonly its `status`, at its own path.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/RecoveryStatus"
+          }
+        }
+      },
+      "RecoveryStatus": {
+        "type": "object",
+        "description": "Whether the recovery is open to the device asking. Only the appliance writes it.",
+        "required": [
+          "open"
+        ],
+        "properties": {
+          "open": {
+            "type": "boolean",
+            "description": "Whether the device asking is alone with the router, soon after it started: the router booted\nless than 10 minutes ago, and for a minute at least it has heard this device on one of its\nports and nothing else (no other device, no switch talking, no router upstream). While it is,\nsigning in on it moves it into Home whatever its access group, and it may factory reset the\nrouter without the admin password. Always `false` before the admin password exists, and for a\nrequest from no device the appliance can tell."
           }
         }
       },

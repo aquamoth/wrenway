@@ -54,6 +54,10 @@ _Avoid_: blacklist, ban, blocked
 The access group every device is in before the owner activates the appliance, switches and access points included, whatever group the owner has placed it in. The one exception is the device driving setup: once the admin password is saved it is in Home, with the internet. The setup group is captive, has management access, reaches no other device and has no internet, and its dropped traffic is logged. It is built in, nobody can move a device into it, and it exists only until Activate.
 _Avoid_: setup network, onboarding group
 
+**Recovery group**:
+The access group the HAL is handed, from Activate on, for the one device a recovery admits while its own group wouldn't let it reach the appliance's management: it reaches the management and nothing else, no internet and no other device. It is built in, nobody can move a device into it, and it exists only while the recovery lasts.
+_Avoid_: rescue group, admin group
+
 **Default group**:
 The access group whose rules the HAL applies to a hardware address the appliance hasn't placed yet, such as a new device whose lease the core hasn't heard: the setup group before Activate, Untrusted after. So a new device's first DHCP request and first captive-portal probe never fall into a gap.
 _Avoid_: fallback group, catch-all
@@ -109,6 +113,10 @@ _Avoid_: LAN interface, LAN switch (a switch is the household's)
 **Internet check**:
 Whether the internet comes through a port's upstream lease: the check host's name resolves, and HTTPS opens to it with a certificate the appliance's trust store verifies. A captive upstream or a dead modem is no internet. The HAL checks every port with a lease, each over its own lease, never through the WAN's.
 _Avoid_: connectivity check, ping test
+
+**Heard**:
+What the HAL has heard on the box's ports since it started: every hardware address a frame came in from, the box's own aside, with the port, a switch that only talks to other switches and a black-holed device included. Nothing is taken out until the HAL starts again. The recovery rests on it.
+_Avoid_: seen (a device is seen once, for good), sniffed, discovered
 
 **Presence**:
 Whether a hardware address is on the LAN now: online once it has answered the box, offline when it no longer answers. The box asks again by itself, so a silent device that still answers stays online, and one that left is offline within a minute. A lease says nothing about it.
@@ -217,8 +225,12 @@ Returning the appliance to the system version it ran before an update: automatic
 _Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade
 
 **Factory reset**:
-Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on. A power cut in the middle never leaves it half done: the box finishes it at its next start.
+Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on: from the Router's sheet with the admin password, or without it during a recovery. A power cut in the middle never leaves it half done: the box finishes it at its next start.
 _Avoid_: reset (alone), wipe, reinstall, fallback
+
+**Recovery**:
+Regaining access with proof that someone is at the box: for the first 10 minutes after the box boots, when the HAL has heard one device on its ports for a minute and nothing else (no other device, no switch talking, no router upstream), that device may sign in whatever its access group, which moves it into Home (the recovery sign-in), or factory reset the box without the password. From Activate on it reaches the appliance's management meanwhile through the recovery group, which reaches nothing else. Once anything else is heard it stays closed until the box boots again. There is no password reset.
+_Avoid_: rescue mode, password reset, recovery mode
 
 ## Development and testing
 

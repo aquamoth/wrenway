@@ -32,17 +32,18 @@ pub use infrastructure::{infrastructure, infrastructure_item, spec as infrastruc
 pub use internet_off::internet_off;
 pub use networks::networks;
 pub use rate_limits::rate_limits;
-pub use reachability::reachability;
+pub use reachability::{admitting, reachability};
 pub use schedules::{blocks, lasting_overrides, schedule, schedules, with_override};
 pub use setup::setup;
 pub use wans::wans;
 pub use wifi::{access_points as wifi_access_points, wifi};
 
-use jiff::Zoned;
+use jiff::{SignedDuration, Zoned};
 use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, RateLimits, Reachability};
 
 use crate::{
     observations::{PortLeases, Ports, SeenDevice, SeenInfrastructure},
+    recovery,
     state::State,
     wan_pick,
 };
@@ -61,19 +62,24 @@ pub struct Desired {
 
 /// What the HAL should have, from the state, what the HAL sees, the switches and access points a
 /// scan found (`infrastructure`), and `now`: the last reading of the HAL's clock, in the appliance's
-/// time zone (`None` while nobody can tell the time). `deadline` is the open confirm window's, which
-/// joins the alarm.
+/// time zone (`None` while nobody can tell the time), which said the box booted `since_boot` before.
+/// `deadline` is the open confirm window's, which joins the alarm, as does the next moment the
+/// recovery may open or close ([`recovery::next_change`]).
 pub fn desired(
     state: &State,
     seen: &[SeenDevice],
     infrastructure: &[SeenInfrastructure],
     ports: &Ports,
     now: Option<&Zoned>,
+    since_boot: Option<SignedDuration>,
     deadline: Option<jiff::Timestamp>,
 ) -> Desired {
+    let admitted = recovery::alone(state, ports, since_boot);
+    let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
+    let deadline = [deadline, recovery].into_iter().flatten().min();
     Desired {
         networks: networks(state, &ports.leases),
-        reachability: reachability(state, seen, infrastructure),
+        reachability: admitting(reachability(state, seen, infrastructure), state, admitted.as_deref()),
         rate_limits: rate_limits(state, seen, infrastructure),
         dhcp: dhcp(state, ports),
         internet_off: internet_off(state, now),

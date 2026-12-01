@@ -13,6 +13,7 @@ mod groups;
 mod infrastructure;
 mod jobs;
 mod openapi;
+mod recovery;
 mod revisions;
 mod schedules;
 mod sessions;
