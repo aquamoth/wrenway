@@ -8,14 +8,15 @@
 //! - The clock reaches the alarm: one clock reading on the observation stream, and no alarm until
 //!   the core hands one again. An alarm whose time has passed already goes off at once.
 //! - The clock jumps: one clock reading, whatever the alarm. A jump past the alarm makes that same
-//!   reading the alarm's, so it goes off once, not twice.
+//!   reading the alarm's, so it goes off once, not twice. The HAL logs the jump at INFO: the new
+//!   time, and about what the clock said before.
 //!
 //! On the box the timer is a `CLOCK_REALTIME` timerfd with cancel-on-set ([`crate::timerfd`]).
 //! A container can't set the clock, so the jumps are tested here with a timer of the tests' own.
 
-use std::{future::Future, io};
+use std::{future::Future, io, time::Instant};
 
-use jiff::Timestamp;
+use jiff::{Timestamp, Unit};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{Alarm, ClockReading, Time};
 
@@ -74,8 +75,17 @@ impl Clock {
         // An alarm handed before this started counts too.
         let mut event = Event::Handed(handed.borrow_and_update().clone());
         let mut alarm = None;
+        // The clock's last reading and when it was, by a clock that never jumps: what the clock
+        // said just before it jumped, near enough.
+        let mut last = (timer.now(), Instant::now());
         loop {
-            if let Some(reading) = on(&mut alarm, event, timer.now()) {
+            let now = timer.now();
+            if matches!(event, Event::Ticked(Tick::Jumped)) {
+                let was = last.0 + last.1.elapsed();
+                tracing::info!("the clock jumped to {} (was about {})", seconds(now), seconds(was));
+            }
+            last = (now, Instant::now());
+            if let Some(reading) = on(&mut alarm, event, now) {
                 // Nobody listening is no failure: no core is connected.
                 let _ = self.readings.send(reading);
             }
@@ -87,6 +97,11 @@ impl Clock {
             };
         }
     }
+}
+
+/// `t` to the second, as a log line shows it.
+fn seconds(t: Timestamp) -> Timestamp {
+    t.round(Unit::Second).unwrap_or(t)
 }
 
 /// What the clock acts on.
