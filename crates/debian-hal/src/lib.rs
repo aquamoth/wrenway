@@ -14,12 +14,15 @@
 //! - [`upstream`]: what each port sees upstream, folded into `upstream` observations.
 //! - [`leases`]: the leases the DHCP server hands out, from its lease file and its lease signals.
 //! - [`internet`]: when to run the internet check on each port, and the DNS it asks ([`internet::dns`]).
+//! - [`probe`]: another router on a served port, from the offers that answer the HAL's own
+//!   DHCPDISCOVER, which it never takes.
 //!
 //! Edges, kept thin:
 //!
 //! - [`converge`]: the convergers, one per tool, each with the smallest change (its plan is pure).
 //! - [`tools`]: running `ip`, `nft`, `networkctl` and `systemctl`, and reading what they list.
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
+//! - `packet`: the probe's packet socket, on `ETH_P_ALL` (Linux).
 //! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs.
 //! - [`internet::check`]: the internet check itself, over sockets bound to one port (Linux).
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
@@ -40,7 +43,10 @@ pub mod interfaces;
 pub mod internet;
 pub mod leases;
 pub mod observations;
+#[cfg(target_os = "linux")]
+pub mod packet;
 pub mod ports;
+pub mod probe;
 pub mod readback;
 pub mod render;
 #[cfg(unix)]

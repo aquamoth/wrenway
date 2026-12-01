@@ -1,10 +1,11 @@
 //! Networks: the served ports form the LAN bridge holding the LAN address, every other port takes
 //! a lease from upstream and reports it, and the LAN reaches the internet through NAT out of the
-//! WAN port, wherever the WAN is set.
+//! WAN port, wherever the WAN is set. Another router on a served port is reported too, from the
+//! offers that answer the HAL's probe, and the box takes nothing from it.
 
 use std::time::Duration;
 
-use wrenway_behaviour::{Core, INTERNET, ISP_ROUTER, Testbed, everyone_at_home};
+use wrenway_behaviour::{Core, FOREIGN_ROUTER, INTERNET, ISP_ROUTER, Testbed, everyone_at_home};
 use wrenway_hal::{Dhcp, Hal, Networks, UpstreamLease};
 
 /// The LAN the core picked: the appliance's own address on it.
@@ -114,4 +115,47 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
     assert_eq!(after_a_restart, (Ok("still".into()), Ok(format!("still from {}", lease.address))));
     // Its internet may have been checked meanwhile; the lease is the same.
     assert_eq!((heard_again.address, heard_again.obtained), (lease.address, lease.obtained), "obtained when it was");
+}
+
+#[tokio::test]
+async fn another_router_on_a_served_port_is_reported_and_the_box_takes_nothing_from_it() {
+    let bed = Testbed::start().await;
+    bed.plug_isp(1).await;
+    let tablet = bed.plug_client(2, "tablet", "02:00:00:00:00:01", "192.168.37.10/24", LAN).await;
+    let old_router = bed.plug_foreign_router(3).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+
+    core.apply_networks(networks(Some(1))).await.unwrap();
+    core.apply_reachability(everyone_at_home()).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    let wan = lease_on(&core, 1, 0).await;
+    let offered = lease_on(&core, 3, 0).await;
+    let mut flow = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
+
+    assert!(offered.address.starts_with("192.0.2."), "{offered:?}");
+    assert_eq!(offered.gateway.as_deref(), Some(FOREIGN_ROUTER));
+    assert!(!offered.internet, "{offered:?}");
+    assert_eq!(flow.exchange("hello").await, Ok(format!("hello from {}", wan.address)), "the route is still the WAN's");
+    assert!(bed.answers_arp(&old_router, LAN).await, "the box answers for its own address");
+    assert!(!bed.answers_arp(&old_router, &offered.address).await, "the box took the address offered");
+    assert_eq!(bed.foreign_router_leases().await, "", "the box asked for the lease");
+}
+
+#[tokio::test]
+async fn the_boxs_own_dhcp_server_is_no_other_router() {
+    let bed = Testbed::start().await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", "02:00:00:00:00:01").await;
+    let phone = bed.plug_dhcp_client(3, "phone", "02:00:00:00:00:02").await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+
+    core.apply_networks(networks(Some(1))).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    let (tablets, phones) = tokio::join!(bed.ask_for_address(&tablet), bed.ask_for_address(&phone));
+    let reported =
+        core.heard(0, Duration::from_secs(2), |o| o.upstream.as_ref().is_some_and(|u| u.lease.is_some())).await;
+
+    assert!(tablets.is_some() && phones.is_some(), "the box's DHCP server answers");
+    assert!(reported.is_err(), "a served port reported a lease: {reported:?}");
 }

@@ -13,6 +13,7 @@ path = "src/main.rs"
 wrenway-hal.workspace = true
 async-trait.workspace = true
 clap.workspace = true
+dhcproto.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 serde.workspace = true
@@ -27,13 +28,14 @@ tracing-subscriber.workspace = true
 sd-notify.workspace = true
 
 # The clock's timer: a timerfd with cancel-on-set; the system bus, for dnsmasq's lease signals;
-# and the internet check's HTTPS, verified against the OS trust store.
+# the internet check's HTTPS, verified against the OS trust store; and the probe's packet socket.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["time"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true
 tokio-rustls.workspace = true
 zbus.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -85,7 +85,12 @@ pub fn rules(json: &str) -> Result<Vec<SeenRule>, String> {
 /// A link as `ip -j address show` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
+    /// Its interface index.
+    pub index: u32,
     pub name: String,
+    /// Its hardware address, as listed (`02:00:00:00:00:02`); the loopback's is all zeroes, and
+    /// some kinds of link have none.
+    pub hardware_address: Option<String>,
     /// The bridge it is in, if any.
     pub master: Option<String>,
     /// Its IPv4 addresses, each with its prefix length.
@@ -96,7 +101,9 @@ pub struct Link {
 pub fn links(json: &str) -> Result<Vec<Link>, String> {
     #[derive(Deserialize)]
     struct Listed {
+        ifindex: u32,
         ifname: String,
+        address: Option<String>,
         master: Option<String>,
         #[serde(default)]
         addr_info: Vec<Address>,
@@ -117,7 +124,7 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
                 .filter(|a| a.family == "inet")
                 .map(|a| Ok((a.local.parse().map_err(|_| format!("ip listed address {:?}", a.local))?, a.prefixlen)))
                 .collect::<Result<_, String>>()?;
-            Ok(Link { name: l.ifname, master: l.master, ipv4 })
+            Ok(Link { index: l.ifindex, name: l.ifname, hardware_address: l.address, master: l.master, ipv4 })
         })
         .collect()
 }
@@ -166,22 +173,24 @@ mod tests {
     }
 
     #[test]
-    fn each_link_reads_with_its_bridge_and_its_ipv4_addresses() {
+    fn each_link_reads_with_its_index_hardware_address_bridge_and_ipv4_addresses() {
         let links = links(ADDRESSES).unwrap();
 
-        let link = |name: &str, master: Option<&str>, ipv4: &[(&str, u8)]| Link {
+        let link = |index, name: &str, hardware_address: &str, master: Option<&str>, ipv4: &[(&str, u8)]| Link {
+            index,
             name: name.into(),
+            hardware_address: Some(hardware_address.into()),
             master: master.map(String::from),
             ipv4: ipv4.iter().map(|(a, p)| (a.parse().unwrap(), *p)).collect(),
         };
         assert_eq!(
             links,
             [
-                link("lo", None, &[("127.0.0.1", 8)]),
-                link("wp1", None, &[("198.51.100.192", 24)]),
-                link("wp2", Some("lan"), &[]),
-                link("wp3", None, &[]),
-                link("lan", None, &[("192.168.37.1", 24)]),
+                link(1, "lo", "00:00:00:00:00:00", None, &[("127.0.0.1", 8)]),
+                link(2, "wp1", "02:00:00:00:00:02", None, &[("198.51.100.192", 24)]),
+                link(3, "wp2", "02:00:00:00:00:03", Some("lan"), &[]),
+                link(4, "wp3", "02:00:00:00:00:04", None, &[]),
+                link(6, "lan", "02:00:00:00:00:06", None, &[("192.168.37.1", 24)]),
             ]
         );
     }

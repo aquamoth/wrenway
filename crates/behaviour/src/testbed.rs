@@ -64,6 +64,16 @@ pub enum Https {
     Unknown,
 }
 
+/// Another router, such as an old one left on the LAN side: its own address, which it names the
+/// router in the offers its DHCP server makes, from `192.0.2.100` up.
+pub const FOREIGN_ROUTER: &str = "192.0.2.1";
+
+/// The foreign router's hardware address.
+const FOREIGN_ROUTER_HARDWARE: &str = "02:00:00:00:01:01";
+
+/// The leases the foreign router's DHCP server has handed out, inside the container.
+const FOREIGN_LEASES: &str = "/run/wrenway-testbed/old-router.leases";
+
 /// Where, inside the container, the evidence of a failing test is gathered.
 const EVIDENCE: &str = "/var/tmp/wrenway-evidence";
 
@@ -430,6 +440,43 @@ impl Testbed {
         self.isp_into(port).await;
     }
 
+    /// Plugs another router into `port`, as an owner who leaves an old router on the LAN side does:
+    /// a namespace, `old-router`, at [`FOREIGN_ROUTER`], whose DHCP server hands out addresses from
+    /// `192.0.2.100` up, naming itself the router, and keeps the leases it handed out
+    /// ([`Self::foreign_router_leases`]).
+    pub async fn plug_foreign_router(&self, port: u32) -> Client {
+        let router = self.plug_device(port, "old-router", FOREIGN_ROUTER_HARDWARE).await;
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/old-router ip address add {FOREIGN_ROUTER}/24 dev eth0\n\
+             touch {FOREIGN_LEASES}\n\
+             systemd-run --quiet --unit=wrenway-old-router-dhcp nsenter --net=/run/netns/old-router \
+               dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
+                 --dhcp-range=192.0.2.100,192.0.2.199,10m --dhcp-option=option:router,{FOREIGN_ROUTER} \
+                 --dhcp-leasefile={FOREIGN_LEASES} --pid-file= --log-dhcp\n"
+        ))
+        .await;
+        router
+    }
+
+    /// The leases the foreign router's DHCP server has handed out, one line each, as its lease file
+    /// has them: an offer it made is no lease until the device asks for it.
+    pub async fn foreign_router_leases(&self) -> String {
+        self.run(&format!("cat {FOREIGN_LEASES}")).await
+    }
+
+    /// Whether anything on `from`'s link answers ARP for `to` (an IPv4 address) within a second:
+    /// whether a device there holds that address, whatever its firewall lets through.
+    pub async fn answers_arp(&self, from: &Client, to: &str) -> bool {
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{} busybox arping -q -c 1 -w 1 -I eth0 {to} && echo yes || echo no\n",
+                from.name
+            ))
+            .await;
+        out.trim() == "yes"
+    }
+
     /// The ISP, as a device on the WAN side of the box that asks it things ([`Self::look_up`]).
     pub fn isp(&self) -> Client {
         Client { name: "isp".into() }
@@ -604,6 +651,7 @@ impl Testbed {
              unbound-control -c /run/wrenway-hal/unbound.conf forward > unbound-forward.txt 2>&1\n\
              unbound-control -c /run/wrenway-hal/unbound.conf list_local_data > unbound-local-data.txt 2>&1\n\
              cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n\
+             cp {FOREIGN_LEASES} . 2>/dev/null || true\n\
              cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n"
         );
         if let Err(e) = exec_blocking(&self.container, &script) {

@@ -4,8 +4,8 @@
 //! as PID 1, the shipped image's packages and files, and no outside network), with the HAL running
 //! in it under its own units. The container's network namespace is the box; each port is a veth,
 //! `wp1` to `wp3`, whose far end is plugged into a namespace of its own: a client, an unmanaged
-//! switch with clients behind it, or the ISP, and later a foreign router. A test never writes `ip`
-//! commands: the testbed names each piece once, here.
+//! switch with clients behind it, the ISP, or a foreign router. A test never writes `ip` commands:
+//! the testbed names each piece once, here.
 //!
 //! The suite plays the core with [`Core`], over the HAL's socket, through the contract only. It
 //! never reads the HAL's OS state to pass a check: it checks real traffic and what the HAL observes.
@@ -29,7 +29,9 @@ mod podman;
 
 pub use certificates::CHECK_HOST;
 pub use core_end::Core;
-pub use testbed::{Client, DEAD_MODEM, EXAMPLE_AT, Flow, Https, INTERNET, ISP_DNS, ISP_ROUTER, Probe, Switch, Testbed};
+pub use testbed::{
+    Client, DEAD_MODEM, EXAMPLE_AT, FOREIGN_ROUTER, Flow, Https, INTERNET, ISP_DNS, ISP_ROUTER, Probe, Switch, Testbed,
+};
 
 /// A reachability area with one group, Home, which every device is in by default: it reaches
 /// itself, the appliance's management and the internet. For tests of other areas, which need the

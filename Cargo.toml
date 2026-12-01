@@ -21,6 +21,8 @@ argon2 = "0.6"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws", "macros"] }
 clap = { version = "4", features = ["derive"] }
+# DHCPv4 messages, encoded and parsed: the Debian HAL's probe asks for offers on the served ports.
+dhcproto = "0.15"
 futures-util = "0.3"
 jiff = { version = "0.2", features = ["serde"] }
 # SNMP messages, encoded as BER: the scan reads switches and access points with them.
@@ -30,6 +32,8 @@ rasn-snmp = "0.30"
 rusqlite = { version = "0.43", features = ["bundled"] }
 # System calls std has no wrapper for, such as the Debian HAL's timerfd.
 rustix = "1.1"
+# What rustix doesn't wrap: the Debian HAL's packet socket (`sockaddr_ll`) and its filter.
+libc = "0.2"
 # The sockets systemd passes a service (socket activation), on Unix only.
 sd-notify = "0.5"
 serde = { version = "1", features = ["derive"] }

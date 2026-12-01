@@ -5,17 +5,23 @@
 //! networkd's own timestamp of a lease, so the HAL keeps when it first got each lease itself: a
 //! lease with the same address from the same server is the same lease, whenever it is seen again.
 //!
+//! A served port, in the LAN bridge, runs no DHCP client. There the HAL's probe asks for an
+//! address and never takes it ([`crate::probe`]): an offer it heard is reported as that port's
+//! lease, so the core names the other router on the check page. Nothing of it is configured on
+//! the box, so no internet comes through it.
+//!
 //! The DNS servers the WAN lease named ([`wan_dns`]) are what the resolver forwards to.
 //!
 //! Over each lease the HAL runs the internet check ([`crate::internet`]); its result is folded in
-//! here too, with when it first passed over that lease. The probe on bridged ports comes later.
+//! here too, with when it first passed over that lease. No check runs over an offer, which puts no
+//! address on the box, so an offer never has internet.
 
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{Time, Upstream, UpstreamLease};
 
-use crate::{ports::Port, readback::networkd};
+use crate::{ports::Port, probe::Offer, readback::networkd};
 
 /// Which lease a port holds: the same address from the same server is the same lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -81,29 +87,44 @@ impl First {
 }
 
 impl Obtained {
-    /// What each of `ports` sees upstream now, by networkd's `links`, at `now`. A lease the HAL
-    /// hasn't seen on its port before was obtained `now`, and has no internet until a check passes
-    /// over it. A port that holds no lease now has no internet when its lease comes back, until
-    /// the next check.
-    pub fn upstreams(&mut self, ports: &[Port], links: &[networkd::Link], now: Time) -> Vec<Upstream> {
+    /// What each of `ports` sees upstream now, by networkd's `links` and the probe's `offers` (on
+    /// served ports, by port number), at `now`. A lease the HAL hasn't seen on its port before was
+    /// obtained `now`, and has no internet until a check passes over it. A port that holds no lease
+    /// now has no internet when its lease comes back, until the next check. A served port holds no
+    /// lease: another router's offer stands for one there, though nothing of it is configured, so
+    /// it never has internet.
+    pub fn upstreams(
+        &mut self,
+        ports: &[Port],
+        links: &[networkd::Link],
+        offers: &BTreeMap<u32, Offer>,
+        now: Time,
+    ) -> Vec<Upstream> {
         let held = held(ports, links);
         ports
             .iter()
             .map(|port| {
-                let Some(held) = held.iter().find(|h| h.port == port.number) else {
+                let leased =
+                    held.iter().find(|h| h.port == port.number).map(|h| (LeaseId::from(&h.lease), h.lease.gateway));
+                let offered = offers
+                    .get(&port.number)
+                    .map(|o| (LeaseId { address: o.address, server: Some(o.server) }, o.gateway));
+                let Some((id, gateway)) = leased.or(offered) else {
                     if let Some(first) = self.0.get_mut(&port.number) {
                         first.internet = false;
                     }
                     return Upstream { port: port.number, lease: None };
                 };
-                let lease = &held.lease;
-                let first = self.0.entry(port.number).or_insert_with(|| First::new(lease.into(), now));
-                if first.id() != LeaseId::from(lease) {
-                    *first = First::new(lease.into(), now);
+                let first = self.0.entry(port.number).or_insert_with(|| First::new(id, now));
+                if first.id() != id {
+                    *first = First::new(id, now);
+                }
+                if leased.is_none() {
+                    first.internet = false;
                 }
                 let lease = UpstreamLease {
-                    address: lease.address.to_string(),
-                    gateway: lease.gateway.map(|g| g.to_string()),
+                    address: id.address.to_string(),
+                    gateway: gateway.map(|g| g.to_string()),
                     obtained: first.obtained,
                     internet: first.internet,
                     reached_internet: first.reached_internet,
@@ -159,9 +180,70 @@ mod tests {
         networkd::links(STATUS).unwrap()
     }
 
+    fn no_offers() -> BTreeMap<u32, Offer> {
+        BTreeMap::new()
+    }
+
+    /// Another router's offer, heard on a served port.
+    fn offered(address: &str) -> Offer {
+        let hw = |text: &str| text.parse().unwrap();
+        Offer {
+            source: hw("02:00:00:00:01:01"),
+            client: hw("02:00:00:00:00:04"),
+            server: "192.0.2.1".parse().unwrap(),
+            address: address.parse().unwrap(),
+            gateway: Some("192.0.2.1".parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn an_offer_on_a_served_port_is_its_lease_and_the_same_offer_again_keeps_its_time() {
+        let mut obtained = Obtained::default();
+        let offers = BTreeMap::from([(3, offered("192.0.2.150"))]);
+        let elsewhere = BTreeMap::from([(3, offered("192.0.2.151"))]);
+
+        let first = obtained.upstreams(&ports(), &recorded(), &offers, at(0));
+        let again = obtained.upstreams(&ports(), &recorded(), &offers, at(10));
+        let another = obtained.upstreams(&ports(), &recorded(), &elsewhere, at(20));
+
+        let lease = UpstreamLease {
+            address: "192.0.2.150".into(),
+            gateway: Some("192.0.2.1".into()),
+            obtained: at(0),
+            internet: false,
+            reached_internet: None,
+        };
+        assert_eq!(first[2], Upstream { port: 3, lease: Some(lease.clone()) });
+        assert_eq!(again[2], Upstream { port: 3, lease: Some(lease) });
+        assert_eq!(another[2].lease.as_ref().unwrap().obtained, at(20));
+        assert_eq!(first[0].lease.as_ref().unwrap().address, "198.51.100.192", "port 1 keeps networkd's lease");
+    }
+
+    #[test]
+    fn networkds_lease_comes_before_an_offer_on_the_same_port() {
+        let offers = BTreeMap::from([(1, offered("192.0.2.150"))]);
+
+        let upstreams = Obtained::default().upstreams(&ports(), &recorded(), &offers, at(0));
+
+        assert_eq!(upstreams[0].lease.as_ref().unwrap().address, "198.51.100.192");
+    }
+
+    #[test]
+    fn an_offer_never_has_internet_even_over_a_lease_that_once_passed() {
+        let mut obtained = Obtained::default();
+        let offers = BTreeMap::from([(3, offered("192.0.2.150"))]);
+        obtained.upstreams(&ports(), &recorded(), &offers, at(0));
+        let id = LeaseId { address: "192.0.2.150".parse().unwrap(), server: Some("192.0.2.1".parse().unwrap()) };
+        obtained.checked(3, id, true, at(1));
+
+        let after = obtained.upstreams(&ports(), &recorded(), &offers, at(2));
+
+        assert!(!after[2].lease.as_ref().unwrap().internet);
+    }
+
     #[test]
     fn the_lease_networkd_holds_on_a_port_is_reported_with_its_gateway_and_no_internet_yet() {
-        let upstreams = Obtained::default().upstreams(&ports(), &recorded(), at(0));
+        let upstreams = Obtained::default().upstreams(&ports(), &recorded(), &no_offers(), at(0));
 
         let lease = UpstreamLease {
             address: "198.51.100.192".into(),
@@ -187,10 +269,10 @@ mod tests {
         let mut gone = links.clone();
         gone[1].lease = None;
 
-        obtained.upstreams(&ports(), &links, at(0));
-        let renewed = obtained.upstreams(&ports(), &links, at(30));
-        obtained.upstreams(&ports(), &gone, at(40));
-        let again = obtained.upstreams(&ports(), &links, at(50));
+        obtained.upstreams(&ports(), &links, &no_offers(), at(0));
+        let renewed = obtained.upstreams(&ports(), &links, &no_offers(), at(30));
+        obtained.upstreams(&ports(), &gone, &no_offers(), at(40));
+        let again = obtained.upstreams(&ports(), &links, &no_offers(), at(50));
 
         assert_eq!(renewed[0].lease.as_ref().unwrap().obtained, at(0));
         assert_eq!(again[0].lease.as_ref().unwrap().obtained, at(0));
@@ -205,9 +287,9 @@ mod tests {
         let mut elsewhere = links.clone();
         elsewhere[1].lease.as_mut().unwrap().server = Some("198.51.100.2".parse().unwrap());
 
-        obtained.upstreams(&ports(), &links, at(0));
-        let new_address = obtained.upstreams(&ports(), &readdressed, at(10));
-        let new_server = obtained.upstreams(&ports(), &elsewhere, at(20));
+        obtained.upstreams(&ports(), &links, &no_offers(), at(0));
+        let new_address = obtained.upstreams(&ports(), &readdressed, &no_offers(), at(10));
+        let new_server = obtained.upstreams(&ports(), &elsewhere, &no_offers(), at(20));
 
         assert_eq!(new_address[0].lease.as_ref().unwrap().obtained, at(10));
         assert_eq!(new_server[0].lease.as_ref().unwrap().obtained, at(20));
@@ -216,13 +298,13 @@ mod tests {
     #[test]
     fn a_port_unplugged_now_sees_nothing_and_the_times_kept_survive_a_round_trip_through_json() {
         let mut obtained = Obtained::default();
-        obtained.upstreams(&ports(), &recorded(), at(0));
+        obtained.upstreams(&ports(), &recorded(), &no_offers(), at(0));
         let mut unplugged = ports();
         unplugged[0].interface = None;
 
         let kept: Obtained = serde_json::from_str(&serde_json::to_string(&obtained).unwrap()).unwrap();
 
-        assert_eq!(obtained.clone().upstreams(&unplugged, &recorded(), at(5))[0].lease, None);
+        assert_eq!(obtained.clone().upstreams(&unplugged, &recorded(), &no_offers(), at(5))[0].lease, None);
         assert_eq!(kept, obtained);
     }
 
@@ -248,13 +330,13 @@ mod tests {
     #[test]
     fn a_check_that_passes_brings_internet_and_when_it_first_passed_which_stays_while_it_fails() {
         let mut obtained = Obtained::default();
-        obtained.upstreams(&ports(), &recorded(), at(0));
+        obtained.upstreams(&ports(), &recorded(), &no_offers(), at(0));
 
         let passed = obtained.checked(1, wp1(), true, at(3));
-        let up = obtained.upstreams(&ports(), &recorded(), at(4));
+        let up = obtained.upstreams(&ports(), &recorded(), &no_offers(), at(4));
         let passed_again = obtained.checked(1, wp1(), true, at(33));
         let failed = obtained.checked(1, wp1(), false, at(43));
-        let down = obtained.upstreams(&ports(), &recorded(), at(44));
+        let down = obtained.upstreams(&ports(), &recorded(), &no_offers(), at(44));
 
         assert_eq!((passed, passed_again, failed), (true, false, true), "whether the internet changed");
         assert_eq!(internet(&up), (true, Some(at(3))));
@@ -267,15 +349,15 @@ mod tests {
         let links = recorded();
         let mut readdressed = links.clone();
         readdressed[1].lease.as_mut().unwrap().address = "198.51.100.150".parse().unwrap();
-        obtained.upstreams(&ports(), &links, at(0));
+        obtained.upstreams(&ports(), &links, &no_offers(), at(0));
         obtained.checked(1, wp1(), true, at(1));
 
-        let new_lease = obtained.upstreams(&ports(), &readdressed, at(10));
+        let new_lease = obtained.upstreams(&ports(), &readdressed, &no_offers(), at(10));
         let late = obtained.checked(1, wp1(), true, at(11));
 
         assert_eq!(internet(&new_lease), (false, None));
         assert!(!late);
-        assert_eq!(internet(&obtained.upstreams(&ports(), &readdressed, at(12))), (false, None));
+        assert_eq!(internet(&obtained.upstreams(&ports(), &readdressed, &no_offers(), at(12))), (false, None));
     }
 
     #[test]
@@ -284,11 +366,11 @@ mod tests {
         let links = recorded();
         let mut gone = links.clone();
         gone[1].lease = None;
-        obtained.upstreams(&ports(), &links, at(0));
+        obtained.upstreams(&ports(), &links, &no_offers(), at(0));
         obtained.checked(1, wp1(), true, at(1));
 
-        obtained.upstreams(&ports(), &gone, at(10));
-        let back = obtained.upstreams(&ports(), &links, at(20));
+        obtained.upstreams(&ports(), &gone, &no_offers(), at(10));
+        let back = obtained.upstreams(&ports(), &links, &no_offers(), at(20));
         let kept: Obtained = serde_json::from_str(&serde_json::to_string(&obtained).unwrap()).unwrap();
 
         assert_eq!(internet(&back), (false, Some(at(1))));

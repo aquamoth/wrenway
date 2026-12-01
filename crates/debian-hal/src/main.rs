@@ -2,8 +2,9 @@
 //!
 //! It takes its socket from systemd (or binds `--socket` when started by hand), finds its ports,
 //! tells systemd it is ready, then serves the core, telling systemd every 10 seconds that it is
-//! alive, runs the clock, and follows what each port sees upstream and the leases its DHCP server
-//! hands out. It changes nothing on the box when it starts: it waits for the core.
+//! alive, runs the clock, and follows what each port sees upstream (asking on the served ports
+//! itself, with the probe) and the leases its DHCP server hands out. It changes nothing on the box
+//! when it starts: it waits for the core.
 //!
 //! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, the
 //! clock's timer) or its clock's timer fails, 2 when its command line is wrong.
@@ -91,6 +92,7 @@ mod linux {
             r = hal.clock().run(timer) => r.map_err(|e| format!("the clock's timer failed: {e}")),
             () = hal.watch_upstream(kept) => Ok(()),
             () = hal.follow_leases() => Ok(()),
+            () = hal.probe() => Ok(()),
         }
     }
 
