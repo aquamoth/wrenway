@@ -43,11 +43,12 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 /// and few enough bytes that an upload before sign-in can't fill the box's memory.
 const MOST_UPLOADED: usize = 256 * 1024 * 1024;
 
-/// Read what the appliance knows about itself: the installed firmware's version. Whether an update
-/// exists is not known yet; it needs signed release metadata, which comes later.
+/// Read what the appliance knows about itself: the installed firmware's version, and whether the box
+/// runs live, from the install stick. Whether an update exists is not known yet; it needs signed
+/// release metadata, which comes later.
 #[utoipa::path(get, path = "/system", tag = "system", responses((status = 200, body = System)))]
-async fn get_system() -> Json<System> {
-    Json(System::installed())
+async fn get_system(State(engine): State<Arc<Engine>>) -> Json<System> {
+    Json(System::now(engine.runs_live()))
 }
 
 /// Restart the box, keeping everything. It answers once the box has started going down: every

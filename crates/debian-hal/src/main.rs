@@ -33,7 +33,7 @@ mod linux {
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
-        interfaces,
+        interfaces, live,
         ports::{Nic, Port, PortTable},
         systemd,
         timerfd::Timerfd,
@@ -103,7 +103,13 @@ mod linux {
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
         let internet_off_timer =
             Timerfd::new().map_err(|e| format!("can't make the internet off area's timer: {e}"))?;
-        let hal = Arc::new(if cli.ssh { hal.admitting_ssh() } else { hal });
+        let hal = if cli.ssh { hal.admitting_ssh() } else { hal };
+        // Decided once, at boot: `/var` is a RAM drive on a box that runs from the install stick.
+        let live = live::of(Path::new(live::VAR));
+        if live {
+            tracing::info!("the box runs live, from the install stick: /var is in memory");
+        }
+        let hal = Arc::new(hal.running_live(live));
         let kept = runtime.map(|dir| dir.join("upstream.json"));
         // The behaviour suite reads back sooner; the image never sets it.
         let every = drift::read_back_every(std::env::var(drift::READ_BACK_EVERY_VARIABLE).ok().as_deref());

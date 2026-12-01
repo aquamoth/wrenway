@@ -6,7 +6,7 @@
 //! 2. mkosi, at a pinned release, with its tools tree, Debian 13 too, built once and kept in the
 //!    cache (`~/.cache/wrenway/`), so the build doesn't depend on the computer's packages.
 //! 3. mkosi builds the image from `image/`, with the programs passed in as an extra tree.
-//! 4. The partition table is checked against ADR 0001's layout.
+//! 4. The partition table is checked: the install stick's layout, on a 1 GB stick.
 
 use std::{
     io::Read,
@@ -316,17 +316,20 @@ fn deb_data(deb: &[u8]) -> Option<(&str, &[u8])> {
     None
 }
 
-/// Reads the image's partition table, prints it, and checks it against ADR 0001's layout.
+/// Reads the image's partition table, prints it, and checks it is laid out as the install stick, on
+/// a 1 GB stick.
 fn check_layout(raw: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", raw.display());
     let mut first = vec![0u8; 34 * 512];
-    std::fs::File::open(raw)
-        .and_then(|mut f| f.read_exact(&mut first))
-        .map_err(|e| format!("{}: {e}", raw.display()))?;
+    let mut file = std::fs::File::open(raw).map_err(failed)?;
+    file.read_exact(&mut first).map_err(failed)?;
+    let size = file.metadata().map_err(failed)?.len();
     let partitions = layout::read(&first).map_err(|e| format!("{}: {e}", raw.display()))?;
     for p in &partitions {
         println!("xtask: image:   {:<11} {:<14} {:>6} MiB  {}", p.kind.to_string(), p.label, p.size >> 20, p.uuid);
     }
-    layout::check(&partitions).map_err(|e| format!("{}: {e}", raw.display()))
+    println!("xtask: image:   {} MiB in all", size >> 20);
+    layout::check(&partitions, size).map_err(|e| format!("{}: {e}", raw.display()))
 }
 
 /// `$XDG_CACHE_HOME/wrenway`, or `~/.cache/wrenway`.

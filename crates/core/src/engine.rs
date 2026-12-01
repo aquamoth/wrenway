@@ -166,6 +166,9 @@ pub struct Engine {
     on_box: Mutex<Option<Origin>>,
     /// Where a restore stands in this run of the core.
     restoring: Mutex<Restoring>,
+    /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
+    /// last handshake. False until a HAL has connected. The box decides it once, at boot.
+    runs_live: std::sync::atomic::AtomicBool,
 }
 
 /// Where a restore stands in this run of the core.
@@ -251,7 +254,18 @@ impl Engine {
             scrypt: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
             restoring: Mutex::new(Restoring::default()),
+            runs_live: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Whether the box runs live, from the install stick, as the HAL said at its last handshake.
+    pub fn runs_live(&self) -> bool {
+        self.runs_live.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What the HAL said at its handshake: whether the box runs live.
+    pub fn handshake_says_live(&self, live: bool) {
+        self.runs_live.store(live, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Names the core's files that a factory reset erases. Only the first naming counts.

@@ -6,12 +6,14 @@
 #   three dots under it that pulse.
 # - Once it is up: the logo, "Your router is running", how to reach it (router.local, in a white
 #   pill, and "or http://" and the LAN address under it), and at the bottom where the system log
-#   is (Alt+F2).
+#   is (Alt+F2). While it runs live, from the install stick, a line under the address says so:
+#   "Running from the USB stick: nothing is kept after power off".
 #
 # wrenway-screen.service says when the box is up and what the LAN address is, with a message:
 # `plymouth display-message --text=wrenway:192.0.2.1` (or `wrenway:` alone, with no address yet),
-# and `plymouth hide-message` with the same text when it stops, as at shutdown. Messages that don't
-# start with "wrenway:" aren't for this screen.
+# with `live:` after `wrenway:` while the box runs live (`wrenway:live:192.0.2.1`), and `plymouth
+# hide-message` with the same text when it stops, as at shutdown. Messages that don't start with
+# "wrenway:" aren't for this screen.
 #
 # Esc does nothing: Plymouth would show the boot text instead of the picture, and the screen would
 # stay there. The system log is on the second virtual console (Alt+F2).
@@ -33,6 +35,7 @@ fun load() {
     global.logo_png = Image("logo.png");
     global.message_png = Image("message.png");
     global.footer_png = Image("footer.png");
+    global.live_png = Image("live.png");
     global.dot_png = Image("dot.png");
     global.prefix_png = Image("address-prefix.png");
     for (i = 0; i < 10; i++) {
@@ -51,12 +54,14 @@ load();
 global.LOGO_Y = 80;
 global.MESSAGE_Y = 500;
 global.ADDRESS_Y = 835.58;
+global.LIVE_Y = 916;
 global.FOOTER_FROM_BOTTOM = 80;
 global.DOTS_Y = 559;
 
-# Whether the box is up, and its LAN address ("" while it has none).
+# Whether the box is up, its LAN address ("" while it has none), and whether it runs live.
 global.running = 0;
 global.address = "";
+global.live = 0;
 
 # A band across the screen: the image scaled, at its place on a 1920 by 1080 screen.
 fun band(image, y, z) {
@@ -87,6 +92,7 @@ fun layout() {
 
     global.logo = band(global.logo_png, global.LOGO_Y, 1);
     global.message = band(global.message_png, global.MESSAGE_Y, 1);
+    global.live_line = band(global.live_png, global.LIVE_Y, 1);
 
     global.footer = Sprite(scale_image(global.footer_png));
     global.footer.SetPosition(Math.Int(global.origin_x), Window.GetY() + global.height - Math.Int(global.FOOTER_FROM_BOTTOM * global.scale), 1);
@@ -143,6 +149,7 @@ fun show_address() {
 fun show() {
     global.message.SetOpacity(global.running);
     global.footer.SetOpacity(global.running);
+    global.live_line.SetOpacity(global.running * global.live);
     for (i = 0; i < 3; i++) {
         global.dot[i].SetOpacity(0);
     }
@@ -153,6 +160,11 @@ fun on_display_message(text) {
     if (text.SubString(0, 8) == "wrenway:") {
         global.running = 1;
         global.address = text.SubString(8, text.Length());
+        global.live = 0;
+        if (global.address.SubString(0, 5) == "live:") {
+            global.live = 1;
+            global.address = global.address.SubString(5, global.address.Length());
+        }
         show();
     }
 }

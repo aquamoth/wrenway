@@ -1,6 +1,6 @@
-//! The image's partition table, read from its GPT, and the check that it is laid out as ADR 0001
-//! says: the EFI partition, slot A's `/usr` and its verity hashes, an empty slot B of the same
-//! size, and `/var` last, where it can grow.
+//! A disk image's partition table, read from its GPT; the check that the image is laid out as the
+//! install stick: the EFI system partition and slot A's `/usr` and its verity hashes, minimized,
+//! on a 1 GB stick; and whether a disk holds an install (the hands-on lab's box).
 
 use std::fmt;
 
@@ -81,35 +81,52 @@ pub fn read(disk: &[u8]) -> Result<Vec<Partition>, String> {
     Ok(partitions)
 }
 
-/// Whether the partitions are laid out as ADR 0001 says, with what is wrong if they aren't.
-pub fn check(partitions: &[Partition]) -> Result<(), String> {
+/// Whether the image is laid out as the install stick, with what is wrong if it isn't: the EFI
+/// system partition and slot A (`/usr` and its verity hashes, both named for the image), nothing
+/// else, slot A no bigger than the box's slot it is copied into, and all of it, `size` bytes, on a
+/// 1 GB stick.
+pub fn check(partitions: &[Partition], size: u64) -> Result<(), String> {
     let kinds: Vec<Kind> = partitions.iter().map(|p| p.kind).collect();
-    let expected = [Kind::Esp, Kind::Usr, Kind::UsrVerity, Kind::Usr, Kind::UsrVerity, Kind::Var];
+    let expected = [Kind::Esp, Kind::Usr, Kind::UsrVerity];
     if kinds != expected {
         let list = |kinds: &[Kind]| kinds.iter().map(Kind::to_string).collect::<Vec<_>>().join(", ");
         return Err(format!("the partitions are {}, not {}", list(&kinds), list(&expected)));
     }
-    let (a, a_verity, b, b_verity) = (&partitions[1], &partitions[2], &partitions[3], &partitions[4]);
-    if a.label == EMPTY || a_verity.label != a.label {
+    let (a, a_verity) = (&partitions[1], &partitions[2]);
+    if a.label == EMPTY || a.label.is_empty() || a_verity.label != a.label {
         return Err(format!(
             "slot A is labelled {:?} and its hashes {:?}: both should name the image",
             a.label, a_verity.label
         ));
     }
-    if b.label != EMPTY || b_verity.label != EMPTY {
-        return Err(format!("slot B is labelled {:?} and its hashes {:?}, not {EMPTY:?}", b.label, b_verity.label));
-    }
-    if a.size != b.size || a_verity.size != b_verity.size {
+    if a.size > SLOT || a_verity.size > SLOT_VERITY {
         return Err(format!(
-            "slot B ({} and {} bytes) isn't the size of slot A ({} and {} bytes)",
-            b.size, b_verity.size, a.size, a_verity.size
+            "slot A ({} and {} bytes) is bigger than the box's slot ({SLOT} and {SLOT_VERITY} bytes)",
+            a.size, a_verity.size
         ));
+    }
+    if size > STICK {
+        return Err(format!("the image is {} MiB, more than a 1 GB stick holds ({} MiB)", size >> 20, STICK >> 20));
     }
     Ok(())
 }
 
+/// Whether a disk holds an install, from its first bytes (as [`read`] takes them): it has a `/var`
+/// partition, as the box's disk has once Wrenway is installed on it, and the stick never has.
+pub fn holds_install(disk: &[u8]) -> bool {
+    read(disk).is_ok_and(|partitions| partitions.iter().any(|p| p.kind == Kind::Var))
+}
+
 /// The label of a slot that holds nothing (systemd-sysupdate's).
 const EMPTY: &str = "_empty";
+
+/// The box's slot A, which the installer copies the stick's into (ADR 0001): `/usr`, and its
+/// verity hashes.
+const SLOT: u64 = 2 << 30;
+const SLOT_VERITY: u64 = 64 << 20;
+
+/// What a 1 GB stick holds, in whole MiB: 1,000,000,000 bytes is 953.7 MiB.
+const STICK: u64 = (1_000_000_000 >> 20) << 20;
 
 /// A GUID as text, from its mixed-endian form on disk.
 fn guid(b: &[u8]) -> String {
@@ -173,20 +190,31 @@ mod tests {
     const USR_VERITY: &str = "77ff5f63-e7b6-4633-acf4-1565b864c0e6";
     const VAR: &str = "4d21b016-b534-45c2-a9fb-5c16e091fd2d";
 
-    fn adr_layout() -> Vec<(&'static str, &'static str, u64)> {
+    /// The install stick as built: the EFI system partition and slot A, minimized.
+    fn stick() -> Vec<(&'static str, &'static str, u64)> {
+        vec![(ESP, "ESP", 100 * MIB), (USR, "wrenway_0.1.0", 226 * MIB), (USR_VERITY, "wrenway_0.1.0", 2 * MIB)]
+    }
+
+    /// The image file of a stick with these partitions: theirs and a MiB of tables around them.
+    fn image_size(partitions: &[(&str, &str, u64)]) -> u64 {
+        partitions.iter().map(|p| p.2).sum::<u64>() + 2 * MIB
+    }
+
+    /// A box's disk as ADR 0001 lays it out, which the installer writes.
+    fn installed() -> Vec<(&'static str, &'static str, u64)> {
         vec![
             (ESP, "ESP", 512 * MIB),
             (USR, "wrenway_0.1.0", 2048 * MIB),
             (USR_VERITY, "wrenway_0.1.0", 64 * MIB),
             (USR, "_empty", 2048 * MIB),
             (USR_VERITY, "_empty", 64 * MIB),
-            (VAR, "wrenway-var", 512 * MIB),
+            (VAR, "wrenway-var", 16384 * MIB),
         ]
     }
 
     #[test]
     fn the_table_reads_each_partitions_kind_label_uuid_and_size_in_order() {
-        let partitions = read(&disk(&adr_layout())).unwrap();
+        let partitions = read(&disk(&installed())).unwrap();
 
         assert_eq!(partitions.len(), 6);
         assert_eq!(partitions[0].kind, Kind::Esp);
@@ -209,36 +237,64 @@ mod tests {
     }
 
     #[test]
-    fn adr_0001s_layout_passes() {
-        assert_eq!(check(&read(&disk(&adr_layout())).unwrap()), Ok(()));
+    fn the_stick_as_built_passes() {
+        assert_eq!(check(&read(&disk(&stick())).unwrap(), image_size(&stick())), Ok(()));
     }
 
     #[test]
-    fn a_missing_slot_b_fails() {
-        let mut layout = adr_layout();
-        layout.drain(3..5);
+    fn a_stick_with_a_slot_b_or_a_var_fails() {
+        let mut with_var = stick();
+        with_var.push((VAR, "wrenway-var", 512 * MIB));
 
-        let error = check(&read(&disk(&layout)).unwrap()).unwrap_err();
+        let error = check(&read(&disk(&with_var)).unwrap(), image_size(&with_var)).unwrap_err();
+        let full = check(&read(&disk(&installed())).unwrap(), image_size(&installed())).unwrap_err();
 
-        assert_eq!(
-            error,
-            "the partitions are esp, usr, usr-verity, var, not esp, usr, usr-verity, usr, usr-verity, var"
-        );
+        assert_eq!(error, "the partitions are esp, usr, usr-verity, var, not esp, usr, usr-verity");
+        assert!(full.starts_with("the partitions are esp, usr, usr-verity, usr, usr-verity, var, not"), "{full}");
     }
 
     #[test]
-    fn a_slot_b_that_holds_something_fails() {
-        let mut layout = adr_layout();
-        layout[3].1 = "wrenway_0.0.9";
+    fn a_stick_that_no_longer_fits_a_1_gb_stick_fails() {
+        let mut grown = stick();
+        grown[1].2 = 900 * MIB;
 
-        assert!(check(&read(&disk(&layout)).unwrap()).unwrap_err().starts_with("slot B is labelled"));
+        let error = check(&read(&disk(&grown)).unwrap(), image_size(&grown)).unwrap_err();
+
+        assert_eq!(error, "the image is 1004 MiB, more than a 1 GB stick holds (953 MiB)");
     }
 
     #[test]
-    fn a_slot_b_smaller_than_slot_a_fails() {
-        let mut layout = adr_layout();
-        layout[3].2 = 1024 * MIB;
+    fn a_stick_that_just_fits_a_1_gb_stick_passes() {
+        let mut grown = stick();
+        grown[1].2 = 849 * MIB;
 
-        assert!(check(&read(&disk(&layout)).unwrap()).unwrap_err().starts_with("slot B ("));
+        assert_eq!(check(&read(&disk(&grown)).unwrap(), image_size(&grown)), Ok(()));
+    }
+
+    #[test]
+    fn a_slot_a_that_doesnt_name_the_image_fails() {
+        let mut stick = stick();
+        stick[2].1 = "wrenway_0.0.9";
+
+        let error = check(&read(&disk(&stick)).unwrap(), image_size(&stick)).unwrap_err();
+
+        assert!(error.starts_with("slot A is labelled"), "{error}");
+    }
+
+    #[test]
+    fn a_slot_a_bigger_than_the_boxs_slot_fails() {
+        let mut stick = stick();
+        stick[2].2 = 65 * MIB;
+
+        let error = check(&read(&disk(&stick)).unwrap(), image_size(&stick)).unwrap_err();
+
+        assert!(error.starts_with("slot A ("), "{error}");
+    }
+
+    #[test]
+    fn a_disk_holds_an_install_when_it_has_a_var_partition() {
+        assert!(holds_install(&disk(&installed())));
+        assert!(!holds_install(&disk(&stick())));
+        assert!(!holds_install(&vec![0u8; 34 * SECTOR]), "an empty disk");
     }
 }

@@ -15,12 +15,16 @@ pub struct SystemStatus {
     /// which comes later.
     #[schema(example = "0.1.0")]
     pub version: String,
+    /// Whether the box runs live: from the install stick, its state in memory, so nothing is kept
+    /// after power off. As the box decided at boot; `false` until the appliance has reached its
+    /// hardware since it started.
+    pub live: bool,
 }
 
 impl System {
-    /// The appliance as it runs now.
-    pub fn installed() -> Self {
-        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned() } }
+    /// The appliance as it runs now: live from the install stick, or not.
+    pub fn now(live: bool) -> Self {
+        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live } }
     }
 }
 

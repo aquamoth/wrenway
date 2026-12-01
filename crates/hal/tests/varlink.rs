@@ -105,6 +105,28 @@ async fn a_hal_of_another_contract_version_says_so_in_the_handshake() {
 }
 
 #[tokio::test]
+async fn the_handshake_says_whether_the_box_runs_live() {
+    let mock = MockHal::new();
+    let installed = Served::start(mock.clone()).client().handshake().await.unwrap();
+    mock.set_live(true);
+
+    let live = Served::start(mock).client().handshake().await.unwrap();
+
+    assert!(!installed.live);
+    assert!(live.live);
+}
+
+#[test]
+fn the_handshake_of_a_hal_from_before_live_still_reads_so_it_can_be_refused_by_its_version() {
+    let older = serde_json::json!({ "contract_version": 12, "product": "an older HAL", "ports": [1, 2] });
+
+    let handshake: wrenway_hal::Handshake = serde_json::from_value(older).unwrap();
+
+    assert_eq!(handshake.contract_version, 12);
+    assert!(!handshake.live);
+}
+
+#[tokio::test]
 async fn the_clock_is_the_hals_and_tells_the_moment_and_how_long_ago_the_box_booted() {
     let mock = MockHal::new();
     let then: jiff::Timestamp = "2031-02-03T04:05:06Z".parse().unwrap();

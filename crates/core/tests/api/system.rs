@@ -7,8 +7,17 @@ use crate::support::{PASSWORD, TestCore};
 async fn the_system_names_the_installed_version_and_nothing_about_updates() {
     let core = TestCore::start().await;
 
-    let expected = json!({ "status": { "version": env!("CARGO_PKG_VERSION") } });
+    let expected = json!({ "status": { "version": env!("CARGO_PKG_VERSION"), "live": false } });
     assert_eq!(core.get("/api/v1/system").await, (200, expected));
+}
+
+#[tokio::test]
+async fn the_system_says_it_runs_live_when_its_hal_says_the_box_runs_from_the_install_stick() {
+    let core = TestCore::running_live().await;
+
+    let (status, system) = core.get("/api/v1/system").await;
+
+    assert_eq!((status, &system["status"]["live"]), (200, &json!(true)));
 }
 
 #[tokio::test]

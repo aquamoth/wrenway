@@ -69,7 +69,8 @@ const HOLD: Duration = Duration::from_secs(300);
 
 /// A machine as `lab up` planned it. While its `hold` file exists, stopping doesn't end it: the
 /// lab writes its `stopped` file, and starts it again, with the same command line, once `hold` is
-/// gone. That is how `lab reset` writes the box's disk again under a running lab.
+/// gone, with the command line the plan has then. That is how `lab reset` empties the box's disk
+/// and plugs its stick in under a running lab.
 struct Machine {
     name: String,
     argv: Vec<String>,
@@ -82,14 +83,19 @@ struct Machine {
 impl Machine {
     /// Starts its QEMU, its output appended to its log.
     fn start(&self) -> Result<Child, String> {
+        self.start_as(&self.argv)
+    }
+
+    /// Starts its QEMU with this command line, its output appended to its log.
+    fn start_as(&self, argv: &[String]) -> Result<Child, String> {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.log)
             .map_err(|e| format!("{}: {e}", self.log.display()))?;
         let err = log.try_clone().map_err(|e| e.to_string())?;
-        Command::new(&self.argv[0])
-            .args(&self.argv[1..])
+        Command::new(&argv[0])
+            .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(err)
@@ -110,7 +116,8 @@ impl Drop for Started {
     }
 }
 
-fn supervise(plan: &Path) -> Result<(), String> {
+fn supervise(plan_file: &Path) -> Result<(), String> {
+    let plan = plan_file;
     let text = fs::read_to_string(plan).map_err(|e| format!("{}: {e}", plan.display()))?;
     let plan: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", plan.display()))?;
     let path = |v: &Value| PathBuf::from(v.as_str().unwrap_or_default());
@@ -190,7 +197,9 @@ fn supervise(plan: &Path) -> Result<(), String> {
                 }
                 say(&format!("the {name} was held longer than {} seconds, so it stays off", HOLD.as_secs()));
             } else {
-                match machine.start() {
+                // As the plan says now: `lab reset` may have changed it (the box's stick).
+                let argv = argv_now(plan_file, name).unwrap_or_else(|| machine.argv.clone());
+                match machine.start_as(&argv) {
                     Ok(child) => {
                         say(&format!("the {name} starts again"));
                         again.push((name.clone(), child));
@@ -208,6 +217,13 @@ fn supervise(plan: &Path) -> Result<(), String> {
     let _ = fs::remove_file(&ready);
     say("down");
     Ok(())
+}
+
+/// A machine's command line as the plan file says it now.
+fn argv_now(plan: &Path, name: &str) -> Option<Vec<String>> {
+    let plan: Value = serde_json::from_str(&fs::read_to_string(plan).ok()?).ok()?;
+    let machine = plan["machines"].as_array()?.iter().find(|m| m["name"] == name)?;
+    Some(machine["argv"].as_array()?.iter().filter_map(|a| a.as_str().map(String::from)).collect())
 }
 
 /// The cables: a bridge per box port, the box's taps on them, the ISP's end of its cable on port 1

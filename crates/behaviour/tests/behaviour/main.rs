@@ -13,6 +13,7 @@ mod drift;
 mod first_boot;
 mod hearing;
 mod internet_off;
+mod live;
 mod networks;
 mod observations;
 mod presence;

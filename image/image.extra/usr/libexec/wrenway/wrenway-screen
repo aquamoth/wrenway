@@ -1,10 +1,11 @@
 #!/bin/sh
 # Tells the box's screen (Plymouth, with Wrenway's theme) that the box is up and what its LAN
 # address is: the LAN bridge's (`lan`, as the HAL names it), for devices that can't resolve .local
-# names. It looks every 2 seconds and tells it again when the address changes, or when plymouthd
-# didn't take the last message. When it stops, as at shutdown, it takes the message back, and the
-# screen shows the pulsing dots again. wrenway-screen.service runs it; wrenway.script says what
-# the messages are.
+# names; and whether it runs live, from the install stick, so nothing is kept after power off. It
+# looks every 2 seconds and tells it again when the address changes, or when plymouthd didn't take
+# the last message. When it stops, as at shutdown, it takes the message back, and the screen shows
+# the pulsing dots again. wrenway-screen.service runs it; wrenway.script says what the messages
+# are.
 set -uf
 
 shown=
@@ -15,11 +16,15 @@ hide() {
 }
 trap hide TERM INT
 
+# Live is one fact, decided once at boot: /var is a RAM drive (wrenway-var-generator).
+live=
+[ "$(stat -f -c %T /var 2>/dev/null)" = tmpfs ] && live=live:
+
 while :; do
     # `ip -o` prints an address on one line: "7: lan    inet 192.0.2.1/24 brd ... scope global lan".
     set -- $(ip -4 -o address show dev lan scope global 2>/dev/null)
-    message="wrenway:"
-    [ $# -ge 4 ] && message="wrenway:${4%/*}"
+    message="wrenway:$live"
+    [ $# -ge 4 ] && message="wrenway:$live${4%/*}"
 
     # Only while plymouthd runs: with no screen to tell, there is nothing to say.
     if [ "$message" != "$shown" ] && plymouth --ping; then

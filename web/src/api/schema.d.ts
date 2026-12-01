@@ -579,8 +579,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read what the appliance knows about itself: the installed firmware's version. Whether an update
-         *     exists is not known yet; it needs signed release metadata, which comes later.
+         * Read what the appliance knows about itself: the installed firmware's version, and whether the box
+         *     runs live, from the install stick. Whether an update exists is not known yet; it needs signed
+         *     release metadata, which comes later.
          */
         get: operations["get_system"];
         put?: never;
@@ -2070,6 +2071,12 @@ export interface components {
         };
         /** @description What the appliance knows about itself. Only the appliance writes it. */
         SystemStatus: {
+            /**
+             * @description Whether the box runs live: from the install stick, its state in memory, so nothing is kept
+             *     after power off. As the box decided at boot; `false` until the appliance has reached its
+             *     hardware since it started.
+             */
+            live: boolean;
             /**
              * @description The installed firmware's version, such as `0.1.0`. Until there are firmware images, the
              *     core's own. Nothing says yet whether an update exists: that needs signed release metadata,

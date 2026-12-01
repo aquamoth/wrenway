@@ -17,6 +17,8 @@ pub struct SimHal {
     pub contract_version: u32,
     /// Which box it is, as its handshake names it.
     pub box_id: String,
+    /// Whether the simulated box runs live, from the install stick (`run --live`).
+    pub live: bool,
 }
 
 #[async_trait]
@@ -28,6 +30,7 @@ impl Hal for SimHal {
             product: "wrenway-simulator".into(),
             ports: world::PORTS.collect(),
             box_id: self.box_id.clone(),
+            live: self.live,
         })
     }
 

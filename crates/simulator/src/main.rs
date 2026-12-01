@@ -62,6 +62,10 @@ enum Command {
         /// configuration file from one restored onto another shows.
         #[arg(long, value_name = "ID", default_value = DEFAULT_BOX)]
         box_id: String,
+        /// Run live, as a box booted from the install stick: its state in memory. The handshake says
+        /// so.
+        #[arg(long)]
+        live: bool,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -203,15 +207,17 @@ async fn run(cli: Cli) -> Result<(), String> {
         snmp_port: wrenway_snmp::DEVELOPMENT_PORT,
         since_boot: "1h".into(),
         box_id: DEFAULT_BOX.into(),
+        live: false,
     };
     match cli.command.unwrap_or(run) {
-        Command::Run { contract_version, core_https, snmp_port, since_boot, box_id } => {
+        Command::Run { contract_version, core_https, snmp_port, since_boot, box_id, live } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
                 .ok()
                 .filter(|d| !d.is_negative())
                 .ok_or_else(|| format!("--since-boot: not a duration: {since_boot}"))?;
-            serve(cli.socket, cli.control, contract_version, core_https, snmp_port, since_boot, box_id).await
+            let says = Says { contract_version, box_id, live };
+            serve(cli.socket, cli.control, says, core_https, snmp_port, since_boot).await
         }
         Command::Snmp { kind, ip_address, hardware_address, name, model } => {
             let kind = match kind {
@@ -307,20 +313,27 @@ fn print_upstream(
     Ok(())
 }
 
+/// What the simulated box says of itself in its handshake.
+struct Says {
+    contract_version: u32,
+    box_id: String,
+    live: bool,
+}
+
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM, or until the core turns
 /// the box off.
 async fn serve(
     socket: Endpoint,
     control: Endpoint,
-    contract_version: u32,
+    says: Says,
     core_https: SocketAddr,
     snmp_port: u16,
     since_boot: jiff::SignedDuration,
-    box_id: String,
 ) -> Result<(), String> {
     let world = Arc::new(world::World::new(core_https, snmp_port));
     world.set_since_boot(since_boot);
-    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id });
+    let Says { contract_version, box_id, live } = says;
+    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, live });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
     let socket = hal_server.endpoint().clone();

@@ -46,6 +46,7 @@
 //! - [`observations`]: the observation stream.
 //! - [`hal`]: the contract as this HAL answers it, area by area.
 //! - [`systemd`]: the socket systemd hands over, and `READY=1` and `WATCHDOG=1` back.
+//! - [`live`]: whether the box runs live, from the file system on `/var`, read once at the start.
 //! - [`power`]: turning the box off and restarting it, and the OS's part of a factory reset, through
 //!   PID 1.
 //!
@@ -66,6 +67,7 @@ pub mod internet;
 pub mod internet_off;
 pub mod leases;
 pub mod listening;
+pub mod live;
 #[cfg(target_os = "linux")]
 pub mod neighbours;
 pub mod observations;

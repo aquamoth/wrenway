@@ -6,8 +6,9 @@
 //! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
-//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_failing`] makes it fail
-//! every area it is handed and every system call (factory reset, power off, reboot), and
+//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_live`] makes it run live,
+//! [`MockHal::set_failing`] makes it fail every area it is handed and every system call (factory
+//! reset, power off, reboot), and
 //! [`MockHal::set_panicking`] makes it panic on each, as a HAL with a bug.
 
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,8 @@ struct Inner {
     ports: Vec<u32>,
     /// Which box it is, as the handshake names it.
     box_id: String,
+    /// Whether the handshake says the box runs live.
+    live: bool,
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
     since_boot: jiff::SignedDuration,
@@ -76,6 +79,7 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
                 box_id: MOCK_BOX.into(),
+                live: false,
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
                 calls: Vec::new(),
@@ -99,6 +103,12 @@ impl MockHal {
     /// The ports of the box, as the handshake names them from now on.
     pub fn set_ports(&self, ports: Vec<u32>) {
         self.lock().ports = ports;
+    }
+
+    /// Whether the box runs live, as the handshake says from now on: from install media, its state
+    /// in memory.
+    pub fn set_live(&self, live: bool) {
+        self.lock().live = live;
     }
 
     pub fn set_time(&self, now: jiff::Timestamp) {
@@ -234,6 +244,7 @@ impl Hal for MockHal {
             product: "mock HAL".into(),
             ports: inner.ports.clone(),
             box_id: inner.box_id.clone(),
+            live: inner.live,
         })
     }
 

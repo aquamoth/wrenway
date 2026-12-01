@@ -1,15 +1,20 @@
-//! `cargo xtask lab`: the hands-on lab. The box's image, unchanged, and a desktop client on its LAN
-//! port, in QEMU/KVM on the developer's computer, with real internet and without root.
+//! `cargo xtask lab`: the hands-on lab. The box with an empty disk and the newest build as its USB
+//! stick, and a desktop client on its LAN port, in QEMU/KVM on the developer's computer, with real
+//! internet and without root.
 //!
-//! - `lab up [--debug]` boots the newest build of the shipped image (or the debug one) and the
-//!   client, then opens the client's window. It returns once both are running.
+//! - `lab up [--debug]` boots the box and the client, then opens the client's window. It returns
+//!   once both are running. The box's USB stick is the newest build of the shipped image (or the
+//!   debug one), plugged in only while the box's disk holds no install: a box with an empty disk
+//!   boots live from its stick, an installed one from its disk.
 //! - `lab desktop` opens the client's window again; closing it leaves the client running.
 //! - `lab screen` opens a window on the box's screen, as a display plugged into the box shows it.
 //! - `lab down` shuts both down (the power button, then QEMU's own quit) and closes the window.
 //! - `lab cable <port> up|down` plugs or pulls the cable of one of the box's ports, and `lab isp
 //!   <port>` moves the ISP's cable to that port and the client's to the other (see `lab/cables.rs`).
-//! - `lab reset [--debug]` writes the box's disk again from the newest build, so first boot comes
-//!   again: under a running lab it shuts the box down, writes its disk and starts it again.
+//! - `lab stick out|in` pulls the box's USB stick or plugs it in again, while the box runs.
+//! - `lab reset [--debug]` empties the box's disk and its firmware's variables and plugs its stick
+//!   in, so the box boots live from its stick, as a new box does: under a running lab it shuts the
+//!   box down, empties them and starts it again. A new build does the same at the next `lab up`.
 //!
 //! Exit codes: 0 when done, 1 when it couldn't be done (it says why), 2 when the command line is
 //! wrong. Nothing waits for a keypress.
@@ -24,13 +29,14 @@
 //!   a lease and forwarding DNS to the computer's own DNS servers, and NAT out of `uplink`, which
 //!   reaches no private address;
 //! - the box: q35, one PCIe root port per NIC, so port 1 (the WAN side) and port 2 (the LAN) are
-//!   numbered by their PCI addresses; its disk a copy-on-write layer over the image; its screen
-//!   served over SPICE on a Unix socket, as the client's display is;
+//!   numbered by their PCI addresses; its disk an empty virtio disk of 32 GB, kept from run to run
+//!   with its firmware's variables; its USB stick a copy of the image, read-only, on an xHCI
+//!   controller; its screen served over SPICE on a Unix socket, as the client's display is;
 //! - the client, built from `lab/client/` the first time, with a fixed hardware address, its
 //!   display served over SPICE on a Unix socket, which `remote-viewer` opens.
 //!
-//! What persists is in `target/lab/` (the disks, the firmware's variables, the logs); the sockets
-//! and process IDs of the running lab are in `$XDG_RUNTIME_DIR/wrenway-lab/`.
+//! What persists is in `target/lab/` (the disks, the stick, the firmware's variables, the logs);
+//! the sockets and process IDs of the running lab are in `$XDG_RUNTIME_DIR/wrenway-lab/`.
 
 mod cables;
 mod client;
@@ -53,7 +59,8 @@ const USAGE: &str =
        cargo xtask lab down                stop everything
        cargo xtask lab cable 1|2 up|down   plug or pull the cable of the box's port 1 or 2
        cargo xtask lab isp 1|2             move the ISP's cable to that port, and the client's to the other
-       cargo xtask lab reset [--debug]     write the box's disk again from the newest build: first boot again";
+       cargo xtask lab stick out|in        pull the box's USB stick, or plug it in again
+       cargo xtask lab reset [--debug]     empty the box's disk and plug its stick in: it boots live, as a new box";
 
 /// The box's ports.
 const PORTS: [u8; 2] = [1, 2];
@@ -72,8 +79,14 @@ const BOX_PORT1_MAC: &str = "52:54:00:00:01:01";
 const BOX_PORT2_MAC: &str = "52:54:00:00:01:02";
 const CLIENT_MAC: &str = "52:54:00:00:02:01";
 
-/// The box's disk: room for `/var` to grow to its 16 GiB cap at first boot.
-const BOX_DISK: &str = "20G";
+/// The box's own disk, which the installer writes: 32 GB, room for ADR 0001's layout with `/var` at
+/// its 16 GiB cap.
+const BOX_DISK: u64 = 32_000_000_000;
+
+/// The box's USB stick, as QEMU names it: its device (which `lab stick` plugs and pulls) and the
+/// image behind it (which stays while the stick is out).
+const STICK: &str = "stick";
+const STICK_IMAGE: &str = "stick-image";
 
 /// How long `lab down` waits for the machines to shut down by themselves.
 const SHUTDOWN: Duration = Duration::from_secs(90);
@@ -136,6 +149,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ["isp", port] if port_number(port).is_some() => {
             Lab::here().and_then(|lab| cables::isp(&lab, port_number(port).expect("checked")))
         }
+        ["stick", state @ ("out" | "in")] => stick(*state == "in"),
         ["reset"] => reset(false),
         ["reset", "--debug"] => reset(true),
         // Run by `lab up`, inside the lab's namespace.
@@ -223,8 +237,9 @@ fn up(debug: bool) -> Result<(), String> {
     for entry in fs::read_dir(&lab.run).map_err(|e| format!("{}: {e}", lab.run.display()))?.flatten() {
         let _ = fs::remove_file(entry.path());
     }
-    let box_disk = disk(&lab, &format!("box-{profile}"), &image, Some(BOX_DISK))?;
-    let client_disk = disk(&lab, "client", &client_image, None)?;
+    let the_box = box_disks(&lab, profile, &image)?;
+    let stick_in = !holds_install(&the_box.disk)?;
+    let client_disk = disk(&lab, "client", &client_image)?;
 
     let machine = |name: &str, argv: Vec<String>| {
         serde_json::json!({
@@ -239,7 +254,10 @@ fn up(debug: bool) -> Result<(), String> {
     let plan = serde_json::json!({
         "dns": upstream_dns()?,
         "ready": lab.socket("ready"),
-        "machines": [machine("box", box_qemu(&lab, &box_disk)), machine("client", client_qemu(&lab, &client_disk))],
+        "machines": [
+            machine("box", box_qemu(&lab, &the_box, stick_in)),
+            machine("client", client_qemu(&lab, &client_disk)),
+        ],
     });
     let plan_file = lab.run.join("plan.json");
     fs::write(&plan_file, serde_json::to_string_pretty(&plan).expect("JSON"))
@@ -248,7 +266,13 @@ fn up(debug: bool) -> Result<(), String> {
     let profile_file = lab.run.join("profile");
     fs::write(&profile_file, profile).map_err(|e| format!("{}: {e}", profile_file.display()))?;
 
-    say(&format!("booting the box ({profile} image) and the client"));
+    if stick_in {
+        say(&format!("booting the box live from its USB stick ({profile} image, its disk empty) and the client"));
+    } else {
+        say(&format!(
+            "booting the box from its disk, which holds an install, with no USB stick ({profile} image), and the client"
+        ));
+    }
     let log = lab.state.join("lab.log");
     let xtask = std::env::current_exe().map_err(|e| format!("can't find this program: {e}"))?;
     // pasta may only run programs in /usr/bin (its AppArmor profile), so a shell starts this one.
@@ -347,12 +371,13 @@ fn down() -> Result<(), String> {
     Ok(())
 }
 
-/// `lab reset [--debug]`: the box's disk again from the newest build of its image, as installing a
-/// new build on the box wipes it, so first boot comes again. With the lab down it writes the disk
-/// of the image named (the shipped one by default) for the next `lab up`. With the lab up it resets
-/// the box that runs: it shuts it down while holding it, writes its disk, and lets the lab start it
-/// again with its cables as they were. The client runs on, but its carrier drops while the box is
-/// down, as a device cabled into it sees, so it asks the new box for an address (`lab/cables.rs`).
+/// `lab reset [--debug]`: the box as a new box, its disk empty and its firmware's variables new,
+/// with the newest build of its image as its USB stick, plugged in: it boots live from the stick.
+/// With the lab down it empties those of the image named (the shipped one by default) for the next
+/// `lab up`. With the lab up it resets the box that runs: it shuts it down while holding it,
+/// empties its disk, and lets the lab start it again with its stick in and its cables as they
+/// were. The client runs on, but its carrier drops while the box is down, as a device cabled into
+/// it sees, so it asks the new box for an address (`lab/cables.rs`).
 fn reset(debug: bool) -> Result<(), String> {
     let lab = Lab::here()?;
     let running = lab.running().map(|_| fs::read_to_string(lab.run.join("profile")).unwrap_or_default());
@@ -374,9 +399,9 @@ fn reset(debug: bool) -> Result<(), String> {
     if running.is_none() {
         fs::create_dir_all(&lab.state).map_err(|e| format!("{}: {e}", lab.state.display()))?;
         wipe(&lab, &name);
-        disk(&lab, &name, &image, Some(BOX_DISK))?;
-        say(&format!("the box's disk is written again from {}", image.display()));
-        say(&format!("`cargo xtask lab up{flag}` boots it to first boot"));
+        box_disks(&lab, profile, &image)?;
+        say(&format!("the box's disk is empty, and its stick is {}", image.display()));
+        say(&format!("`cargo xtask lab up{flag}` boots it live from its stick"));
         return Ok(());
     }
 
@@ -397,8 +422,10 @@ fn reset(debug: bool) -> Result<(), String> {
         }
     }
     wipe(&lab, &name);
-    disk(&lab, &name, &image, Some(BOX_DISK))?;
-    say(&format!("the box's disk is written again from {}", image.display()));
+    let the_box = box_disks(&lab, profile, &image)?;
+    // The lab starts the box again as the plan says: now with its stick in, whatever it had.
+    replan(&lab, "box", box_qemu(&lab, &the_box, true))?;
+    say(&format!("the box's disk is empty, and its stick is {}", image.display()));
     // The sockets the box's QEMU made.
     for file in ["box.qmp", "box.console", "box.spice"] {
         let _ = fs::remove_file(lab.socket(file));
@@ -412,7 +439,7 @@ fn reset(debug: bool) -> Result<(), String> {
         ));
     }
     cables::box_started(&lab, &cables)?;
-    say("the box starts again, to first boot");
+    say("the box starts again, live from its stick");
     if screen {
         if let Some(viewer) = lab.viewer(&SCREEN) {
             signal(viewer, rustix::process::Signal::TERM);
@@ -423,6 +450,43 @@ fn reset(debug: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `lab stick out|in`: pulls the box's USB stick, or plugs it in again, as a person does while the
+/// box runs. The box sees it go or come at once; a box that reboots meanwhile keeps it as it is.
+fn stick(plug: bool) -> Result<(), String> {
+    let lab = Lab::here()?;
+    if lab.running().is_none() {
+        return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
+    }
+    let qmp = lab.socket("box.qmp");
+    let plugged = stick_plugged(&qmp)?;
+    match (plug, plugged) {
+        (true, true) => say("the stick is already in"),
+        (false, false) => say("the stick is already out"),
+        (true, false) => {
+            qmp::execute_with(
+                &qmp,
+                "device_add",
+                serde_json::json!({
+                    "driver": "usb-storage", "id": STICK, "bus": "xhci.0", "drive": STICK_IMAGE, "removable": true,
+                }),
+            )?;
+            say("the stick is in");
+        }
+        (false, true) => {
+            qmp::execute_with(&qmp, "device_del", serde_json::json!({ "id": STICK }))?;
+            say("the stick is out");
+        }
+    }
+    Ok(())
+}
+
+/// Whether the box's USB stick is plugged in, as its QEMU says.
+fn stick_plugged(qmp: &Path) -> Result<bool, String> {
+    let devices = qmp::execute_with(qmp, "qom-list", serde_json::json!({ "path": "/machine/peripheral" }))
+        .map_err(|e| format!("the box isn't running ({e})"))?;
+    Ok(devices.as_array().into_iter().flatten().any(|device| device["name"] == STICK))
 }
 
 /// A machine held by `lab reset`: its hold file, removed when this is dropped, which lets the lab
@@ -557,14 +621,12 @@ fn upstream_dns() -> Result<Vec<String>, String> {
 }
 
 /// A machine's disk: a copy-on-write layer over `image`, kept from run to run, with the firmware's
-/// variables next to it. A new build of the image starts both again, as installing a new build on
-/// the box wipes it.
-fn disk(lab: &Lab, name: &str, image: &Path, size: Option<&str>) -> Result<PathBuf, String> {
+/// variables next to it. A new build of the image starts both again.
+fn disk(lab: &Lab, name: &str, image: &Path) -> Result<PathBuf, String> {
     let disk = lab.state.join(format!("{name}.qcow2"));
     let vars = lab.state.join(format!("{name}.vars.fd"));
     let stamp = lab.state.join(format!("{name}.base"));
-    let meta = fs::metadata(image).map_err(|e| format!("{}: {e}", image.display()))?;
-    let build = format!("{}\n{} {} {} {}\n", image.display(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ino());
+    let build = build_of(image)?;
     if disk.exists() && vars.exists() && fs::read_to_string(&stamp).ok().as_deref() == Some(build.as_str()) {
         return Ok(disk);
     }
@@ -572,28 +634,91 @@ fn disk(lab: &Lab, name: &str, image: &Path, size: Option<&str>) -> Result<PathB
         say(&format!("{name}: {} is a new build, so its disk starts again from it", image.display()));
     }
     wipe(lab, name);
-    let mut create = Command::new("qemu-img");
-    create.args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"]).arg(image).arg(&disk);
-    if let Some(size) = size {
-        create.arg(size);
-    }
-    crate::image::execute(&mut create)?;
+    crate::image::execute(
+        Command::new("qemu-img").args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"]).arg(image).arg(&disk),
+    )?;
     fs::copy(OVMF_VARS, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     fs::write(&stamp, build).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(disk)
 }
 
-/// Deletes a machine's disk, with its firmware's variables, so `disk` writes it again.
+/// Which build an image is, to tell a new one: its path, size, time and inode.
+fn build_of(image: &Path) -> Result<String, String> {
+    let meta = fs::metadata(image).map_err(|e| format!("{}: {e}", image.display()))?;
+    Ok(format!("{}\n{} {} {} {}\n", image.display(), meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ino()))
+}
+
+/// The box's own disk, its firmware's variables and its USB stick, for one profile.
+struct BoxDisks {
+    /// Its disk, as a raw file, sparse: empty until an install writes it.
+    disk: PathBuf,
+    vars: PathBuf,
+    /// A copy of the image it was made with, which QEMU only reads.
+    stick: PathBuf,
+}
+
+/// The box's disk, its firmware's variables and its stick, kept from run to run. A new build of the
+/// image starts them again, as a new box: an empty disk, new variables, and the build as its stick.
+fn box_disks(lab: &Lab, profile: &str, image: &Path) -> Result<BoxDisks, String> {
+    let name = format!("box-{profile}");
+    let the_box = BoxDisks {
+        disk: lab.state.join(format!("{name}.raw")),
+        vars: lab.state.join(format!("{name}.vars.fd")),
+        stick: lab.state.join(format!("{name}.stick.raw")),
+    };
+    let stamp = lab.state.join(format!("{name}.base"));
+    let build = build_of(image)?;
+    let kept = [&the_box.disk, &the_box.vars, &the_box.stick].iter().all(|file| file.exists());
+    if kept && fs::read_to_string(&stamp).ok().as_deref() == Some(build.as_str()) {
+        return Ok(the_box);
+    }
+    if the_box.disk.exists() {
+        say(&format!("{} is a new build: the box's disk is emptied, and the build is its stick", image.display()));
+    }
+    wipe(lab, &name);
+    fs::copy(image, &the_box.stick).map_err(|e| format!("{}: {e}", the_box.stick.display()))?;
+    fs::File::create(&the_box.disk)
+        .and_then(|disk| disk.set_len(BOX_DISK))
+        .map_err(|e| format!("{}: {e}", the_box.disk.display()))?;
+    fs::copy(OVMF_VARS, &the_box.vars).map_err(|e| format!("{}: {e}", the_box.vars.display()))?;
+    fs::write(&stamp, build).map_err(|e| format!("{}: {e}", stamp.display()))?;
+    Ok(the_box)
+}
+
+/// Whether the box's disk holds an install: a `/var` partition, as the installer writes.
+fn holds_install(disk: &Path) -> Result<bool, String> {
+    let mut first = vec![0u8; 34 * 512];
+    fs::File::open(disk)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut first))
+        .map_err(|e| format!("{}: {e}", disk.display()))?;
+    Ok(crate::layout::holds_install(&first))
+}
+
+/// Deletes a machine's disk, with its firmware's variables (and the box's stick), so it is made
+/// again. A box's disk from before it had a stick, a layer over the image, goes too.
 fn wipe(lab: &Lab, name: &str) {
-    for file in [format!("{name}.qcow2"), format!("{name}.vars.fd"), format!("{name}.base")] {
-        let _ = fs::remove_file(lab.state.join(file));
+    for suffix in ["qcow2", "raw", "stick.raw", "vars.fd", "base"] {
+        let _ = fs::remove_file(lab.state.join(format!("{name}.{suffix}")));
     }
 }
 
-/// What every machine has: KVM on q35, UEFI with its own variables, its disk, entropy, its QMP
-/// socket, and nothing QEMU would add by itself.
-fn machine(lab: &Lab, name: &str, uuid: &str, memory: &str, disk: &Path) -> Vec<String> {
-    let vars = lab.state.join(format!("{}.vars.fd", disk.file_stem().unwrap_or_default().to_string_lossy()));
+/// Puts another command line in the running lab's plan for one machine, which the lab starts it
+/// with when `lab reset` lets it start again.
+fn replan(lab: &Lab, name: &str, argv: Vec<String>) -> Result<(), String> {
+    let file = lab.run.join("plan.json");
+    let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut plan: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    for machine in plan["machines"].as_array_mut().into_iter().flatten() {
+        if machine["name"] == name {
+            machine["argv"] = serde_json::json!(argv);
+        }
+    }
+    fs::write(&file, serde_json::to_string_pretty(&plan).expect("JSON")).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// What every machine has: KVM on q35, UEFI with its own variables, entropy, its QMP socket, and
+/// nothing QEMU would add by itself. Its disks are its own.
+fn machine(lab: &Lab, name: &str, uuid: &str, memory: &str, vars: &Path) -> Vec<String> {
     let mut argv: Vec<String> =
         ["qemu-system-x86_64", "-name", name, "-uuid", uuid, "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "2"]
             .map(String::from)
@@ -604,8 +729,6 @@ fn machine(lab: &Lab, name: &str, uuid: &str, memory: &str, disk: &Path) -> Vec<
         format!("if=pflash,format=raw,readonly=on,file={OVMF_CODE}"),
         "-drive".into(),
         format!("if=pflash,format=raw,file={}", vars.display()),
-        "-drive".into(),
-        format!("if=virtio,format=qcow2,discard=unmap,file={}", disk.display()),
         "-device".into(),
         "virtio-rng-pci".into(),
         "-qmp".into(),
@@ -614,13 +737,28 @@ fn machine(lab: &Lab, name: &str, uuid: &str, memory: &str, disk: &Path) -> Vec<
     argv
 }
 
-/// The box: two virtio-net NICs, each behind a PCIe root port of its own, so port 1 (the WAN side,
-/// on `port1`) comes before port 2 (the LAN, on `port2`) in PCI order. Its serial console, which
-/// gets systemd's messages, is logged and can be attached to on a socket. Its screen, a plain VGA
-/// display with the PS/2 keyboard q35 has, is served over SPICE, for `lab screen` and QMP's
-/// `screendump`.
-fn box_qemu(lab: &Lab, disk: &Path) -> Vec<String> {
-    let mut argv = machine(lab, "box", BOX_UUID, "2048", disk);
+/// The box: its own disk, a virtio disk; its USB stick on an xHCI controller, read-only, plugged in
+/// when `stick_in` says (`lab stick` plugs and pulls it later, and the image behind it stays); two
+/// virtio-net NICs, each behind a PCIe root port of its own, so port 1 (the WAN side, on `port1`)
+/// comes before port 2 (the LAN, on `port2`) in PCI order. Its serial console, which gets systemd's
+/// messages, is logged and can be attached to on a socket. Its screen, a plain VGA display with the
+/// PS/2 keyboard q35 has, is served over SPICE, for `lab screen` and QMP's `screendump`.
+fn box_qemu(lab: &Lab, the_box: &BoxDisks, stick_in: bool) -> Vec<String> {
+    let mut argv = machine(lab, "box", BOX_UUID, "2048", &the_box.vars);
+    argv.extend([
+        "-drive".into(),
+        format!("if=virtio,format=raw,discard=unmap,file={}", the_box.disk.display()),
+        "-device".into(),
+        "qemu-xhci,id=xhci".into(),
+        "-blockdev".into(),
+        format!(
+            "driver=raw,node-name={STICK_IMAGE},read-only=on,file.driver=file,file.filename={}",
+            the_box.stick.display()
+        ),
+    ]);
+    if stick_in {
+        argv.extend(["-device".into(), format!("usb-storage,id={STICK},bus=xhci.0,drive={STICK_IMAGE},removable=on")]);
+    }
     for (port, mac) in [(1, BOX_PORT1_MAC), (2, BOX_PORT2_MAC)] {
         argv.extend([
             "-device".into(),
@@ -657,8 +795,10 @@ fn box_qemu(lab: &Lab, disk: &Path) -> Vec<String> {
 /// The client: one NIC on `port2`, a display served over SPICE with its agent (the clipboard, the
 /// window's size), QEMU's guest agent, and a tablet, so the pointer follows the window's.
 fn client_qemu(lab: &Lab, disk: &Path) -> Vec<String> {
-    let mut argv = machine(lab, "client", CLIENT_UUID, "4096", disk);
+    let mut argv = machine(lab, "client", CLIENT_UUID, "4096", &lab.state.join("client.vars.fd"));
     argv.extend([
+        "-drive".into(),
+        format!("if=virtio,format=qcow2,discard=unmap,file={}", disk.display()),
         "-netdev".into(),
         "tap,id=lan,ifname=client,script=no,downscript=no".into(),
         "-device".into(),

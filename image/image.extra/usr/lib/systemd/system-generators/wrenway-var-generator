@@ -1,0 +1,97 @@
+#!/bin/sh
+# Live or installed, decided once at every boot: where /var comes from. systemd runs this generator
+# before it starts any unit (systemd.generator(7)), with /usr already the verity-checked slot the
+# kernel image named.
+#
+# It finds the disk /usr came from, through sysfs: the device behind /usr (dm-verity's), the
+# partition behind that, and the partition's disk.
+#
+# - Installed: that disk has a partition labelled wrenway-var. It is mounted on /var. So /var always
+#   comes from the disk /usr came from, never from another disk that has one too.
+# - Live: it has none, as the install stick has none by construction (or the disk can't be found).
+#   /var is then a RAM drive (tmpfs) capped at half the memory, the journal stays in memory
+#   (Storage=volatile, at most 64 MB, the oldest lines going first), and the disk /usr came from is
+#   made read-only, so nothing is ever written to the stick: not the EFI system partition either,
+#   which a read-write mount would mark as in use, nor the boot loader's random seed on it
+#   (systemd-boot-random-seed.service is masked).
+#
+# Everything else reads the one fact this leaves: /var is a tmpfs on a box that runs live. The HAL
+# says so in its handshake, and wrenway-screen shows "Running from the USB stick".
+#
+# Not the kernel's "removable" flag: USB disks and card readers report it unreliably, and the lab's
+# stick is virtual.
+set -u
+
+# The generator's own directories: for units of normal priority, and for those that override even
+# /etc (a mask).
+normal=$1
+early=$2
+
+# The device /usr is mounted from, as major:minor (dm-verity's), in sysfs.
+device=/sys/dev/block/$(stat -c '%Hd:%Ld' /usr 2>/dev/null)
+# Through device mapper to a partition behind it: dm-verity has two, the data and the hashes, both
+# partitions of one disk.
+for slave in "$device"/slaves/*; do
+    [ -e "$slave" ] && device=$slave && break
+done
+disk=
+[ -e "$device/partition" ] && disk=$(cd -P "$device/.." 2>/dev/null && pwd -P)
+
+var=
+if [ -n "$disk" ]; then
+    for partition in "$disk"/*/partition; do
+        [ -e "$partition" ] || continue
+        if grep -qx 'PARTNAME=wrenway-var' "${partition%/partition}/uevent"; then
+            var=$(sed -n 's/^DEVNAME=//p' "${partition%/partition}/uevent")
+            break
+        fi
+    done
+fi
+
+mkdir -p "$normal/local-fs.target.requires"
+if [ -n "$var" ]; then
+    cat > "$normal/var.mount" <<EOF
+# Made by wrenway-var-generator: the box is installed, and /var is the partition of the disk /usr
+# came from.
+[Unit]
+Description=/var, on the disk the box is installed on
+Before=local-fs.target
+
+[Mount]
+What=/dev/$var
+Where=/var
+Type=ext4
+EOF
+else
+    cat > "$normal/var.mount" <<EOF
+# Made by wrenway-var-generator: the box runs live, from the install stick, and /var is in memory.
+[Unit]
+Description=/var, in memory: the box runs live
+Before=local-fs.target
+
+[Mount]
+What=tmpfs
+Where=/var
+Type=tmpfs
+Options=mode=0755,size=50%
+EOF
+    # The journal in memory too, with a cap. Its name is the image's own drop-in's, which keeps the
+    # journal on /var, so this one takes its place (journald.conf(5)).
+    mkdir -p /run/systemd/journald.conf.d
+    cat > /run/systemd/journald.conf.d/wrenway.conf <<EOF
+# Made by wrenway-var-generator: the box runs live, so the journal stays in memory, capped.
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+EOF
+    # Nothing is written to the stick. The kernel refuses every write to it from now on, its
+    # partitions' too; a file system mounted from it is mounted read-only.
+    if [ -n "$disk" ]; then
+        blockdev --setro "/dev/$(sed -n 's/^DEVNAME=//p' "$disk/uevent")" 2>/dev/null
+    fi
+    # So the boot loader's random seed isn't refreshed on the stick either: it would fail.
+    mkdir -p "$early"
+    ln -sf /dev/null "$early/systemd-boot-random-seed.service"
+fi
+ln -sf ../var.mount "$normal/local-fs.target.requires/var.mount"
+exit 0

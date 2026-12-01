@@ -118,6 +118,16 @@ impl Testbed {
     /// Starts the box: its container, booted, with its ports unplugged. The HAL starts on the
     /// core's first connection, as on the appliance. Panics when the box can't be made.
     pub async fn start() -> Self {
+        Self::start_with_var(false).await
+    }
+
+    /// Starts a box that runs live, as from the install stick: its `/var` an empty RAM drive (a
+    /// tmpfs), as the image's generator mounts it when the disk `/usr` came from has no `/var`.
+    pub async fn start_live() -> Self {
+        Self::start_with_var(true).await
+    }
+
+    async fn start_with_var(in_memory: bool) -> Self {
         let prepared = preflight::prepared();
         // Only so many containers at once: the rest of the tests wait their turn.
         static AT_ONCE: OnceLock<Arc<Semaphore>> = OnceLock::new();
@@ -148,8 +158,10 @@ impl Testbed {
             "--systemd", "always",
             "--volume", &sockets_mount,
             "--volume", &hal_mount,
-            &prepared.image, "/sbin/init",
         ];
+        // An empty /var in memory, for a box that runs live.
+        let var: &[&str] = if in_memory { &["--tmpfs", "/var:mode=0755"] } else { &[] };
+        let run = [&run[..], var, &[&prepared.image, "/sbin/init"]].concat();
         podman(&run).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
 
         let test = std::thread::current().name().unwrap_or("unnamed").to_string();

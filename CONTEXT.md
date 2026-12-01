@@ -152,6 +152,14 @@ _Avoid_: firmware (in the web UI's words for the installed version), OS image, b
 One of an image's two read-only system partitions. The image runs from one; an update is written into the other.
 _Avoid_: partition (alone), bank
 
+**Install stick**:
+The image written to a USB stick of 1 GB or more: the EFI system partition and one slot, nothing else. Booted from it, the box runs live; from there it can be installed onto the box's own disk, which then gets the full layout. The stick is never written to.
+_Avoid_: installer, live USB, boot media
+
+**Live**:
+Running from the install stick, with the state in memory: a RAM drive for `/var` and the journal, so nothing is kept after power off. The box decides it once, at boot: it is live when the disk its slot came from has no `/var` partition.
+_Avoid_: demo mode, trial
+
 **Core**:
 Our system code running on the appliance: the plugin host and the hooks it offers, the store, the REST API, the web server and the HAL. It runs no plugin code itself. Its parts with a swappable implementation, such as the HAL and the store, are not plugins.
 _Avoid_: backend, daemon, the system (taken by system versions)

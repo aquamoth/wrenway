@@ -61,6 +61,7 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
             ours: CONTRACT_VERSION,
         }));
     }
+    engine.handshake_says_live(handshake.live);
     let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
     engine.is_on_box(Origin {
         id: handshake.box_id.clone(),
@@ -68,7 +69,12 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
         ports: handshake.ports.clone(),
     });
     engine.connected(hal, handshake.ports.clone()).await.map_err(ConnectError::Failed)?;
-    tracing::info!("connected to the HAL ({}, contract version {})", handshake.product, handshake.contract_version);
+    tracing::info!(
+        "connected to the HAL ({}, contract version {}){}",
+        handshake.product,
+        handshake.contract_version,
+        if handshake.live { "; the box runs live, from the install stick" } else { "" }
+    );
     Ok(observations)
 }
 

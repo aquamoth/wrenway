@@ -99,6 +99,9 @@ pub struct DebianHal {
     ssh: bool,
     /// Tells [`Self::keep_internet_off`] the core handed the internet off area again.
     internet_off_handed: Notify,
+    /// Whether the box runs live, from the install stick ([`crate::live`]): fixed for the run, since
+    /// the box decides it once, at boot.
+    live: bool,
 }
 
 /// What the core has handed this run, and what the HAL remembers of converging it.
@@ -145,6 +148,7 @@ impl DebianHal {
             ask_now: Notify::new(),
             ssh: false,
             internet_off_handed: Notify::new(),
+            live: false,
         }
     }
 
@@ -157,6 +161,11 @@ impl DebianHal {
     /// started with `--ssh`.
     pub fn admitting_ssh(self) -> Self {
         DebianHal { ssh: true, ..self }
+    }
+
+    /// The same HAL, saying in its handshake whether the box runs live ([`crate::live::of`]).
+    pub fn running_live(self, live: bool) -> Self {
+        DebianHal { live, ..self }
     }
 
     /// Each port with the interface that is it now, found again each time: a NIC unplugged and
@@ -718,6 +727,7 @@ impl Hal for DebianHal {
             product: PRODUCT.into(),
             ports: self.table.numbers(),
             box_id: self.box_id.clone(),
+            live: self.live,
         })
     }
 
@@ -836,9 +846,17 @@ mod tests {
                 contract_version: CONTRACT_VERSION,
                 product: PRODUCT.into(),
                 ports: vec![1, 2],
-                box_id: String::new()
+                box_id: String::new(),
+                live: false,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn the_handshake_says_the_box_runs_live_when_it_does() {
+        let handshake = hal().running_live(true).handshake().await.unwrap();
+
+        assert!(handshake.live);
     }
 
     #[tokio::test]
