@@ -37,7 +37,7 @@ export function DevicesStep({ next }: StepProps) {
       {shown && <DeviceSheet key={shown.id} device={shown} open={openId !== null} onClose={close} />}
       <StepActions
         actions={[
-          { label: 'Next', primary: true, leaves: true, onClick: () => void next() },
+          { label: 'Next', primary: true, leaves: true, onClick: next },
           scanAction(scan, scan.latest ? 'Scan again' : 'Scan the network'),
         ]}
       />

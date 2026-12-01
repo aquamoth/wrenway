@@ -1,19 +1,22 @@
 // The controls a schedule is set with, as on the schedule form of prototype/daily-phone-ui (variant A):
 // its access groups as chips, a block's days as seven round buttons, and its hours as two time
 // fields. Each shows its own state: a chosen group or day is filled blue. The new-schedule sheet keeps
-// what they say until Create; the schedule's own sheet saves each change as it is made.
+// what they say until Create; the schedule's own sheet saves each change as it is made, so there they
+// send (`sends`): while the page can't reach the router they are grayed out and do nothing (ui/send.ts).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BlockSpec, Day } from '../api/client'
 import { useGroups } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { cx } from '../ui/cx'
+import { blocked, useSend } from '../ui/send'
 import { DAY, WEEK } from './words'
 
 /** `items` with `item` added, or taken out when it is in. */
 export const toggled = <T,>(items: T[], item: T) => (items.includes(item) ? items.filter((i) => i !== item) : [...items, item])
 
 /** The access groups a schedule can cover, as chips: every group but the Black hole, whose devices are off the network anyway. */
-export function GroupChips({ chosen, toggle }: { chosen: string[]; toggle: (id: string) => void }) {
+export function GroupChips({ chosen, toggle, sends = false }: { chosen: string[]; toggle: (id: string) => void; sends?: boolean }) {
+  const why = useWhy(sends)
   const groups = useGroups()?.filter((g) => g.id !== 'black_hole')
   return (
     <div className="flex flex-wrap gap-2">
@@ -22,8 +25,9 @@ export function GroupChips({ chosen, toggle }: { chosen: string[]; toggle: (id: 
           key={g.id}
           type="button"
           aria-pressed={chosen.includes(g.id)}
-          onClick={() => toggle(g.id)}
-          className={cx('flex min-h-10 items-center gap-2 rounded-full px-3 text-sm font-medium', chosen.includes(g.id) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm active:bg-slate-50')}
+          {...blocked(why)}
+          onClick={() => !why && toggle(g.id)}
+          className={cx('flex min-h-10 items-center gap-2 rounded-full px-3 text-sm font-medium', chosen.includes(g.id) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm active:bg-slate-50', why && 'cursor-not-allowed opacity-40')}
         >
           <span aria-hidden="true">{lookOf(g.id).icon}</span>
           {g.spec.name}
@@ -34,7 +38,8 @@ export function GroupChips({ chosen, toggle }: { chosen: string[]; toggle: (id: 
 }
 
 /** A block's days, Monday first, as seven round buttons. */
-export function DayButtons({ chosen, toggle }: { chosen: Day[]; toggle: (day: Day) => void }) {
+export function DayButtons({ chosen, toggle, sends = false }: { chosen: Day[]; toggle: (day: Day) => void; sends?: boolean }) {
+  const why = useWhy(sends)
   return (
     <div className="grid grid-cols-7 gap-1">
       {WEEK.map((day) => (
@@ -43,8 +48,9 @@ export function DayButtons({ chosen, toggle }: { chosen: Day[]; toggle: (day: Da
           type="button"
           aria-label={DAY[day].name}
           aria-pressed={chosen.includes(day)}
-          onClick={() => toggle(day)}
-          className={cx('aspect-square rounded-full text-sm font-semibold', chosen.includes(day) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm active:bg-slate-50')}
+          {...blocked(why)}
+          onClick={() => !why && toggle(day)}
+          className={cx('aspect-square rounded-full text-sm font-semibold', chosen.includes(day) ? 'bg-blue-600 text-white' : 'bg-white shadow-sm active:bg-slate-50', why && 'cursor-not-allowed opacity-40')}
         >
           {DAY[day].letter}
         </button>
@@ -58,7 +64,8 @@ export function DayButtons({ chosen, toggle }: { chosen: Day[]; toggle: (day: Da
  * and at once when you leave the field, so typing "2130" makes one change, not three. While you edit,
  * it shows your time, not the appliance's.
  */
-export function TimeField({ label, value, save }: { label: string; value: string; save: (time: string) => void }) {
+export function TimeField({ label, value, save, sends = false }: { label: string; value: string; save: (time: string) => void; sends?: boolean }) {
+  const why = useWhy(sends)
   const [draft, setDraft] = useState(value)
   const editing = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -80,6 +87,8 @@ export function TimeField({ label, value, save }: { label: string; value: string
       <input
         type="time"
         value={draft}
+        readOnly={!!why}
+        {...blocked(why)}
         onFocus={() => (editing.current = true)}
         onChange={(e) => {
           const time = e.target.value
@@ -92,21 +101,27 @@ export function TimeField({ label, value, save }: { label: string; value: string
           flush(e.target.value)
           if (!e.target.value) setDraft(latest.current.value)
         }}
-        className="mt-1 block min-h-12 w-full rounded-xl bg-white px-3 text-base text-slate-900 shadow-sm outline-none focus:ring-2 focus:ring-blue-500"
+        className={cx('mt-1 block min-h-12 w-full rounded-xl bg-white px-3 text-base shadow-sm outline-none focus:ring-2 focus:ring-blue-500', why ? 'cursor-not-allowed text-slate-400' : 'text-slate-900')}
       />
     </label>
   )
 }
 
 /** One block of a schedule: its days, and the hours its internet is off, from "Off from" to "Back on". */
-export function BlockFields({ block, change }: { block: BlockSpec; change: (block: BlockSpec) => void }) {
+export function BlockFields({ block, change, sends = false }: { block: BlockSpec; change: (block: BlockSpec) => void; sends?: boolean }) {
   return (
     <div className="space-y-3">
-      <DayButtons chosen={block.days} toggle={(day) => change({ ...block, days: toggled(block.days, day) })} />
+      <DayButtons chosen={block.days} toggle={(day) => change({ ...block, days: toggled(block.days, day) })} sends={sends} />
       <div className="grid grid-cols-2 gap-3">
-        <TimeField label="Off from" value={block.start} save={(start) => change({ ...block, start })} />
-        <TimeField label="Back on" value={block.end} save={(end) => change({ ...block, end })} />
+        <TimeField label="Off from" value={block.start} save={(start) => change({ ...block, start })} sends={sends} />
+        <TimeField label="Back on" value={block.end} save={(end) => change({ ...block, end })} sends={sends} />
       </div>
     </div>
   )
+}
+
+/** Why a control that `sends` does nothing now: the page can't reach the router. Never for one that doesn't. */
+function useWhy(sends: boolean): string | undefined {
+  const { hint } = useSend()
+  return sends ? hint : undefined
 }

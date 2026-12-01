@@ -6,10 +6,12 @@ import { api, MAX_NAME, type Device } from '../../api/client'
 import { GroupChooser } from '../../devices/GroupChooser'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { InlineField } from '../../ui/InlineField'
+import { refuseUnreachable } from '../../ui/Refusal'
 
 export function DeviceSheet({ device, open, onClose }: { device: Device; open: boolean; onClose: () => void }) {
   const rename = async (name: string) => {
     const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } })
+    refuseUnreachable(error)
     return !error
   }
   return (

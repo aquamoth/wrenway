@@ -13,7 +13,11 @@
 import { useState } from 'react'
 import { api, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, type Schemas } from '../../api/client'
 import { useLive } from '../../api/live'
+import { cx } from '../../ui/cx'
 import { InlineField } from '../../ui/InlineField'
+import { refuseUnreachable } from '../../ui/Refusal'
+import { blocked, useSend } from '../../ui/send'
+import { Spinner } from '../../ui/Spinner'
 import { StepActions, type StepProps } from '../step'
 
 type Field = keyof Schemas['WifiSpecPatch']
@@ -25,8 +29,12 @@ export function WifiStep({ next }: StepProps) {
   const [needs, setNeeds] = useState<Record<Field, string | null>>({ name: null, password: null })
   const [copied, setCopied] = useState(false)
 
+  const { hint, pending, send } = useSend()
+
   const change = async (spec: Schemas['WifiSpecPatch']) => {
     const { error } = await api.PATCH('/api/v1/wifi', { body: { spec } })
+    // Not the value's fault: the client's words for a request that didn't get through go over the screen.
+    if (refuseUnreachable(error)) return false
     if (spec.name !== undefined) setNeeds((n) => ({ ...n, name: error ? 'a shorter name' : null }))
     if (spec.password !== undefined) {
       setNeeds((n) => ({ ...n, password: error ? passwordNeeds(spec.password ?? '') : null }))
@@ -35,9 +43,24 @@ export function WifiStep({ next }: StepProps) {
     return !error
   }
   const suggest = async (field: Field) => {
-    const { data } = await api.GET('/api/v1/wifi/suggestion')
+    const { data, error } = await api.GET('/api/v1/wifi/suggestion')
     if (data) await change({ [field]: data[field] })
+    else refuseUnreachable(error)
   }
+  /** "New name" or "New password": a suggestion from the appliance, saved; it sends a request. */
+  const suggestButton = (field: Field, text: string) => (
+    <button
+      type="button"
+      {...blocked(hint)}
+      aria-busy={pending === field || undefined}
+      onClick={() => send(field, () => suggest(field))}
+      className={cx(textButton, hint ? 'cursor-not-allowed opacity-40' : 'active:bg-blue-50')}
+    >
+      <span aria-hidden="true">🎲 </span>
+      {text}
+      {pending === field && <Spinner className="ml-2" />}
+    </button>
+  )
 
   const byHand = (wifi?.status.access_points ?? []).map((id) => found?.find((item) => item.id === id)?.spec.name).filter((name) => name !== undefined)
   const needed = needs.name ?? needs.password
@@ -52,24 +75,20 @@ export function WifiStep({ next }: StepProps) {
           <p className="text-sm text-slate-500">What everyone sees in their list of Wi-Fi networks.</p>
           <div className="mt-2">
             <InlineField label="Wi-Fi name" value={wifi.spec.name} save={(name) => change({ name })} maxLength={MAX_WIFI_NAME} />
-            <button type="button" onClick={() => void suggest('name')} className={textButton}>
-              <span aria-hidden="true">🎲 </span>New name
-            </button>
+            {suggestButton('name', 'New name')}
           </div>
           <div className="mt-6 text-sm font-semibold text-slate-500">Wi-Fi password</div>
           <p className="text-sm text-slate-500">Each phone, laptop or TV asks for it once.</p>
           <div className="mt-2">
             <InlineField label="Wi-Fi password" value={wifi.spec.password} save={(password) => change({ password })} maxLength={MAX_WIFI_PASSWORD} secret />
             <div className="flex justify-between">
-              <button type="button" onClick={() => void suggest('password')} className={textButton}>
-                <span aria-hidden="true">🎲 </span>New password
-              </button>
+              {suggestButton('password', 'New password')}
               {/* Offered only where the browser can copy. */}
               {navigator.clipboard && (
                 <button
                   type="button"
                   onClick={() => navigator.clipboard.writeText(wifi.spec.password).then(() => setCopied(true), () => setCopied(false))}
-                  className={textButton}
+                  className={cx(textButton, 'active:bg-blue-50')}
                 >
                   <span aria-hidden="true">{copied ? '✓ ' : '⧉ '}</span>
                   {copied ? 'Copied' : 'Copy'}
@@ -84,7 +103,7 @@ export function WifiStep({ next }: StepProps) {
           </p>
         </>
       )}
-      <StepActions actions={[{ label, primary: true, leaves: true, disabled: needed !== null, onClick: () => void next() }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, disabled: needed !== null, onClick: next }]} />
     </div>
   )
 }
@@ -102,4 +121,4 @@ function list(names: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names[0]
 }
 
-const textButton = 'mt-2 min-h-10 rounded-lg px-2 text-sm font-semibold text-blue-600 active:bg-blue-50'
+const textButton = 'mt-2 min-h-10 rounded-lg px-2 text-sm font-semibold text-blue-600'

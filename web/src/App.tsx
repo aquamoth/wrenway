@@ -13,9 +13,10 @@
 // On first boot and in the daily view the page follows the appliance live, and the banner at the top
 // (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. The sign-in page
 // follows nothing, and has no banner.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api, type Setup } from './api/client'
 import { onSignedOut } from './api/live'
+import { Unreachable, useLost } from './api/reach'
 import { ConfirmBanner } from './confirm/ConfirmBanner'
 import { Daily } from './daily/Daily'
 import { FirstBoot } from './setup/FirstBoot'
@@ -64,9 +65,22 @@ function Gated() {
   if (gate.kind === 'sign-in') return drove ? <TakeOverPage moved signIn onTookOver={show} onRefused={ask} /> : <SignInPage onSignedIn={ask} />
   // The banner follows the appliance live, as both do: it says when this page has lost it.
   return (
-    <>
-      <ConfirmBanner />
+    <Followed>
       {gate.setup.status.activated ? <Daily /> : <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />}
-    </>
+    </Followed>
+  )
+}
+
+/**
+ * A page that follows the appliance live, with the banner over it. While the banner says the page
+ * can't reach the router, every control in it that sends a request is grayed out (api/reach.ts).
+ */
+function Followed({ children }: { children: ReactNode }) {
+  const reach = useLost()
+  return (
+    <Unreachable.Provider value={reach.lost}>
+      <ConfirmBanner reach={reach} />
+      {children}
+    </Unreachable.Provider>
   )
 }

@@ -11,6 +11,7 @@ import { lookOf } from '../groups/look'
 import { BottomSheet } from '../ui/BottomSheet'
 import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
+import { refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
 import { GroupChooser } from './GroupChooser'
@@ -40,6 +41,7 @@ export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) 
 function DeviceHead({ device }: { device: Device }) {
   const rename = async (name: string) => {
     const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } })
+    refuseUnreachable(error)
     return !error
   }
   return (

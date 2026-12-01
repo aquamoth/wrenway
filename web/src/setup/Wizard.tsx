@@ -24,6 +24,9 @@ import { useState, type ComponentType } from 'react'
 import { api, type Setup, type Step } from '../api/client'
 import { useLive } from '../api/live'
 import { cx } from '../ui/cx'
+import { refuse } from '../ui/Refusal'
+import { blocked, useSend } from '../ui/send'
+import { Spinner } from '../ui/Spinner'
 import { CheckStep } from './check/CheckStep'
 import { DevicesStep } from './devices/DevicesStep'
 import { PasswordStep } from './password/PasswordStep'
@@ -66,6 +69,9 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
     const { data, error } = await api.PATCH('/api/v1/setup', { body: { spec: { step: steps[to].id } } })
     // Activated from another browser meanwhile: the wizard is gone, so leave it.
     if (error?.code === 'activated') await refresh()
+    // A move that didn't get through in time stays where it is, and says so; nothing that comes
+    // later moves the page (api/client.ts).
+    else if (error) refuse(error.message)
     if (!data) return false
     setDirection(to < at ? 'back' : 'next')
     onChange(data)
@@ -98,10 +104,24 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
   )
 }
 
-function NavButton({ label, text, onClick }: { label: string; text: string; onClick: () => void }) {
+/**
+ * Back or Forward. Each move is saved with the appliance first, so it sends a request (ui/send.ts):
+ * grayed out while the page can't reach the router, and a spinner beside it until the move is answered.
+ */
+function NavButton({ label, text, onClick }: { label: string; text: string; onClick: () => Promise<unknown> }) {
+  const { hint, pending, send } = useSend()
   return (
-    <button type="button" aria-label={label} onClick={onClick} className="text-sm font-semibold text-blue-600">
+    <button
+      type="button"
+      aria-label={label}
+      {...blocked(hint)}
+      aria-busy={pending ? true : undefined}
+      onClick={() => send(label, onClick)}
+      className={cx('relative text-sm font-semibold text-blue-600', hint && 'cursor-not-allowed opacity-40')}
+    >
       {text}
+      {/* Beside it, toward the middle and out of the flow, so the row doesn't move. */}
+      {pending && <Spinner className={cx('absolute top-1/2 mx-1.5 -translate-y-1/2', label === 'Back' ? 'left-full' : 'right-full')} />}
     </button>
   )
 }

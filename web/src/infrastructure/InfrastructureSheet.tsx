@@ -14,7 +14,7 @@ import type { SheetProps } from '../daily/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
-import { refuse } from '../ui/Refusal'
+import { refuse, refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { ICON } from './InfrastructureRow'
 
@@ -24,6 +24,8 @@ async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPat
   // A control that makes the change at once has no room for the appliance's words; the name's field
   // shows a refusal itself.
   if (error && spec.name === undefined) refuse(error.message)
+  // The client's words for a request that didn't get through are not about the name: they show too.
+  else refuseUnreachable(error)
   return !error
 }
 
@@ -40,13 +42,13 @@ export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: st
     if (error) refuse(error.message)
   }
   const done: Action = { label: 'Done', primary: true, leaves: true }
-  const hole: Action = { label: 'Move to the Black hole', onClick: () => void change(item, { group: 'black_hole' }) }
+  const hole: Action = { label: 'Move to the Black hole', onClick: () => change(item, { group: 'black_hole' }) }
 
   let body
   let actions: Action[]
   if (item.spec.group === 'black_hole') {
     body = <p className="text-slate-600">In the Black hole. It seems online, but everything it sends is logged and dropped.</p>
-    actions = [done, { label: 'Take it out of the Black hole', onClick: () => void change(item, { group: 'untrusted' }) }]
+    actions = [done, { label: 'Take it out of the Black hole', onClick: () => change(item, { group: 'untrusted' }) }]
   } else if (item.spec.trusted) {
     body = <p className="text-slate-600">Trusted. The router shows it and reports its problems, but can't change its settings: change them by hand, from its own settings page.</p>
     actions = [done, hole]
@@ -57,7 +59,7 @@ export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: st
         <p className="mt-3 text-slate-600">Trust it to make it part of your network. The router shows it and reports its problems, but can't change its settings.</p>
       </>
     )
-    actions = [{ label: 'Trust', primary: true, leaves: true, onClick: () => void change(item, { trusted: true }) }, hole]
+    actions = [{ label: 'Trust', primary: true, leaves: true, onClick: () => change(item, { trusted: true }) }, hole]
   } else {
     body = (
       <>
@@ -70,7 +72,7 @@ export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: st
       </>
     )
     const label = checking ? 'Checking…' : item.status.check === 'failed' ? "Check again · it didn't answer" : 'Check its settings'
-    actions = [{ label, primary: true, disabled: checking, onClick: () => void check() }, hole]
+    actions = [{ label, primary: true, disabled: checking, onClick: check }, hole]
   }
 
   return (

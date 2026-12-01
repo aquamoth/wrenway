@@ -12,8 +12,12 @@
 // rules (devices/lockout.ts), is never offered: its control is grayed out instead, so it never comes
 // to a refusal.
 //
+// A request that didn't get through in time (api/client.ts) shows here too, in the client's words:
+// "Couldn't reach the router. Try again."
+//
 // `refuse(message)` shows one; `<RefusalNote />` is drawn once, by the app.
 import { useSyncExternalStore } from 'react'
+import { isUnreachable, UNREACHABLE } from '../api/client'
 import { Lingering } from './Lingering'
 
 /** How long a refusal stays on screen, in milliseconds. */
@@ -33,6 +37,16 @@ function show(next: Shown | null) {
 /** Shows why the appliance refused a change, in its own words, in place of any refusal on screen. */
 export function refuse(message: string) {
   show({ message, n: (shown?.n ?? 0) + 1 })
+}
+
+/**
+ * Shows "Couldn't reach the router. Try again." when `error` says the request didn't get through in
+ * time (api/client.ts), and says whether it did. A control that keeps the appliance's refusals in a
+ * place of its own, such as a field outlined red, still says this one here: it is not about the value.
+ */
+export function refuseUnreachable(error: unknown): boolean {
+  if (isUnreachable(error)) refuse(UNREACHABLE.message)
+  return isUnreachable(error)
 }
 
 function subscribe(listener: () => void) {

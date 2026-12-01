@@ -12,8 +12,11 @@ export type Scan = {
   running: boolean
   /** Whether the latest scan has ended, done or failed. */
   ended: boolean
-  /** Starts a scan; while one runs, the appliance answers that one instead. A refusal shows in the appliance's words. */
-  start: () => void
+  /**
+   * Starts a scan; while one runs, the appliance answers that one instead. A refusal shows in the
+   * appliance's words; resolves once the appliance has answered, or the request has failed.
+   */
+  start: () => Promise<void>
 }
 
 export function useScan(): Scan {
@@ -24,7 +27,7 @@ export function useScan(): Scan {
     latest,
     running: latest?.status.state === 'running',
     ended: latest !== undefined && latest.status.state !== 'running',
-    start: () => void start(),
+    start,
   }
 }
 

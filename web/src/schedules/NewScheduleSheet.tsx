@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react'
 import { api, MAX_NAME, type BlockSpec } from '../api/client'
 import type { SheetProps } from '../daily/sheets'
 import { BottomSheet } from '../ui/BottomSheet'
+import { refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { BlockFields, GroupChips, toggled } from './fields'
 import { WEEK } from './words'
@@ -22,12 +23,15 @@ export function NewScheduleSheet({ open, onClose }: SheetProps) {
   const needs = !name.trim() ? 'a name' : groups.length === 0 ? 'a group' : block.days.length === 0 ? 'a day' : null
   const create = async () => {
     const { error } = await api.POST('/api/v1/schedules', { body: { spec: { name: name.trim(), groups, blocks: [block] } } })
+    // The client's words for a request that didn't get through say nothing about the schedule: they
+    // go over the screen, not into Create.
+    if (refuseUnreachable(error)) return
     if (error) setRefused(error.message)
     else onClose()
   }
   const label = needs ? `Create · needs ${needs}` : refused ? `Create · ${refused}` : 'Create'
   return (
-    <BottomSheet open={open} onClose={onClose} label="New schedule" actions={[{ label, primary: true, disabled: !!needs, onClick: () => void create() }]}>
+    <BottomSheet open={open} onClose={onClose} label="New schedule" actions={[{ label, primary: true, disabled: !!needs, onClick: create }]}>
       <h2 className="px-1 text-xl font-semibold">New schedule</h2>
       <Section title="Name">
         <div className="rounded-xl bg-white px-3 shadow-sm ring-2 ring-transparent focus-within:ring-blue-500">

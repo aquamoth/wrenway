@@ -8,6 +8,7 @@
 import { useState } from 'react'
 import { api } from '../../api/client'
 import { useLive } from '../../api/live'
+import { refuseUnreachable } from '../../ui/Refusal'
 import { StepActions, type StepProps } from '../step'
 
 export function ReadyStep({ setup, refresh }: StepProps) {
@@ -24,12 +25,11 @@ export function ReadyStep({ setup, refresh }: StepProps) {
     setBusy(true)
     setFailed(false)
     try {
-      const { response } = await api.POST('/api/v1/setup/activate')
+      const { response, error } = await api.POST('/api/v1/setup/activate')
       // 409: another browser activated it meanwhile, which is just as done.
       if (response.ok || response.status === 409) return await refresh()
-      setFailed(true)
-    } catch {
-      setFailed(true)
+      // A request that didn't get through says so over the screen; the button needn't add "try again".
+      if (!refuseUnreachable(error)) setFailed(true)
     } finally {
       setBusy(false)
     }
@@ -43,7 +43,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
         <Line done={canActivate}>Admin password</Line>
         {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
       </ul>
-      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || busy, onClick: activate }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate, pending: busy, onClick: activate }]} />
     </>
   )
 }

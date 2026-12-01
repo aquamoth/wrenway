@@ -6,6 +6,7 @@ import { useState, type FormEvent } from 'react'
 import { api } from '../api/client'
 import { ActionBar } from '../ui/ActionBar'
 import { PasswordField } from '../ui/PasswordField'
+import { refuseUnreachable } from '../ui/Refusal'
 
 export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
   const [password, setPassword] = useState('')
@@ -17,9 +18,10 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
     if (!password || busy) return
     setBusy(true)
     try {
-      const { response } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
+      const { response, error } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
       if (response.ok) onSignedIn()
-      else setWrong(true)
+      // A request that didn't get through says so over the screen: the password may be right.
+      else if (!refuseUnreachable(error)) setWrong(true)
     } finally {
       setBusy(false)
     }
@@ -45,7 +47,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
           />
         </div>
         <div className="pb-safe sticky bottom-0 -mx-5 bg-slate-100/95 px-5 pt-3 pb-5 backdrop-blur">
-          <ActionBar actions={[{ label: password ? 'Sign in' : 'Sign in · needs the password', primary: true, leaves: true, disabled: !password || busy, form: 'sign-in' }]} />
+          <ActionBar actions={[{ label: password ? 'Sign in' : 'Sign in · needs the password', primary: true, leaves: true, disabled: !password, pending: busy, form: 'sign-in' }]} />
         </div>
       </form>
     </div>

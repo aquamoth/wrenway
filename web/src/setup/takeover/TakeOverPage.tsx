@@ -12,8 +12,10 @@
 import { useState, type FormEvent } from 'react'
 import { api, type Setup } from '../../api/client'
 import { useLive } from '../../api/live'
+import { useUnreachable } from '../../api/reach'
 import { ActionBar } from '../../ui/ActionBar'
 import { PasswordField } from '../../ui/PasswordField'
+import { refuseUnreachable } from '../../ui/Refusal'
 
 export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
   /** This browser drove setup until another device took it over. */
@@ -33,19 +35,23 @@ export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
   const [password, setPassword] = useState('')
   const [wrong, setWrong] = useState(false)
   const [busy, setBusy] = useState(false)
+  const unreachable = useUnreachable()
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if ((signIn && !password) || busy) return
+    // Enter in the field sends the form too: never while the router can't be reached.
+    if ((signIn && !password) || busy || unreachable) return
     setBusy(true)
     try {
       if (signIn) {
-        const { response } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
+        const { response, error } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
+        // A request that didn't get through says so over the screen: the password may be right.
+        if (refuseUnreachable(error)) return
         if (!response.ok) return setWrong(true)
       }
-      const { data } = await api.POST('/api/v1/setup/takeover')
+      const { data, error } = await api.POST('/api/v1/setup/takeover')
       if (data) onTookOver(data)
-      else onRefused()
+      else if (!refuseUnreachable(error)) onRefused()
     } finally {
       setBusy(false)
     }
@@ -78,7 +84,7 @@ export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
         </div>
         <div className="pb-safe sticky bottom-0 -mx-5 bg-slate-100/95 px-5 pt-3 pb-5 backdrop-blur">
           <ActionBar
-            actions={[{ label: signIn && !password ? 'Take over setup · needs the password' : 'Take over setup', primary: true, leaves: true, disabled: (signIn && !password) || busy, form: 'take-over' }]}
+            actions={[{ label: signIn && !password ? 'Take over setup · needs the password' : 'Take over setup', primary: true, leaves: true, disabled: signIn && !password, pending: busy, form: 'take-over' }]}
           />
         </div>
       </form>

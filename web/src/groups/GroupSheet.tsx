@@ -11,6 +11,7 @@ import { useSchedules } from '../schedules/live'
 import { ScheduleList } from '../schedules/ScheduleList'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
+import { refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { GroupPause } from './GroupPause'
 import { useGroup } from './live'
@@ -47,6 +48,7 @@ function GroupSchedules({ group }: { group: Group }) {
 function GroupHead({ group }: { group: Group }) {
   const rename = async (name: string) => {
     const { error } = await api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { name } } })
+    refuseUnreachable(error)
     return !error
   }
   return (

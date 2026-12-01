@@ -15,7 +15,9 @@
 // in it from then on, so schedules run on the clocks at home.
 import { useState, type FormEvent } from 'react'
 import { api } from '../../api/client'
+import { useUnreachable } from '../../api/reach'
 import { PasswordField } from '../../ui/PasswordField'
+import { refuseUnreachable } from '../../ui/Refusal'
 import { StepActions, type StepProps } from '../step'
 import { suggestPassword } from './suggest'
 
@@ -31,6 +33,7 @@ export function PasswordStep({ setup, next }: StepProps) {
   const [refused, setRefused] = useState(false)
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
+  const unreachable = useUnreachable()
   // A suggestion shows; a password of the owner's own is masked as soon as they type, paste or
   // clear, so nobody reads it over their shoulder. Pressing show or hide once it is their own is a
   // choice that stands until the next suggestion.
@@ -63,13 +66,16 @@ export function PasswordStep({ setup, next }: StepProps) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!ready || busy) return
+    // Enter in the field sends the form too: never while the router can't be reached.
+    if (!ready || busy || unreachable) return
     setBusy(true)
     try {
       if (value) {
         const { error } = saved
           ? await api.PATCH('/api/v1/accounts/{id}', { params: { path: { id: 'root' } }, body: { spec: { password: value } } })
           : await api.POST('/api/v1/accounts', { body: { spec: { password: value, time_zone: browserTimeZone() } } })
+        // Not the password's fault: the client's words for a request that didn't get through go over the screen.
+        if (refuseUnreachable(error)) return
         if (error) return setRefused(true)
       }
       await next()
@@ -112,7 +118,7 @@ export function PasswordStep({ setup, next }: StepProps) {
           )}
         </div>
       </div>
-      <StepActions actions={[{ label: ready ? 'Next' : `Next · needs ${MIN_LENGTH} characters`, primary: true, leaves: true, disabled: !ready || busy, form: 'password' }]} />
+      <StepActions actions={[{ label: ready ? 'Next' : `Next · needs ${MIN_LENGTH} characters`, primary: true, leaves: true, disabled: !ready, pending: busy, form: 'password' }]} />
     </form>
   )
 }

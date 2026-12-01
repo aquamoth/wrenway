@@ -9,6 +9,7 @@ import type { SheetProps } from '../daily/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
+import { refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { BlockFields, GroupChips, toggled } from './fields'
 import { useSchedule } from './live'
@@ -18,6 +19,7 @@ import { doing } from './words'
 /** Saves a change to a schedule's spec; resolves `false` when the appliance refused it. */
 async function change(id: string, spec: Partial<ScheduleSpec>): Promise<boolean> {
   const { error } = await api.PATCH('/api/v1/schedules/{id}', { params: { path: { id } }, body: { spec } })
+  refuseUnreachable(error)
   return !error
 }
 
@@ -28,12 +30,12 @@ export function ScheduleSheet({ id, open, onClose }: SheetProps & { id: string }
   const { name, active } = schedule.spec
   const actions: Action[] = deleting
     ? [
-        { label: 'Keep it', onClick: () => setDeleting(false) },
-        { label: `Delete ${name}`, primary: true, leaves: true, onClick: () => void api.DELETE('/api/v1/schedules/{id}', { params: { path: { id } } }) },
+        { label: 'Keep it', local: true, onClick: () => setDeleting(false) },
+        { label: `Delete ${name}`, primary: true, leaves: true, onClick: async () => void refuseUnreachable((await api.DELETE('/api/v1/schedules/{id}', { params: { path: { id } } })).error) },
       ]
     : [
-        { label: active ? 'Deactivate' : 'Activate', onClick: () => void change(id, { active: !active }) },
-        { label: 'Delete', onClick: () => setDeleting(true) },
+        { label: active ? 'Deactivate' : 'Activate', onClick: () => change(id, { active: !active }) },
+        { label: 'Delete', local: true, onClick: () => setDeleting(true) },
       ]
   return (
     <BottomSheet open={open} onClose={onClose} label={name} actions={actions}>
@@ -64,7 +66,7 @@ function ScheduleGroups({ schedule }: { schedule: Schedule }) {
   }
   return (
     <Section title="Groups">
-      <GroupChips chosen={groups} toggle={toggle} />
+      <GroupChips chosen={groups} toggle={toggle} sends />
     </Section>
   )
 }
@@ -75,6 +77,7 @@ function ScheduleBlocks({ schedule }: { schedule: Schedule }) {
   return blocks.map((block, n) => (
     <Section key={n} title="Internet off">
       <BlockFields
+        sends
         block={block}
         change={(changed) => {
           if (changed.days.length > 0) void change(schedule.id, { blocks: blocks.map((b, i) => (i === n ? changed : b)) })

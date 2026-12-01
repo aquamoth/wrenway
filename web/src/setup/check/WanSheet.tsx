@@ -2,11 +2,16 @@
 // port the WAN by hand (with a cable in it or not), and the WAN's address and upstream gateway. A
 // tap on a port applies at once, as every edit in a sheet does; the chosen port is the one drawn in
 // blue, and a port the appliance refused is outlined red. The details stay, as "—" with no lease,
-// so the sheet keeps its height and the ports never move under the owner's finger.
+// so the sheet keeps its height and the ports never move under the owner's finger. While the page
+// can't reach the router the ports are grayed out and do nothing; a tapped port shows a spinner under
+// its socket, in place of its number, until the appliance has answered (ui/send.ts).
 import { useState } from 'react'
 import { api, type Wan } from '../../api/client'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { cx } from '../../ui/cx'
+import { refuseUnreachable } from '../../ui/Refusal'
+import { blocked, useSend } from '../../ui/send'
+import { Spinner } from '../../ui/Spinner'
 import { internetState } from './internet'
 
 const heading = 'mt-6 mb-2 px-1 text-xs font-bold tracking-wide text-slate-500 uppercase'
@@ -15,9 +20,12 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
   const state = internetState(wan)
   const lease = wan.status.lease
   const [refused, setRefused] = useState<number | null>(null)
+  const { hint, pending, send } = useSend()
   const choose = async (port: number) => {
     setRefused(null)
-    const { error } = await api.PATCH('/api/v1/wans/{id}', { params: { path: { id: wan.id } }, body: { spec: { port } } }).catch(() => ({ error: true }))
+    const { error } = await api.PATCH('/api/v1/wans/{id}', { params: { path: { id: wan.id } }, body: { spec: { port } } })
+    // Not the port's fault: the client's words for a request that didn't get through go over the screen.
+    if (refuseUnreachable(error)) return
     if (error) setRefused(port)
   }
   return (
@@ -30,7 +38,7 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
       <h3 id="wan-port" className={heading}>Internet port</h3>
       <div role="radiogroup" aria-labelledby="wan-port" className="grid grid-cols-4 gap-2">
         {wan.status.ports.map((port) => (
-          <Port key={port} port={port} chosen={port === wan.spec.port} refused={port === refused} onChoose={() => choose(port)} />
+          <Port key={port} port={port} chosen={port === wan.spec.port} refused={port === refused} why={hint} pending={pending === String(port)} onChoose={() => send(String(port), () => choose(port))} />
         ))}
       </div>
       <h3 className={heading}>Details</h3>
@@ -50,23 +58,38 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
 }
 
 /** One port of the box, drawn as its socket with its number under it, as in the prototype. */
-function Port({ port, chosen, refused, onChoose }: { port: number; chosen: boolean; refused: boolean; onChoose: () => void }) {
+function Port({ port, chosen, refused, why, pending, onChoose }: {
+  port: number
+  chosen: boolean
+  refused: boolean
+  /** Why a tap does nothing now, if it doesn't. */
+  why: string | undefined
+  /** Its request is on its way. */
+  pending: boolean
+  onChoose: () => void
+}) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={chosen}
       aria-label={`Port ${port}`}
+      {...blocked(why)}
+      aria-busy={pending || undefined}
       onClick={(e) => {
         e.currentTarget.blur()
-        onChoose()
+        if (!why) onChoose()
       }}
-      className={cx('flex flex-col items-center gap-1 rounded-xl bg-white py-2 shadow-sm ring-2', chosen ? 'ring-blue-600' : refused ? 'ring-red-500' : 'ring-transparent')}
+      className={cx(
+        'flex flex-col items-center gap-1 rounded-xl bg-white py-2 shadow-sm ring-2',
+        chosen ? 'ring-blue-600' : refused ? 'ring-red-500' : 'ring-transparent',
+        why && 'cursor-not-allowed opacity-40',
+      )}
     >
       <span className={cx('flex h-10 w-12 items-end justify-center rounded-md border-2 pb-1', chosen ? 'border-blue-600 bg-blue-50' : 'border-slate-300')} aria-hidden="true">
         <span className={cx('h-3 w-6 rounded-sm', chosen ? 'bg-blue-600' : 'bg-slate-700')} />
       </span>
-      <span className={cx('text-sm font-semibold', chosen ? 'text-blue-700' : 'text-slate-600')}>{port}</span>
+      <span className={cx('text-sm font-semibold', chosen ? 'text-blue-700' : 'text-slate-600')}>{pending ? <Spinner /> : port}</span>
     </button>
   )
 }

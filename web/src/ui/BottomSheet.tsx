@@ -49,7 +49,8 @@ export function BottomSheet({ open, onClose, label, actions, children }: { open:
 
   const leave = (action: Action) => {
     onClose()
-    if (action.onClick) setTimeout(action.onClick, SLIDE_AWAY)
+    const act = action.onClick
+    if (act) setTimeout(() => void act(), SLIDE_AWAY)
   }
 
   if (!mounted) return null
@@ -63,7 +64,8 @@ export function BottomSheet({ open, onClose, label, actions, children }: { open:
         <div className={cx('overflow-y-auto px-5', actions ? 'pb-4' : 'pb-8')}>{children}</div>
         {actions && (
           <div className="px-5 pt-2 pb-6">
-            <ActionBar actions={actions.map((a) => (a.leaves ? { ...a, onClick: () => leave(a) } : a))} />
+            {/* One that leaves and sends nothing, such as Done, stays local once it dismisses the sheet. */}
+            <ActionBar actions={actions.map((a) => (a.leaves ? { ...a, local: a.local || !a.onClick, onClick: () => leave(a) } : a))} />
           </div>
         )}
       </div>

@@ -27,14 +27,16 @@
 // strip says so at once then. While it lasts it wins over the confirm window's banner: what the page
 // last heard of the window may be stale by then, and the page can't confirm anything meanwhile
 // anyway. Once back, the page hears the window as it is now: its banner again, or how it ended.
-// Otherwise the strip says "Connected again" for a few seconds, as a lingering note.
+// Otherwise the strip says "Connected again" for a few seconds, as a lingering note. While it says
+// the page can't reach the router, every control that sends a request is grayed out (api/reach.ts).
 //
 // The app shows it wherever it follows the appliance live (App.tsx): in the daily view, and on first
 // boot's pages, where a pulled cable matters as much. There is no confirm window before Activate, so
 // there it only ever says whether the page reaches the appliance. It fits above the wizard's row of
 // Back and the progress bars too, so it covers nothing there either.
 import { useEffect, useRef, useState } from 'react'
-import { lostSince, useLive, useReachable } from '../api/live'
+import { useLive } from '../api/live'
+import type { Lost } from '../api/reach'
 import type { Schemas } from '../api/client'
 import { Lingering } from '../ui/Lingering'
 
@@ -42,8 +44,6 @@ type Window = Schemas['ConfirmWindow']
 
 /** How long the banner says how the window ended, in milliseconds. */
 const ENDED_FOR = 5_000
-/** How long the page misses the appliance before the banner says so, in milliseconds. */
-const LOST_AFTER = 2_000
 /** How long the banner says the page reaches the appliance again, in milliseconds. */
 const BACK_FOR = 3_000
 
@@ -53,7 +53,8 @@ const AMBER = 'border-amber-300 bg-amber-100 text-amber-950'
 const GREEN = 'border-green-300 bg-green-100 text-green-950'
 const GRAY = 'border-slate-300 bg-slate-100 text-slate-900'
 
-export function ConfirmBanner() {
+/** The banner, with whether the page has lost the appliance (`useLost`, which the app works out once). */
+export function ConfirmBanner({ reach }: { reach: Lost }) {
   const windows = useLive('confirm_window')
   const open = windows?.[0]
   const revisions = useLive('revisions')
@@ -70,9 +71,11 @@ export function ConfirmBanner() {
     }
   }, [open, windows])
 
-  const { lost, back, settled } = useLost()
-  // The window's banner, or how it ended, says by itself that the page is back.
-  if (back && (open || ended)) settled()
+  const { lost, back, settled } = reach
+  // The window's banner, or how it ended, says by itself that the page is back. Once drawn: the
+  // state is the app's, and "Connected again" isn't drawn beside either meanwhile.
+  const said = back && !!(open || ended)
+  useEffect(() => void (said && settled()), [said, settled])
 
   const reverted = ended && endedAs(ended, revisions) === 'reverted'
   // The status is always there, empty but for a note, so screen readers hear what comes into it.
@@ -107,31 +110,6 @@ export function ConfirmBanner() {
       </div>
     </>
   )
-}
-
-/**
- * Whether the page has missed the appliance for `LOST_AFTER` (`lost`), and whether it reaches it
- * again since (`back`), until `settled` is called.
- */
-function useLost() {
-  const reachable = useReachable()
-  const [lost, setLost] = useState(false)
-  const [back, setBack] = useState(false)
-  const [shown] = useState(Date.now)
-  useEffect(() => {
-    if (reachable) return
-    // Counted from when the page last heard the appliance: a link that went silent was noticed only
-    // after a few seconds, which already count. Never from before the banner was there to say so.
-    const missed = Date.now() - Math.max(lostSince(), shown)
-    const t = setTimeout(() => setLost(true), Math.max(0, LOST_AFTER - missed))
-    return () => clearTimeout(t)
-  }, [reachable, shown])
-  // Back: set as the page renders, so the strip never says "lost" once the socket is open.
-  if (reachable && lost) {
-    setLost(false)
-    setBack(true)
-  }
-  return { lost, back, settled: () => setBack(false) }
 }
 
 /** The banner while the window is open. */

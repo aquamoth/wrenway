@@ -7,10 +7,14 @@
 // it is shown at first, with a show/hide icon button inside the card, kept exactly as typed (a
 // space in it is part of it), shrunk to fit the field where it can, as the admin password is, and
 // marked for password managers to ignore.
+//
+// While the page can't reach the router it is read-only, with "Can't reach the router" as its
+// tooltip and accessible description (ui/send.ts): an edit would have nowhere to go.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cx } from './cx'
 import { useFitText } from './fitText'
 import { Eye } from './PasswordField'
+import { blocked, useSend } from './send'
 
 export function InlineField({ label, value, save, maxLength, className, secret = false }: {
   label: string
@@ -22,6 +26,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   className?: string
   secret?: boolean
 }) {
+  const { hint } = useSend()
   const [draft, setDraft] = useState(value)
   const [failed, setFailed] = useState(false)
   const [shown, setShown] = useState(true)
@@ -56,6 +61,8 @@ export function InlineField({ label, value, save, maxLength, className, secret =
         ref={input}
         aria-label={label}
         aria-invalid={failed}
+        readOnly={!!hint}
+        {...blocked(hint)}
         type={secret && !shown ? 'password' : 'text'}
         value={draft}
         maxLength={maxLength}
@@ -78,7 +85,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
           if (!draft.trim()) setDraft(latest.current.value)
         }}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none', secret && 'font-mono')}
+        className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none', secret && 'font-mono', hint && 'cursor-not-allowed text-slate-400')}
       />
       {secret && (
         <button type="button" aria-label={shown ? `Hide ${label}` : `Show ${label}`} onClick={() => setShown(!shown)} className="shrink-0 p-1 text-slate-400 active:text-slate-600">

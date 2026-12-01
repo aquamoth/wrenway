@@ -24,8 +24,8 @@ export function ScanStep({ next }: StepProps) {
   const scanned = scan.ended || (found?.length ?? 0) > 0
 
   const actions: Action[] = scanned
-    ? [{ label: 'Next', primary: true, leaves: true, onClick: () => void next() }, scanAction(scan, 'Scan again')]
-    : [scanAction(scan, 'Scan', true), { label: 'Skip', leaves: true, onClick: () => void next() }]
+    ? [{ label: 'Next', primary: true, leaves: true, onClick: next }, scanAction(scan, 'Scan again')]
+    : [scanAction(scan, 'Scan', true), { label: 'Skip', leaves: true, onClick: next }]
 
   return (
     <div>
