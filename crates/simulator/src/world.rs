@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::control::snmp::Answering;
-use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Drift, InternetOff, Lease, Networks, Observation, Presence, RateLimits, Reachability,
@@ -49,8 +49,6 @@ struct Inner {
     upstreams: BTreeMap<u32, UpstreamLease>,
     /// The simulated clock: the OS's clock, moved by this much since someone set it.
     offset: SignedDuration,
-    /// The box's time zone, by its IANA name: the OS's until someone sets another.
-    zone: String,
     /// The desired state the core last handed each area; `None` until it has.
     areas: Areas,
     /// The port of each device's browser that has one, by the device's hardware address: what
@@ -86,11 +84,8 @@ impl World {
     /// A world whose appliance serves HTTPS at `core_https`, and whose switches, access points and
     /// printers answer SNMP on `snmp_port`.
     pub fn new(core_https: SocketAddr, snmp_port: u16) -> Self {
-        // The box tells the time in the zone of the computer the simulator runs on, as a real box
-        // tells it in the zone its OS was set to.
-        let zone = TimeZone::system().iana_name().unwrap_or("UTC").to_string();
         World {
-            inner: Mutex::new(Inner { zone, ..Inner::default() }),
+            inner: Mutex::new(Inner::default()),
             core_https,
             snmp_port,
             live: broadcast::channel(256).0,
@@ -274,27 +269,20 @@ impl World {
 
     // ---- the clock ----
 
-    /// The simulated clock now, and the box's time zone.
+    /// The simulated clock now. The box runs on UTC.
     pub fn clock(&self) -> ClockReading {
         self.lock().reading()
     }
 
-    /// The clock jumps to `now`, when given, and runs on from there; the box tells the time in
-    /// `zone` from now on, when given. Either way the core hears the clock as it is now, at once, as
-    /// from a box whose clock NTP set. Refused when the zone isn't in the time zone database.
-    pub fn set_clock(&self, now: Option<Timestamp>, zone: Option<String>) -> Result<ClockReading, String> {
+    /// The clock jumps to `now` and runs on from there. The core hears it at once, as from a box
+    /// whose clock NTP set.
+    pub fn set_clock(&self, now: Timestamp) -> ClockReading {
         let mut inner = self.lock();
-        if let Some(zone) = zone {
-            TimeZone::get(&zone).map_err(|e| format!("{zone:?} isn't a time zone: {e}"))?;
-            inner.zone = zone;
-        }
-        if let Some(now) = now {
-            inner.offset = now.duration_since(Timestamp::now());
-        }
+        inner.offset = now.duration_since(Timestamp::now());
         let reading = inner.reading();
         let _ = self.live.send(Observation::clock(reading.clone()));
         self.rearm.notify_one();
-        Ok(reading)
+        reading
     }
 
     /// The core's alarm: the simulator wakes it once the clock reaches it.
@@ -390,7 +378,7 @@ impl Inner {
     }
 
     fn reading(&self) -> ClockReading {
-        ClockReading { now: Time(self.now()), zone: self.zone.clone() }
+        ClockReading { now: Time(self.now()) }
     }
 }
 

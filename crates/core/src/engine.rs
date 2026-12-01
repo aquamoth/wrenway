@@ -38,9 +38,10 @@
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
 //! at the next moment that changes anything (the alarm, worked out with the rest of the HAL's
 //! desired state), and the HAL then sends a fresh reading on the observation stream. It sends one
-//! too when its clock jumps or its time zone changes. Each reading is handled like any other
-//! observation: everything is worked out again, the HAL is handed what changed, and clients hear
-//! of it. So between two readings nothing time-dependent can change, and the reading is right.
+//! too when its clock jumps. Each reading is handled like any other observation: everything is
+//! worked out again, the HAL is handed what changed, and clients hear of it. So between two readings
+//! nothing time-dependent can change, and the reading is right. The box runs on UTC: the time of day
+//! is told in the time zone in the store, saved with the admin password, and UTC until then.
 
 use std::{
     net::IpAddr,
@@ -52,7 +53,7 @@ use futures_util::StreamExt;
 use jiff::Zoned;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::broadcast;
-use wrenway_hal::{Alarm, ClockReading, Drift, Hal, HalError, Observation};
+use wrenway_hal::{Alarm, Drift, Hal, HalError, Observation};
 
 use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
@@ -409,7 +410,7 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         let before = self.store().state()?;
         let operation = Operation::OverrideBlock { id: id.clone(), kind, block };
-        let now = read_clock(&conn).await.or_else(|| self.now());
+        let now = self.read_clock(&conn).await.or_else(|| self.now());
         let context = changeset::Context { now: now.as_ref(), ..Default::default() };
         let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
             return self.schedule(id);
@@ -424,7 +425,7 @@ impl Engine {
     /// hear of every schedule and access group that changed with it.
     async fn schedule_saved(&self, conn: &mut HalConnection, before: &state::State, after: &state::State) {
         let earlier = self.now();
-        if let Some(reading) = read_clock(conn).await {
+        if let Some(reading) = self.read_clock(conn).await {
             *self.clock() = Some(reading);
         }
         let changed = differences((before, earlier.as_ref()), (after, self.now().as_ref()));
@@ -445,7 +446,7 @@ impl Engine {
     /// `caller` is the device the request comes from, when the core can tell.
     pub async fn preview(&self, changeset: &ChangesetSpec, caller: Option<&DeviceId>) -> Result<Preview, Error> {
         let conn = self.connection.lock().await;
-        let now = read_clock(&conn).await.or_else(|| self.now());
+        let now = self.read_clock(&conn).await.or_else(|| self.now());
         let current = self.current()?;
         self.check_base(changeset, &current)?;
         let context = current.context(now.as_ref());
@@ -488,7 +489,7 @@ impl Engine {
     ) -> Result<AppliedChangeset, Error> {
         let mut conn = self.connection.lock().await;
         // The time an override is worked out at, as for a single one.
-        let now = read_clock(&conn).await.or_else(|| self.now());
+        let now = self.read_clock(&conn).await.or_else(|| self.now());
         let current = self.current()?;
         self.check_base(changeset, &current)?;
         let before = &current.state;
@@ -660,7 +661,7 @@ impl Engine {
     /// Whatever it finds is stamped with the time the scan started, by the HAL's clock, or the last
     /// reading of it while no HAL is connected; with no reading at all it is refused (422 `no_hal`).
     pub async fn scan(self: &Arc<Self>, by: Option<Author>) -> Result<Job, Error> {
-        let fresh = read_clock(&*self.connection.lock().await).await;
+        let fresh = self.read_clock(&*self.connection.lock().await).await;
         let at = fresh.or_else(|| self.now()).ok_or_else(|| no_hal("it can't scan"))?.timestamp();
         let range = self.scan_range()?;
         let total = range.map_or(0, |r| r.len());
@@ -1018,11 +1019,22 @@ impl Engine {
     /// ([`rules::claim`]), as a takeover would, and its session is started on it. From now on it
     /// drives setup, is placed in Home, and alone has the internet until Activate; clients hear of
     /// it. Saved from no device the core can tell, nobody drives setup.
-    pub async fn save_password(&self, password: &str, caller: Option<&DeviceId>) -> Result<(Account, String), Error> {
+    ///
+    /// `time_zone` is the time zone of the browser that saves it, sent without asking: from now on
+    /// the appliance tells the time of day in it (UTC until then), and clients hear of every
+    /// schedule and access group that it changes. Refused when the time zone database doesn't know
+    /// it, and then nothing is saved.
+    pub async fn save_password(
+        &self,
+        password: &str,
+        time_zone: Option<&str>,
+        caller: Option<&DeviceId>,
+    ) -> Result<(Account, String), Error> {
         state::check_password(password)?;
+        time_zone.map(state::check_time_zone).transpose()?;
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
-        let (account, token, desired, before, state, setup) = {
+        let (account, token, desired, before, state, setup, earlier) = {
             let mut store = self.store();
             let before = store.state()?;
             let seen = store.seen_devices()?;
@@ -1039,17 +1051,22 @@ impl Engine {
             let saved = state::Account { role: Role::Owner, password_hash: hash };
             let account = derive::account(&root, &saved);
             state.accounts.insert(root.clone(), saved);
+            if let Some(zone) = time_zone {
+                state.time_zone = Some(zone.to_owned());
+            }
             store.save_state(&state)?;
+            let earlier = self.rezone_clock(&state);
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root, caller.map(|device| &device.id))?;
             let ports = self.ports().clone().unwrap_or_default();
             let desired =
                 derive::desired(&state, &seen, &store.seen_infrastructure()?, &ports, self.now().as_ref(), None);
             let setup = derive::setup(&state, &store.wizard_place()?);
-            (account, token, desired, before, state, setup)
+            (account, token, desired, before, state, setup, earlier)
         };
-        // Clients hear of the device that claimed setup, now in Home.
+        // Clients hear of the device that claimed setup, now in Home, and of what the time zone changed.
         self.setup_saved(&mut conn, (&before, &state), desired, setup).await?;
+        self.announce_all(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())));
         Ok((account, token))
     }
 
@@ -1392,7 +1409,7 @@ impl Engine {
         // At first start the LAN subnet is picked here, before the HAL is handed anything.
         self.pick_lan()?;
         changed.extend(self.change_online(Online::clear)?);
-        let reading = read_clock(&conn).await;
+        let reading = self.read_clock(&conn).await;
         if let Some(reading) = &reading {
             changed.extend(self.change_clock(reading.clone())?);
         }
@@ -1456,7 +1473,7 @@ impl Engine {
             if let Some(handed) = conn.handed.as_mut() {
                 handed.alarm = Alarm::default();
             }
-            changed.extend(self.change_clock(in_its_zone(reading))?);
+            changed.extend(self.change_clock(self.in_the_time_zone(reading.now.0))?);
             changed.extend(self.check_window(reading.now.0)?);
         }
         if let Some(lease) = &observation.lease {
@@ -1593,6 +1610,43 @@ impl Engine {
             self.now().as_ref(),
             deadline,
         ))
+    }
+
+    /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
+    /// time zone. `None`, with a warning, when it can't tell: then the last reading stands, and
+    /// whatever asked goes on without a fresh one.
+    async fn read_clock(&self, conn: &HalConnection) -> Option<Zoned> {
+        let hal = conn.hal.clone()?;
+        match hal.now().await {
+            Ok(reading) => Some(self.in_the_time_zone(reading.now.0)),
+            Err(e) => {
+                tracing::warn!("the HAL's clock couldn't be read; the last reading stands: {e}");
+                None
+            }
+        }
+    }
+
+    /// `moment`, a reading of the HAL's clock, as the clocks at home tell it: in the time zone in
+    /// the store (see [`state::State::time_zone`]). The box runs on UTC; so does a store that can't
+    /// be read.
+    fn in_the_time_zone(&self, moment: jiff::Timestamp) -> Zoned {
+        let zone = match self.store().state() {
+            Ok(state) => state.time_zone(),
+            Err(e) => {
+                tracing::warn!("the store couldn't be read for the time zone; telling the time in UTC: {e}");
+                jiff::tz::TimeZone::UTC
+            }
+        };
+        moment.to_zoned(zone)
+    }
+
+    /// Tells the last reading of the HAL's clock in `state`'s time zone from now on, as when the
+    /// time zone is saved, and gives the reading as it was. Called with the store locked, which is
+    /// taken before the clock.
+    fn rezone_clock(&self, state: &state::State) -> Option<Zoned> {
+        let mut clock = self.clock();
+        let rezoned = clock.as_ref().map(|now| now.timestamp().to_zoned(state.time_zone()));
+        std::mem::replace(&mut *clock, rezoned)
     }
 
     /// The last reading of the HAL's clock, in the appliance's time zone; `None` while nobody can
@@ -1762,29 +1816,6 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     }
     conn.handed = Some(desired);
     Ok(())
-}
-
-/// Asks the HAL's clock for the time, when a HAL is connected. `None`, with a warning, when it
-/// can't tell: then the last reading stands, and whatever asked goes on without a fresh one.
-async fn read_clock(conn: &HalConnection) -> Option<Zoned> {
-    let hal = conn.hal.clone()?;
-    match hal.now().await {
-        Ok(reading) => Some(in_its_zone(&reading)),
-        Err(e) => {
-            tracing::warn!("the HAL's clock couldn't be read; the last reading stands: {e}");
-            None
-        }
-    }
-}
-
-/// A reading of the HAL's clock as a time in its zone. A zone the time zone database doesn't know is
-/// taken as UTC, with a warning, rather than stopping anything: the HAL still gets every area and
-/// its alarm, and the blocks are by UTC until it names a zone the core knows.
-fn in_its_zone(reading: &ClockReading) -> Zoned {
-    reading.zoned().unwrap_or_else(|e| {
-        tracing::warn!("{e}; telling the time in UTC");
-        reading.now.0.to_zoned(jiff::tz::TimeZone::UTC)
-    })
 }
 
 /// What clients must hear when the state, or the time it is worked out at, changed from `before`
@@ -2767,7 +2798,7 @@ mod tests {
 
     async fn engine_with_password() -> (Arc<Engine>, Arc<MockHal>) {
         let (engine, mock) = connected_engine().await;
-        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
         (engine, mock)
     }
 
@@ -2786,7 +2817,7 @@ mod tests {
         let tablet = DeviceId("1".into());
         let mut live = engine.subscribe();
 
-        engine.save_password(PASSWORD, Some(&tablet)).await.unwrap();
+        engine.save_password(PASSWORD, None, Some(&tablet)).await.unwrap();
 
         let Ok(Changed::Device(device)) = live.try_recv() else { panic!("the tablet is announced") };
         assert_eq!((device.id, device.spec.group), (tablet.clone(), GroupId::home()));
@@ -2903,7 +2934,7 @@ mod tests {
         let id = engine.devices().unwrap()[0].id.clone();
 
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Password) }).unwrap();
-        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
         engine.update_setup(&SetupSpecPatch { step: Some(Step::Ready) }).unwrap();
         engine.update_device(&id, &rename("Kitchen tablet"), None, None).await.unwrap();
         engine.update_wan(&WanId::first(), &by_hand(3), None).await.unwrap();
@@ -3130,7 +3161,7 @@ mod tests {
         let tablet = {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
@@ -3217,7 +3248,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             let mock = MockHal::new();
             engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
             engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
@@ -3291,7 +3322,7 @@ mod tests {
             engine.connected(first.clone(), BOX.to_vec()).await.unwrap();
             engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
         }
 
@@ -3448,7 +3479,7 @@ mod tests {
     /// The HAL's clock reaches `at`, and says so: its alarm went off, or it jumped.
     async fn clock_at(engine: &Engine, mock: &MockHal, at: &str) {
         mock.set_time(utc(at));
-        engine.observed(Observation::clock(ClockReading { now: Time(utc(at)), zone: "UTC".into() })).await.unwrap();
+        engine.observed(Observation::clock(ClockReading { now: Time(utc(at)) })).await.unwrap();
     }
 
     /// An activated appliance whose HAL's clock stands at `at`.
@@ -3713,7 +3744,7 @@ mod tests {
             let mock = MockHal::new();
             mock.set_time(utc("2030-01-07T12:00:00Z"));
             engine.connected(mock, BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
             let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
             engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
@@ -3732,43 +3763,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blocks_follow_the_time_zone_the_hals_clock_tells() {
-        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+    async fn blocks_follow_the_time_zone_saved_with_the_admin_password() {
+        let (engine, mock) = connected_engine().await;
+        mock.set_time(utc("2030-01-07T12:00:00Z"));
+        engine.save_password(PASSWORD, Some("America/New_York"), None).await.unwrap();
+        engine.activate(root_on_the_web()).await.unwrap();
+
         engine
             .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
             .await
             .unwrap();
 
-        // The box tells New York time from now on: 21:00 there is 02:00 UTC in winter.
-        let reading = ClockReading { now: Time(utc("2030-01-07T12:00:00Z")), zone: "America/New_York".into() };
-        engine.observed(Observation::clock(reading)).await.unwrap();
-
+        // 21:00 in New York is 02:00 UTC in winter.
         assert_eq!(mock.alarm(), wakes_at("2030-01-08T02:00:00Z"));
         let next = engine.schedule(&one()).unwrap().status.next.unwrap();
         assert_eq!(next.start.0.to_string(), "2030-01-07T21:00:00-05:00[America/New_York]");
     }
 
     #[tokio::test]
-    async fn a_time_zone_the_core_does_not_know_is_taken_as_utc_and_stops_nothing() {
-        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
-        engine
-            .create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), root_on_the_web())
-            .await
-            .unwrap();
-        mock.set_zone("Atlantis/Lost");
+    async fn until_the_admin_password_is_saved_the_time_is_told_in_utc_and_then_in_the_zone_saved_with_it() {
+        let (engine, mock) = connected_engine().await;
+        mock.set_time(utc("2030-01-07T12:00:00Z"));
+        engine.create_schedule(&every_day("Bedtime", &[GroupId::home()], "21:00", "07:00"), None).await.unwrap();
+        let next = engine.schedule(&one()).unwrap().status.next.unwrap();
+        assert_eq!(next.start.0.to_string(), "2030-01-07T21:00:00+00:00[UTC]");
+        assert_eq!(mock.alarm(), wakes_at("2030-01-07T21:00:00Z"));
+        let mut live = engine.subscribe();
 
-        let reading = ClockReading { now: Time(utc("2030-01-07T22:00:00Z")), zone: "Atlantis/Lost".into() };
-        engine.observed(Observation::clock(reading)).await.unwrap();
-        assert_eq!(mock.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
-        assert_eq!(mock.alarm(), wakes_at("2030-01-08T07:00:00Z"));
+        engine.save_password(PASSWORD, Some("America/New_York"), None).await.unwrap();
 
-        // A HAL that connects with that zone is still handed every area.
+        let next = engine.schedule(&one()).unwrap().status.next.unwrap();
+        assert_eq!(next.start.0.to_string(), "2030-01-07T21:00:00-05:00[America/New_York]");
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T02:00:00Z"));
+        let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        let schedule = engine.schedule(&one()).unwrap();
+        assert!(announced.contains(&Changed::Schedule(schedule)), "{announced:?}");
+    }
+
+    #[tokio::test]
+    async fn the_time_zone_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+            engine.save_password(PASSWORD, Some("America/New_York"), None).await.unwrap();
+            engine.activate(root_on_the_web()).await.unwrap();
+            let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
+            engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
+        }
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
         let later = MockHal::new();
-        later.set_zone("Atlantis/Lost");
-        later.set_time(utc("2030-01-07T22:00:00Z"));
+        later.set_time(utc("2030-01-08T03:00:00Z"));
         engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
-        assert_eq!(later.internet_off(), off(&[("home", "2030-01-08T07:00:00Z")]));
-        assert!(later.networks().is_some() && later.dhcp().is_some());
+
+        // 22:00 in New York: in the block, which ends at 07:00 there, 12:00 UTC.
+        assert_eq!(later.internet_off(), off(&[("home", "2030-01-08T12:00:00Z")]));
+        let running = engine.schedule(&one()).unwrap().status.running.unwrap();
+        assert_eq!(running.start.0.to_string(), "2030-01-07T21:00:00-05:00[America/New_York]");
+    }
+
+    #[tokio::test]
+    async fn a_time_zone_the_appliance_does_not_know_is_refused_and_no_password_is_saved() {
+        let (engine, _mock) = connected_engine().await;
+
+        let Err(Error::Refused(refusal)) = engine.save_password(PASSWORD, Some("Atlantis/Lost"), None).await else {
+            panic!("saved")
+        };
+
+        assert_eq!(refusal.code(), "unknown_time_zone");
+        assert!(!engine.password_saved().unwrap());
     }
 
     // ---- overrides: skip, delay, end ----
@@ -3872,7 +3937,7 @@ mod tests {
             let mock = MockHal::new();
             mock.set_time(utc("2030-01-07T20:00:00Z"));
             engine.connected(mock, BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
             let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
             engine.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
@@ -3982,7 +4047,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
             engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.activate(root_on_the_web()).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
@@ -4143,7 +4208,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             let mock = MockHal::new();
             engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.observed(lease(TABLET, "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
@@ -4183,7 +4248,7 @@ mod tests {
             let engine = Engine::new(SqliteStore::open(&path).unwrap());
             let mock = MockHal::new();
             engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-            engine.save_password(PASSWORD, None).await.unwrap();
+            engine.save_password(PASSWORD, None, None).await.unwrap();
             engine.observed(lease(TABLET, "tablet")).await.unwrap();
             let tablet = engine.devices().unwrap()[0].id.clone();
             engine.activate(root_on_the_web()).await.unwrap();
@@ -5040,7 +5105,7 @@ mod tests {
         assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:15"])));
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
 
-        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
         engine.activate(root()).await.unwrap();
 
         assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &["02:00:00:00:00:15"]), &[])));
@@ -5166,7 +5231,7 @@ mod tests {
             Some(in_setup(&["02:00:00:00:00:15"])),
             "nobody is black-holed before Activate"
         );
-        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
         engine.activate(root()).await.unwrap();
         assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &[]), &["02:00:00:00:00:15"])));
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
@@ -5180,7 +5245,7 @@ mod tests {
     #[tokio::test]
     async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_rollback_brings_back_what_it_was() {
         let (engine, _mock, switch) = with_a_switch().await;
-        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
         engine.activate(root()).await.unwrap();
         engine.check(&switch.id).await.unwrap();
 
@@ -5239,7 +5304,7 @@ mod tests {
             scanning(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
         let job = engine.scan(root()).await.unwrap();
         ended(&engine, &job.id).await;
-        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
         for item in engine.infrastructure().unwrap() {
             engine.check(&item.id).await.unwrap();
         }

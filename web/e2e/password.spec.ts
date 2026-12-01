@@ -2,7 +2,7 @@
 // this browser in, and the wizard resuming where it was after a restart of the core. It comes after
 // the check page, which a fresh appliance opens on.
 import type { Page } from '@playwright/test'
-import { expect, test } from './testbed'
+import { expect, PASSWORD, test } from './testbed'
 
 /** Opens the wizard on a fresh appliance and goes on past the check, as the owner does. */
 async function toPasswordStep(page: Page) {
@@ -187,4 +187,30 @@ test('the check page stays live once the password is saved, with no reload', asy
 
   await expect(page.getByText('Port 2 · Connected')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeVisible()
+})
+
+test.describe('in a browser in New York', () => {
+  test.use({ timeZone: 'America/New_York' })
+
+  test('saving the password sends the browser’s time zone, without asking, and schedules are told in it from then on', async ({ testbed }) => {
+    await testbed.start()
+    await testbed.sim('clock', '2030-01-07T12:00:00Z')
+    const page = await testbed.phone()
+    await toPasswordStep(page)
+    await expect(page.getByText(/time zone/i)).toHaveCount(0)
+
+    await page.getByLabel('Admin password').fill(PASSWORD)
+    await page.getByRole('button', { name: 'Next', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+
+    // The box runs on UTC: 21:00 in New York is 02:00 UTC.
+    await testbed.signIn()
+    const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+    const spec = { name: 'Bedtime', groups: ['home'], blocks: [{ days, start: '21:00', end: '07:00' }] }
+    const { status, body } = await testbed.request('POST', '/api/v1/schedules', { spec })
+    expect(status).toBe(201)
+    expect((body as { status: { next: { start: string } } }).status.next.start).toBe('2030-01-07T21:00:00-05:00')
+    const { alarm } = JSON.parse(await testbed.sim('show')) as { alarm: { wake_at: string } }
+    expect(alarm.wake_at).toBe('2030-01-08T02:00:00Z')
+  })
 })

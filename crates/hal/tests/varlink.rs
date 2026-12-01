@@ -101,24 +101,15 @@ async fn a_hal_of_another_contract_version_says_so_in_the_handshake() {
 }
 
 #[tokio::test]
-async fn the_clock_is_the_hals_with_the_time_zone_of_the_box() {
+async fn the_clock_is_the_hals_and_tells_only_the_moment() {
     let mock = MockHal::new();
     let then: jiff::Timestamp = "2031-02-03T04:05:06Z".parse().unwrap();
     mock.set_time(then);
-    mock.set_zone("America/New_York");
     let served = Served::start(mock);
 
     let reading = served.client().now().await.unwrap();
 
-    assert_eq!(reading, ClockReading { now: Time(then), zone: "America/New_York".into() });
-    assert_eq!(reading.zoned().unwrap().to_string(), "2031-02-02T23:05:06-05:00[America/New_York]");
-}
-
-#[test]
-fn a_reading_in_a_zone_the_tz_database_does_not_know_is_no_time() {
-    let reading = ClockReading { now: Time("2031-02-03T04:05:06Z".parse().unwrap()), zone: "Atlantis/Lost".into() };
-
-    assert!(matches!(reading.zoned(), Err(wrenway_hal::HalError::Failed(_))));
+    assert_eq!(reading, ClockReading { now: Time(then) });
 }
 
 #[tokio::test]
@@ -154,7 +145,6 @@ async fn the_hal_gets_the_alarm_that_wakes_the_core() {
 #[tokio::test]
 async fn a_clock_that_jumps_says_so_on_the_observation_stream_and_only_to_those_listening_then() {
     let mock = MockHal::new();
-    mock.set_zone("Europe/Paris");
     let served = Served::start(mock.clone());
     let mut stream = served.client().observe().await.unwrap();
     eventually("the stream to be observed", || mock.observers() == 1).await;
@@ -162,7 +152,7 @@ async fn a_clock_that_jumps_says_so_on_the_observation_stream_and_only_to_those_
     let then: jiff::Timestamp = "2030-03-31T00:59:59Z".parse().unwrap();
     mock.jump_to(then);
 
-    let reading = ClockReading { now: Time(then), zone: "Europe/Paris".into() };
+    let reading = ClockReading { now: Time(then) };
     assert_eq!(stream.next().await, Some(Observation::clock(reading.clone())));
     assert_eq!(served.client().now().await.unwrap(), reading, "the clock stays where it jumped to");
     // A reading is about its moment: a core that starts observing later doesn't hear it.
@@ -537,6 +527,5 @@ async fn a_call_after_one_that_ran_out_of_time_gets_its_own_answer() {
     }
     assert!(dropped_unanswered);
 
-    let reading = client.now().await.unwrap();
-    assert_eq!(reading.zone, mock.now().await.unwrap().zone);
+    assert_eq!(client.now().await.unwrap(), mock.now().await.unwrap());
 }

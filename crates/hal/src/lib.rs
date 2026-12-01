@@ -69,8 +69,9 @@ pub trait Hal: Send + Sync {
     /// The first call when the core connects: the contract version and what the HAL is.
     async fn handshake(&self) -> Result<Handshake, HalError>;
 
-    /// The clock: the time now, and the box's time zone. The core never reads the time from its own
-    /// OS, only from here, so that tests can drive time, DST changes and clock jumps included.
+    /// The clock: the time now. The box runs on UTC: the time zone is the core's, in its store. The
+    /// core never reads the time from its own OS, only from here, so that tests can drive time, clock
+    /// jumps included.
     async fn now(&self) -> Result<ClockReading, HalError>;
 
     /// The observation stream: first what the HAL knows now (the current leases, and what each port

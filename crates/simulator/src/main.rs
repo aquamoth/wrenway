@@ -134,15 +134,12 @@ enum Command {
         #[arg(long)]
         unrepaired: bool,
     },
-    /// The box's clock. With TIME it jumps there and runs on; with --zone the box tells the time in
-    /// that zone from now on. Either way the core hears it at once. It prints the clock as JSON.
+    /// The box's clock, which runs on UTC. With TIME it jumps there and runs on, and the core hears
+    /// it at once. It prints the clock as JSON.
     Clock {
         /// Where the clock jumps to: RFC 3339 (2030-01-07T20:59:30Z, or with an offset), or a time
-        /// on the wall in the box's time zone (2030-01-07T20:59:30).
+        /// without an offset, in UTC (2030-01-07T20:59:30).
         time: Option<String>,
-        /// The time zone the box tells the time in, by its IANA name, such as America/New_York.
-        #[arg(long)]
-        zone: Option<String>,
     },
 }
 
@@ -264,13 +261,9 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&reported.drift).expect("JSON"));
             Ok(())
         }
-        Command::Clock { time, zone } => {
+        Command::Clock { time } => {
             let mut conn = control::connect(&cli.control).await?;
-            let read = conn
-                .set(time.as_deref(), zone.as_deref())
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| format!("{e:?}"))?;
+            let read = conn.set(time.as_deref()).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&read.clock).expect("JSON"));
             Ok(())
         }

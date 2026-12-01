@@ -116,14 +116,13 @@ impl Hal for VarlinkHal {
         #[derive(Deserialize)]
         struct Reading {
             now: String,
-            zone: String,
         }
         let reading: Reading = self.call(&format!("{}.Now", names::CLOCK), json!({})).await?;
         let now = reading
             .now
             .parse()
             .map_err(|e| HalError::Failed(format!("the HAL's clock said {:?}: {e}", reading.now)))?;
-        Ok(ClockReading { now: Time(now), zone: reading.zone })
+        Ok(ClockReading { now: Time(now) })
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {

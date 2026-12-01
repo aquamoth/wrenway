@@ -57,6 +57,41 @@ async fn a_password_shorter_than_12_characters_is_refused_and_nothing_is_saved()
 }
 
 #[tokio::test]
+async fn the_browsers_time_zone_saved_with_the_password_is_the_one_schedules_are_told_in() {
+    let mut core = TestCore::start().await;
+
+    let response = core
+        .client
+        .write(Method::POST, "/api/v1/accounts")
+        .json(&json!({ "spec": { "password": PASSWORD, "time_zone": "America/New_York" } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    core.client.session = session_cookie(&response);
+
+    // The mock HAL's clock stands at 2030-01-01T00:00:00Z: 19:00 the evening before in New York.
+    let days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    let spec = json!({ "name": "Bedtime", "groups": ["home"], "blocks": [{ "days": days, "start": "21:00", "end": "07:00" }] });
+    let (status, created) = core.post("/api/v1/schedules", json!({ "spec": spec })).await;
+    assert_eq!(status, 201);
+    assert_eq!(created["status"]["next"]["start"], "2029-12-31T21:00:00-05:00");
+}
+
+#[tokio::test]
+async fn a_time_zone_the_appliance_does_not_know_is_refused_and_nothing_is_saved() {
+    let core = TestCore::start().await;
+
+    let answer =
+        core.post("/api/v1/accounts", json!({ "spec": { "password": PASSWORD, "time_zone": "Atlantis/Lost" } })).await;
+
+    let expected =
+        json!({ "code": "unknown_time_zone", "message": "\"Atlantis/Lost\" isn't a time zone the appliance knows." });
+    assert_eq!(answer, (422, expected));
+    assert_eq!(core.get("/api/v1/setup").await.1["status"]["password_saved"], false);
+}
+
+#[tokio::test]
 async fn the_password_is_saved_once() {
     let mut core = TestCore::signed_in().await;
 

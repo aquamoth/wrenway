@@ -11,17 +11,15 @@ pub(super) struct ClockInterface(pub(super) Arc<dyn Hal>);
 pub(super) struct Reading {
     // The time now, in RFC 3339 (`2030-01-01T00:00:00Z`).
     now: String,
-    // The box's time zone, by its IANA name, such as "Europe/Paris", or "UTC".
-    zone: String,
 }
 
 #[zlink::interface("org.wrenway.hal.Clock", types = [Alarm])]
 impl ClockInterface {
-    /// The time now, and the box's time zone. The core reads the time only from here, never from
-    /// its own OS.
+    /// The time now. The box runs on UTC; the core keeps the time zone. The core reads the time only
+    /// from here, never from its own OS.
     async fn now(&self) -> Result<Reading, ClockError> {
         let reading = self.0.now().await?;
-        Ok(Reading { now: reading.now.0.to_string(), zone: reading.zone })
+        Ok(Reading { now: reading.now.0.to_string() })
     }
 
     /// When to wake the core next: once the clock reaches it, a clock reading on the observation

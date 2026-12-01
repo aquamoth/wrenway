@@ -34,7 +34,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | RADIUS | the VLAN for each hardware address, answered to switches and access points |
 | Counters | traffic per device and per access group |
 | WAN | the DHCPv4 lease, internet reachability, the speed test |
-| Clock | the time now, whether it is synced, an event when it jumps, and timers that wake the core at a time or after a duration |
+| Clock | the time now, in UTC (the box has no time zone), whether it is synced, an event when it jumps, and timers that wake the core at a time or after a duration |
 | Plugin installer | install, remove and mark broken a plugin's OS component; start and stop its daemons; give it a network namespace |
 | Observations | a stream of what the HAL sees: links up and down, new hardware addresses, leases, drift |
 
@@ -42,7 +42,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 
 **Feature hooks** are optional. Schedules are the first: the core has a **base implementation** built from primitive hooks (it works out the blocks and calls Internet off). A HAL that can do better, for example with nftables time matching, may take the feature over. It then only enforces, and the core still computes everything derived, such as the next block. This is how a better HAL adds progressive enhancement.
 
-**The clock** is a hook so that the core never reads time from the OS directly. The mock HAL drives time in unit tests: a DST change, a dead clock battery at boot, an NTP jump.
+**The clock** is a hook so that the core never reads time from the OS directly. The mock HAL drives time in unit tests: a dead clock battery at boot, an NTP jump. The box runs on UTC, and a reading is a moment only. The time zone is intent in the core's store: the web UI sends the browser's with the admin password, without asking, and until then the core uses UTC. The core works out schedules and the daily view in it, DST changes included. Changing it later waits for the owner's configuration UI (map 4).
 
 ## OS components
 

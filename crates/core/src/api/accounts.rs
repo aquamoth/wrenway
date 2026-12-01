@@ -48,12 +48,18 @@ pub struct NewAccountSpec {
     /// The admin password: at least 12 characters. The appliance keeps only a hash of it.
     #[schema(example = "otter-maple-canyon-ember-417")]
     pub password: String,
+    /// The time zone of the browser that saves it, by its IANA name: the appliance tells the time of
+    /// day in it from then on, so schedules run on the clocks at home. Left out, the appliance stays
+    /// on UTC. Refused (`unknown_time_zone`) when the appliance's time zone database doesn't know it.
+    #[schema(example = "America/New_York")]
+    #[serde(default)]
+    pub time_zone: Option<String>,
 }
 
 /// Save the admin password. It creates the root account, and signs this browser in: the answer
 /// sets the session cookie. From then on every request needs a session. The device it is saved
 /// from drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it
-/// alone has the internet.
+/// alone has the internet. The browser's time zone, sent with it, becomes the appliance's.
 #[utoipa::path(
     post,
     path = "/accounts",
@@ -62,7 +68,7 @@ pub struct NewAccountSpec {
     responses(
         (status = 201, description = "The root account, created; the session cookie is set", body = Account),
         (status = 409, description = "The admin password is saved already", body = ApiError),
-        (status = 422, description = "The password can't be used, such as one that is too short", body = ApiError)
+        (status = 422, description = "The password can't be used, such as one that is too short, or the time zone isn't one the appliance knows", body = ApiError)
     )
 )]
 async fn create_account(
@@ -70,7 +76,8 @@ async fn create_account(
     Extension(caller): Extension<Caller>,
     Json(new): Json<NewAccount>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1], Json<Account>), Rejection> {
-    let (account, token) = engine.save_password(&new.spec.password, caller.device.as_ref()).await?;
+    let (account, token) =
+        engine.save_password(&new.spec.password, new.spec.time_zone.as_deref(), caller.device.as_ref()).await?;
     Ok((StatusCode::CREATED, [(SET_COOKIE, session::set_cookie(&token))], Json(account)))
 }
 

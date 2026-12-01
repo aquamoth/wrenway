@@ -20,27 +20,11 @@ impl From<jiff::Timestamp> for Time {
     }
 }
 
-/// A reading of the HAL's clock: the time now, and the time zone the box tells the time of day in.
-///
-/// The core works out everything that depends on the time of day, such as a schedule's blocks, in
-/// the box's wall-clock time: "21:00" is 21:00 in this zone, before and after a DST change. The zone
-/// comes from the HAL with the time, so a test that drives the clock drives the zone too.
+/// A reading of the HAL's clock: the time now, a moment and nothing more. The box runs on UTC and
+/// has no time zone of its own: the core keeps the appliance's time zone, and works out everything
+/// that depends on the time of day, such as a schedule's blocks, in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct ClockReading {
     // The time now, by the HAL's clock.
     pub now: Time,
-    // The box's time zone, by its name in the IANA time zone database, such as "Europe/Paris", or
-    // "UTC".
-    pub zone: String,
-}
-
-impl ClockReading {
-    /// The reading as a time in its zone. Fails when the zone isn't one the time zone database
-    /// knows, since then nobody can tell what time of day it is.
-    pub fn zoned(&self) -> Result<jiff::Zoned, crate::HalError> {
-        let zone = jiff::tz::TimeZone::get(&self.zone).map_err(|e| {
-            crate::HalError::Failed(format!("the HAL's clock names the time zone {:?}: {e}", self.zone))
-        })?;
-        Ok(self.now.0.to_zoned(zone))
-    }
 }

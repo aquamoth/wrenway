@@ -1,7 +1,7 @@
 //! The mock HAL: a stand-in for the HAL inside the core's unit tests. It answers each call and
 //! records it, so a test can check what the core handed the HAL.
 //!
-//! A test drives it: [`MockHal::set_time`] and [`MockHal::set_zone`] set its clock quietly,
+//! A test drives it: [`MockHal::set_time`] sets its clock quietly,
 //! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
@@ -46,8 +46,6 @@ struct Inner {
     /// The ports of the box, as the handshake names them.
     ports: Vec<u32>,
     now: jiff::Timestamp,
-    /// The box's time zone, by its IANA name.
-    zone: String,
     calls: Vec<Call>,
     /// Whether every `apply_*` call fails.
     failing: bool,
@@ -64,7 +62,6 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
-                zone: "UTC".into(),
                 calls: Vec::new(),
                 failing: false,
                 reported: Vec::new(),
@@ -86,19 +83,13 @@ impl MockHal {
         self.lock().now = now;
     }
 
-    /// The box's time zone, by its IANA name, such as "America/New_York". It is "UTC" until a test
-    /// sets another.
-    pub fn set_zone(&self, zone: &str) {
-        self.lock().zone = zone.into();
-    }
-
     /// The clock moves to `now` and the mock says so on the observation stream, as a HAL does when
     /// its clock jumps or reaches the alarm the core set. Only the observers open now hear it: a
     /// reading is about its moment, so a later observer doesn't.
     pub fn jump_to(&self, now: jiff::Timestamp) {
         let mut inner = self.lock();
         inner.now = now;
-        let reading = ClockReading { now: Time(now), zone: inner.zone.clone() };
+        let reading = ClockReading { now: Time(now) };
         let _ = self.live.send(Observation::clock(reading));
     }
 
@@ -211,7 +202,7 @@ impl Hal for MockHal {
     async fn now(&self) -> Result<ClockReading, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::Now);
-        Ok(ClockReading { now: Time(inner.now), zone: inner.zone.clone() })
+        Ok(ClockReading { now: Time(inner.now) })
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {

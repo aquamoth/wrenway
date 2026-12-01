@@ -29,7 +29,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Save the admin password. It creates the root account, and signs this browser in: the answer\nsets the session cookie. From then on every request needs a session. The device it is saved\nfrom drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it\nalone has the internet.",
+        "summary": "Save the admin password. It creates the root account, and signs this browser in: the answer\nsets the session cookie. From then on every request needs a session. The device it is saved\nfrom drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it\nalone has the internet. The browser's time zone, sent with it, becomes the appliance's.",
         "operationId": "create_account",
         "requestBody": {
           "content": {
@@ -63,7 +63,7 @@
             }
           },
           "422": {
-            "description": "The password can't be used, such as one that is too short",
+            "description": "The password can't be used, such as one that is too short, or the time zone isn't one the appliance knows",
             "content": {
               "application/json": {
                 "schema": {
@@ -3610,6 +3610,14 @@
             "type": "string",
             "description": "The admin password: at least 12 characters. The appliance keeps only a hash of it.",
             "example": "otter-maple-canyon-ember-417"
+          },
+          "time_zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The time zone of the browser that saves it, by its IANA name: the appliance tells the time of\nday in it from then on, so schedules run on the clocks at home. Left out, the appliance stays\non UTC. Refused (`unknown_time_zone`) when the appliance's time zone database doesn't know it.",
+            "example": "America/New_York"
           }
         },
         "additionalProperties": false

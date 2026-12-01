@@ -29,6 +29,13 @@ export const vite = path.join(repo, 'web/node_modules/vite/bin/vite.js')
 export type Transport = 'unix' | 'tcp'
 export const DEFAULT_TRANSPORT: Transport = process.platform === 'win32' ? 'tcp' : 'unix'
 
+/**
+ * The time zone of a test's browsers, as an IANA name: Playwright sets it, so a test never depends on
+ * the computer's own. The password step sends it to the appliance, which tells the time of day in it
+ * from then on; until the password is saved it tells UTC.
+ */
+export const DEFAULT_TIME_ZONE = 'UTC'
+
 /** Where the HAL's socket and the simulator's control socket are, as `--socket` and `--control` take them. */
 interface Sockets {
   hal: string
@@ -76,12 +83,13 @@ export class Testbed {
     readonly httpsPort: number,
     readonly httpPort: number,
     readonly snmpPort: number,
+    readonly timeZone: string,
   ) {}
 
-  static async create(out: string, transport: Transport = DEFAULT_TRANSPORT) {
+  static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE) {
     fs.mkdirSync(out, { recursive: true })
     const [https, http] = await freePorts(2)
-    return new Testbed(out, await sockets(transport), https, http, await freeUdpPort())
+    return new Testbed(out, await sockets(transport), https, http, await freeUdpPort(), timeZone)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -191,7 +199,7 @@ export class Testbed {
   async phone({ signedIn = false, device }: { signedIn?: boolean; device?: string } = {}): Promise<Page> {
     this.browser ??= await chromium.launch({ args: browserArgs(keyPin(this.certificate())) })
     const url = device ? await this.browse(device) : this.url
-    const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: url })
+    const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone })
     if (signedIn) {
       const value = await this.newSession()
       await context.addCookies([{ name: SESSION_COOKIE, value, url, httpOnly: true, secure: true, sameSite: 'Strict' }])
@@ -200,11 +208,12 @@ export class Testbed {
   }
 
   /**
-   * Saves the admin password (`PASSWORD`), as the password step does, and keeps the session that
-   * gives for the testbed's own requests (`get`, `request`).
+   * Saves the admin password (`PASSWORD`), as the password step does, with the time zone of the
+   * testbed's browsers (`timeZone`), and keeps the session that gives for the testbed's own requests
+   * (`get`, `request`).
    */
   async savePassword() {
-    const { status, session } = await this.call('POST', '/api/v1/accounts', { spec: { password: PASSWORD } })
+    const { status, session } = await this.call('POST', '/api/v1/accounts', { spec: { password: PASSWORD, time_zone: this.timeZone } })
     if (status !== 201 || !session) throw new Error(`saving the password answered ${status}`)
     this.session = session
   }
@@ -329,9 +338,7 @@ export class Testbed {
 
   private spawn(program: string, args: string[], logName: string) {
     const log = fs.openSync(path.join(this.out, logName), 'w')
-    // In UTC whatever the computer's own zone, so a fresh simulator's box tells UTC; a test sets
-    // another with `wrenway-sim clock --zone`.
-    return spawn(path.join(bin, `${program}${exe}`), args, { stdio: ['ignore', log, log], env: { ...process.env, TZ: 'UTC' } })
+    return spawn(path.join(bin, `${program}${exe}`), args, { stdio: ['ignore', log, log] })
   }
 }
 
@@ -355,11 +362,16 @@ export function keyPin(certificatePem: string): string {
   return crypto.createHash('sha256').update(publicKey).digest('base64')
 }
 
-/** `test` with a testbed, started by each test as it needs, over `transport` (the platform's own unless a spec says). */
-export const test = base.extend<{ testbed: Testbed; transport: Transport }>({
+/**
+ * `test` with a testbed, started by each test as it needs, over `transport` (the platform's own unless a
+ * spec says), with its browsers in `timeZone` (UTC unless a spec says, such as
+ * `test.use({ timeZone: 'America/New_York' })`).
+ */
+export const test = base.extend<{ testbed: Testbed; transport: Transport; timeZone: string }>({
   transport: [DEFAULT_TRANSPORT, { option: true }],
-  testbed: async ({ transport }, use, testInfo) => {
-    const testbed = await Testbed.create(testInfo.outputPath(), transport)
+  timeZone: [DEFAULT_TIME_ZONE, { option: true }],
+  testbed: async ({ transport, timeZone }, use, testInfo) => {
+    const testbed = await Testbed.create(testInfo.outputPath(), transport, timeZone)
     await use(testbed)
     await testbed.stop()
   },

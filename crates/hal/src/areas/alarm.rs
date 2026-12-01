@@ -7,7 +7,7 @@ use crate::Time;
 /// Once the HAL's clock reaches `wake_at`, the HAL sends a clock reading on the observation stream
 /// (at once, when that time has passed already), and holds no alarm until it is handed one again:
 /// it wakes the core once for each alarm. It also sends a reading whenever its clock jumps, such as
-/// when NTP sets it, or the box's time zone changes, whatever the alarm.
+/// when NTP sets it, whatever the alarm.
 ///
 /// The time is the HAL's clock's, so the alarm follows the clock: a clock that jumps past it wakes
 /// the core at once.

@@ -8,6 +8,9 @@
 // Saving the password creates the root account and signs this browser in. Coming back here once
 // it is saved, the field starts empty: the appliance keeps only a hash, so it can't show the
 // password again. Next then moves on and keeps it, or saves a new one typed or suggested here.
+//
+// Saving it sends this browser's time zone too, without asking: the appliance tells the time of day
+// in it from then on, so schedules run on the clocks at home.
 import { useState, type FormEvent } from 'react'
 import { api } from '../../api/client'
 import { PasswordField } from '../../ui/PasswordField'
@@ -16,6 +19,9 @@ import { suggestPassword } from './suggest'
 
 /** The fewest characters the appliance takes for a password. */
 const MIN_LENGTH = 12
+
+/** This browser's time zone, by its IANA name, such as `America/New_York`. */
+const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
 export function PasswordStep({ setup, next }: StepProps) {
   const saved = setup.status.password_saved
@@ -40,7 +46,7 @@ export function PasswordStep({ setup, next }: StepProps) {
       if (value) {
         const { error } = saved
           ? await api.PATCH('/api/v1/accounts/{id}', { params: { path: { id: 'root' } }, body: { spec: { password: value } } })
-          : await api.POST('/api/v1/accounts', { body: { spec: { password: value } } })
+          : await api.POST('/api/v1/accounts', { body: { spec: { password: value, time_zone: browserTimeZone() } } })
         if (error) return setRefused(true)
       }
       await next()

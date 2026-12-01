@@ -4,7 +4,8 @@
 // starts or ends, and when its clock is set (`wrenway-sim clock`), so a DST change and a clock jump
 // are just times the core works the blocks out from.
 //
-// 2030-01-07 is a Monday. A fresh simulator tells UTC (the testbed starts it so).
+// 2030-01-07 is a Monday. The box runs on UTC, and so does the appliance, since the testbed's
+// browsers are in UTC unless a test says otherwise: the password is saved with their time zone.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -140,30 +141,35 @@ test('a schedule is changed in place from its sheet, and Delete asks again befor
   await expect.poll(() => internetOff(testbed)).toEqual([])
 })
 
-test('a block keeps its hours on the wall across the night the clocks go forward', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.activate()
-  await schedule(testbed, 'Night', ['home'], '23:00', '07:00')
-  const page = await onFamily(testbed)
-  // New York: the clocks go from 02:00 to 03:00 on Sunday 2030-03-10. At 01:59:58 on the wall it is
-  // still winter time, in the block from 23:00 to 07:00, which ends at 07:00 on summer time: 11:00
-  // UTC, not the 12:00 it would be on winter time.
-  await testbed.sim('clock', '2030-03-10T01:59:58', '--zone', 'America/New_York')
-  await expect(access(page, 'Internet off · Night until Sun 07:00')).toBeVisible()
-  expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-03-10T11:00:00Z' }])
+test.describe('in New York', () => {
+  // The browsers are in New York, so the appliance is: the testbed saves the password with their zone.
+  test.use({ timeZone: 'America/New_York' })
 
-  // The clocks go forward under the block, by the simulator's clock: nothing changes.
-  const now = async () => (JSON.parse(await testbed.sim('clock')) as { now: string }).now
-  await expect.poll(now, { timeout: 10_000 }).toMatch(/^2030-03-10T07:00:0\d/)
-  await expect(access(page, 'Internet off · Night until Sun 07:00')).toBeVisible()
-  expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-03-10T11:00:00Z' }])
+  test('a block keeps its hours on the wall across the night the clocks go forward', async ({ testbed }) => {
+    await testbed.start()
+    await testbed.activate()
+    await schedule(testbed, 'Night', ['home'], '23:00', '07:00')
+    const page = await onFamily(testbed)
+    // New York: the clocks go from 02:00 to 03:00 on Sunday 2030-03-10. At 01:59:58 on the wall it is
+    // still winter time, in the block from 23:00 to 07:00, which ends at 07:00 on summer time: 11:00
+    // UTC, not the 12:00 it would be on winter time.
+    await testbed.sim('clock', '2030-03-10T01:59:58-05:00')
+    await expect(access(page, 'Internet off · Night until Sun 07:00')).toBeVisible()
+    expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-03-10T11:00:00Z' }])
 
-  // Five seconds before 07:00 on the wall, now summer time, the block ends by itself.
-  await testbed.sim('clock', '2030-03-10T06:59:55')
-  await expect(access(page, 'Online · Night Sun 23:00')).toBeVisible({ timeout: 15_000 })
-  expect(await internetOff(testbed)).toEqual([])
-  const { body } = await testbed.get('/api/v1/schedules/1')
-  expect((body as { status: { next: { start: string } } }).status.next.start).toBe('2030-03-10T23:00:00-04:00')
+    // The clocks go forward under the block, by the simulator's clock: nothing changes.
+    const now = async () => (JSON.parse(await testbed.sim('clock')) as { now: string }).now
+    await expect.poll(now, { timeout: 10_000 }).toMatch(/^2030-03-10T07:00:0\d/)
+    await expect(access(page, 'Internet off · Night until Sun 07:00')).toBeVisible()
+    expect(await internetOff(testbed)).toEqual([{ id: 'home', until: '2030-03-10T11:00:00Z' }])
+
+    // Five seconds before 07:00 on the wall, now summer time, the block ends by itself.
+    await testbed.sim('clock', '2030-03-10T06:59:55-04:00')
+    await expect(access(page, 'Online · Night Sun 23:00')).toBeVisible({ timeout: 15_000 })
+    expect(await internetOff(testbed)).toEqual([])
+    const { body } = await testbed.get('/api/v1/schedules/1')
+    expect((body as { status: { next: { start: string } } }).status.next.start).toBe('2030-03-10T23:00:00-04:00')
+  })
 })
 
 test('a clock that jumps into a block turns the internet off at once, and one that jumps back out turns it on', async ({ testbed }) => {

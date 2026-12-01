@@ -19,9 +19,8 @@ pub struct Observation {
     // A device, a switch or an access point came onto the network, or left it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<Presence>,
-    // The HAL's clock reached the alarm the core set, or jumped, or the box's time zone changed:
-    // the time now, as Clock.Now would answer. It is about its moment, so a core that starts
-    // observing later doesn't hear it.
+    // The HAL's clock reached the alarm the core set, or jumped: the time now, as Clock.Now would
+    // answer. It is about its moment, so a core that starts observing later doesn't hear it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<ClockReading>,
     // The HAL read an area back, found it was no longer what the core handed it, and converged it

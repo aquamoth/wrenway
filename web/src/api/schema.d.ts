@@ -18,7 +18,7 @@ export interface paths {
          * Save the admin password. It creates the root account, and signs this browser in: the answer
          *     sets the session cookie. From then on every request needs a session. The device it is saved
          *     from drives setup (`setup`'s `status.driven_by`): it is placed in Home, and until Activate it
-         *     alone has the internet.
+         *     alone has the internet. The browser's time zone, sent with it, becomes the appliance's.
          */
         post: operations["create_account"];
         delete?: never;
@@ -1447,6 +1447,13 @@ export interface components {
              * @example otter-maple-canyon-ember-417
              */
             password: string;
+            /**
+             * @description The time zone of the browser that saves it, by its IANA name: the appliance tells the time of
+             *     day in it from then on, so schedules run on the clocks at home. Left out, the appliance stays
+             *     on UTC. Refused (`unknown_time_zone`) when the appliance's time zone database doesn't know it.
+             * @example America/New_York
+             */
+            time_zone?: string | null;
         };
         /** @description A changeset, as a client sends it. */
         NewChangeset: {
@@ -2045,7 +2052,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The password can't be used, such as one that is too short */
+            /** @description The password can't be used, such as one that is too short, or the time zone isn't one the appliance knows */
             422: {
                 headers: {
                     [name: string]: unknown;

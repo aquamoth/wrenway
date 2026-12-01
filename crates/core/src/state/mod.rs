@@ -16,6 +16,7 @@ mod infrastructure;
 mod lan;
 mod schedules;
 mod setup;
+mod time_zone;
 mod wans;
 mod wifi;
 
@@ -30,6 +31,7 @@ pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open, steps};
+pub use time_zone::check_time_zone;
 pub use wans::WanSpecPatch;
 pub use wifi::{MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, WifiSpec, WifiSpecPatch};
 
@@ -97,6 +99,12 @@ pub struct State {
     /// on every revision holds it, fixed.
     #[serde(default)]
     pub lan: Option<LanSubnet>,
+    /// The appliance's time zone, by its IANA name, such as `America/New_York`: the browser's that
+    /// saved the admin password, sent with it without asking. `None` until then, when the appliance
+    /// tells the time in UTC (see [`State::time_zone`]). Changing it later waits for the owner's
+    /// configuration UI.
+    #[serde(default)]
+    pub time_zone: Option<String>,
 }
 
 impl State {
