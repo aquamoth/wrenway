@@ -1,6 +1,6 @@
 //! Inside the lab's namespace, which pasta made: wires the cables and the ISP, starts the
-//! machines, says when they run, and ends when both have stopped. Its output, and the ISP's, go to
-//! `target/lab/lab.log`.
+//! machines, says when they run, starts the box again after `lab reset`, and ends when both have
+//! stopped. Its output, and the ISP's, go to `target/lab/lab.log`.
 
 use std::{
     fs,
@@ -12,6 +12,13 @@ use std::{
 };
 
 use serde_json::Value;
+
+/// The ISP's cable, a veth pair: the ISP's own end, with its address, and the end plugged into a
+/// box port's bridge.
+const ISP_SIDE: &str = "isp";
+pub const ISP_CABLE: &str = "isp-cable";
+/// The client's cable: its NIC's tap, plugged into a box port's bridge.
+pub const CLIENT_CABLE: &str = "client";
 
 /// The ISP's side of the box's WAN port: its address, and the leases it hands out.
 const ISP: &str = "203.0.113.1";
@@ -56,12 +63,38 @@ fn say(what: &str) {
     eprintln!("lab: {what}");
 }
 
-/// A machine as `lab up` planned it.
+/// How long a machine `lab reset` stopped waits to be let go before the lab gives up on it.
+const HOLD: Duration = Duration::from_secs(300);
+
+/// A machine as `lab up` planned it. While its `hold` file exists, stopping doesn't end it: the
+/// lab writes its `stopped` file, and starts it again, with the same command line, once `hold` is
+/// gone. That is how `lab reset` writes the box's disk again under a running lab.
 struct Machine {
     name: String,
     argv: Vec<String>,
     log: PathBuf,
     qmp: PathBuf,
+    hold: PathBuf,
+    stopped: PathBuf,
+}
+
+impl Machine {
+    /// Starts its QEMU, its output appended to its log.
+    fn start(&self) -> Result<Child, String> {
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .map_err(|e| format!("{}: {e}", self.log.display()))?;
+        let err = log.try_clone().map_err(|e| e.to_string())?;
+        Command::new(&self.argv[0])
+            .args(&self.argv[1..])
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(err)
+            .spawn()
+            .map_err(|e| format!("can't start the {}: {e}", self.name))
+    }
 }
 
 /// Children that are killed if the lab doesn't come up.
@@ -91,6 +124,8 @@ fn supervise(plan: &Path) -> Result<(), String> {
             argv: m["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect(),
             log: path(&m["log"]),
             qmp: path(&m["qmp"]),
+            hold: path(&m["hold"]),
+            stopped: path(&m["stopped"]),
         })
         .collect();
 
@@ -103,16 +138,8 @@ fn supervise(plan: &Path) -> Result<(), String> {
         return Err(format!("the ISP's dnsmasq stopped at once ({status})"));
     }
     for machine in &machines {
-        let log = fs::File::create(&machine.log).map_err(|e| format!("{}: {e}", machine.log.display()))?;
-        let err = log.try_clone().map_err(|e| e.to_string())?;
-        let child = Command::new(&machine.argv[0])
-            .args(&machine.argv[1..])
-            .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(err)
-            .spawn()
-            .map_err(|e| format!("can't start the {}: {e}", machine.name))?;
-        started.0.push((machine.name.clone(), child));
+        fs::File::create(&machine.log).map_err(|e| format!("{}: {e}", machine.log.display()))?;
+        started.0.push((machine.name.clone(), machine.start()?));
     }
     // Each machine is running once QEMU listens on its QMP socket.
     let since = Instant::now();
@@ -133,19 +160,46 @@ fn supervise(plan: &Path) -> Result<(), String> {
     let ready = path(&plan["ready"]);
     fs::write(&ready, "").map_err(|e| format!("{}: {e}", ready.display()))?;
 
-    // The lab runs until both machines have stopped.
+    // The lab runs until both machines have stopped. One that is held to start again counts as
+    // stopped: when the other stops too, the lab is going down.
     let mut children = std::mem::take(&mut started.0);
     let mut isp = children.remove(0).1;
+    let mut held: Vec<(String, Instant)> = Vec::new();
     while !children.is_empty() {
         thread::sleep(Duration::from_millis(500));
         children.retain_mut(|(name, child)| match child.try_wait() {
             Ok(None) => true,
             Ok(Some(status)) => {
                 say(&format!("the {name} stopped ({status})"));
+                if let Some(machine) = machines.iter().find(|m| m.name == *name).filter(|m| m.hold.exists()) {
+                    let _ = fs::write(&machine.stopped, "");
+                    held.push((name.clone(), Instant::now()));
+                }
                 false
             }
             Err(_) => false,
         });
+        let mut again = Vec::new();
+        held.retain(|(name, since)| {
+            let Some(machine) = machines.iter().find(|m| m.name == *name) else { return false };
+            if machine.hold.exists() {
+                if since.elapsed() < HOLD {
+                    return true;
+                }
+                say(&format!("the {name} was held longer than {} seconds, so it stays off", HOLD.as_secs()));
+            } else {
+                match machine.start() {
+                    Ok(child) => {
+                        say(&format!("the {name} starts again"));
+                        again.push((name.clone(), child));
+                    }
+                    Err(e) => say(&e),
+                }
+            }
+            let _ = fs::remove_file(&machine.stopped);
+            false
+        });
+        children.extend(again);
     }
     let _ = isp.kill();
     let _ = isp.wait();
@@ -154,8 +208,10 @@ fn supervise(plan: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The cables: a bridge per box port, the machines' taps on them, the ISP's address on port 1, and
-/// forwarding with NAT out of pasta's interface.
+/// The cables: a bridge per box port, the box's taps on them, the ISP's end of its cable on port 1
+/// and the client's tap on port 2, the ISP's address on its own end, and forwarding with NAT out of
+/// pasta's interface. `lab isp` moves the far ends of the cables, the ISP's and the client's, from
+/// one bridge to the other.
 fn wire() -> Result<(), String> {
     let isp = format!("{ISP}/{ISP_PREFIX}");
     let steps: &[&[&str]] = &[
@@ -164,13 +220,16 @@ fn wire() -> Result<(), String> {
         &["link", "add", "port2", "type", "bridge"],
         &["tuntap", "add", "box1", "mode", "tap"],
         &["tuntap", "add", "box2", "mode", "tap"],
-        &["tuntap", "add", "client", "mode", "tap"],
+        &["tuntap", "add", CLIENT_CABLE, "mode", "tap"],
+        &["link", "add", ISP_SIDE, "type", "veth", "peer", "name", ISP_CABLE],
         &["link", "set", "box1", "master", "port1", "up"],
         &["link", "set", "box2", "master", "port2", "up"],
-        &["link", "set", "client", "master", "port2", "up"],
+        &["link", "set", ISP_CABLE, "master", "port1", "up"],
+        &["link", "set", CLIENT_CABLE, "master", "port2", "up"],
         &["link", "set", "port1", "up"],
         &["link", "set", "port2", "up"],
-        &["address", "add", &isp, "dev", "port1"],
+        &["address", "add", &isp, "dev", ISP_SIDE],
+        &["link", "set", ISP_SIDE, "up"],
     ];
     for step in steps {
         ip(Command::new("ip").args(*step))?;
@@ -186,18 +245,19 @@ fn wire() -> Result<(), String> {
     if !status.success() {
         return Err(format!("nft failed ({status})"));
     }
-    say(&format!("wired: port1 (the ISP, {isp}) and port2"));
+    say(&format!("wired: port1 (the ISP, {isp}) and port2 (the client)"));
     Ok(())
 }
 
-/// The ISP's dnsmasq on port 1: DHCP for the box's WAN port, and DNS forwarded to the computer's
-/// servers. Its leases are kept in memory only (its AppArmor profile lets it write nowhere of
-/// ours), and its log is copied into ours.
+/// The ISP's dnsmasq on its own end of its cable: DHCP for the box's WAN port, and DNS forwarded to
+/// the computer's servers. Its leases are kept in memory only (its AppArmor profile lets it write
+/// nowhere of ours), and its log is copied into ours.
 fn isp(dns: &[String]) -> Result<Child, String> {
     let mut command = Command::new("dnsmasq");
     command
         .args(["--keep-in-foreground", "--conf-file=/dev/null", "--pid-file", "--user=root", "--group="])
-        .args(["--interface=port1", "--bind-interfaces", "--no-hosts", "--no-resolv", "--leasefile-ro"])
+        .arg(format!("--interface={ISP_SIDE}"))
+        .args(["--bind-interfaces", "--no-hosts", "--no-resolv", "--leasefile-ro"])
         .arg(format!("--dhcp-range={ISP_LEASES}"))
         .arg(format!("--dhcp-option=option:router,{ISP}"))
         .args(["--dhcp-authoritative", "--log-facility=-"]);

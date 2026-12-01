@@ -5,6 +5,10 @@
 //!   client, then opens the client's window. It returns once both are running.
 //! - `lab desktop` opens the client's window again; closing it leaves the client running.
 //! - `lab down` shuts both down (the power button, then QEMU's own quit) and closes the window.
+//! - `lab cable <port> up|down` plugs or pulls the cable of one of the box's ports, and `lab isp
+//!   <port>` moves the ISP's cable to that port and the client's to the other (see `lab/cables.rs`).
+//! - `lab reset [--debug]` writes the box's disk again from the newest build, so first boot comes
+//!   again: under a running lab it shuts the box down, writes its disk and starts it again.
 //!
 //! Exit codes: 0 when done, 1 when it couldn't be done (it says why), 2 when the command line is
 //! wrong. Nothing waits for a keypress.
@@ -15,8 +19,9 @@
 //!
 //! - a bridge per box port, `port1` and `port2`, each a cable, with the box's NICs as taps on them
 //!   (`box1`, `box2`) and the client's (`client`) on `port2`;
-//! - the ISP on `port1`: `203.0.113.1`, dnsmasq handing the box a lease and forwarding DNS to the
-//!   computer's own DNS servers, and NAT out of `uplink`, which reaches no private address;
+//! - the ISP, its cable (a veth pair) plugged into `port1`: `203.0.113.1`, dnsmasq handing the box
+//!   a lease and forwarding DNS to the computer's own DNS servers, and NAT out of `uplink`, which
+//!   reaches no private address;
 //! - the box: q35, one PCIe root port per NIC, so port 1 (the WAN side) and port 2 (the LAN) are
 //!   numbered by their PCI addresses; its disk a copy-on-write layer over the image;
 //! - the client, built from `lab/client/` the first time, with a fixed hardware address, its
@@ -25,6 +30,7 @@
 //! What persists is in `target/lab/` (the disks, the firmware's variables, the logs); the sockets
 //! and process IDs of the running lab are in `$XDG_RUNTIME_DIR/wrenway-lab/`.
 
+mod cables;
 mod client;
 mod namespace;
 mod qmp;
@@ -39,9 +45,15 @@ use std::{
 };
 
 const USAGE: &str =
-    "usage: cargo xtask lab up [--debug]   boot the box (the shipped image, or the debug one) and the client
-       cargo xtask lab desktop        open the client's window again
-       cargo xtask lab down           stop everything";
+    "usage: cargo xtask lab up [--debug]        boot the box (the shipped image, or the debug one) and the client
+       cargo xtask lab desktop             open the client's window again
+       cargo xtask lab down                stop everything
+       cargo xtask lab cable 1|2 up|down   plug or pull the cable of the box's port 1 or 2
+       cargo xtask lab isp 1|2             move the ISP's cable to that port, and the client's to the other
+       cargo xtask lab reset [--debug]     write the box's disk again from the newest build: first boot again";
+
+/// The box's ports.
+const PORTS: [u8; 2] = [1, 2];
 
 /// The firmware: OVMF, where Debian and Ubuntu put it.
 const OVMF_CODE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
@@ -82,6 +94,14 @@ pub fn run(args: &[String]) -> ExitCode {
         ["up", "--debug"] => up(true),
         ["desktop"] => desktop(),
         ["down"] => down(),
+        ["cable", port, state @ ("up" | "down")] if port_number(port).is_some() => {
+            Lab::here().and_then(|lab| cables::cable(&lab, port_number(port).expect("checked"), *state == "up"))
+        }
+        ["isp", port] if port_number(port).is_some() => {
+            Lab::here().and_then(|lab| cables::isp(&lab, port_number(port).expect("checked")))
+        }
+        ["reset"] => reset(false),
+        ["reset", "--debug"] => reset(true),
         // Run by `lab up`, inside the lab's namespace.
         ["namespace", plan] => return namespace::run(Path::new(plan)),
         _ => {
@@ -118,9 +138,21 @@ impl Lab {
         alive(&self.run.join("viewer.pid"), "remote-viewer")
     }
 
+    /// The first process inside the lab's namespaces: pasta's child. None when the lab isn't up.
+    fn inside(&self) -> Option<u32> {
+        let pasta = self.running()?;
+        let children = fs::read_to_string(format!("/proc/{pasta}/task/{pasta}/children")).ok()?;
+        children.split_whitespace().find_map(|child| child.parse().ok())
+    }
+
     fn socket(&self, name: &str) -> PathBuf {
         self.run.join(name)
     }
+}
+
+/// A box port named on the command line.
+fn port_number(word: &str) -> Option<u8> {
+    word.parse().ok().filter(|port| PORTS.contains(port))
 }
 
 /// The process in a PID file, if it still runs the program named.
@@ -158,27 +190,27 @@ fn up(debug: bool) -> Result<(), String> {
     let box_disk = disk(&lab, &format!("box-{profile}"), &image, Some(BOX_DISK))?;
     let client_disk = disk(&lab, "client", &client_image, None)?;
 
+    let machine = |name: &str, argv: Vec<String>| {
+        serde_json::json!({
+            "name": name,
+            "argv": argv,
+            "log": lab.state.join(format!("{name}-qemu.log")),
+            "qmp": lab.socket(&format!("{name}.qmp")),
+            "hold": lab.socket(&format!("{name}.hold")),
+            "stopped": lab.socket(&format!("{name}.stopped")),
+        })
+    };
     let plan = serde_json::json!({
         "dns": upstream_dns()?,
         "ready": lab.socket("ready"),
-        "machines": [
-            {
-                "name": "box",
-                "argv": box_qemu(&lab, &box_disk),
-                "log": lab.state.join("box-qemu.log"),
-                "qmp": lab.socket("box.qmp"),
-            },
-            {
-                "name": "client",
-                "argv": client_qemu(&lab, &client_disk),
-                "log": lab.state.join("client-qemu.log"),
-                "qmp": lab.socket("client.qmp"),
-            },
-        ],
+        "machines": [machine("box", box_qemu(&lab, &box_disk)), machine("client", client_qemu(&lab, &client_disk))],
     });
     let plan_file = lab.run.join("plan.json");
     fs::write(&plan_file, serde_json::to_string_pretty(&plan).expect("JSON"))
         .map_err(|e| format!("{}: {e}", plan_file.display()))?;
+    // Which of the box's images runs, for `lab reset`.
+    let profile_file = lab.run.join("profile");
+    fs::write(&profile_file, profile).map_err(|e| format!("{}: {e}", profile_file.display()))?;
 
     say(&format!("booting the box ({profile} image) and the client"));
     let log = lab.state.join("lab.log");
@@ -261,9 +293,8 @@ fn down() -> Result<(), String> {
     if !gone(pasta, Duration::from_secs(10)) {
         // pasta's child is the first process of the lab's own PID namespace: when it is killed,
         // the kernel kills everything else in there, the machines too.
-        let children = fs::read_to_string(format!("/proc/{pasta}/task/{pasta}/children")).unwrap_or_default();
-        for child in children.split_whitespace().filter_map(|c| c.parse().ok()) {
-            signal(child, rustix::process::Signal::KILL);
+        if let Some(inside) = lab.inside() {
+            signal(inside, rustix::process::Signal::KILL);
         }
         signal(pasta, rustix::process::Signal::KILL);
     }
@@ -273,6 +304,94 @@ fn down() -> Result<(), String> {
     let _ = fs::remove_dir_all(&lab.run);
     say("the lab is down");
     Ok(())
+}
+
+/// `lab reset [--debug]`: the box's disk again from the newest build of its image, as installing a
+/// new build on the box wipes it, so first boot comes again. With the lab down it writes the disk
+/// of the image named (the shipped one by default) for the next `lab up`. With the lab up it resets
+/// the box that runs: it shuts it down while holding it, writes its disk, and lets the lab start it
+/// again with every cable in. The client runs on.
+fn reset(debug: bool) -> Result<(), String> {
+    let lab = Lab::here()?;
+    let running = lab.running().map(|_| fs::read_to_string(lab.run.join("profile")).unwrap_or_default());
+    let profile = match running.as_deref() {
+        Some(profile @ ("shipped" | "debug")) if debug && profile != "debug" => {
+            return Err(format!("the lab runs the {profile} image; `cargo xtask lab reset` resets it"));
+        }
+        Some(profile @ ("shipped" | "debug")) => profile,
+        Some(_) => return Err("can't tell which image the box runs; `cargo xtask lab down` first".into()),
+        None if debug => "debug",
+        None => "shipped",
+    };
+    let flag = if profile == "debug" { " --debug" } else { "" };
+    let image = lab.root.join(format!("target/image/wrenway-{profile}.raw"));
+    if !image.exists() {
+        return Err(format!("there is no {profile} image: `cargo xtask image{flag}` builds it"));
+    }
+    let name = format!("box-{profile}");
+    if running.is_none() {
+        fs::create_dir_all(&lab.state).map_err(|e| format!("{}: {e}", lab.state.display()))?;
+        wipe(&lab, &name);
+        disk(&lab, &name, &image, Some(BOX_DISK))?;
+        say(&format!("the box's disk is written again from {}", image.display()));
+        say(&format!("`cargo xtask lab up{flag}` boots it to first boot"));
+        return Ok(());
+    }
+
+    let held = Held(lab.socket("box.hold"));
+    fs::write(&held.0, "").map_err(|e| format!("{}: {e}", held.0.display()))?;
+    say("shutting the box down");
+    let qmp = lab.socket("box.qmp");
+    qmp::execute(&qmp, "system_powerdown").map_err(|e| format!("the box isn't running ({e})"))?;
+    let stopped = lab.socket("box.stopped");
+    if !appears(&stopped, SHUTDOWN) {
+        say("it didn't shut down in time; stopping it");
+        let _ = qmp::execute(&qmp, "quit");
+        if !appears(&stopped, Duration::from_secs(10)) {
+            return Err("the box didn't stop".into());
+        }
+    }
+    wipe(&lab, &name);
+    disk(&lab, &name, &image, Some(BOX_DISK))?;
+    say(&format!("the box's disk is written again from {}", image.display()));
+    // The sockets the box's QEMU made, and the cables pulled: it starts again with every one in.
+    for file in
+        ["box.qmp", "box.console"].map(String::from).into_iter().chain(PORTS.map(|p| format!("cable{p}.pulled")))
+    {
+        let _ = fs::remove_file(lab.socket(&file));
+    }
+    drop(held);
+    if !appears(&qmp, Duration::from_secs(30)) {
+        return Err(format!(
+            "the box didn't start again; see {} and {}",
+            lab.state.join("box-qemu.log").display(),
+            lab.state.join("lab.log").display()
+        ));
+    }
+    say("the box starts again, to first boot");
+    Ok(())
+}
+
+/// A machine held by `lab reset`: its hold file, removed when this is dropped, which lets the lab
+/// start it again.
+struct Held(PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Whether the file exists, waiting up to `within` for it.
+fn appears(file: &Path, within: Duration) -> bool {
+    let started = Instant::now();
+    while !file.exists() {
+        if started.elapsed() > within {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    true
 }
 
 /// Whether the process is gone, waiting up to `within` for it.
@@ -401,9 +520,7 @@ fn disk(lab: &Lab, name: &str, image: &Path, size: Option<&str>) -> Result<PathB
     if disk.exists() {
         say(&format!("{name}: {} is a new build, so its disk starts again from it", image.display()));
     }
-    for file in [&disk, &vars, &stamp] {
-        let _ = fs::remove_file(file);
-    }
+    wipe(lab, name);
     let mut create = Command::new("qemu-img");
     create.args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"]).arg(image).arg(&disk);
     if let Some(size) = size {
@@ -413,6 +530,13 @@ fn disk(lab: &Lab, name: &str, image: &Path, size: Option<&str>) -> Result<PathB
     fs::copy(OVMF_VARS, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     fs::write(&stamp, build).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(disk)
+}
+
+/// Deletes a machine's disk, with its firmware's variables, so `disk` writes it again.
+fn wipe(lab: &Lab, name: &str) {
+    for file in [format!("{name}.qcow2"), format!("{name}.vars.fd"), format!("{name}.base")] {
+        let _ = fs::remove_file(lab.state.join(file));
+    }
 }
 
 /// What every machine has: KVM on q35, UEFI with its own variables, its disk, entropy, its QMP

@@ -131,6 +131,9 @@ The lab ([#102](https://github.com/aquamoth/wrenway/issues/102)), as "The hands-
 - **The client:** Xfce logs in by itself, and Firefox opens the doorway at `http://router.local/` (mDNS). HTTP and HTTPS reach the core, `ssh router.local` (debug profile) logs in as root with the lab's key through the HAL's `--ssh` rule, and the window closes and opens again with the client running on.
 - **Persistence:** a file in the client's home, the box's store, certificate and journal (with the same machine ID) survive `lab down` and `lab up`; a new build of the image starts the box's disk again.
 - **`lab down`** shuts both machines down by their power buttons in a few seconds. With both QEMUs stopped (`SIGSTOP`), it kills the namespace after its timeouts, and nothing is left.
+- **Cables** ([#103](https://github.com/aquamoth/wrenway/issues/103)), on the debug profile: `lab cable 1 down` drops the carrier on `enp1s0` at once (`NO-CARRIER`; networkd logs "Lost carrier" and drops the WAN lease), and `up` brings it back: networkd takes the lease again within a second, and the HAL's internet check passes again. So virtio-net reports a cable pull to a booted Debian 13 guest, as the research read from the source, and the lab stays on it.
+- **The ISP moved:** `lab isp 2` drops the carrier on both ports for a second; the box takes a lease on `enp2s0` from the ISP, and its internet check passes there (before Activate). `lab isp 1` puts the cables back, and a pulled cable stays pulled across the move.
+- **`lab reset`** under a running lab shuts the box down in a couple of seconds, writes its disk again, and starts it: systemd says "Detected first boot", repart grows `/var` again, a file left in `/var` is gone, and the certificate is a new one. The client runs on.
 - **Not yet end to end: the client's lease.** The core hands the areas in order and stops at the first one the HAL refuses. When this was checked, the Debian HAL didn't converge rate limits ([#97](https://github.com/aquamoth/wrenway/issues/97), merged since) or internet off ([#96](https://github.com/aquamoth/wrenway/issues/96)) yet, so the DHCP area never came: port 2 stayed out of the bridge, and nothing served the LAN. For the client's checks above, port 2 was put in the bridge by hand on the debug console, and the client given an address on the LAN subnet by hand.
 - **mkosi without root loses ownership.** mkosi v26, run without root, maps only the developer's user into its sandbox, so every file in the image belongs to root: a package's own user owns nothing. The client fixes what it needs at boot (`lab/client/mkosi.extra/usr/lib/tmpfiles.d/lab-client.conf`). The box's image has the same: nothing in it was seen to break, but `/usr/lib/dbus-1.0/dbus-daemon-launch-helper`, for one, is `root:root` and not `root:messagebus`.
 
@@ -140,7 +143,6 @@ These come from the research and belong to the Debian HAL's follow-up. They are 
 
 - what Unbound's per-group logging costs;
 - the systemd confinement of an OS component in its own network namespace;
-- whether QEMU's `igb` model reports carrier loss on `set_link`, or the lab stays on `virtio-net`.
 - what HTB's rate limits per device cost in CPU on the alpha's box;
 - connection tracking in the bridge table between served ports;
 - the nftables redirect of a group's DNS to its Unbound listener, end to end;
