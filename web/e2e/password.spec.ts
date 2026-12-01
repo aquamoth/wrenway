@@ -36,6 +36,38 @@ test('the password page suggests a strong password, shown and edited in place, f
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
 })
 
+test('a password of the owner’s own is masked as they type it, unless they show it, and New password shows a suggestion again', async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await toPasswordStep(page)
+  const field = page.getByLabel('Admin password')
+  await expect(field).toHaveAttribute('type', 'text')
+
+  // Typing into the suggestion makes it the owner's own: masked from the first key.
+  await field.press('End')
+  await field.pressSequentially('x')
+  await expect(field).toHaveAttribute('type', 'password')
+  await field.fill('')
+  await field.pressSequentially('my-own-')
+  await expect(field).toHaveAttribute('type', 'password')
+
+  // Showing it is their choice, and it stays shown while they type on.
+  await page.getByRole('button', { name: 'Show password' }).click()
+  await expect(field).toHaveAttribute('type', 'text')
+  await field.press('End')
+  await field.pressSequentially('password-123')
+  await expect(field).toHaveValue('my-own-password-123')
+  await expect(field).toHaveAttribute('type', 'text')
+
+  // A fresh suggestion shows, and the next edit masks it again: clearing it, too.
+  await page.getByRole('button', { name: 'Hide password' }).click()
+  await page.getByRole('button', { name: 'New password' }).click()
+  await expect(field).toHaveAttribute('type', 'text')
+  expect((await field.inputValue()).length).toBeGreaterThanOrEqual(12)
+  await field.fill('')
+  await expect(field).toHaveAttribute('type', 'password')
+})
+
 test('the whole of the longest suggestion shows on a narrow phone', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
@@ -45,6 +77,8 @@ test('the whole of the longest suggestion shows on a narrow phone', async ({ tes
 
   // Four words of six letters and a four-digit number: as long as a suggestion gets.
   await field.fill('meadow-window-mitten-walrus-8888')
+  await page.getByRole('button', { name: 'Show password' }).click()
+  await expect(field).toHaveAttribute('type', 'text')
 
   expect(await field.evaluate((input: HTMLInputElement) => input.scrollWidth <= input.clientWidth)).toBe(true)
 })

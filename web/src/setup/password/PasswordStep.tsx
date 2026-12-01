@@ -1,9 +1,11 @@
 // The admin password: the root account. Grown from the password step on
 // prototype/first-boot-journey. A strong suggestion is shown by default and edited in place, with
-// "New password" and "Copy" under the field. It is a real `new-password` field with a hidden
-// `root` username, inside a form that Next submits, so a password manager offers to save the
-// right thing. This build has no "Set up with an AI agent" offer, and no QR code: that belongs to
-// the laptop layout, which isn't reviewed yet.
+// "New password" and "Copy" under the field. A password of the owner's own is masked, unless they
+// pressed show since they began typing it; "New password" shows a fresh suggestion again. It is a
+// real `new-password` field with a hidden `root` username, inside a form that Next submits, so a
+// password manager offers to save the right thing. This build has no "Set up with an AI agent"
+// offer, and no QR code: that belongs to the laptop layout, which isn't reviewed yet; it is to show
+// only while the password does.
 //
 // Saving the password creates the root account and signs this browser in. Coming back here once
 // it is saved, the field starts empty: the appliance keeps only a hash, so it can't show the
@@ -29,10 +31,31 @@ export function PasswordStep({ setup, next }: StepProps) {
   const [refused, setRefused] = useState(false)
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
+  // A suggestion shows; a password of the owner's own is masked as soon as they type, paste or
+  // clear, so nobody reads it over their shoulder. Pressing show or hide once it is their own is a
+  // choice that stands until the next suggestion.
+  const [suggested, setSuggested] = useState(!saved)
+  const [shown, setShown] = useState(!saved)
+  const [chosen, setChosen] = useState(false)
+  const show = (visible: boolean) => {
+    setShown(visible)
+    if (!suggested) setChosen(true)
+  }
   const change = (password: string) => {
     setValue(password)
     setRefused(false)
     setCopied(false)
+  }
+  const type = (password: string) => {
+    change(password)
+    setSuggested(false)
+    if (!chosen) setShown(false)
+  }
+  const suggest = () => {
+    change(suggestPassword())
+    setSuggested(true)
+    setShown(true)
+    setChosen(false)
   }
   // Counted as characters, as the appliance counts them, not as UTF-16 units.
   const long = [...value].length >= MIN_LENGTH
@@ -64,14 +87,15 @@ export function PasswordStep({ setup, next }: StepProps) {
         <PasswordField
           label="Admin password"
           value={value}
-          onChange={change}
+          onChange={type}
           autoComplete="new-password"
-          shownAtFirst
+          shown={shown}
+          onShownChange={show}
           invalid={refused}
           placeholder={saved ? 'Saved. Type a new one to change it.' : undefined}
         />
         <div className="mt-2 flex justify-between">
-          <button type="button" onClick={() => change(suggestPassword())} className={textButton}>
+          <button type="button" onClick={suggest} className={textButton}>
             <span aria-hidden="true">🎲 </span>New password
           </button>
           {/* Offered only where the browser can copy. */}

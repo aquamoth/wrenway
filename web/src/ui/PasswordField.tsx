@@ -4,21 +4,28 @@
 // value, the card outlines red: the state is in the control.
 //
 // The value shows whole where it can: its text shrinks until it fits the field (`useFitText`).
+//
+// It starts masked and the icon button toggles it, unless the page decides when it shows by
+// passing `shown` and `onShownChange` (the admin password step shows its suggestion).
 import { useRef, useState } from 'react'
 import { cx } from './cx'
 import { useFitText } from './fitText'
 
-export function PasswordField({ label, value, onChange, autoComplete, shownAtFirst = false, invalid = false, placeholder }: {
+export function PasswordField({ label, value, onChange, autoComplete, shown: shownByPage, onShownChange, invalid = false, placeholder }: {
   label: string
   value: string
   onChange: (value: string) => void
   /** `new-password` for a password being chosen, `current-password` for signing in. */
   autoComplete: 'new-password' | 'current-password'
-  shownAtFirst?: boolean
+  /** Whether the value shows, when the page decides; with `onShownChange`, which the icon button calls. */
+  shown?: boolean
+  onShownChange?: (shown: boolean) => void
   invalid?: boolean
   placeholder?: string
 }) {
-  const [shown, setShown] = useState(shownAtFirst)
+  const [shownHere, setShownHere] = useState(false)
+  const shown = shownByPage ?? shownHere
+  const setShown = onShownChange ?? setShownHere
   const input = useRef<HTMLInputElement>(null)
   useFitText(input, [value, shown])
   return (
