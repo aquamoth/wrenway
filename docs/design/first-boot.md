@@ -82,6 +82,7 @@ Settled by [Grilling: our router behind another of our routers](https://github.c
 - **What it wipes**: see Factory reset in `CONTEXT.md`. The new certificate means linked CLIs must link again. Adopted switches and access points keep what the router pushed to them until the next scan adopts them again.
 - **How to get there in a disaster** (unplug everything, power-cycle, connect one computer by cable) is described in the documentation only, never in the web UI.
 - A boot-menu entry is not planned, but not ruled out.
+- **An owner who still knows the password but lost the only trusted device** can't reach the sign-in page today, since every new device lands in Untrusted. The proposal is a recovery sign-in with the factory reset's proof of presence ([Regain access: a forgotten password, or the only trusted device lost](https://github.com/aquamoth/wrenway/issues/64)).
 
 ### The doorway and the captive portal
 
