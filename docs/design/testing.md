@@ -188,6 +188,8 @@ The owner ran the alpha on its box ([#105](https://github.com/aquamoth/wrenway/i
 - **A device is its hardware address.** The laptop's USB adapter, moved to a phone, made the phone the laptop to the box: in Home, with internet. Its browser couldn't open the router, likely because Chrome on Android doesn't reliably resolve `.local` names; `router.home.arpa` from the box's own resolver is the way there. Back on the laptop, the adapter works as before.
 - **Safari and Chrome on Android** wait until the box has Wi-Fi: a phone on a USB Ethernet adapter was too awkward.
 
+- **Next time on the box, not for the alpha:** HTB's CPU cost and a soak test of the USB NIC the alpha ships with, once the system is stable and being optimised; and at a fresh first boot, a look that the built-in port stays out of the LAN bridge (#109). Closed for now in #111.
+
 ## Measurements handed to the Debian HAL
 
 These come from the research and belong to the Debian HAL's follow-up. They are run in the behaviour suite's containers where the host's kernel will do, and otherwise in the hands-on lab or on the alpha's box:
