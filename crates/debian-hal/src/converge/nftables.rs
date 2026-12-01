@@ -6,7 +6,9 @@
 //!   from those the HAL loaded last in this run, when nft lists other rules than the baseline taken
 //!   then (someone changed them), or when the HAL hasn't loaded them since it started. Its tables are
 //!   flushed and their chains and rules added again, in the same transaction, which keeps every set
-//!   element and every connection.
+//!   element and every connection. A base chain nft lists hooked otherwise than the HAL hooks it
+//!   (on kernel 6.12, a port's chain that lost its device to a replug) is deleted after the flush
+//!   and added again, in the same transaction: an `add chain` can't always change its hook.
 //! - Set and map elements are added and deleted one by one, never flushed: a pause, a resume or a
 //!   move changes only them.
 //!
@@ -58,6 +60,19 @@ pub fn plan(rendered: &Ruleset, load: bool, seen: &Listing) -> Vec<Value> {
                 commands.push(json!({"flush": {"table": table.id()}}));
             }
         }
+        // A chain hooked otherwise than the HAL hooks it is deleted, once flushed, and added again.
+        for chain in rest.iter().filter_map(|c| c["add"].get("chain")) {
+            let key = |c: &Value| {
+                let text = |k: &str| c[k].as_str().unwrap_or_default().to_string();
+                (text("family"), text("table"), text("name"))
+            };
+            if let Some(listed) = seen.structure.chains.get(&key(chain))
+                && rehooked(chain, listed)
+            {
+                let (family, table, name) = key(chain);
+                commands.push(json!({"delete": {"chain": {"family": family, "table": table, "name": name}}}));
+            }
+        }
         commands.extend(rest);
     }
     let rendered_elements = rendered.elements();
@@ -102,6 +117,16 @@ pub fn plan(rendered: &Ruleset, load: bool, seen: &Listing) -> Vec<Value> {
         }
     }
     commands
+}
+
+/// Whether the base chain the HAL adds (`chain`, as it adds it) is hooked otherwise than the chain
+/// nft lists by its name (`listed`): another hook, priority or device, or none. An `add chain` can't
+/// always put that right. On kernel 6.12 a netdev chain whose device goes away stays, with its
+/// rules, but hooks nothing, and doesn't hook the interface again when it is back; updating two such
+/// chains to the same device in one transaction (a port's ingress and egress) fails with "File
+/// exists". Deleted and added again, it is hooked as the HAL says.
+fn rehooked(chain: &Value, listed: &Value) -> bool {
+    chain.get("hook").is_some() && ["type", "hook", "prio", "dev"].iter().any(|k| chain.get(*k) != listed.get(*k))
 }
 
 /// Converges the ruleset to `rendered`, then reads it back. Fails, saying how it still differs, when

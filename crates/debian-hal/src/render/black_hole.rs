@@ -17,11 +17,13 @@
 //!
 //! Each port gets chains of its own, hooked on its interface alone, so a port that comes and goes
 //! adds or deletes only its own chains. On kernel 6.12 a chain hooked on an interface that goes
-//! away (a replugged USB NIC) is deleted with it; on 7.0 it stays, and hooks the new interface by
-//! its name. A port with no interface now gets none, and while its NIC is gone its chains are none
-//! of the drift loop's business ([`gone_chains`]), whichever kernel. When the NIC is back, a chain
-//! the kernel took away, or the HAL left out of a load meanwhile, is missing: the converger adds it
-//! again and the drift loop reports it.
+//! away (a replugged USB NIC) stays, with its rules, but loses its device, and doesn't hook the
+//! interface again when it is back; on 7.0 it stays, and hooks the new interface by its name. A
+//! port with no interface now gets none, and while its NIC is gone its chains are none of the drift
+//! loop's business ([`gone_chains`]), whichever kernel. When the NIC is back, a chain that lost its
+//! device differs, and the converger deletes it and adds it again
+//! ([`crate::converge::nftables`]); a chain the HAL left out of a load meanwhile is missing, and
+//! the converger adds it. Either way the drift loop reports it.
 
 use std::collections::BTreeSet;
 
@@ -72,8 +74,8 @@ pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, 
 }
 
 /// The chains of each port whose NIC is gone (by family, table and name, as nft lists them), which
-/// the drift loop leaves out until it is back: kernel 6.12 deleted them with the interface, 7.0 kept
-/// them.
+/// the drift loop leaves out until it is back: kernel 6.12 kept them without their device, 7.0 kept
+/// them hooked by its name.
 pub fn gone_chains(ports: &[Port]) -> BTreeSet<(String, String, String)> {
     let key = |chain: String| (Family::Netdev.as_str().to_string(), TABLE.to_string(), chain);
     ports
@@ -238,7 +240,7 @@ mod tests {
 
     #[test]
     fn a_chain_gone_with_its_interface_is_a_difference_and_is_added_again() {
-        // On kernel 6.12 a replugged USB NIC takes the chains hooked on it away, saying nothing.
+        // The chains deleted, by hand or by a kernel that deletes them with their interface.
         let (mut seen, loaded) = recorded();
         for chain in ["ingress_wp2", "egress_wp2"] {
             let key = ("netdev".to_string(), "wrenway".to_string(), chain.to_string());
@@ -284,11 +286,11 @@ mod tests {
             gone_chains(&wp2_gone()).into_iter().map(|(_, _, c)| c).collect::<Vec<_>>(),
             ["egress_wp2", "ingress_wp2"]
         );
-        for (kernel, seen) in [("7.0", &kept), ("6.12", &taken)] {
+        for (chains, seen) in [("kept", &kept), ("deleted", &taken)] {
             let mut seen = seen.clone();
             seen.structure = without_wp2(&seen.structure);
             let differences = firewall(&rendered, Some(&without_wp2(&loaded.baseline)), &seen);
-            assert_eq!(differences, Vec::<String>::new(), "on {kernel}");
+            assert_eq!(differences, Vec::<String>::new(), "the chains {chains}");
         }
     }
 
@@ -308,6 +310,67 @@ mod tests {
         assert!(must_load(&back, Some(&loaded), &seen));
         let kinds = kinds(&plan(&back, true, &seen));
         assert!(kinds.contains(&"add chain ingress_wp2".to_string()), "{kinds:?}");
+    }
+
+    // The lab's box on kernel 6.12, port 2 (`enp2s0`) served, before and after its NIC was
+    // unplugged and plugged in again: the kernel kept both chains with their rules, but each lost
+    // its device, and didn't hook the interface again when it was back.
+
+    /// nft's listing of the lab box's netdev table as the HAL loaded it.
+    const LOADED_6_12: &str = include_str!("../../testdata/nft-netdev-6.12-loaded.json");
+    /// The same after the replug.
+    const REPLUGGED_6_12: &str = include_str!("../../testdata/nft-netdev-6.12-replugged.json");
+
+    /// The lab box's netdev table: the black hole on `enp2s0`, nobody in it, and the rate limits'
+    /// chain on the bridge, nobody throttled.
+    fn lab() -> Ruleset {
+        let mut ruleset = rendered(&["enp2s0".to_string()].into(), &[]);
+        crate::render::rate_limits::firewall(&mut ruleset, &Default::default());
+        ruleset.tables.retain(|t| t.family == Family::Netdev);
+        ruleset
+    }
+
+    #[test]
+    fn the_lab_box_as_loaded_on_6_12_is_as_rendered() {
+        let loaded = listing(LOADED_6_12).unwrap();
+
+        assert_eq!(firewall(&lab(), Some(&loaded.structure), &loaded), Vec::<String>::new());
+        assert!(!plan(&lab(), true, &loaded).iter().any(|c| c.get("delete").is_some()), "nothing is deleted");
+    }
+
+    #[test]
+    fn on_6_12_a_replugged_ports_chains_lose_their_device_which_is_a_difference() {
+        let baseline = listing(LOADED_6_12).unwrap().structure;
+        let replugged = listing(REPLUGGED_6_12).unwrap();
+
+        assert_eq!(
+            firewall(&lab(), Some(&baseline), &replugged),
+            [
+                "the chain netdev wrenway egress_enp2s0 isn't as the HAL loaded it",
+                "the chain netdev wrenway ingress_enp2s0 isn't as the HAL loaded it",
+            ]
+        );
+        let loaded = Loaded { rendered: lab().structure(), baseline };
+        assert!(must_load(&lab(), Some(&loaded), &replugged));
+    }
+
+    #[test]
+    fn a_chain_that_lost_its_device_is_deleted_after_the_flush_and_added_again_with_it() {
+        // An `add chain` would update the chain in place, but 6.12 refuses a second chain updated to
+        // the same device in one transaction ("File exists"): the ingress and egress chains are.
+        let replugged = listing(REPLUGGED_6_12).unwrap();
+
+        let kinds = kinds(&plan(&lab(), true, &replugged));
+
+        let at = |kind: &str| kinds.iter().position(|k| k == kind).unwrap_or_else(|| panic!("no {kind}: {kinds:?}"));
+        let deleted: Vec<&String> = kinds.iter().filter(|k| k.starts_with("delete")).collect();
+        assert_eq!(deleted, ["delete chain ingress_enp2s0", "delete chain egress_enp2s0"], "{kinds:?}");
+        assert!(at("flush table wrenway") < at("delete chain ingress_enp2s0"), "{kinds:?}");
+        assert!(at("delete chain egress_enp2s0") < at("add chain ingress_enp2s0"), "{kinds:?}");
+        assert!(at("delete chain egress_enp2s0") < at("add chain egress_enp2s0"), "{kinds:?}");
+        let commands = plan(&lab(), true, &replugged);
+        let added = commands.iter().find(|c| c["add"]["chain"]["name"] == "egress_enp2s0").unwrap();
+        assert_eq!(added["add"]["chain"]["dev"], "enp2s0");
     }
 
     #[test]

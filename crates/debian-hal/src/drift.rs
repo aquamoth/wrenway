@@ -10,8 +10,8 @@
 //!   since one command can open or close the whole box. The kernel names the process behind each
 //!   change ([`changes`]), which the drift's detail carries.
 //! - **a new link**, such as a USB NIC plugged in again ([`Links`]): the networks area, since the new
-//!   interface is in no bridge until networkd puts it there; the firewall, since kernel 6.12 drops a
-//!   `netdev` chain hooked only on a device that goes away; and the rate limits, since a new device
+//!   interface is in no bridge until networkd puts it there; the firewall, since kernel 6.12 unhooks
+//!   a `netdev` chain from a device that goes away, for good; and the rate limits, since a new device
 //!   has no qdiscs. While a port's NIC is gone, what needs its device waits for it: nothing about it
 //!   is a drift until it is back ([`crate::render::black_hole::gone_chains`]).
 //!

@@ -1,0 +1,11 @@
+{"nftables": [{"metainfo":{"version":"1.1.3","release_name":"Commodore Bullmoose #4","json_schema_version":1}},
+{"table":{"family":"netdev","name":"wrenway","handle":37}},
+{"chain":{"family":"netdev","table":"wrenway","name":"throttle_down","handle":3,"dev":"lan","type":"filter","hook":"egress","prio":0,"policy":"accept"}},
+{"chain":{"family":"netdev","table":"wrenway","name":"ingress_enp2s0","handle":7,"dev":"enp2s0","type":"filter","hook":"ingress","prio":-500,"policy":"accept"}},
+{"chain":{"family":"netdev","table":"wrenway","name":"egress_enp2s0","handle":8,"dev":"enp2s0","type":"filter","hook":"egress","prio":-500,"policy":"accept"}},
+{"set":{"family":"netdev","name":"black_hole","table":"wrenway","type":"ether_addr","handle":1}},
+{"map":{"family":"netdev","name":"throttled_down","table":"wrenway","type":"ether_addr","handle":2,"map":"classid"}},
+{"rule":{"family":"netdev","table":"wrenway","chain":"throttle_down","handle":19,"expr":[{"mangle":{"key":{"meta":{"key":"priority"}},"value":{"map":{"key":{"payload":{"protocol":"ether","field":"daddr"}},"data":"@throttled_down"}}}}]}},
+{"rule":{"family":"netdev","table":"wrenway","chain":"ingress_enp2s0","handle":16,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ether","field":"saddr"}},"right":"@black_hole"}},{"limit":{"rate":10,"burst":5,"per":"minute"}},{"log":{"prefix":"wrenway black_hole: "}}]}},
+{"rule":{"family":"netdev","table":"wrenway","chain":"ingress_enp2s0","handle":17,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ether","field":"saddr"}},"right":"@black_hole"}},{"drop":null}]}},
+{"rule":{"family":"netdev","table":"wrenway","chain":"egress_enp2s0","handle":18,"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ether","field":"daddr"}},"right":"@black_hole"}},{"drop":null}]}}]}
