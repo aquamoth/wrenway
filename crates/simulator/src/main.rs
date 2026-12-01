@@ -53,6 +53,11 @@ enum Command {
         /// `--snmp-port`. Not 161, which needs privileges to bind.
         #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
         snmp_port: u16,
+        /// How long ago the box booted as the simulator starts: 0s, 90s, 2m, PT2M. An hour unless
+        /// given, so the recovery, which only the first ten minutes after boot may open, stays out of
+        /// the way of what isn't about it.
+        #[arg(long, value_name = "DURATION", default_value = "1h")]
+        since_boot: String,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -189,10 +194,16 @@ async fn run(cli: Cli) -> Result<(), String> {
         contract_version: CONTRACT_VERSION,
         core_https: default_core_https(),
         snmp_port: wrenway_snmp::DEVELOPMENT_PORT,
+        since_boot: "1h".into(),
     };
     match cli.command.unwrap_or(run) {
-        Command::Run { contract_version, core_https, snmp_port } => {
-            serve(cli.socket, cli.control, contract_version, core_https, snmp_port).await
+        Command::Run { contract_version, core_https, snmp_port, since_boot } => {
+            let since_boot = since_boot
+                .parse::<jiff::SignedDuration>()
+                .ok()
+                .filter(|d| !d.is_negative())
+                .ok_or_else(|| format!("--since-boot: not a duration: {since_boot}"))?;
+            serve(cli.socket, cli.control, contract_version, core_https, snmp_port, since_boot).await
         }
         Command::Snmp { kind, ip_address, hardware_address, name, model } => {
             let kind = match kind {
@@ -296,8 +307,10 @@ async fn serve(
     contract_version: u32,
     core_https: SocketAddr,
     snmp_port: u16,
+    since_boot: jiff::SignedDuration,
 ) -> Result<(), String> {
     let world = Arc::new(world::World::new(core_https, snmp_port));
+    world.set_since_boot(since_boot);
     let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.

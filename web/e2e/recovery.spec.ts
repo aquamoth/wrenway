@@ -25,7 +25,9 @@ async function groups(testbed: Testbed): Promise<Group[]> {
  * minutes since it started: the recovery is open to it, and it reaches the management.
  */
 async function laptopAlone(testbed: Testbed): Promise<string> {
-  await testbed.start()
+  // The box booted just now: the simulated one is an hour old unless told.
+  await testbed.startSimulator(['--since-boot', '0s'])
+  await testbed.startCore()
   await testbed.activate()
   const id = await testbed.device(LAPTOP, 'laptop')
   await testbed.sim('clock', '--since-boot', '2m')

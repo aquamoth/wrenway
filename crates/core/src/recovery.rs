@@ -86,7 +86,8 @@ pub fn alone(state: &State, ports: &Ports, since_boot: Option<SignedDuration>) -
 /// [`LISTENED_FOR`], and once the box has been up for [`BOOTED_WITHIN`], whichever comes first after
 /// `now`, the clock reading that said `since_boot`. `None` when neither can change anything: the
 /// recovery is closed for good until the box boots again (two addresses heard, the ten minutes up),
-/// or it can't open yet for a reason time doesn't change (no admin password, a lease upstream).
+/// or it can't open yet for a reason time doesn't change (no admin password, a lease upstream, nobody
+/// heard yet: the first one heard is an observation that works everything out again).
 pub fn next_change(
     state: &State,
     ports: &Ports,
@@ -97,7 +98,9 @@ pub fn next_change(
     if !state.password_saved() || since_boot >= BOOTED_WITHIN || !ports.leases.is_empty() {
         return None;
     }
-    if hearing.addresses.len() > 1 {
+    // With nobody heard yet, the next one heard is an observation of its own, which works it all out
+    // again: time alone changes nothing then. With two, nothing ever will.
+    if hearing.addresses.len() != 1 {
         return None;
     }
     [hearing.since + LISTENED_FOR, BOOTED_WITHIN]
@@ -193,7 +196,7 @@ mod tests {
         let laptop = heard(30, &[LAPTOP]);
 
         assert_eq!(next(&laptop, 40), Some(at("2030-01-07T12:00:50Z")), "the minute is up 90 s after boot");
-        assert_eq!(next(&heard(30, &[]), 40), Some(at("2030-01-07T12:00:50Z")), "nobody heard yet: someone may come");
+        assert_eq!(next(&heard(30, &[]), 40), None, "nobody heard yet: whoever comes is heard, which wakes the core");
         assert_eq!(next(&laptop, 90), Some(at("2030-01-07T12:08:30Z")), "then the ten minutes");
         assert_eq!(next(&laptop, 600), None, "over for good");
         assert_eq!(next(&heard(30, &[LAPTOP, "02:00:00:00:00:02"]), 40), None, "two heard: closed for good");
