@@ -115,7 +115,7 @@ fn on(alarm: &mut Option<Timestamp>, event: Event, now: Timestamp) -> Option<Clo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use tokio::sync::mpsc;
@@ -136,10 +136,10 @@ mod tests {
 
     /// The tests' timer: its clock stands still until a test moves it, and it ticks when a test
     /// says. Each time the clock arms it is reported, so a test knows the clock has acted.
-    struct Fake {
-        now: Arc<Mutex<Timestamp>>,
-        ticks: mpsc::UnboundedReceiver<Tick>,
-        armed: mpsc::UnboundedSender<Option<Timestamp>>,
+    pub(crate) struct Fake {
+        pub now: Arc<Mutex<Timestamp>>,
+        pub ticks: mpsc::UnboundedReceiver<Tick>,
+        pub armed: mpsc::UnboundedSender<Option<Timestamp>>,
     }
 
     impl Timer for Fake {

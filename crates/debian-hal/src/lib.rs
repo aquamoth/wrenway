@@ -14,6 +14,8 @@
 //! - [`upstream`]: what each port sees upstream, folded into `upstream` observations.
 //! - [`leases`]: the leases the DHCP server hands out, from its lease file and its lease signals.
 //! - [`internet`]: when to run the internet check on each port, and the DNS it asks ([`internet::dns`]).
+//! - [`internet_off`]: the groups whose internet is off, each until its time, and what a clock jump
+//!   means for them.
 //! - [`probe`]: another router on a served port, from the offers that answer the HAL's own
 //!   DHCPDISCOVER, which it never takes.
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
@@ -30,7 +32,8 @@
 //! - [`internet::check`]: the internet check itself, over sockets bound to one port (Linux).
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
 //!   whatever the timer).
-//! - `timerfd`: the clock's timer on the box, a timerfd with cancel-on-set (Linux).
+//! - `timerfd`: the timer on the box, a timerfd with cancel-on-set, for the clock and for internet
+//!   off (Linux).
 //! - [`observations`]: the observation stream.
 //! - [`hal`]: the contract as this HAL answers it, area by area.
 //! - [`systemd`]: the socket systemd hands over, and `READY=1` and `WATCHDOG=1` back.
@@ -44,6 +47,7 @@ pub mod converge;
 pub mod hal;
 pub mod interfaces;
 pub mod internet;
+pub mod internet_off;
 pub mod leases;
 #[cfg(target_os = "linux")]
 pub mod neighbours;

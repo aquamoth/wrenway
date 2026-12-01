@@ -2,12 +2,12 @@
 //!
 //! It takes its socket from systemd (or binds `--socket` when started by hand), finds its ports,
 //! tells systemd it is ready, then serves the core, telling systemd every 10 seconds that it is
-//! alive, runs the clock, and follows what each port sees upstream (asking on the served ports
-//! itself, with the probe) and the leases its DHCP server hands out. It changes nothing on the box
-//! when it starts: it waits for the core.
+//! alive, runs the clock and the internet off area's timer, and follows what each port sees
+//! upstream (asking on the served ports itself, with the probe) and the leases its DHCP server
+//! hands out. It changes nothing on the box when it starts: it waits for the core.
 //!
-//! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, the
-//! clock's timer) or its clock's timer fails, 2 when its command line is wrong.
+//! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, its
+//! timers) or a timer fails, 2 when its command line is wrong.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -83,6 +83,8 @@ mod linux {
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&ports));
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
+        let internet_off_timer =
+            Timerfd::new().map_err(|e| format!("can't make the internet off area's timer: {e}"))?;
         let hal = DebianHal::new(ports);
         let hal = Arc::new(if cli.ssh { hal.admitting_ssh() } else { hal });
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
@@ -96,6 +98,9 @@ mod linux {
             r = server.run_until(stopped()) => r.map_err(|e| e.to_string()),
             () = systemd::keep_alive() => Ok(()),
             r = hal.clock().run(timer) => r.map_err(|e| format!("the clock's timer failed: {e}")),
+            r = hal.keep_internet_off(internet_off_timer) => {
+                r.map_err(|e| format!("the internet off area's timer failed: {e}"))
+            }
             () = hal.watch_upstream(kept) => Ok(()),
             () = hal.follow_leases() => Ok(()),
             () = hal.probe() => Ok(()),

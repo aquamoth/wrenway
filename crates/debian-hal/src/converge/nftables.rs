@@ -69,7 +69,7 @@ pub fn plan(rendered: &Ruleset, load: bool, seen: &Listing) -> Vec<Value> {
         let gone: Vec<&Element> = listed.difference(desired).collect();
         if !gone.is_empty() {
             // A map's element is deleted by its key alone.
-            let elem: Vec<Value> = gone.iter().map(|e| json!(e.address)).collect();
+            let elem: Vec<Value> = gone.iter().map(|e| e.key()).collect();
             commands
                 .push(json!({"delete": {"element": {"family": family, "table": table, "name": name, "elem": elem}}}));
         }

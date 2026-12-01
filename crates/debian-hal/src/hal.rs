@@ -4,9 +4,10 @@
 //! observation stream when the alarm goes off or the clock jumps), reports what each port sees
 //! upstream and whether the internet check passes over each lease, and each lease its DHCP server
 //! hands out, and converges the networks area and the DHCP area (the DHCP area's ports form the LAN
-//! bridge, which dnsmasq serves) and the reachability area, in the firewall it shares with the
-//! networks area. Every area it doesn't converge yet is refused, saying so, so a core sees at once
-//! what is missing. Each area gets a module of its own as it is built, and its `apply_*` call here.
+//! bridge, which dnsmasq serves), the reachability and internet off areas, in the firewall they
+//! share with the networks area, and the rate limits area. Each group's internet comes back on at
+//! its `until` by the HAL's own timer ([`DebianHal::keep_internet_off`]). Each area has a module of
+//! its own, and its `apply_*` call here.
 //!
 //! The resolver, a standing rule, follows the networks area (Unbound listens on the LAN address)
 //! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
@@ -15,7 +16,8 @@
 //! whole desired state, converges, and reads the area back before it answers.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    io,
     net::Ipv4Addr,
     path::PathBuf,
     sync::Arc,
@@ -36,14 +38,15 @@ use wrenway_hal::{
 };
 
 use crate::{
-    clock::Clock,
+    clock::{Clock, Timer},
     converge::{self, Converged},
     internet::{self, Schedule},
+    internet_off::Off,
     observations::Observations,
     ports::Port,
     probe::{self, Heard},
     readback,
-    render::{self, Desired, Os},
+    render::{self, Desired, Os, nftables::Family},
     tools,
     upstream::{self, Held, LeaseId, Obtained},
 };
@@ -66,6 +69,8 @@ pub struct DebianHal {
     ask_now: Notify,
     /// Whether the LAN bridge reaches sshd too: the debug profile's ([`DebianHal::admitting_ssh`]).
     ssh: bool,
+    /// Tells [`Self::keep_internet_off`] the core handed the internet off area again.
+    internet_off_handed: Notify,
 }
 
 /// What the core has handed this run, and what the HAL remembers of converging it.
@@ -84,6 +89,9 @@ struct Areas {
     /// The rate limits area, once handed: the shaping is converged once it and the networks area
     /// have been, and the maps that sort traffic into it once the firewall is too.
     rate_limits: Option<RateLimits>,
+    /// The internet off area, once handed, as the HAL keeps it: a group leaves it when its `until`
+    /// comes. Until it is handed the firewall keeps the groups it has, as after a restart.
+    internet_off: Option<Off>,
     converged: Converged,
 }
 
@@ -99,6 +107,7 @@ impl DebianHal {
             heard: std::sync::Mutex::default(),
             ask_now: Notify::new(),
             ssh: false,
+            internet_off_handed: Notify::new(),
         }
     }
 
@@ -285,7 +294,7 @@ impl DebianHal {
     /// the HAL leaves the DHCP server, the firewall and the shaping as they are, so a HAL restart
     /// changes nothing.
     async fn converge(&self, areas: &mut Areas) -> Result<(), HalError> {
-        let Some(os) = self.render(areas)? else { return Ok(()) };
+        let Some(os) = self.render(areas).await? else { return Ok(()) };
         converge::networks(&os).await.map_err(failed)?;
         // The bridge may have new ports: the probe asks on them at once.
         self.ask_now.notify_one();
@@ -298,7 +307,7 @@ impl DebianHal {
     /// Converges the firewall and the shaping to `areas`, each once the areas it needs have been
     /// handed. Until then the HAL leaves it as it is.
     async fn converge_traffic(&self, areas: &mut Areas) -> Result<(), HalError> {
-        match self.render(areas)? {
+        match self.render(areas).await? {
             Some(os) => Self::traffic(&os, areas).await,
             None => Ok(()),
         }
@@ -316,32 +325,77 @@ impl DebianHal {
     }
 
     /// The OS configuration for `areas`, once the networks area has been handed.
-    fn render(&self, areas: &Areas) -> Result<Option<Os>, HalError> {
+    async fn render(&self, areas: &Areas) -> Result<Option<Os>, HalError> {
         let Some(networks) = areas.networks.clone() else { return Ok(None) };
         let dhcp = match &areas.dhcp {
             Some(dhcp) => dhcp.clone(),
             None => Dhcp { ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, &self.ports) },
         };
+        let internet_off = match (&areas.internet_off, &areas.reachability) {
+            (Some(off), _) => off.groups().map(render::nftables::mark).collect(),
+            // No firewall is rendered yet.
+            (None, None) => BTreeSet::new(),
+            // Not handed in this run: the groups the firewall has stay off, so a HAL restart turns
+            // nobody's internet on before the core hands the area again.
+            (None, Some(_)) => kept_internet_off().await.map_err(failed)?,
+        };
         let desired = Desired {
             networks,
             dhcp,
             reachability: areas.reachability.clone(),
+            internet_off,
             rate_limits: areas.rate_limits.clone(),
             ssh: self.ssh,
         };
         render::render(&desired, &self.ports).map(Some).map_err(HalError::Failed)
     }
+
+    /// Keeps the internet off area by the HAL's own `timer`, for as long as the HAL runs: it wakes
+    /// when a group's `until` comes, or the clock jumps past it, and turns that group's internet
+    /// back on, with no call from the core. A firewall that fails to converge then is tried again
+    /// every [`RETRY_EVERY`]. It ends only when the timer fails.
+    pub async fn keep_internet_off(&self, mut timer: impl Timer) -> io::Result<()> {
+        let mut failing = false;
+        loop {
+            let next = {
+                let mut areas = self.areas.lock().await;
+                let ended = areas.internet_off.as_mut().map(|off| off.end(timer.now())).unwrap_or_default();
+                for id in &ended {
+                    tracing::info!("the internet of {id:?} is back on: its time came");
+                }
+                if !ended.is_empty() || failing {
+                    failing = self.converge_traffic(&mut areas).await.is_err();
+                }
+                let next = areas.internet_off.as_ref().and_then(Off::next_end);
+                let retry = failing.then(|| timer.now() + RETRY_EVERY);
+                next.into_iter().chain(retry).min()
+            };
+            timer.arm(next)?;
+            tokio::select! {
+                () = self.internet_off_handed.notified() => {}
+                tick = timer.tick() => { tick?; }
+            }
+        }
+    }
+}
+
+/// How soon [`DebianHal::keep_internet_off`] tries again when the firewall failed to converge.
+pub const RETRY_EVERY: Duration = Duration::from_secs(1);
+
+/// The marks of the groups whose internet is off in the firewall now: none before the HAL first
+/// converged it.
+async fn kept_internet_off() -> Result<BTreeSet<u32>, String> {
+    let listing = tools::nft_listing().await?;
+    let key =
+        (Family::Inet.as_str().to_string(), render::nftables::TABLE.to_string(), render::internet_off::NAME.into());
+    let elements = listing.elements.get(&key).into_iter().flatten();
+    Ok(elements.filter_map(|e| e.address.parse().ok()).collect())
 }
 
 /// A convergence that failed, logged.
 fn failed(e: String) -> HalError {
     tracing::error!("{e}");
     HalError::Failed(e)
-}
-
-/// An area this HAL doesn't converge yet.
-fn not_yet(area: &str) -> HalError {
-    HalError::Failed(format!("the Debian HAL doesn't converge the {area} area yet"))
 }
 
 #[async_trait]
@@ -411,8 +465,18 @@ impl Hal for DebianHal {
         self.converge(&mut areas).await
     }
 
-    async fn apply_internet_off(&self, _: InternetOff) -> Result<(), HalError> {
-        Err(not_yet("internet off"))
+    /// Turns the internet of each group listed off, and of every other group on, in the firewall it
+    /// shares with the reachability area, open connections included: the connections a group's
+    /// devices opened carry its mark. A group whose `until` has come is on at once, and each other
+    /// group's comes back on at its `until` by the HAL's own timer. Waits, like the reachability
+    /// area, for the networks and reachability areas, changing nothing before them. A group named
+    /// twice is refused, and the last state stands.
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        let off = Off::handed(&desired, jiff::Timestamp::now()).map_err(HalError::Failed)?;
+        let mut areas = self.areas.lock().await;
+        areas.internet_off = Some(off);
+        self.internet_off_handed.notify_one();
+        self.converge_traffic(&mut areas).await
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
@@ -439,15 +503,6 @@ mod tests {
             handshake,
             Handshake { contract_version: CONTRACT_VERSION, product: PRODUCT.into(), ports: vec![1, 2] }
         );
-    }
-
-    #[tokio::test]
-    async fn an_area_it_doesnt_converge_yet_is_refused_saying_so() {
-        let hal = hal();
-
-        let refused = hal.apply_internet_off(InternetOff::default()).await.unwrap_err();
-
-        assert_eq!(refused, HalError::Failed("the Debian HAL doesn't converge the internet off area yet".into()));
     }
 
     #[tokio::test]
@@ -500,5 +555,84 @@ mod tests {
         black_holed.black_hole = vec!["02:00:00:00:00:09".into()];
 
         assert_eq!(hal().apply_reachability(black_holed).await, Ok(()));
+    }
+
+    fn internet_off(groups: &[(&str, Option<&str>)]) -> InternetOff {
+        InternetOff {
+            groups: groups
+                .iter()
+                .map(|(id, until)| wrenway_hal::InternetOffGroup {
+                    id: id.to_string(),
+                    until: until.map(|t| Time(t.parse().unwrap())),
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_internet_off_area_waits_for_the_networks_area_and_refuses_a_group_named_twice() {
+        let hal = hal();
+
+        assert_eq!(hal.apply_internet_off(internet_off(&[("kids", None)])).await, Ok(()));
+        assert_eq!(
+            hal.apply_internet_off(internet_off(&[("kids", None), ("kids", None)])).await,
+            Err(HalError::Failed("the group \"kids\" is named twice".into()))
+        );
+        let kept: Vec<String> =
+            hal.areas.lock().await.internet_off.as_ref().unwrap().groups().map(String::from).collect();
+        assert_eq!(kept, ["kids"], "the last state stands");
+    }
+
+    /// Times far enough ahead to be still to come by the computer's clock, which the HAL reads when
+    /// the area is handed. The keeper reads the tests' own.
+    #[tokio::test]
+    async fn the_internet_comes_back_on_by_the_hals_own_timer_at_its_time_or_on_a_jump_past_it() {
+        use crate::clock::{Tick, tests::Fake};
+        use std::sync::Mutex;
+        use tokio::sync::mpsc;
+
+        let at = |time: &str| -> jiff::Timestamp { time.parse().unwrap() };
+        let hal = Arc::new(hal());
+        let now = Arc::new(Mutex::new(at("2090-01-01T00:00:00Z")));
+        let (ticks, tick_source) = mpsc::unbounded_channel();
+        let (armed_sink, mut armed) = mpsc::unbounded_channel();
+        tokio::spawn({
+            let (hal, now) = (hal.clone(), now.clone());
+            async move { hal.keep_internet_off(Fake { now, ticks: tick_source, armed: armed_sink }).await }
+        });
+        let off = |hal: &Arc<DebianHal>| {
+            let hal = hal.clone();
+            async move {
+                let areas = hal.areas.lock().await;
+                areas
+                    .internet_off
+                    .as_ref()
+                    .map(|o| o.groups().map(String::from).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            }
+        };
+        assert_eq!(armed.recv().await, Some(None), "nothing to keep yet");
+
+        hal.apply_internet_off(internet_off(&[
+            ("kids", Some("2090-01-01T07:00:00Z")),
+            ("tv", Some("2090-01-01T06:00:00Z")),
+            ("iot", None),
+        ]))
+        .await
+        .unwrap();
+        let first = armed.recv().await;
+        *now.lock().unwrap() = at("2090-01-01T06:00:00.000001Z");
+        ticks.send(Tick::Fired).unwrap();
+        let second = armed.recv().await;
+        let after_its_time = off(&hal).await;
+        *now.lock().unwrap() = at("2090-01-02T00:00:00Z");
+        ticks.send(Tick::Jumped).unwrap();
+        let after_the_jump = armed.recv().await;
+
+        assert_eq!(first, Some(Some(at("2090-01-01T06:00:00Z"))));
+        assert_eq!(second, Some(Some(at("2090-01-01T07:00:00Z"))));
+        assert_eq!(after_its_time, ["iot", "kids"]);
+        assert_eq!(after_the_jump, Some(None));
+        assert_eq!(off(&hal).await, ["iot"], "until the core says");
     }
 }

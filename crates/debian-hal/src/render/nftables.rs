@@ -45,7 +45,8 @@
 //! chains and maps, in `inet` and in the `netdev` table on the bridge's egress, from their module
 //! ([`super::rate_limits::firewall`]).
 //!
-//! Room is left for internet off, still to come: it keys on the connection's mark too.
+//! Internet off adds a set and a chain of its own to the `inet` table ([`super::internet_off`]),
+//! keyed on the connection's mark too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -138,16 +139,25 @@ pub struct Hook {
     pub device: Option<String>,
 }
 
-/// A named set of hardware addresses, or a map from them to `map`: `verdict` (a chain to jump
-/// to), `mark` or `classid`.
+/// A named set of hardware addresses or marks (`key`), or a map from them to `map`: `verdict` (a
+/// chain to jump to), `mark` or `classid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Set {
     pub name: String,
+    /// The type of its keys: [`HARDWARE_ADDRESS`] or [`MARK`].
+    pub key: &'static str,
     pub map: Option<&'static str>,
     pub elements: BTreeSet<Element>,
 }
 
-/// One element: a hardware address (lowercase), and in a map what it maps to.
+/// A set keyed by hardware address.
+pub const HARDWARE_ADDRESS: &str = "ether_addr";
+
+/// A set keyed by mark, such as the groups' on their connections ([`mark`]).
+pub const MARK: &str = "mark";
+
+/// One element: its key, a hardware address (lowercase) or a mark (in decimal), and in a map what
+/// it maps to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Element {
     pub address: String,
@@ -166,13 +176,26 @@ pub enum Data {
 }
 
 impl Element {
+    /// A mark, as an element of a set keyed by [`MARK`].
+    pub fn mark(mark: u32) -> Self {
+        Element { address: mark.to_string(), data: None }
+    }
+
+    /// Its key as `nft -j` writes it: a mark is a number, and a hardware address is never one.
+    pub fn key(&self) -> Value {
+        match self.address.parse::<u32>() {
+            Ok(mark) => json!(mark),
+            Err(_) => json!(self.address),
+        }
+    }
+
     /// The element as `nft -j` writes it in `elem`.
     pub fn to_json(&self) -> Value {
         match &self.data {
-            Some(Data::Jump(chain)) => json!([self.address, {"jump": {"target": chain}}]),
-            Some(Data::Mark(mark)) => json!([self.address, mark]),
-            Some(Data::Class(class)) => json!([self.address, class]),
-            None => json!(self.address),
+            Some(Data::Jump(chain)) => json!([self.key(), {"jump": {"target": chain}}]),
+            Some(Data::Mark(mark)) => json!([self.key(), mark]),
+            Some(Data::Class(class)) => json!([self.key(), class]),
+            None => self.key(),
         }
     }
 }
@@ -252,7 +275,7 @@ impl Table {
 impl Set {
     /// `{"set": …}` or `{"map": …}`, without its elements.
     pub fn declaration(&self, family: Family) -> Value {
-        let mut set = json!({"family": family.as_str(), "table": TABLE, "name": self.name, "type": "ether_addr"});
+        let mut set = json!({"family": family.as_str(), "table": TABLE, "name": self.name, "type": self.key});
         match self.map {
             Some(data) => {
                 set["map"] = json!(data);
@@ -404,7 +427,12 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     inet_chains.extend(group_chains.iter().cloned());
     let inet = Table {
         family: Family::Inet,
-        sets: vec![Set { name: "groups".into(), map: Some("verdict"), elements: elements(&group_chain) }],
+        sets: vec![Set {
+            name: "groups".into(),
+            key: HARDWARE_ADDRESS,
+            map: Some("verdict"),
+            elements: elements(&group_chain),
+        }],
         chains: inet_chains,
     };
 
@@ -459,10 +487,21 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     let bridge = Table {
         family: Family::Bridge,
         sets: vec![
-            Set { name: "groups".into(), map: Some("verdict"), elements: elements(&group_chain) },
-            Set { name: "destinations".into(), map: Some("verdict"), elements: elements(&to_chain) },
+            Set {
+                name: "groups".into(),
+                key: HARDWARE_ADDRESS,
+                map: Some("verdict"),
+                elements: elements(&group_chain),
+            },
+            Set {
+                name: "destinations".into(),
+                key: HARDWARE_ADDRESS,
+                map: Some("verdict"),
+                elements: elements(&to_chain),
+            },
             Set {
                 name: "paused".into(),
+                key: HARDWARE_ADDRESS,
                 map: None,
                 elements: paused.into_iter().map(|address| Element { address, data: None }).collect(),
             },

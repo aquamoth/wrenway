@@ -29,7 +29,7 @@ use wrenway_hal::RateLimits;
 
 use super::{
     BRIDGE,
-    nftables::{Chain, Data, Element, Family, Hook, Ruleset, Set, Table, hardware_address},
+    nftables::{Chain, Data, Element, Family, HARDWARE_ADDRESS, Hook, Ruleset, Set, Table, hardware_address},
 };
 
 /// The HTB's handle on each interface it shapes, and so the major of each class: `1:`.
@@ -154,6 +154,7 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled) {
     let inet = table(ruleset, Family::Inet);
     inet.sets.push(Set {
         name: UP_MAP.into(),
+        key: HARDWARE_ADDRESS,
         map: Some("mark"),
         elements: elements(|t| Data::Mark(class_mark(t.class))),
     });
@@ -169,6 +170,7 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled) {
     let netdev = table(ruleset, Family::Netdev);
     netdev.sets.push(Set {
         name: DOWN_MAP.into(),
+        key: HARDWARE_ADDRESS,
         map: Some("classid"),
         elements: elements(|t| Data::Class(class_id(t.class))),
     });

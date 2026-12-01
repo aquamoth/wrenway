@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::nftables::{Chain, Element, Family, Hook, Set, Table, drop, ether, hardware_address, is};
+use super::nftables::{Chain, Element, Family, HARDWARE_ADDRESS, Hook, Set, Table, drop, ether, hardware_address, is};
 
 /// The prefix of each line the black hole logs: it names the group, as the core does.
 pub const LOG_PREFIX: &str = "wrenway black_hole: ";
@@ -58,7 +58,11 @@ pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, 
         });
         chains.push(Chain { name: egress(port), hook: Some(on(port, "egress")), rules: vec![vec![to(), drop()]] });
     }
-    Ok(Table { family: Family::Netdev, sets: vec![Set { name: SET.into(), map: None, elements }], chains })
+    Ok(Table {
+        family: Family::Netdev,
+        sets: vec![Set { name: SET.into(), key: HARDWARE_ADDRESS, map: None, elements }],
+        chains,
+    })
 }
 
 /// The chain on `port`'s ingress.

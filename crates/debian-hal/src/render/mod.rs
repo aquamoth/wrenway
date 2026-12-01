@@ -2,8 +2,8 @@
 //! facts it knows (its ports), in; the OS configuration out, as each tool takes it. It decides
 //! nothing the core hasn't: it only says how the box carries the desired state out.
 //!
-//! So far it renders the networks area (with the DHCP area's ports, which form the LAN bridge) and
-//! the reachability area:
+//! So far it renders the networks area (with the DHCP area's ports, which form the LAN bridge), the
+//! reachability area and the internet off area:
 //!
 //! - **networkd's files** ([`networkd`]): the LAN bridge holding the LAN address, each served port
 //!   in it, and a DHCP client on every other port, each lease in a routing table of its own;
@@ -12,7 +12,7 @@
 //!   its own table for sockets bound to it, which the internet check uses;
 //! - **the nftables ruleset** ([`nftables`]): who reaches what, the pause, and NAT out of the WAN
 //!   port, once the reachability area has been handed, with the black hole ([`black_hole`]) on
-//!   the served ports;
+//!   the served ports, and the groups whose internet is off ([`internet_off`]);
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
 //! the DHCP area's server:
@@ -33,6 +33,7 @@
 
 pub mod black_hole;
 pub mod dnsmasq;
+pub mod internet_off;
 pub mod networkd;
 pub mod nftables;
 pub mod rate_limits;
@@ -76,6 +77,9 @@ pub struct Desired {
     /// The reachability area, once the core has handed it in this run. Until then the HAL leaves the
     /// firewall as it is: closed at boot, or as the HAL last converged it before a restart.
     pub reachability: Option<Reachability>,
+    /// The marks of the groups whose internet is off now ([`nftables::mark`]), carried with the
+    /// reachability area's firewall.
+    pub internet_off: BTreeSet<u32>,
     /// The rate limits area, once the core has handed it in this run. Until then the HAL leaves the
     /// shaping as it is.
     pub rate_limits: Option<RateLimits>,
@@ -211,6 +215,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let firewall = match &desired.reachability {
         Some(reachability) => {
             let mut ruleset = nftables::ruleset(wan_interface, reachability)?;
+            if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
+                internet_off::add(inet, &desired.internet_off);
+            }
             ruleset.tables.push(black_hole::table(&members, &reachability.black_hole)?);
             if let Some(throttled) = &throttled {
                 rate_limits::firewall(&mut ruleset, throttled);
@@ -286,6 +293,7 @@ pub(crate) mod tests {
             networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24 },
             dhcp: Dhcp { ports: served.to_vec() },
             reachability: None,
+            internet_off: BTreeSet::new(),
             rate_limits: None,
             ssh: false,
         }

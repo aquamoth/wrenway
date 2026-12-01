@@ -163,11 +163,14 @@ fn plain(value: &Value) -> Value {
 }
 
 /// One element as listed: a bare value, an object with its value in `val` (with a counter, say),
-/// or a map's `[key, value]` pair, whose value is a verdict, a mark or a tc class.
+/// or a map's `[key, value]` pair, whose value is a verdict, a mark or a tc class. A key is a
+/// hardware address, or a mark, which nft lists as a number.
 fn element(listed: &Value) -> Result<Element, String> {
     let address = |value: &Value| -> Result<String, String> {
         let value = value.get("elem").and_then(|e| e.get("val")).unwrap_or(value);
-        value.as_str().map(str::to_ascii_lowercase).ok_or_else(|| format!("an element nft lists as {value}"))
+        let key = value.as_str().map(str::to_ascii_lowercase);
+        let key = key.or_else(|| value.as_u64().filter(|n| u32::try_from(*n).is_ok()).map(|n| n.to_string()));
+        key.ok_or_else(|| format!("an element nft lists as {value}"))
     };
     match listed {
         Value::Array(pair) if pair.len() == 2 => {
@@ -236,6 +239,7 @@ mod tests {
         assert_eq!(mapped, at(Some(Data::Jump("group_home".into()))));
         assert_eq!(marked, at(Some(Data::Mark(0x10100))));
         assert_eq!(classed, at(Some(Data::Class("1:100".into()))));
+        assert_eq!(element(&serde_json::json!(3735928559_u32)).unwrap(), Element::mark(3735928559));
     }
 
     #[test]
