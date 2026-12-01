@@ -14,11 +14,11 @@ use wrenway_behaviour::{Client, Core, INTERNET, Probe, Testbed};
 use wrenway_hal::{AccessGroup, Dhcp, Hal, Networks, Reachability};
 
 /// The LAN the core picked: the appliance's own address on it.
-const LAN: &str = "192.168.37.1";
+pub(super) const LAN: &str = "192.168.37.1";
 const LAN_PREFIX: &str = "192.168.37.0/24";
 
 /// Where a client's address is, in `192.168.37.0/24`.
-fn at(host: u8) -> String {
+pub(super) fn at(host: u8) -> String {
     format!("192.168.37.{host}")
 }
 
@@ -35,7 +35,7 @@ fn group(id: &str, devices: &[&str], reaches: &[&str], internet: bool, managemen
 
 /// Home reaches itself and IoT, the internet and management. IoT reaches nothing, and is where an
 /// address in no list lands. Visitors reach each other and the internet, but no home device.
-fn household(home: &[&str], iot: &[&str], visitors: &[&str], paused: &[&str]) -> Reachability {
+pub(super) fn household(home: &[&str], iot: &[&str], visitors: &[&str], paused: &[&str]) -> Reachability {
     Reachability {
         groups: vec![
             group("home", home, &["home", "iot"], true, true),
@@ -50,7 +50,7 @@ fn household(home: &[&str], iot: &[&str], visitors: &[&str], paused: &[&str]) ->
 
 /// The box with the ISP on port 1 as the WAN, ports 2 and 3 served, and `reachability` handed as
 /// the core hands it. Gives the WAN lease's address.
-async fn the_box(bed: &Testbed, core: &Core, reachability: Reachability) -> String {
+pub(super) async fn the_box(bed: &Testbed, core: &Core, reachability: Reachability) -> String {
     bed.plug_isp(1).await;
     core.connect().await.unwrap();
     core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24 }).await.unwrap();
@@ -64,12 +64,12 @@ async fn the_box(bed: &Testbed, core: &Core, reachability: Reachability) -> Stri
     heard.upstream.and_then(|u| u.lease).unwrap().address
 }
 
-fn tcp(to: impl std::fmt::Display) -> Probe {
+pub(super) fn tcp(to: impl std::fmt::Display) -> Probe {
     Probe::Tcp(to.to_string())
 }
 
 /// Runs every probe, and fails naming each one whose answer isn't the one `expected`.
-async fn expect(bed: &Testbed, probes: Vec<(&Client, &str, Probe, bool)>) {
+pub(super) async fn expect(bed: &Testbed, probes: Vec<(&Client, &str, Probe, bool)>) {
     let answered = bed.answered(&probes.iter().map(|(c, _, p, _)| (*c, p.clone())).collect::<Vec<_>>()).await;
     let wrong: Vec<String> = probes
         .iter()

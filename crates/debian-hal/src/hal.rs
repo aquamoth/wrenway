@@ -344,16 +344,13 @@ impl Hal for DebianHal {
         self.converge_resolver(&areas).await
     }
 
-    /// Converges the firewall: who reaches what, and the pause. It waits for the networks area,
-    /// changing nothing before it. A state the firewall can't carry is refused, and the last one
-    /// stands: an address that isn't one, or is in two groups. The black hole comes later, so a
-    /// black-holed device is refused too rather than let through; captive groups are taken, but
-    /// nothing is redirected yet.
+    /// Converges the firewall: who reaches what, the pause and the black hole. It waits for the
+    /// networks area, changing nothing before it. A state the firewall can't carry is refused, and
+    /// the last one stands: an address that isn't one, or is in two groups. Captive groups are
+    /// taken, but nothing is redirected yet.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
-        if !desired.black_hole.is_empty() {
-            return Err(HalError::Failed("the Debian HAL doesn't black-hole devices yet".into()));
-        }
         render::nftables::ruleset(None, &desired).map_err(HalError::Failed)?;
+        render::black_hole::table(&Default::default(), &desired.black_hole).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.reachability = Some(desired);
         self.converge_firewall(&mut areas).await
@@ -422,20 +419,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_black_holed_device_or_an_address_that_isnt_one_is_refused() {
+    async fn an_address_that_isnt_one_is_refused_paused_or_black_holed() {
         let hal = hal();
+        let mut paused = crate::render::nftables::tests::reachability();
+        paused.paused = vec!["tablet".into()];
         let mut black_holed = crate::render::nftables::tests::reachability();
-        black_holed.black_hole = vec!["02:00:00:00:00:09".into()];
-        let mut bad = crate::render::nftables::tests::reachability();
-        bad.paused = vec!["tablet".into()];
+        black_holed.black_hole = vec!["phone".into()];
 
         assert_eq!(
-            hal.apply_reachability(black_holed).await,
-            Err(HalError::Failed("the Debian HAL doesn't black-hole devices yet".into()))
-        );
-        assert_eq!(
-            hal.apply_reachability(bad).await,
+            hal.apply_reachability(paused).await,
             Err(HalError::Failed("\"tablet\" isn't a hardware address".into()))
         );
+        assert_eq!(
+            hal.apply_reachability(black_holed).await,
+            Err(HalError::Failed("\"phone\" isn't a hardware address".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_black_holed_device_is_taken() {
+        let mut black_holed = crate::render::nftables::tests::reachability();
+        black_holed.black_hole = vec!["02:00:00:00:00:09".into()];
+
+        assert_eq!(hal().apply_reachability(black_holed).await, Ok(()));
     }
 }

@@ -11,7 +11,8 @@
 //!   table, so the WAN port's lease is the one default route; and for each port with a DHCP client,
 //!   its own table for sockets bound to it, which the internet check uses;
 //! - **the nftables ruleset** ([`nftables`]): who reaches what, the pause, and NAT out of the WAN
-//!   port, once the reachability area has been handed;
+//!   port, once the reachability area has been handed, with the black hole ([`black_hole`]) on
+//!   the served ports;
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
 //! and the DHCP area's server:
@@ -24,6 +25,7 @@
 //! The resolver, a standing rule, renders on its own ([`unbound`]): Unbound's file follows the LAN
 //! address and the WAN lease's DNS servers, which change without a call from the core.
 
+pub mod black_hole;
 pub mod dnsmasq;
 pub mod networkd;
 pub mod nftables;
@@ -173,7 +175,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 
     let lan = networkd::Lan { address, prefix: networks.lan_prefix };
     let networkd = networkd::files(&lan, ports, served);
-    let members = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
+    let members: BTreeSet<String> = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
 
     let mut rules = BTreeSet::from([Rule { suppress_prefixlength: Some(0), ..Rule::lookup(MAIN_FIRST, MAIN) }]);
     if let Some(wan) = networks.wan {
@@ -188,15 +190,20 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         }
     }
 
+    let firewall = match &desired.reachability {
+        Some(reachability) => {
+            let mut ruleset = nftables::ruleset(wan.and_then(|p| p.interface.as_deref()), reachability)?;
+            ruleset.tables.push(black_hole::table(&members, &reachability.black_hole)?);
+            Some(ruleset)
+        }
+        None => None,
+    };
+
     Ok(Os {
         networkd,
         bridge: Bridge { address, prefix: networks.lan_prefix, members },
         rules,
-        firewall: desired
-            .reachability
-            .as_ref()
-            .map(|reachability| nftables::ruleset(wan.and_then(|p| p.interface.as_deref()), reachability))
-            .transpose()?,
+        firewall,
         dnsmasq: dnsmasq::config(address, networks.lan_prefix),
         sysctls: sysctls(ports),
     })

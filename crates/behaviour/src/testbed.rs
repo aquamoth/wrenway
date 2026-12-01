@@ -604,6 +604,40 @@ impl Testbed {
         Flow { _child: child, input, output }
     }
 
+    /// Whether a datagram `from` sends to `address` (port 9) arrives at `to`, which listens there for
+    /// two seconds: one-way traffic, which a client can't see dropped any other way.
+    pub async fn datagram_arrives(&self, from: &Client, to: &Client, address: &str) -> bool {
+        let (from, to) = (&from.name, &to.name);
+        let out = self
+            .run(&format!(
+                "d=$(mktemp -d)\n\
+                 nsenter --net=/run/netns/{to} timeout 2 socat -u UDP4-RECV:9 - > $d/got 2>/dev/null &\n\
+                 sleep 0.5\n\
+                 printf x | nsenter --net=/run/netns/{from} socat -u - UDP4-SENDTO:{address}:9 || true\n\
+                 wait\n\
+                 [ -s $d/got ] && echo yes || echo no\n\
+                 rm -r $d\n"
+            ))
+            .await;
+        out.trim() == "yes"
+    }
+
+    /// Tells `client` that `address` is at `hardware_address` for good, so it sends to it without
+    /// asking over ARP, as a device that knew it from before would.
+    pub async fn pin_neighbour(&self, client: &Client, address: &str, hardware_address: &str) {
+        let name = &client.name;
+        self.run(&format!(
+            "nsenter --net=/run/netns/{name} ip neighbour replace {address} lladdr {hardware_address} \
+               dev eth0 nud permanent\n"
+        ))
+        .await;
+    }
+
+    /// The box's hardware address on the LAN: its bridge's.
+    pub async fn lan_hardware_address(&self) -> String {
+        self.run("cat /sys/class/net/lan/address").await.trim().to_string()
+    }
+
     /// Runs a shell script in the box; panics when it fails.
     async fn run(&self, script: &str) -> String {
         exec(&self.container, script).await.unwrap_or_else(|e| panic!("the testbed failed: {e}"))

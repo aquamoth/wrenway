@@ -1,0 +1,265 @@
+//! The black hole (pure): the black-holed hardware addresses and the served ports' interfaces in,
+//! the HAL's `netdev` table out, beside the `inet` and `bridge` tables of [`super::nftables`].
+//!
+//! A black-holed device gets no answer of any kind, not even ARP, so its frames are dropped where
+//! they enter the box, before the bridge, ARP or IP see them:
+//!
+//! - **`ingress_<port>`**, hooked on each served port's ingress: a frame from a black-holed
+//!   address (`ether saddr @black_hole`) is logged (rate-limited, to the journal, with the prefix
+//!   [`LOG_PREFIX`]) and dropped. Nothing behind the port hears it: not the box, not another device.
+//! - **`egress_<port>`**, hooked on each served port's egress: a frame to a black-holed address
+//!   (`ether daddr @black_hole`) is dropped, from the box or from another device. Broadcast and
+//!   multicast still reach it, as they reach everyone, but it can't answer them.
+//!
+//! The black hole outranks every other rule: a black-holed address in a group, or paused, is
+//! dropped here first. Who is black-holed is the set's elements, added and deleted like the
+//! groups', so black-holing a device changes nothing else.
+//!
+//! Each port gets chains of its own, hooked on its interface alone, so a port that comes and goes
+//! adds or deletes only its own chains. On kernel 6.12 a chain hooked on an interface that goes
+//! away (a replugged USB NIC) is deleted with it: the readback then misses that chain, and the
+//! converger adds it again. A port with no interface now gets none.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use super::nftables::{Chain, Element, Family, Hook, Set, Table, drop, ether, hardware_address, is};
+
+/// The prefix of each line the black hole logs: it names the group, as the core does.
+pub const LOG_PREFIX: &str = "wrenway black_hole: ";
+
+/// How many of a black-holed device's frames each port logs, at most: [`LOG_PER_MINUTE`] a minute
+/// after a burst of [`LOG_BURST`]. Enough to see what it tried, too few to fill the journal.
+pub const LOG_PER_MINUTE: u32 = 10;
+pub const LOG_BURST: u32 = 5;
+
+/// The set of black-holed hardware addresses.
+pub const SET: &str = "black_hole";
+
+/// The netdev hooks come before everything else that may ever hook there.
+const FIRST: i32 = -500;
+
+/// The `netdev` table that black-holes `black_hole` on each served port (`served`, the interfaces
+/// of the served ports plugged in now). Refuses an address that isn't one.
+pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, String> {
+    let elements = black_hole
+        .iter()
+        .map(|a| hardware_address(a).map(|address| Element { address, jump: None }))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let from = || is(ether("saddr"), json!(format!("@{SET}")));
+    let to = || is(ether("daddr"), json!(format!("@{SET}")));
+    let mut chains = Vec::new();
+    for port in served {
+        chains.push(Chain {
+            name: ingress(port),
+            hook: Some(on(port, "ingress")),
+            rules: vec![vec![from(), limit(), log()], vec![from(), drop()]],
+        });
+        chains.push(Chain { name: egress(port), hook: Some(on(port, "egress")), rules: vec![vec![to(), drop()]] });
+    }
+    Ok(Table { family: Family::Netdev, sets: vec![Set { name: SET.into(), map: false, elements }], chains })
+}
+
+/// The chain on `port`'s ingress.
+pub fn ingress(port: &str) -> String {
+    format!("ingress_{port}")
+}
+
+/// The chain on `port`'s egress.
+pub fn egress(port: &str) -> String {
+    format!("egress_{port}")
+}
+
+fn on(port: &str, hook: &'static str) -> Hook {
+    Hook { kind: "filter", hook, priority: FIRST, policy: "accept", device: Some(port.into()) }
+}
+
+fn limit() -> Value {
+    json!({"limit": {"rate": LOG_PER_MINUTE, "per": "minute", "burst": LOG_BURST}})
+}
+
+fn log() -> Value {
+    json!({"log": {"prefix": LOG_PREFIX}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        converge::nftables::{Loaded, must_load, plan},
+        readback::nftables::{Listing, firewall, listing},
+        render::nftables::Ruleset,
+    };
+
+    /// What nft listed in the behaviour suite's box with `02:00:00:00:00:66` black-holed.
+    const RECORDED: &str = include_str!("../../testdata/nft-black-hole.json");
+
+    /// The behaviour suite's box with the WAN on `wp1`: `wp2` and `wp3` served.
+    fn served() -> BTreeSet<String> {
+        ["wp2".to_string(), "wp3".to_string()].into()
+    }
+
+    fn chain<'a>(table: &'a Table, name: &str) -> &'a Chain {
+        table.chains.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no chain {name}"))
+    }
+
+    #[test]
+    fn each_served_port_drops_frames_from_a_black_holed_address_after_logging_them_and_frames_to_one() {
+        let table = table(&served(), &["02:00:00:00:00:66".into()]).unwrap();
+
+        let names: Vec<&str> = table.chains.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["ingress_wp2", "egress_wp2", "ingress_wp3", "egress_wp3"]);
+        let ingress = chain(&table, "ingress_wp3");
+        assert_eq!(ingress.hook.as_ref().and_then(|h| h.device.as_deref()), Some("wp3"));
+        assert_eq!(ingress.hook.as_ref().map(|h| (h.hook, h.policy)), Some(("ingress", "accept")));
+        assert_eq!(
+            ingress.rules,
+            [
+                vec![
+                    is(ether("saddr"), json!("@black_hole")),
+                    json!({"limit": {"rate": 10, "per": "minute", "burst": 5}}),
+                    json!({"log": {"prefix": "wrenway black_hole: "}}),
+                ],
+                vec![is(ether("saddr"), json!("@black_hole")), drop()],
+            ]
+        );
+        assert_eq!(chain(&table, "egress_wp3").rules, [vec![is(ether("daddr"), json!("@black_hole")), drop()]]);
+    }
+
+    #[test]
+    fn the_black_holed_addresses_are_the_sets_elements_lowercased() {
+        let table = table(&served(), &["02:00:00:00:00:AB".into(), "02:00:00:00:00:66".into()]).unwrap();
+
+        let elements: Vec<String> = table.sets[0].elements.iter().map(ToString::to_string).collect();
+        assert_eq!(elements, ["02:00:00:00:00:66", "02:00:00:00:00:ab"]);
+    }
+
+    #[test]
+    fn with_no_served_port_plugged_in_there_is_the_set_and_no_chain() {
+        let table = table(&BTreeSet::new(), &[]).unwrap();
+
+        assert!(table.chains.is_empty());
+        assert_eq!(table.sets.len(), 1);
+    }
+
+    #[test]
+    fn the_firewall_black_holes_on_the_served_ports_plugged_in_and_never_on_the_wan() {
+        let mut desired = crate::render::tests::desired(Some(1), &[1, 2, 3]);
+        desired.reachability = Some(wrenway_hal::Reachability {
+            black_hole: vec!["02:00:00:00:00:66".into()],
+            ..crate::render::nftables::tests::reachability()
+        });
+        let mut ports = crate::render::tests::ports();
+        ports[2].interface = None;
+
+        let firewall = crate::render::render(&desired, &ports).unwrap().firewall.unwrap();
+
+        let netdev = firewall.tables.iter().find(|t| t.family == Family::Netdev).expect("the netdev table");
+        let names: Vec<&str> = netdev.chains.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["ingress_wp2", "egress_wp2"], "port 1 is the WAN, and port 3 is unplugged");
+        assert_eq!(netdev.sets[0].elements.len(), 1);
+    }
+
+    #[test]
+    fn an_address_that_isnt_one_is_refused() {
+        assert_eq!(table(&served(), &["tablet".into()]), Err("\"tablet\" isn't a hardware address".into()));
+    }
+
+    // The table as the readback and the converger see it.
+
+    fn rendered(served: &BTreeSet<String>, black_hole: &[&str]) -> Ruleset {
+        let black_hole: Vec<String> = black_hole.iter().map(|a| a.to_string()).collect();
+        Ruleset { tables: vec![table(served, &black_hole).unwrap()] }
+    }
+
+    fn recorded() -> (Listing, Loaded) {
+        let seen = listing(RECORDED).unwrap();
+        let rendered = rendered(&served(), &["02:00:00:00:00:66"]);
+        (seen.clone(), Loaded { rendered: rendered.structure(), baseline: seen.structure })
+    }
+
+    fn kinds(commands: &[Value]) -> Vec<String> {
+        commands
+            .iter()
+            .map(|c| {
+                let (verb, body) = c.as_object().unwrap().iter().next().unwrap();
+                let (kind, body) = body.as_object().unwrap().iter().next().unwrap();
+                format!("{verb} {kind} {}", body["name"].as_str().unwrap_or_default())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_box_as_recorded_is_as_rendered() {
+        let (seen, _) = recorded();
+        let rendered = rendered(&served(), &["02:00:00:00:00:66"]);
+
+        assert_eq!(firewall(&rendered, Some(&seen.structure), &seen), Vec::<String>::new());
+        assert_eq!(firewall(&rendered, None, &seen), Vec::<String>::new());
+    }
+
+    #[test]
+    fn black_holing_another_device_adds_one_element_and_loads_no_rules() {
+        let (seen, loaded) = recorded();
+        let rendered = rendered(&served(), &["02:00:00:00:00:66", "02:00:00:00:00:67"]);
+
+        assert!(!must_load(&rendered, Some(&loaded), &seen));
+        assert_eq!(
+            plan(&rendered, false, &seen),
+            [json!({"add": {"element": {
+                "family": "netdev", "table": "wrenway", "name": "black_hole", "elem": ["02:00:00:00:00:67"]
+            }}})]
+        );
+    }
+
+    #[test]
+    fn a_chain_gone_with_its_interface_is_a_difference_and_is_added_again() {
+        // On kernel 6.12 a replugged USB NIC takes the chains hooked on it away, saying nothing.
+        let (mut seen, loaded) = recorded();
+        for chain in ["ingress_wp2", "egress_wp2"] {
+            let key = ("netdev".to_string(), "wrenway".to_string(), chain.to_string());
+            seen.structure.chains.remove(&key);
+            seen.structure.rules.remove(&key);
+        }
+        let rendered = rendered(&served(), &["02:00:00:00:00:66"]);
+
+        assert_eq!(
+            firewall(&rendered, Some(&loaded.baseline), &seen),
+            [
+                "the chain netdev wrenway egress_wp2 is missing",
+                "the chain netdev wrenway ingress_wp2 is missing",
+                "the rules of netdev wrenway egress_wp2 aren't as the HAL loaded them",
+                "the rules of netdev wrenway ingress_wp2 aren't as the HAL loaded them",
+            ]
+        );
+        assert!(must_load(&rendered, Some(&loaded), &seen));
+        let kinds = kinds(&plan(&rendered, true, &seen));
+        assert!(kinds.contains(&"add chain ingress_wp2".to_string()), "{kinds:?}");
+        assert!(!kinds.iter().any(|k| k.starts_with("delete")), "{kinds:?}");
+    }
+
+    #[test]
+    fn a_port_no_longer_served_loses_its_chains_and_the_others_keep_theirs() {
+        let (seen, loaded) = recorded();
+        let rendered = rendered(&["wp2".to_string()].into(), &["02:00:00:00:00:66"]);
+
+        assert!(must_load(&rendered, Some(&loaded), &seen));
+        let kinds = kinds(&plan(&rendered, true, &seen));
+        let deleted: Vec<&String> = kinds.iter().filter(|k| k.starts_with("delete")).collect();
+        assert_eq!(deleted, ["delete chain egress_wp3", "delete chain ingress_wp3"]);
+    }
+
+    #[test]
+    fn a_chain_declares_the_interface_it_hooks_on() {
+        let ruleset = crate::render::nftables::Ruleset { tables: vec![table(&served(), &[]).unwrap()] };
+
+        assert_eq!(
+            ruleset.structure()[2],
+            json!({"add": {"chain": {
+                "family": "netdev", "table": "wrenway", "name": "ingress_wp2",
+                "type": "filter", "hook": "ingress", "prio": -500, "policy": "accept", "dev": "wp2"
+            }}})
+        );
+    }
+}

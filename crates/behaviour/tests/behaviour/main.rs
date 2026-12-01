@@ -4,6 +4,7 @@
 //! `cargo test -p wrenway-behaviour contract`.
 #![cfg(target_os = "linux")]
 
+mod black_hole;
 mod clock;
 mod contract;
 mod dhcp;

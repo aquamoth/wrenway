@@ -30,8 +30,11 @@
 //! a group's own rules, the default group or the WAN port do. Ports are matched by name, since a
 //! replugged USB NIC is a new interface.
 //!
-//! Room is left for the areas still to come: internet off keys on the connection's mark too, the
-//! black hole gets a `netdev` table of its own, and captive groups get their redirects in `inet`.
+//! The black hole has a third table, `netdev` ([`super::black_hole`]), which drops a black-holed
+//! device's frames on the served ports before any of this sees them.
+//!
+//! Room is left for the areas still to come: internet off keys on the connection's mark too, and
+//! captive groups get their redirects in `inet`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,6 +64,7 @@ const MARKING: i32 = -150;
 pub enum Family {
     Inet,
     Bridge,
+    Netdev,
 }
 
 impl Family {
@@ -68,6 +72,7 @@ impl Family {
         match self {
             Family::Inet => "inet",
             Family::Bridge => "bridge",
+            Family::Netdev => "netdev",
         }
     }
 }
@@ -96,7 +101,7 @@ pub struct Chain {
 }
 
 /// Where a base chain hooks in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hook {
     /// `filter` or `nat`.
     pub kind: &'static str,
@@ -104,6 +109,8 @@ pub struct Hook {
     pub priority: i32,
     /// `accept` or `drop`.
     pub policy: &'static str,
+    /// The interface a `netdev` chain hooks on; none in the other families.
+    pub device: Option<String>,
 }
 
 /// A named set of hardware addresses, or a map from them to a chain to jump to.
@@ -203,11 +210,14 @@ impl Set {
 impl Chain {
     fn declaration(&self, family: Family) -> Value {
         let mut chain = json!({"family": family.as_str(), "table": TABLE, "name": self.name});
-        if let Some(hook) = self.hook {
+        if let Some(hook) = &self.hook {
             chain["type"] = json!(hook.kind);
             chain["hook"] = json!(hook.hook);
             chain["prio"] = json!(hook.priority);
             chain["policy"] = json!(hook.policy);
+            if let Some(device) = &hook.device {
+                chain["dev"] = json!(device);
+            }
         }
         chain
     }
@@ -388,7 +398,7 @@ pub fn to_chain(id: &str) -> String {
 }
 
 /// A hardware address, lowercase as nft lists it; refused unless it is six hexadecimal octets.
-fn hardware_address(address: &str) -> Result<String, String> {
+pub(super) fn hardware_address(address: &str) -> Result<String, String> {
     let octets: Vec<&str> = address.split(':').collect();
     let valid = octets.len() == 6 && octets.iter().all(|o| o.len() == 2 && o.chars().all(|c| c.is_ascii_hexdigit()));
     if valid { Ok(address.to_ascii_lowercase()) } else { Err(format!("{address:?} isn't a hardware address")) }
@@ -399,7 +409,7 @@ fn base(name: &str, hook: Hook, rules: Vec<Vec<Value>>) -> Chain {
 }
 
 fn hook(kind: &'static str, hook: &'static str, priority: i32, policy: &'static str) -> Hook {
-    Hook { kind, hook, priority, policy }
+    Hook { kind, hook, priority, policy, device: None }
 }
 
 fn meta(key: &str) -> Value {
@@ -410,7 +420,7 @@ fn payload(protocol: &str, field: &str) -> Value {
     json!({"payload": {"protocol": protocol, "field": field}})
 }
 
-fn ether(field: &str) -> Value {
+pub(super) fn ether(field: &str) -> Value {
     payload("ether", field)
 }
 
@@ -418,7 +428,7 @@ fn ct(key: &str) -> Value {
     json!({"ct": {"key": key}})
 }
 
-fn is(left: Value, right: Value) -> Value {
+pub(super) fn is(left: Value, right: Value) -> Value {
     json!({"match": {"op": "==", "left": left, "right": right}})
 }
 
@@ -467,7 +477,7 @@ fn accept() -> Value {
     json!({"accept": null})
 }
 
-fn drop() -> Value {
+pub(super) fn drop() -> Value {
     json!({"drop": null})
 }
 
