@@ -1,0 +1,53 @@
+# The system log on the second virtual console (Alt+F2 on the box's screen), only to read; and,
+# under QEMU, text consoles drawn right after Plymouth's screen (wrenway-screen-log says both). It
+# starts as soon as the journal is on /var, so a box that stops part way through booting shows why.
+[Unit]
+Description=The system log on the second virtual console
+DefaultDependencies=no
+After=systemd-journald.service systemd-journal-flush.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/wrenway/wrenway-screen-log
+Restart=always
+RestartSec=5s
+
+# The console is its controlling terminal, so it may blank and unblank the screen.
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty2
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+
+# It reads the journal and the active console, and writes to the console it is handed: nothing
+# else.
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+CapabilityBoundingSet=
+# Not PrivateDevices=: systemd then fails to hand it the console.
+DevicePolicy=closed
+DeviceAllow=/dev/tty2 rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Not ProcSubset=pid: journalctl reads the boot ID from /proc/sys.
+ProtectProc=invisible
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=sysinit.target

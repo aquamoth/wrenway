@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="400" viewBox="0 0 1920 400">
+  <!-- The boot screen's message once the box is up: what it is and how to reach it, in a white
+       pill. A band across the screen, from line 500 of a 1920 by 1080 screen; the LAN address
+       goes under it, put together from render-boot-screen's characters. The pill is as wide as
+       "router.local" at this size (321 pixels in Inter Bold) and 50 more each side. Inter
+       (fonts-inter); render-boot-screen renders it. -->
+  <defs>
+    <filter id="shadow" x="-1" y="-1" width="3" height="3">
+      <feGaussianBlur stdDeviation="23.04"/>
+    </filter>
+  </defs>
+  <text x="960" y="84.12" text-anchor="middle" font-family="Inter" font-size="69.12" font-weight="700" fill="#ffffff">Your router is running</text>
+  <text x="960" y="166.85" text-anchor="middle" font-family="Inter" font-size="36.48" font-weight="400" fill="#ffffff" fill-opacity="0.85">On a phone or computer connected to it, open</text>
+  <rect x="749.58" y="221.73" width="420.84" height="104.25" rx="52.125" fill="#000000" fill-opacity="0.2" filter="url(#shadow)"/>
+  <rect x="749.58" y="206.37" width="420.84" height="104.25" rx="52.125" fill="#ffffff"/>
+  <text x="960" y="279.45" text-anchor="middle" font-family="Inter" font-size="57.6" font-weight="700" fill="#6b21a8">router.local</text>
+</svg>

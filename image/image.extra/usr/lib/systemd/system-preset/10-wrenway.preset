@@ -13,4 +13,5 @@ enable wrenway-https.socket
 enable wrenway-http.socket
 enable wrenway-core.service
 enable wrenway-screen.service
+enable wrenway-screen-log.service
 disable *

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="60" viewBox="0 0 1920 60">
+  <!-- The boot screen's footer: where the system log is. A band across the bottom of the screen,
+       its top 80 lines above the bottom of a 1920 by 1080 screen. Inter (fonts-inter);
+       render-boot-screen renders it. -->
+  <text x="960" y="32.44" text-anchor="middle" font-family="Inter" font-size="22.08" font-weight="400" fill="#ffffff" fill-opacity="0.55">Alt+F2 shows the system log</text>
+</svg>

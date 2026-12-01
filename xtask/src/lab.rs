@@ -644,8 +644,8 @@ fn box_qemu(lab: &Lab, disk: &Path) -> Vec<String> {
         "VGA".into(),
         "-spice".into(),
         format!("unix=on,addr={},disable-ticketing=on", lab.socket("box.spice").display()),
-        // While the boot screen shows, Plymouth takes what is written to the kernel's console, to
-        // show it when Esc is pressed: systemd's status lines would never reach the serial console.
+        // Plymouth, which never quits, takes what is written to the kernel's console for its boot
+        // log: systemd's status lines would never reach the serial console.
         // `plymouth.nolog` leaves them there; the UKI's stub adds it to the kernel command line
         // from the firmware's SMBIOS (Secure Boot is off), so the image stays as built.
         "-smbios".into(),
