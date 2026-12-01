@@ -310,7 +310,8 @@ fn down() -> Result<(), String> {
 /// new build on the box wipes it, so first boot comes again. With the lab down it writes the disk
 /// of the image named (the shipped one by default) for the next `lab up`. With the lab up it resets
 /// the box that runs: it shuts it down while holding it, writes its disk, and lets the lab start it
-/// again with every cable in. The client runs on.
+/// again with its cables as they were. The client runs on, but its carrier drops while the box is
+/// down, as a device cabled into it sees, so it asks the new box for an address (`lab/cables.rs`).
 fn reset(debug: bool) -> Result<(), String> {
     let lab = Lab::here()?;
     let running = lab.running().map(|_| fs::read_to_string(lab.run.join("profile")).unwrap_or_default());
@@ -340,6 +341,7 @@ fn reset(debug: bool) -> Result<(), String> {
 
     let held = Held(lab.socket("box.hold"));
     fs::write(&held.0, "").map_err(|e| format!("{}: {e}", held.0.display()))?;
+    let cables = cables::box_stopping(&lab)?;
     say("shutting the box down");
     let qmp = lab.socket("box.qmp");
     qmp::execute(&qmp, "system_powerdown").map_err(|e| format!("the box isn't running ({e})"))?;
@@ -354,11 +356,9 @@ fn reset(debug: bool) -> Result<(), String> {
     wipe(&lab, &name);
     disk(&lab, &name, &image, Some(BOX_DISK))?;
     say(&format!("the box's disk is written again from {}", image.display()));
-    // The sockets the box's QEMU made, and the cables pulled: it starts again with every one in.
-    for file in
-        ["box.qmp", "box.console"].map(String::from).into_iter().chain(PORTS.map(|p| format!("cable{p}.pulled")))
-    {
-        let _ = fs::remove_file(lab.socket(&file));
+    // The sockets the box's QEMU made.
+    for file in ["box.qmp", "box.console"] {
+        let _ = fs::remove_file(lab.socket(file));
     }
     drop(held);
     if !appears(&qmp, Duration::from_secs(30)) {
@@ -368,6 +368,7 @@ fn reset(debug: bool) -> Result<(), String> {
             lab.state.join("lab.log").display()
         ));
     }
+    cables::box_started(&lab, &cables)?;
     say("the box starts again, to first boot");
     Ok(())
 }
