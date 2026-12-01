@@ -248,7 +248,8 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 
 /// Forwarding on, reverse-path filtering off everywhere (a reply on a port that isn't the WAN
 /// would be dropped by it), IPv6 off, room in the neighbour table for every device to stay, and
-/// the LAN bridge's neighbour entries confirmed often enough for presence.
+/// the LAN bridge's neighbour entries confirmed often enough for presence. The image sets the fixed
+/// ones from boot too (`image/image.extra/usr/lib/sysctl.d/90-wrenway.conf`): keep the two alike.
 /// A new interface takes `default`'s values, and one that exists keeps its own, so each port and
 /// the bridge get theirs too.
 fn sysctls(ports: &[Port]) -> Vec<Sysctl> {

@@ -41,7 +41,7 @@ From [Research: the behaviour suite in containers](https://github.com/aquamoth/w
 - **Only so many containers at once.** Every container's systemd takes inotify instances from the user's own limit (`fs.inotify.max_user_instances`, often 128), and a container that gets none stops at boot. So the preflight counts the user's free instances, allows one container per 12 of them (at least one), and the run's log says how many; the other tests wait their turn. Raising the limit (`sudo sysctl fs.inotify.max_user_instances=1024`) lets more run at once.
 - **The image** comes from `crates/behaviour/container/Containerfile`:
   - the shipped image's package list (`image/mkosi.conf.d/packages.conf`), installed without recommends, as mkosi installs it;
-  - the image's own files (`image/mkosi.extra/`: the HAL's units, its group, networkd's run directory, Unbound's drop-in, avahi-daemon's configuration, `resolv.conf`), but not those only a booted appliance needs (`image/image.extra/`: the closed ruleset, the core, the presets);
+  - the image's own files (`image/mkosi.extra/`: the HAL's units, its group, networkd's run directory, Unbound's drop-in, avahi-daemon's configuration, `resolv.conf`), but not those only a booted appliance needs (`image/image.extra/`: the closed ruleset, the core, the presets, the sysctls from boot, which the suite leaves the HAL to set);
   - the testbed's tools, which never go in the image (so far `socat`, `tcpdump`, `busybox` for its DHCP client, and `iperf3` for throughput);
   - dnsmasq's program moved out of the host's AppArmor profile's way (see "Found along the way");
   - the suite's port table, which names the veths.
