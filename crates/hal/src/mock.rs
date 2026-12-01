@@ -6,9 +6,11 @@
 //! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
-//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_live`] makes it run live,
+//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
+//! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
+//! at once, then waits for that),
 //! [`MockHal::set_failing`] makes it fail every area it is handed and every system call (factory
-//! reset, power off, reboot), and
+//! reset, power off, reboot; an install fails after it started erasing), and
 //! [`MockHal::set_panicking`] makes it panic on each, as a HAL with a bug.
 
 use std::sync::{Arc, Mutex};
@@ -19,8 +21,8 @@ use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
-    RateLimits, Reachability,
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
+    Observation, RateLimits, Reachability,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -41,12 +43,16 @@ pub enum Call {
     FactoryReset,
     PowerOff,
     Reboot,
+    Disks,
+    Install { disk: String, carry: String },
 }
 
 #[derive(Debug)]
 pub struct MockHal {
     inner: Mutex<Inner>,
     live: broadcast::Sender<Observation>,
+    /// Whether the install media were pulled, which ends an install: the box restarts.
+    media_out: tokio::sync::watch::Sender<bool>,
 }
 
 #[derive(Debug)]
@@ -58,6 +64,7 @@ struct Inner {
     box_id: String,
     /// Whether the handshake says the box runs live.
     live: bool,
+    disks: Vec<Disk>,
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
     since_boot: jiff::SignedDuration,
@@ -80,6 +87,7 @@ impl MockHal {
                 ports: vec![1, 2, 3, 4],
                 box_id: MOCK_BOX.into(),
                 live: false,
+                disks: Vec::new(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
                 calls: Vec::new(),
@@ -88,6 +96,7 @@ impl MockHal {
                 reported: Vec::new(),
             }),
             live: broadcast::channel(64).0,
+            media_out: tokio::sync::watch::channel(false).0,
         })
     }
 
@@ -109,6 +118,16 @@ impl MockHal {
     /// in memory.
     pub fn set_live(&self, live: bool) {
         self.lock().live = live;
+    }
+
+    /// The disks it lists while it runs live.
+    pub fn set_disks(&self, disks: Vec<Disk>) {
+        self.lock().disks = disks;
+    }
+
+    /// The install media are pulled: an install waiting for it ends, as the box restarts.
+    pub fn pull_media(&self) {
+        self.media_out.send_replace(true);
     }
 
     pub fn set_time(&self, now: jiff::Timestamp) {
@@ -296,6 +315,39 @@ impl Hal for MockHal {
 
     async fn reboot(&self) -> Result<(), HalError> {
         self.applied(Call::Reboot)
+    }
+
+    async fn disks(&self) -> Result<Vec<Disk>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::Disks);
+        Ok(if inner.live { inner.disks.clone() } else { vec![] })
+    }
+
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::Install { disk: disk.into(), carry: carry.into() });
+        if !inner.live {
+            return Err(HalError::Failed("not_live: the box doesn't run live".into()));
+        }
+        if !inner.disks.iter().any(|d| d.id == disk && d.can_take_an_install()) {
+            return Err(HalError::Failed(format!("no_such_disk: no disk {disk} can take an install")));
+        }
+        if inner.failing {
+            let failed = Err(HalError::Failed("the mock HAL was told to fail the install".into()));
+            return Ok(futures_util::stream::iter([Ok(InstallPhase::Erasing), failed]).boxed());
+        }
+        let phases = [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia];
+        let mut media_out = self.media_out.subscribe();
+        // Once the media are out, the box restarts: the stream ends.
+        let restarts = futures_util::stream::once(async move {
+            let _ = media_out.wait_for(|out| *out).await;
+        })
+        .filter_map(|()| async { None });
+        Ok(futures_util::stream::iter(phases.map(Ok)).chain(restarts).boxed())
     }
 }
 

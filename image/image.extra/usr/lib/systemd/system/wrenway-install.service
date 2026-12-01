@@ -1,0 +1,19 @@
+# Installs the system onto the box's disk from the install stick it runs live from, carrying the
+# core's snapshot (wrenway-install, crates/debian-hal/src/bin/). The HAL starts it through PID 1, with
+# its request in /run/wrenway-hal/install.json, and follows its status: it says each phase with
+# sd_notify STATUS=. It is the HAL's own unit (ADR 0002), with the privileges partitioning needs:
+# root, unsandboxed, since it erases a disk, mounts the new EFI system partition, writes the
+# firmware's boot variables and restarts the box.
+#
+# It ends by restarting the box itself, with reboot(2), once the stick is pulled: the stick holds
+# /usr, so neither the program nor PID 1's shutdown may load anything from it then. The program locks
+# itself in memory first. Started again, as after a failed install, it runs again.
+[Unit]
+Description=Wrenway install onto the box's disk
+# The stick must stay as it is: nothing may stop this unit on the way.
+RefuseManualStop=yes
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/libexec/wrenway/wrenway-install

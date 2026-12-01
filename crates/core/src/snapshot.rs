@@ -10,6 +10,12 @@
 //! still there finishes the move: a file moved already is no longer in the snapshot, and the rest
 //! still are. A snapshot without its marker was cut off while it was written, and is thrown away.
 //!
+//! **An install carries one** onto the box's disk ([`Snapshot::carry`]): the same snapshot, with one
+//! more marker, [`CARRIED`], written before [`MARKER`]. The installed core puts it in place at its
+//! first start as it does a restore's, but keeps nothing of its own (there is nothing: it starts on an
+//! empty `/var`), and it is no restore: it opens no confirm window, since the setup is the one the
+//! owner had all along.
+//!
 //! It is built as the factory reset's marker is ([`crate::factory_reset`]), with the same files.
 
 use std::{io, path::PathBuf};
@@ -21,6 +27,10 @@ pub const DIR: &str = "snapshot";
 
 /// The file in [`DIR`] that says the snapshot is whole: written last, deleted last.
 pub const MARKER: &str = "complete";
+
+/// The file in [`DIR`] that says an install carried the snapshot, rather than a restore: written
+/// before [`MARKER`].
+pub const CARRIED: &str = "carried";
 
 /// The directory next to the store where what the core had before a restore is kept, until the restore
 /// is confirmed or reverted.
@@ -66,6 +76,19 @@ impl Snapshot {
     /// put in place at the core's next start, even after a power cut. A snapshot left there without
     /// its marker is replaced.
     pub fn write(&self, files: &Files) -> io::Result<()> {
+        self.write_as(files, false)
+    }
+
+    /// Writes the snapshot next to the core's store, `files`, as an install carries it onto the box's
+    /// disk ([`CARRIED`]), and gives the directory it is in, which the HAL copies to the same place on
+    /// the new `/var`. Left on the live box, as after an install that failed, it would be put in place
+    /// at the core's next start: [`discard`] it.
+    pub fn carry(&self, files: &Files) -> io::Result<PathBuf> {
+        self.write_as(files, true)?;
+        Ok(snapshot_dir(files))
+    }
+
+    fn write_as(&self, files: &Files, carried: bool) -> io::Result<()> {
         let dir = snapshot_dir(files);
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -78,6 +101,9 @@ impl Snapshot {
         file.sync_all()?;
         certificate::write_pair(&dir, &self.certificate, &self.private_key).map_err(io::Error::other)?;
         sync(&dir)?;
+        if carried {
+            std::fs::File::create(dir.join(CARRIED))?.sync_all()?;
+        }
         std::fs::File::create(dir.join(MARKER))?.sync_all()?;
         sync(&dir)?;
         files.sync_dir()
@@ -94,6 +120,9 @@ pub enum Placed {
     Restored,
     /// A restore that wasn't confirmed was reverted: what the core had before it is back in place.
     Reverted,
+    /// The snapshot an install carried is in place: the core starts on the setup it had on the
+    /// install stick.
+    Carried,
 }
 
 /// Puts what waits next to the store in place, as the core starts, before it opens its store:
@@ -123,6 +152,19 @@ pub fn put_in_place(files: &Files) -> io::Result<Placed> {
     if !dir.join(MARKER).exists() {
         remove_dir(&dir)?;
         return Ok(Placed::Nothing);
+    }
+    // A carried snapshot: nothing of the core's own to keep, and no restore to confirm.
+    if dir.join(CARRIED).exists() {
+        sidecars_away(files)?;
+        for name in names {
+            move_if_there(&dir.join(&name), &files.dir().join(&name))?;
+        }
+        files.sync_dir()?;
+        remove(&dir.join(MARKER))?;
+        sync(&dir)?;
+        remove_dir(&dir)?;
+        files.sync_dir()?;
+        return Ok(Placed::Carried);
     }
     // A journal of the old store would be played back into the new one: it goes first.
     sidecars_away(files)?;
@@ -192,6 +234,13 @@ fn remove_dir(dir: &std::path::Path) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// Throws away a snapshot written next to the store that wasn't put in place: an install's, once it
+/// failed or the HAL has carried it. Nothing there, nothing to do.
+pub fn discard(files: &Files) -> io::Result<()> {
+    remove_dir(&snapshot_dir(files))?;
+    files.sync_dir()
 }
 
 /// Whether a whole snapshot waits to be put in place.
@@ -334,6 +383,65 @@ mod tests {
         assert!(!pending(&files));
         revert(&files).unwrap();
         assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing, "nothing pending, nothing to revert");
+    }
+
+    /// A fresh `/var` on the box's disk, which an install put the carried snapshot on: no store of its
+    /// own, no certificate.
+    fn fresh() -> (tempfile::TempDir, Files) {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::beside(&dir.path().join("store.sqlite"));
+        (dir, files)
+    }
+
+    #[test]
+    fn a_carried_snapshot_is_put_in_place_at_the_first_start_keeping_nothing_and_pending_nothing() {
+        let (live, on_the_stick) = place();
+        let carried = snapshot().carry(&on_the_stick).unwrap();
+        assert_eq!(carried, live.path().join(DIR));
+        // The HAL copies the directory to the same place on the new /var.
+        let (disk, files) = fresh();
+        std::fs::create_dir(disk.path().join(DIR)).unwrap();
+        for entry in std::fs::read_dir(&carried).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), disk.path().join(DIR).join(entry.file_name())).unwrap();
+        }
+
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Carried);
+
+        assert!(restored(&disk));
+        assert!(!pending(&files), "no confirm window: it is the owner's own setup");
+        assert_eq!(left(&disk), ["certificate.pem", "private-key.pem", "store.sqlite"]);
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing, "and stays so at the next start");
+    }
+
+    #[test]
+    fn a_power_cut_while_a_carried_snapshot_is_put_in_place_is_finished_at_the_next_start() {
+        for moved in 0..=3 {
+            let (disk, files) = fresh();
+            snapshot().carry(&files).unwrap();
+            for name in NAMES.into_iter().take(moved) {
+                std::fs::rename(disk.path().join(DIR).join(name), disk.path().join(name)).unwrap();
+            }
+
+            assert_eq!(put_in_place(&files).unwrap(), Placed::Carried, "{moved} moved");
+
+            assert!(restored(&disk), "{moved} moved");
+            assert!(!disk.path().join(DIR).exists());
+            assert!(!pending(&files));
+        }
+    }
+
+    #[test]
+    fn a_carried_snapshot_left_on_the_live_box_is_discarded() {
+        let (dir, files) = place();
+        snapshot().carry(&files).unwrap();
+
+        discard(&files).unwrap();
+
+        assert!(!waiting(&files));
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing);
+        assert!(its_own(&dir));
+        discard(&files).unwrap();
     }
 
     #[test]

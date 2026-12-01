@@ -46,6 +46,7 @@
 
 pub mod areas;
 mod error;
+mod install;
 mod observation;
 pub mod restart;
 mod time;
@@ -58,6 +59,7 @@ pub use areas::{
     AccessGroup, Alarm, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Networks, RateLimits, Reachability,
 };
 pub use error::HalError;
+pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES};
 pub use observation::{Drift, Heard, HeardAddress, Lease, Observation, Presence, Upstream, UpstreamLease};
 pub use time::{ClockReading, Time};
 
@@ -66,7 +68,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 14;
+pub const CONTRACT_VERSION: u32 = 15;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -149,6 +151,28 @@ pub trait Hal: Send + Sync {
     /// Restarts the box. It answers once the box has started going down: the core stops with it, and
     /// the box starts again with everything it keeps.
     async fn reboot(&self) -> Result<(), HalError>;
+
+    /// The disks of the box an install could use, with the facts the core names them by and decides
+    /// by ([`Disk::can_take_an_install`]): every whole, writable disk, the one the box runs from among
+    /// them (`boot`). A HAL that isn't live lists none, and so does one that can't tell which disk it
+    /// runs from: it never guesses.
+    async fn disks(&self) -> Result<Vec<Disk>, HalError>;
+
+    /// Installs the system onto `disk` (a [`Disk::id`] from [`Hal::disks`]), erasing it whole, in the
+    /// layout of ADR 0001: a fresh EFI system partition, slot A copied from the install media, an
+    /// empty slot B and a fresh `/var`, every partition with a fresh id but slot A's. `carry` names
+    /// the directory the core wrote its snapshot into: the HAL puts it at the same place on the new
+    /// `/var`, so the installed core starts on it. It registers the disk in the firmware's boot menu.
+    ///
+    /// It streams its phases, in order, ending at [`InstallPhase::RemoveMedia`]: then the HAL waits
+    /// for the install media to be pulled and restarts the box at once, from its disk, and the stream
+    /// ends as the box goes down. A failure ends the stream with an error, and leaves the live box
+    /// running. Refused unless the box runs live, and for a disk that can't take an install.
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError>;
 }
 
 #[cfg(test)]

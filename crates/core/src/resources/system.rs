@@ -19,12 +19,32 @@ pub struct SystemStatus {
     /// after power off. As the box decided at boot; `false` until the appliance has reached its
     /// hardware since it started.
     pub live: bool,
+    /// The disks "Install on this box" may erase and install onto, while the box runs live: each
+    /// named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty
+    /// when the box isn't live, or no disk can take an install.
+    pub disks: Vec<InstallDisk>,
+}
+
+/// A disk an install may use, named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct InstallDisk {
+    /// Which disk it is, as `POST /system/install` takes it, while the box runs.
+    #[schema(example = "nvme0n1")]
+    pub id: String,
+    /// Its model and its size as printed on it, and "first slot", "second slot" for two that are
+    /// alike, by their places on the board.
+    #[schema(example = "Example NVMe 500 GB")]
+    pub name: String,
+    /// The device's path, its bus position and its serial, for a tooltip or a long press.
+    #[schema(example = "/dev/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial EX123")]
+    pub technical: String,
 }
 
 impl System {
-    /// The appliance as it runs now: live from the install stick, or not.
-    pub fn now(live: bool) -> Self {
-        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live } }
+    /// The appliance as it runs now: live from the install stick, or not, and the disks it may be
+    /// installed onto.
+    pub fn now(live: bool, disks: Vec<InstallDisk>) -> Self {
+        Self { status: SystemStatus { version: env!("CARGO_PKG_VERSION").to_owned(), live, disks } }
     }
 }
 

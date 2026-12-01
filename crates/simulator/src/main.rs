@@ -17,7 +17,10 @@ use wrenway_hal::{
     varlink::{Endpoint, HalServer, transport::DEVELOPMENT_CONTROL_PORT},
 };
 
-use control::{areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, ports::PortsProxy, snmp::SnmpProxy};
+use control::{
+    areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, install::InstallProxy, ports::PortsProxy,
+    snmp::SnmpProxy,
+};
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
 /// then drive it with the subcommands from another terminal.
@@ -132,6 +135,20 @@ enum Command {
         #[arg(long)]
         model: String,
     },
+    /// A disk is put in the box: an NVMe disk, in the next slot on the board, which the HAL lists while
+    /// the box runs live (`run --live`). It prints the disk as JSON.
+    Disk {
+        /// Its model, as printed on it.
+        model: String,
+        /// Its size: bytes, or GB or TB as printed on disks (500GB, 1TB).
+        size: String,
+        /// Its serial number; one of the simulator's own unless given.
+        #[arg(long)]
+        serial: Option<String>,
+    },
+    /// The install stick is pulled, once an install made a disk ready: the box restarts from that
+    /// disk, installed, no longer live.
+    Stick { state: StickState },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet), and what
     /// answers SNMP (`snmp`).
     Show,
@@ -166,6 +183,11 @@ enum SnmpKind {
     Switch,
     AccessPoint,
     Printer,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum StickState {
+    Out,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -271,6 +293,26 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut conn = control::connect(&cli.control).await?;
             print_upstream(conn.internet(port, matches!(state, UpOrDown::Up)).await)
         }
+        Command::Disk { model, size, serial } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let added = conn
+                .add_disk(&model, &size, serial.as_deref())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&added.disk).expect("JSON"));
+            Ok(())
+        }
+        Command::Stick { state: StickState::Out } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let pulled = conn.stick_out().await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({ "installed_on": pulled.installed_on }))
+                    .expect("JSON")
+            );
+            Ok(())
+        }
         Command::Show => {
             let mut conn = control::connect(&cli.control).await?;
             let shown = conn.show().await.map_err(|e| e.to_string())?.map_err(|()| "show failed".to_string())?;
@@ -278,6 +320,9 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut printed = serde_json::to_value(&shown.areas).expect("JSON");
             printed["snmp"] = serde_json::to_value(&shown.snmp).expect("JSON");
             printed["reboots"] = shown.reboots.into();
+            printed["live"] = shown.live.into();
+            printed["disks"] = serde_json::to_value(&shown.disks).expect("JSON");
+            printed["installed_on"] = serde_json::to_value(&shown.installed_on).expect("JSON");
             println!("{}", serde_json::to_string_pretty(&printed).expect("JSON"));
             Ok(())
         }
@@ -333,7 +378,8 @@ async fn serve(
     let world = Arc::new(world::World::new(core_https, snmp_port));
     world.set_since_boot(since_boot);
     let Says { contract_version, box_id, live } = says;
-    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, live });
+    world.set_live(live);
+    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
     let socket = hal_server.endpoint().clone();

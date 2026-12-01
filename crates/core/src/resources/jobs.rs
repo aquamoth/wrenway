@@ -41,6 +41,8 @@ pub struct JobStatus {
     pub started_at: jiff::Timestamp,
     /// What a scan found, once it is done.
     pub result: Option<ScanResult>,
+    /// How far an install has come: null for any other job.
+    pub phase: Option<InstallPhase>,
     /// Why it failed, when it did.
     pub error: Option<String>,
 }
@@ -51,6 +53,8 @@ pub struct JobStatus {
 pub enum JobKind {
     /// A scan of the network for switches, access points and devices with a fixed address.
     Scan,
+    /// Installing the system onto the box's disk, from the install stick, carrying the setup.
+    Install,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -61,7 +65,8 @@ pub enum JobState {
     Failed,
 }
 
-/// How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads.
+/// How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. An
+/// install's are its phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Progress {
     pub done: u32,
@@ -74,4 +79,19 @@ pub struct Progress {
 pub struct ScanResult {
     pub infrastructure: Vec<InfrastructureId>,
     pub devices: Vec<DeviceId>,
+}
+
+/// How far an install has come, in order. It runs until the box restarts from its disk: the job
+/// ends there, `done` once the stick is out, or `failed`, the live router going on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallPhase {
+    /// The disk is being erased and laid out afresh.
+    Erasing,
+    /// The system is being copied onto it.
+    Copying,
+    /// The setup is put on it, and the box's firmware told to start from it.
+    Finishing,
+    /// The disk is ready: pull the USB stick, and the box restarts from its disk.
+    RemoveStick,
 }

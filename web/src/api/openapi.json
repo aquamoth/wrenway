@@ -1537,6 +1537,67 @@
         }
       }
     },
+    "/api/v1/system/install": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Install the router onto the box's disk, from the USB stick it runs live from, carrying everything\nit has now: the setup, accounts, sessions, History and certificate, so the installed router\nstarts as this one, and a browser simply reconnects. The disk is erased whole first. It is a job:\nit answers at once, and the install runs on through its phases (`erasing`, `copying`,\n`finishing`, then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick,\nthe box restarts from its disk as soon as the stick is pulled. An install that fails says so in\nits job, and the router goes on running from the stick. Once the admin password exists, the\ncaller is signed in and sends it again.",
+        "operationId": "install",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Install"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The install, running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "That isn't the admin password (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The router doesn't run from the USB stick (`not_live`), or an install runs already (`installing`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No such disk is offered (`no_such_disk`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/recovery": {
       "get": {
         "tags": [
@@ -3767,6 +3828,64 @@
         },
         "additionalProperties": false
       },
+      "Install": {
+        "type": "object",
+        "description": "Which disk to install onto, and the admin password, as a form.",
+        "required": [
+          "disk"
+        ],
+        "properties": {
+          "disk": {
+            "type": "string",
+            "description": "The disk to erase and install onto: the `id` of one of `GET /system`'s `disks`.",
+            "example": "nvme0n1"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin password, typed again, once it exists; before it is saved, nothing.",
+            "example": "otter-maple-canyon-ember-417"
+          }
+        }
+      },
+      "InstallDisk": {
+        "type": "object",
+        "description": "A disk an install may use, named.",
+        "required": [
+          "id",
+          "name",
+          "technical"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Which disk it is, as `POST /system/install` takes it, while the box runs.",
+            "example": "nvme0n1"
+          },
+          "name": {
+            "type": "string",
+            "description": "Its model and its size as printed on it, and \"first slot\", \"second slot\" for two that are\nalike, by their places on the board.",
+            "example": "Example NVMe 500 GB"
+          },
+          "technical": {
+            "type": "string",
+            "description": "The device's path, its bus position and its serial, for a tooltip or a long press.",
+            "example": "/dev/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial EX123"
+          }
+        }
+      },
+      "InstallPhase": {
+        "type": "string",
+        "description": "How far an install has come, in order. It runs until the box restarts from its disk: the job\nends there, `done` once the stick is out, or `failed`, the live router going on.",
+        "enum": [
+          "erasing",
+          "copying",
+          "finishing",
+          "remove_stick"
+        ]
+      },
       "Job": {
         "type": "object",
         "description": "A long action the appliance runs, such as a scan: started with one request that answers `202`\nwith the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
@@ -3792,7 +3911,8 @@
         "type": "string",
         "description": "What a job does.",
         "enum": [
-          "scan"
+          "scan",
+          "install"
         ]
       },
       "JobList": {
@@ -3837,6 +3957,17 @@
           "kind": {
             "$ref": "#/components/schemas/JobKind",
             "description": "What it does."
+          },
+          "phase": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InstallPhase",
+                "description": "How far an install has come: null for any other job."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "progress": {
             "$ref": "#/components/schemas/Progress",
@@ -4249,7 +4380,7 @@
       },
       "Progress": {
         "type": "object",
-        "description": "How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads.",
+        "description": "How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. An\ninstall's are its phases.",
         "required": [
           "done",
           "total"
@@ -5081,9 +5212,17 @@
         "description": "What the appliance knows about itself. Only the appliance writes it.",
         "required": [
           "version",
-          "live"
+          "live",
+          "disks"
         ],
         "properties": {
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstallDisk"
+            },
+            "description": "The disks \"Install on this box\" may erase and install onto, while the box runs live: each\nnamed as people tell them apart. Never the install stick, a USB disk, or one too small. Empty\nwhen the box isn't live, or no disk can take an install."
+          },
           "live": {
             "type": "boolean",
             "description": "Whether the box runs live: from the install stick, its state in memory, so nothing is kept\nafter power off. As the box decided at boot; `false` until the appliance has reached its\nhardware since it started."

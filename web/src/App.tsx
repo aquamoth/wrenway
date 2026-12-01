@@ -10,6 +10,8 @@
 // When the appliance says over the live socket that this browser's session ended, as at a takeover
 // of setup, it shows that at once. Once the appliance accepted a factory reset from this page, the page
 // shows only that the router is erasing everything and shutting down (system/ShutDownPage.tsx).
+// Once it accepted an install from this page, the page follows only the install, under the banner,
+// until it is over (system/InstallPage.tsx).
 //
 // On first boot and in the daily view the page follows the appliance live, and the banner at the top
 // (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. The sign-in page
@@ -25,6 +27,8 @@ import { TakeOverPage } from './setup/takeover/TakeOverPage'
 import { SignInPage } from './signin/SignInPage'
 import { ShutDownPage } from './system/ShutDownPage'
 import { useShutDown } from './system/shutDown'
+import { InstallPage } from './system/InstallPage'
+import { useInstalling } from './system/install'
 import { RefusalNote } from './ui/Refusal'
 
 /** What the appliance said about this browser: nothing yet, sign in first, or where setup is. */
@@ -49,6 +53,7 @@ function Gated() {
   const [drove, setDrove] = useState(false)
   const driving = useCallback(() => setDrove(true), [])
   const show = useCallback((setup: Setup) => setGate({ kind: 'in', setup }), [])
+  const installing = useInstalling()
 
   const ask = useCallback(async () => {
     try {
@@ -71,7 +76,7 @@ function Gated() {
   // The banner follows the appliance live, as both do: it says when this page has lost it.
   return (
     <Followed>
-      {gate.setup.status.activated ? <Daily /> : <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />}
+      {installing ? <InstallPage installing={installing} /> : gate.setup.status.activated ? <Daily /> : <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />}
     </Followed>
   )
 }

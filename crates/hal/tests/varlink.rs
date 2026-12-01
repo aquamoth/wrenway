@@ -8,9 +8,9 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Drift, GroupRateLimit, Hal, HalError, Heard,
-    HeardAddress, InternetOff, InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits, Reachability,
-    Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Drift, GroupRateLimit, Hal, HalError, Heard,
+    HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits,
+    Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -644,4 +644,98 @@ async fn a_hal_that_cant_power_off_says_so() {
     let refused = served.client().power_off().await;
 
     assert!(matches!(&refused, Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.System")), "{refused:?}");
+}
+
+fn disk(id: &str, boot: bool) -> Disk {
+    Disk {
+        id: id.into(),
+        model: "Example NVMe".into(),
+        size_bytes: 500_107_862_016,
+        serial: "EX123".into(),
+        transport: if boot { "usb".into() } else { "nvme".into() },
+        bus_position: "pci-0000:01:00.0-nvme-1".into(),
+        device_path: format!("/dev/{id}"),
+        removable: false,
+        has_partitions: true,
+        boot,
+    }
+}
+
+#[tokio::test]
+async fn a_live_hal_lists_the_disks_of_the_box_and_an_installed_one_none() {
+    let mock = MockHal::new();
+    mock.set_disks(vec![disk("sda", true), disk("nvme0n1", false)]);
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let installed = client.disks().await.unwrap();
+    mock.set_live(true);
+
+    let live = client.disks().await.unwrap();
+
+    assert_eq!(installed, vec![]);
+    assert_eq!(live, vec![disk("sda", true), disk("nvme0n1", false)], "every fact crosses the socket");
+}
+
+#[tokio::test]
+async fn an_install_streams_its_phases_and_ends_as_the_box_restarts_once_the_media_are_out() {
+    let mock = MockHal::new();
+    mock.set_live(true);
+    mock.set_disks(vec![disk("sda", true), disk("nvme0n1", false)]);
+    let mut served = Served::start(mock.clone());
+
+    let mut stream = served.client().install("nvme0n1", "/var/lib/wrenway/snapshot").await.unwrap();
+
+    let mut phases = vec![];
+    for _ in 0..4 {
+        phases.push(stream.next().await.unwrap().unwrap());
+    }
+    assert_eq!(
+        phases,
+        [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia]
+    );
+    assert_eq!(
+        mock.calls().last(),
+        Some(&Call::Install { disk: "nvme0n1".into(), carry: "/var/lib/wrenway/snapshot".into() })
+    );
+    let waiting = tokio::time::timeout(Duration::from_millis(200), stream.next()).await;
+    assert!(waiting.is_err(), "it waits for the media to be pulled");
+    // The media are pulled, and the box goes down: the HAL with it.
+    mock.pull_media();
+    served.stop();
+    assert_eq!(stream.next().await, None, "the box restarts");
+}
+
+#[tokio::test]
+async fn an_install_that_fails_ends_its_stream_with_the_error() {
+    let mock = MockHal::new();
+    mock.set_live(true);
+    mock.set_disks(vec![disk("nvme0n1", false)]);
+    mock.set_failing(true);
+    let served = Served::start(mock.clone());
+
+    let stream = served.client().install("nvme0n1", "/var/lib/wrenway/snapshot").await.unwrap();
+    let items: Vec<_> = stream.collect().await;
+
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0], Ok(InstallPhase::Erasing));
+    assert!(matches!(&items[1], Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.Install")), "{items:?}");
+}
+
+#[tokio::test]
+async fn an_install_is_refused_unless_the_box_runs_live_and_onto_a_disk_that_cant_take_it() {
+    let mock = MockHal::new();
+    mock.set_disks(vec![disk("sda", true), disk("nvme0n1", false)]);
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let first = |stream: futures_util::stream::BoxStream<'static, Result<InstallPhase, HalError>>| async move {
+        let mut stream = stream;
+        stream.next().await
+    };
+
+    let not_live = first(client.install("nvme0n1", "/carry").await.unwrap()).await;
+    mock.set_live(true);
+    let the_stick = first(client.install("sda", "/carry").await.unwrap()).await;
+
+    assert!(matches!(&not_live, Some(Err(HalError::Failed(m))) if m.contains("not_live")), "{not_live:?}");
+    assert!(matches!(&the_stick, Some(Err(HalError::Failed(m))) if m.contains("no_such_disk")), "{the_stick:?}");
 }

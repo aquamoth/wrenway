@@ -27,6 +27,9 @@
 //!   lets the HAL hear only someone new.
 //! - [`drift`]: when the drift loop reads which areas back, which area a difference belongs to, and
 //!   the process behind a change to the ruleset.
+//! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
+//! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their
+//!   decisions: the request, the tools' arguments, the phases as the unit's status, the staging tree.
 //!
 //! Edges, kept thin:
 //!
@@ -49,6 +52,7 @@
 //! - [`live`]: whether the box runs live, from the file system on `/var`, read once at the start.
 //! - [`power`]: turning the box off and restarting it, and the OS's part of a factory reset, through
 //!   PID 1.
+//! - The install program, `wrenway-install` (`src/bin/`): the install itself, in the image's unit.
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
@@ -57,11 +61,13 @@ pub mod box_id;
 pub mod bus;
 pub mod clock;
 pub mod converge;
+pub mod disks;
 pub mod drift;
 #[cfg(target_os = "linux")]
 pub mod events;
 pub mod hal;
 pub mod hearing;
+pub mod install;
 pub mod interfaces;
 pub mod internet;
 pub mod internet_off;

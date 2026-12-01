@@ -638,6 +638,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install the router onto the box's disk, from the USB stick it runs live from, carrying everything
+         *     it has now: the setup, accounts, sessions, History and certificate, so the installed router
+         *     starts as this one, and a browser simply reconnects. The disk is erased whole first. It is a job:
+         *     it answers at once, and the install runs on through its phases (`erasing`, `copying`,
+         *     `finishing`, then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick,
+         *     the box restarts from its disk as soon as the stick is pulled. An install that fails says so in
+         *     its job, and the router goes on running from the stick. Once the admin password exists, the
+         *     caller is signed in and sends it again.
+         */
+        post: operations["install"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/recovery": {
         parameters: {
             query?: never;
@@ -1561,6 +1587,44 @@ export interface components {
         InfrastructureUpdate: {
             spec: components["schemas"]["InfrastructureSpecPatch"];
         };
+        /** @description Which disk to install onto, and the admin password, as a form. */
+        Install: {
+            /**
+             * @description The disk to erase and install onto: the `id` of one of `GET /system`'s `disks`.
+             * @example nvme0n1
+             */
+            disk: string;
+            /**
+             * @description The admin password, typed again, once it exists; before it is saved, nothing.
+             * @example otter-maple-canyon-ember-417
+             */
+            password?: string | null;
+        };
+        /** @description A disk an install may use, named. */
+        InstallDisk: {
+            /**
+             * @description Which disk it is, as `POST /system/install` takes it, while the box runs.
+             * @example nvme0n1
+             */
+            id: string;
+            /**
+             * @description Its model and its size as printed on it, and "first slot", "second slot" for two that are
+             *     alike, by their places on the board.
+             * @example Example NVMe 500 GB
+             */
+            name: string;
+            /**
+             * @description The device's path, its bus position and its serial, for a tooltip or a long press.
+             * @example /dev/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial EX123
+             */
+            technical: string;
+        };
+        /**
+         * @description How far an install has come, in order. It runs until the box restarts from its disk: the job
+         *     ends there, `done` once the stick is out, or `failed`, the live router going on.
+         * @enum {string}
+         */
+        InstallPhase: "erasing" | "copying" | "finishing" | "remove_stick";
         /**
          * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
          *     with the job, and followed on the `jobs` topic until it is done.
@@ -1582,7 +1646,7 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "scan";
+        JobKind: "scan" | "install";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
@@ -1594,6 +1658,7 @@ export interface components {
             error?: string | null;
             /** @description What it does. */
             kind: components["schemas"]["JobKind"];
+            phase?: components["schemas"]["InstallPhase"] | null;
             /** @description How far it has come. */
             progress: components["schemas"]["Progress"];
             result?: components["schemas"]["ScanResult"] | null;
@@ -1749,7 +1814,10 @@ export interface components {
              */
             warnings: components["schemas"]["Warning"][];
         };
-        /** @description How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. */
+        /**
+         * @description How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. An
+         *     install's are its phases.
+         */
         Progress: {
             /** Format: int32 */
             done: number;
@@ -2071,6 +2139,12 @@ export interface components {
         };
         /** @description What the appliance knows about itself. Only the appliance writes it. */
         SystemStatus: {
+            /**
+             * @description The disks "Install on this box" may erase and install onto, while the box runs live: each
+             *     named as people tell them apart. Never the install stick, a USB disk, or one too small. Empty
+             *     when the box isn't live, or no disk can take an install.
+             */
+            disks: components["schemas"]["InstallDisk"][];
             /**
              * @description Whether the box runs live: from the install stick, its state in memory, so nothing is kept
              *     after power off. As the box decided at boot; `false` until the appliance has reached its
@@ -3511,6 +3585,57 @@ export interface operations {
             };
             /** @description That isn't the admin password, or there is none yet (`wrong_password`) */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    install: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Install"];
+            };
+        };
+        responses: {
+            /** @description The install, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            /** @description That isn't the admin password (`wrong_password`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router doesn't run from the USB stick (`not_live`), or an install runs already (`installing`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description No such disk is offered (`no_such_disk`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

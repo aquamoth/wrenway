@@ -1,5 +1,6 @@
-//! `/api/v1/system`: the appliance itself: the installed firmware's version, restarting it or
-//! returning it to first boot (a factory reset), downloading its configuration file and restoring one
+//! `/api/v1/system`: the appliance itself: the installed firmware's version, whether it runs live
+//! from the install stick and installing it onto the box's disk then, restarting it or returning it to
+//! first boot (a factory reset), downloading its configuration file and restoring one
 //! ([`crate::configuration`]), and the recovery, which a device alone with the box soon after it
 //! booted may use to regain access ([`crate::recovery`]), with a factory reset or a restore.
 
@@ -20,7 +21,7 @@ use super::{
 };
 use crate::{
     engine::Engine,
-    resources::{Author, Recovery, RecoveryStatus, System},
+    resources::{Author, Job, Recovery, RecoveryStatus, System},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -31,6 +32,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(get_recovery))
         .routes(routes!(factory_reset_alone))
         .routes(routes!(download))
+        .routes(routes!(install))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(restore))
@@ -48,7 +50,7 @@ const MOST_UPLOADED: usize = 256 * 1024 * 1024;
 /// release metadata, which comes later.
 #[utoipa::path(get, path = "/system", tag = "system", responses((status = 200, body = System)))]
 async fn get_system(State(engine): State<Arc<Engine>>) -> Json<System> {
-    Json(System::now(engine.runs_live()))
+    Json(engine.system().await)
 }
 
 /// Restart the box, keeping everything. It answers once the box has started going down: every
@@ -291,4 +293,57 @@ async fn restore_alone(
     let form = Form::read(multipart).await?;
     engine.restore_alone(caller.device.as_ref(), form.file, &form.password, form.another_box).await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Which disk to install onto, and the admin password, as a form.
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)]
+pub struct Install {
+    /// The disk to erase and install onto: the `id` of one of `GET /system`'s `disks`.
+    #[schema(example = "nvme0n1")]
+    disk: String,
+    /// The admin password, typed again, once it exists; before it is saved, nothing.
+    #[schema(example = "otter-maple-canyon-ember-417")]
+    password: Option<String>,
+}
+
+/// Install the router onto the box's disk, from the USB stick it runs live from, carrying everything
+/// it has now: the setup, accounts, sessions, History and certificate, so the installed router
+/// starts as this one, and a browser simply reconnects. The disk is erased whole first. It is a job:
+/// it answers at once, and the install runs on through its phases (`erasing`, `copying`,
+/// `finishing`, then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick,
+/// the box restarts from its disk as soon as the stick is pulled. An install that fails says so in
+/// its job, and the router goes on running from the stick. Once the admin password exists, the
+/// caller is signed in and sends it again.
+#[utoipa::path(
+    post,
+    path = "/system/install",
+    tag = "system",
+    request_body(content = Install, content_type = "multipart/form-data"),
+    responses(
+        (status = 202, description = "The install, running", body = Job),
+        (status = 401, description = "That isn't the admin password (`wrong_password`)", body = ApiError),
+        (status = 409, description = "The router doesn't run from the USB stick (`not_live`), or an install runs already (`installing`)", body = ApiError),
+        (status = 422, description = "No such disk is offered (`no_such_disk`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+    )
+)]
+async fn install(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<(StatusCode, Json<Job>), Rejection> {
+    let invalid = |message: String| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message);
+    let mut multipart = multipart.map_err(|e| invalid(e.body_text()))?;
+    let (mut disk, mut password) = (None, String::new());
+    while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
+        match field.name() {
+            Some("disk") => disk = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
+            Some("password") => password = field.text().await.map_err(|e| invalid(e.body_text()))?,
+            Some(other) => return Err(invalid(format!("There is no field {other:?} in an install."))),
+            None => return Err(invalid("A field of an install has no name.".into())),
+        }
+    }
+    let disk = disk.ok_or_else(|| invalid("An install needs its disk, in the field `disk`.".into()))?;
+    let job = engine.install(&disk, &password, by.map(|Extension(author)| author)).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }

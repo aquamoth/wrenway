@@ -100,3 +100,28 @@ pub async fn tc_batch(lines: &[String]) -> Result<(), String> {
 pub async fn invocation(unit: &str) -> Result<String, String> {
     Ok(run("systemctl", &["show", "--property=InvocationID", "--value", unit]).await?.trim().to_string())
 }
+
+/// The box's disks, as an install may use them ([`crate::disks`]): `lsblk`'s listing, the ESP the
+/// firmware booted from, and each disk's place on the board, from udev.
+pub async fn disks() -> Result<Vec<wrenway_hal::Disk>, String> {
+    use crate::disks;
+    let text = run("lsblk", &disks::LSBLK).await?;
+    let listing: disks::Listing = serde_json::from_str(&text).map_err(|e| format!("lsblk's listing: {e}"))?;
+    let loader = std::fs::read(disks::LOADER_DEVICE_PART_UUID).ok().and_then(|v| disks::loader_partition(&v));
+    let position =
+        |maj_min: &str| std::fs::read_to_string(disks::udev_record(maj_min)).ok().and_then(|r| disks::bus_position(&r));
+    Ok(disks::listed(&listing, loader.as_deref(), position))
+}
+
+/// `unit`'s run as systemd shows it: its `InvocationID` (new with each start), `ActiveState` and
+/// `StatusText`.
+pub async fn unit_state(unit: &str) -> Result<(String, String, String), String> {
+    let text = run("systemctl", &["show", "--property=InvocationID,ActiveState,StatusText", unit]).await?;
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
+            .unwrap_or("")
+            .to_owned()
+    };
+    Ok((value("InvocationID"), value("ActiveState"), value("StatusText")))
+}

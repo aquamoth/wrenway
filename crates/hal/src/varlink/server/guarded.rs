@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
-    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
+    RateLimits, Reachability,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -80,5 +81,29 @@ impl Hal for Guarded {
 
     async fn reboot(&self) -> Result<(), HalError> {
         guarded("the reboot", self.0.reboot()).await
+    }
+
+    async fn disks(&self) -> Result<Vec<Disk>, HalError> {
+        guarded("the disks", self.0.disks()).await
+    }
+
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
+        let stream = guarded("the install", self.0.install(disk, carry)).await?;
+        // A panic in the stream ends it with an error, as a failed install does.
+        let until_a_panic = AssertUnwindSafe(stream).catch_unwind().scan(false, |panicked, item| {
+            if *panicked {
+                return std::future::ready(None);
+            }
+            std::future::ready(Some(item.unwrap_or_else(|_| {
+                *panicked = true;
+                tracing::error!("the HAL panicked in the install");
+                Err(HalError::Failed("the HAL panicked in the install".into()))
+            })))
+        });
+        Ok(until_a_panic.boxed())
     }
 }

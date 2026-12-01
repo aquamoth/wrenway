@@ -80,10 +80,20 @@ impl TestCore {
     /// [`TestCore::start_on`], on the box whose HAL names it `box_id`: another box than every other
     /// test core's.
     pub async fn start_on_box(db: &Path, box_id: &str) -> Self {
+        Self::on_file(db, box_id, false).await
+    }
+
+    /// [`TestCore::start_on`], on a box that runs live, from the install stick, so it may be installed:
+    /// the snapshot it carries is written next to `db`.
+    pub async fn running_live_on(db: &Path) -> Self {
+        Self::on_file(db, wrenway_hal::mock::MOCK_BOX, true).await
+    }
+
+    async fn on_file(db: &Path, box_id: &str, live: bool) -> Self {
         let files = Files::beside(db);
         let restored = snapshot::put_in_place(&files).unwrap() == snapshot::Placed::Restored;
         Certificate::load_or_create(db.parent().unwrap()).unwrap();
-        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), restored, box_id, false).await
+        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), restored, box_id, live).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -363,6 +373,12 @@ impl Client {
             form = form.text("another_box", "true");
         }
         answer(self.write(Method::POST, path).multipart(form).send().await.unwrap()).await
+    }
+
+    /// Installs onto `disk`, as the Router's sheet does: a form with the disk and the admin password.
+    pub async fn install(&self, disk: &str, password: &str) -> (u16, Value) {
+        let form = reqwest::multipart::Form::new().text("disk", disk.to_owned()).text("password", password.to_owned());
+        answer(self.write(Method::POST, "/api/v1/system/install").multipart(form).send().await.unwrap()).await
     }
 
     /// Signs in to the root account, as the sign-in page does, and keeps the session it gives.

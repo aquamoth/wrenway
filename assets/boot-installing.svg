@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="400" viewBox="0 0 1920 400">
+  <!-- The boot screen's message while the box installs itself onto its disk, from the install stick:
+       in place of the message once the box is up (boot-message.svg), a band across the screen from
+       line 500 of a 1920 by 1080 screen. Inter (fonts-inter); render-boot-screen renders it. -->
+  <text x="960" y="84.12" text-anchor="middle" font-family="Inter" font-size="69.12" font-weight="700" fill="#ffffff">Installing…</text>
+  <text x="960" y="166.85" text-anchor="middle" font-family="Inter" font-size="36.48" font-weight="400" fill="#ffffff" fill-opacity="0.85">Leave the router and its USB stick as they are until it is done</text>
+</svg>

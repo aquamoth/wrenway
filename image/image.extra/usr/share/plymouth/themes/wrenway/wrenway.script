@@ -8,12 +8,16 @@
 #   pill, and "or http://" and the LAN address under it), and at the bottom where the system log
 #   is (Alt+F2). While it runs live, from the install stick, a line under the address says so:
 #   "Running from the USB stick: nothing is kept after power off".
+# - While the box installs itself onto its disk, from the stick: "Installing…" in place of the
+#   message, then "Remove the USB stick to finish", until the box restarts. Nothing else on the
+#   screen changes it then.
 #
 # wrenway-screen.service says when the box is up and what the LAN address is, with a message:
 # `plymouth display-message --text=wrenway:192.0.2.1` (or `wrenway:` alone, with no address yet),
 # with `live:` after `wrenway:` while the box runs live (`wrenway:live:192.0.2.1`), and `plymouth
-# hide-message` with the same text when it stops, as at shutdown. Messages that don't start with
-# "wrenway:" aren't for this screen.
+# hide-message` with the same text when it stops, as at shutdown. The install program
+# (wrenway-install) says `wrenway-install:installing`, then `wrenway-install:remove-stick`. Messages
+# that start with neither "wrenway:" nor "wrenway-install:" aren't for this screen.
 #
 # Esc does nothing: Plymouth would show the boot text instead of the picture, and the screen would
 # stay there. The system log is on the second virtual console (Alt+F2).
@@ -36,6 +40,8 @@ fun load() {
     global.message_png = Image("message.png");
     global.footer_png = Image("footer.png");
     global.live_png = Image("live.png");
+    global.installing_png = Image("installing.png");
+    global.remove_stick_png = Image("remove-stick.png");
     global.dot_png = Image("dot.png");
     global.prefix_png = Image("address-prefix.png");
     for (i = 0; i < 10; i++) {
@@ -62,6 +68,8 @@ global.DOTS_Y = 559;
 global.running = 0;
 global.address = "";
 global.live = 0;
+# Where an install stands: 0 none, 1 installing, 2 the stick to remove.
+global.install = 0;
 
 # A band across the screen: the image scaled, at its place on a 1920 by 1080 screen.
 fun band(image, y, z) {
@@ -93,6 +101,8 @@ fun layout() {
     global.logo = band(global.logo_png, global.LOGO_Y, 1);
     global.message = band(global.message_png, global.MESSAGE_Y, 1);
     global.live_line = band(global.live_png, global.LIVE_Y, 1);
+    global.installing_band = band(global.installing_png, global.MESSAGE_Y, 1);
+    global.remove_stick_band = band(global.remove_stick_png, global.MESSAGE_Y, 1);
 
     global.footer = Sprite(scale_image(global.footer_png));
     global.footer.SetPosition(Math.Int(global.origin_x), Window.GetY() + global.height - Math.Int(global.FOOTER_FROM_BOTTOM * global.scale), 1);
@@ -120,7 +130,7 @@ fun layout() {
 # are left out.
 fun show_address() {
     global.address_sprite = NULL;
-    if (!global.running || global.address == "") return;
+    if (!global.running || global.address == "" || global.install) return;
 
     total = global.prefix_image.GetWidth();
     for (i = 0; i < global.address.Length(); i++) {
@@ -147,9 +157,17 @@ fun show_address() {
 
 # The message while the box is up, the dots while it isn't.
 fun show() {
-    global.message.SetOpacity(global.running);
+    up_message = global.running;
+    if (global.install) up_message = 0;
+    global.message.SetOpacity(up_message);
     global.footer.SetOpacity(global.running);
-    global.live_line.SetOpacity(global.running * global.live);
+    global.live_line.SetOpacity(up_message * global.live);
+    installing_shown = 0;
+    if (global.install == 1) installing_shown = 1;
+    global.installing_band.SetOpacity(installing_shown);
+    stick_shown = 0;
+    if (global.install == 2) stick_shown = 1;
+    global.remove_stick_band.SetOpacity(stick_shown);
     for (i = 0; i < 3; i++) {
         global.dot[i].SetOpacity(0);
     }
@@ -157,6 +175,16 @@ fun show() {
 }
 
 fun on_display_message(text) {
+    if (text == "wrenway-install:installing") {
+        global.running = 1;
+        global.install = 1;
+        show();
+    }
+    if (text == "wrenway-install:remove-stick") {
+        global.running = 1;
+        global.install = 2;
+        show();
+    }
     if (text.SubString(0, 8) == "wrenway:") {
         global.running = 1;
         global.address = text.SubString(8, text.Length());

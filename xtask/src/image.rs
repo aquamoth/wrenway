@@ -45,8 +45,12 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 const RUST_IMAGE: &str =
     "docker.io/library/rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7";
 
-/// The programs the image ships, installed in /usr/libexec/wrenway/.
-const PROGRAMS: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
+/// The packages whose programs the image ships.
+const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
+
+/// The programs the image ships, installed in /usr/libexec/wrenway/: the core, the HAL, and the
+/// HAL's install program.
+const PROGRAMS: [&str; 3] = ["wrenway-core", "wrenway-debian-hal", "wrenway-install"];
 
 pub fn run(args: &[String]) -> ExitCode {
     let debug = match args {
@@ -135,8 +139,8 @@ fn programs(root: &Path, cache: &Path, tree: &Path) -> Result<(), String> {
         .arg(format!("{}:/usr/local/cargo/registry", registry.display()))
         .args(["--env", "CARGO_PROFILE_RELEASE_STRIP=debuginfo", RUST_IMAGE])
         .args(["cargo", "build", "--release", "--locked", "--target-dir", "/target"]);
-    for program in PROGRAMS {
-        command.args(["-p", program]);
+    for package in PACKAGES {
+        command.args(["-p", package]);
     }
     execute(&mut command)?;
     let libexec = tree.join("usr/libexec/wrenway");

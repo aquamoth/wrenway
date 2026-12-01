@@ -12,6 +12,7 @@ mod devices;
 mod events;
 mod groups;
 mod infrastructure;
+mod install;
 mod jobs;
 mod openapi;
 mod recovery;

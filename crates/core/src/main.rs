@@ -141,6 +141,7 @@ fn main() -> ExitCode {
     match placed {
         Placed::Restored => tracing::warn!("a restored configuration is in place, pending until it is confirmed"),
         Placed::Reverted => tracing::warn!("the restore that nobody confirmed is reverted"),
+        Placed::Carried => tracing::info!("the setup the install carried from the stick is in place"),
         Placed::Nothing => {}
     }
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");

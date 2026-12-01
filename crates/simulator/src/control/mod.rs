@@ -8,6 +8,7 @@
 pub mod areas;
 pub mod clock;
 pub mod devices;
+pub mod install;
 pub mod ports;
 pub mod snmp;
 
@@ -25,6 +26,7 @@ pub struct Control {
     areas: areas::AreasInterface,
     clock: clock::ClockInterface,
     snmp: snmp::SnmpInterface,
+    install: install::InstallInterface,
 }
 
 impl Control {
@@ -34,7 +36,8 @@ impl Control {
             ports: ports::PortsInterface(world.clone()),
             areas: areas::AreasInterface(world.clone()),
             clock: clock::ClockInterface(world.clone()),
-            snmp: snmp::SnmpInterface(world),
+            snmp: snmp::SnmpInterface(world.clone()),
+            install: install::InstallInterface(world),
         }
     }
 }

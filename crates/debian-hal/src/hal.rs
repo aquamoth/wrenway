@@ -47,8 +47,8 @@ use futures_util::{
 use tokio::sync::{Mutex, Notify};
 use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
-    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
-    RateLimits, Reachability,
+    Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
+    Observation, RateLimits, Reachability,
 };
 
 use crate::{
@@ -56,7 +56,7 @@ use crate::{
     converge::{self, Converged},
     drift::{self, Area, Change, Found, Invocations, Scope},
     hearing::{self, Frame, Hearing},
-    interfaces,
+    install, interfaces,
     internet::{self, Schedule},
     internet_off::Off,
     listening::{self, Listening},
@@ -751,6 +751,70 @@ async fn go_down(_: Power) -> Result<(), HalError> {
     Err(HalError::Failed("the Debian HAL runs on Linux only".into()))
 }
 
+#[cfg(target_os = "linux")]
+async fn start_install() -> Result<(), HalError> {
+    crate::bus::start_unit(install::UNIT, "replace")
+        .await
+        .map_err(|e| failed(format!("can't start {}: {e}", install::UNIT)))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn start_install() -> Result<(), HalError> {
+    Err(HalError::Failed("the Debian HAL runs on Linux only".into()))
+}
+
+/// How often the HAL looks at the install unit's status.
+const LOOK_AT_THE_INSTALL_EVERY: Duration = Duration::from_millis(250);
+
+/// The install unit's phases, from its run after the one `before` (its `InvocationID` then): each new
+/// phase once, a failure as the stream's last item. Once the disk is ready it stops looking, since
+/// the stick, and `systemctl` with it, goes before the box restarts; the stream ends with the HAL.
+fn follow_install(before: String) -> BoxStream<'static, Result<InstallPhase, HalError>> {
+    struct Following {
+        before: String,
+        started: bool,
+        last: Option<InstallPhase>,
+        over: bool,
+    }
+    let following = Following { before, started: false, last: None, over: false };
+    futures_util::stream::unfold(following, |mut f| async move {
+        if f.over {
+            return None;
+        }
+        loop {
+            tokio::time::sleep(LOOK_AT_THE_INSTALL_EVERY).await;
+            let (invocation, active, status) = match tools::unit_state(install::UNIT).await {
+                Ok(state) => state,
+                Err(e) => {
+                    f.over = true;
+                    return Some((Err(failed(e)), f));
+                }
+            };
+            if invocation.is_empty() || invocation == f.before {
+                continue;
+            }
+            f.started = true;
+            match install::seen(&active, &status, f.started) {
+                install::Seen::Nothing => {}
+                install::Seen::Failed(why) => {
+                    f.over = true;
+                    return Some((Err(failed(format!("the install failed: {why}"))), f));
+                }
+                install::Seen::Phase(phase) if Some(phase) != f.last => {
+                    f.last = Some(phase);
+                    if phase == InstallPhase::RemoveMedia {
+                        f.over = true;
+                    }
+                    return Some((Ok(phase), f));
+                }
+                install::Seen::Phase(_) => {}
+            }
+        }
+    })
+    .chain(futures_util::stream::pending())
+    .boxed()
+}
+
 /// A convergence that failed, logged.
 fn failed(e: String) -> HalError {
     tracing::error!("{e}");
@@ -866,6 +930,36 @@ impl Hal for DebianHal {
     async fn reboot(&self) -> Result<(), HalError> {
         tracing::info!("rebooting, as the core asked");
         go_down(Power::Reboot).await
+    }
+
+    /// The box's disks, while it runs live from the stick ([`crate::disks`]); none when it doesn't.
+    async fn disks(&self) -> Result<Vec<Disk>, HalError> {
+        if !self.live {
+            return Ok(vec![]);
+        }
+        tools::disks().await.map_err(failed)
+    }
+
+    /// Starts the image's install unit through PID 1 ([`crate::install`]) and follows its status.
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
+        if !self.live {
+            return Err(failed("not_live: the box doesn't run live from the install stick".into()));
+        }
+        let disks = tools::disks().await.map_err(failed)?;
+        if !disks.iter().any(|d| d.id == disk && d.can_take_an_install()) {
+            return Err(failed(format!("no_such_disk: no disk {disk:?} can take an install")));
+        }
+        let request = install::Request { disk: disk.to_owned(), carry: carry.to_owned() };
+        let json = serde_json::to_string(&request).map_err(|e| failed(e.to_string()))?;
+        std::fs::write(install::REQUEST, json).map_err(|e| failed(format!("{}: {e}", install::REQUEST)))?;
+        let (before, _, _) = tools::unit_state(install::UNIT).await.map_err(failed)?;
+        start_install().await?;
+        tracing::warn!("installing onto {disk}, as the core asked");
+        Ok(follow_install(before))
     }
 }
 

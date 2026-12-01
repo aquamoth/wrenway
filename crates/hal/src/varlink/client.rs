@@ -14,8 +14,8 @@ use zlink::Call;
 
 use super::{Connection, Endpoint, names};
 use crate::{
-    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
-    Time,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InstallProgress, InternetOff, Networks,
+    Observation, RateLimits, Reachability, Time,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -206,6 +206,56 @@ impl Hal for VarlinkHal {
     async fn reboot(&self) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Reboot", names::SYSTEM), json!({})).await?;
         Ok(())
+    }
+
+    async fn disks(&self) -> Result<Vec<Disk>, HalError> {
+        #[derive(Deserialize)]
+        struct Disks {
+            disks: Vec<Disk>,
+        }
+        let listed: Disks = self.call(&format!("{}.Disks", names::INSTALL), json!({})).await?;
+        Ok(listed.disks)
+    }
+
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
+        let method = format!("{}.Install", names::INSTALL);
+        // Starting it has the time limit; the install itself runs for as long as it takes.
+        let open = async {
+            let mut conn = connect(&self.endpoint).await?;
+            let call = Call::new(MethodCall { method: &method, parameters: json!({ "disk": disk, "carry": carry }) })
+                .set_more(true);
+            conn.send_call(&call).await.map_err(|e| HalError::Unreachable(format!("{}: {e}", self.endpoint)))?;
+            Ok::<_, HalError>(conn)
+        };
+        let conn = tokio::time::timeout(self.time_limit, open).await.map_err(|_| {
+            HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit))
+        })??;
+        let endpoint = self.endpoint.to_string();
+        // One reply per phase. It ends after an error, after the last reply, or when the HAL goes
+        // away, as it does when the box restarts.
+        let stream = futures_util::stream::unfold(Some(conn), move |conn| {
+            let endpoint = endpoint.clone();
+            async move {
+                let mut conn = conn?;
+                match conn.receive_reply::<InstallProgress, WireError>().await {
+                    Ok(Ok(reply)) => {
+                        let more = reply.continues() == Some(true);
+                        let progress = reply.into_parameters()?;
+                        Some((Ok(progress.phase), more.then_some(conn)))
+                    }
+                    Ok(Err(error)) => Some((Err(error.into()), None)),
+                    Err(e) => {
+                        tracing::debug!("the install's stream ended: {endpoint}: {e}");
+                        None
+                    }
+                }
+            }
+        });
+        Ok(stream.boxed())
     }
 }
 

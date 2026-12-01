@@ -13,7 +13,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
+    RateLimits, Reachability,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -197,5 +198,24 @@ impl Hal for Core {
     async fn reboot(&self) -> Result<(), HalError> {
         let result = self.hal.reboot().await;
         self.recorded("reboot", None, result)
+    }
+
+    async fn disks(&self) -> Result<Vec<Disk>, HalError> {
+        let result = self.hal.disks().await;
+        self.recorded("disks", None, result)
+    }
+
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
+        let result = self.hal.install(disk, carry).await;
+        self.record.call(
+            "install",
+            Some(json!({ "disk": disk, "carry": carry })),
+            result.as_ref().map(|_| Value::Null),
+        );
+        result
     }
 }

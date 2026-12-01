@@ -48,26 +48,27 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream::BoxStream};
 
 use jiff::Zoned;
 use tokio::sync::broadcast;
-use wrenway_hal::{Alarm, Drift, Hal, HalError, Observation};
+use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observation};
 
 use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
     configuration::{self, Origin},
     credentials,
     derive::{self, Desired},
-    factory_reset, lan_pick,
+    disks, factory_reset, lan_pick,
     observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
     random,
     recovery::{self, Hearing},
     refusal::Refusal,
     resources::{
         Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
-        Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, Revision,
-        RevisionId, RevisionStatus, ScanResult, Schedule, Setup, Via, Wan, WanId, Wifi,
+        InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress,
+        REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId,
+        Wifi,
     },
     rules::{self, Verdict},
     scan::{Found, Range, Scanner},
@@ -169,6 +170,8 @@ pub struct Engine {
     /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
     /// last handshake. False until a HAL has connected. The box decides it once, at boot.
     runs_live: std::sync::atomic::AtomicBool,
+    /// Whether an install runs: one at a time.
+    installing: std::sync::atomic::AtomicBool,
 }
 
 /// Where a restore stands in this run of the core.
@@ -188,6 +191,34 @@ struct Jobs {
     /// The number the next job gets.
     next: u64,
     list: Vec<Job>,
+}
+
+impl Jobs {
+    /// A new job of `kind`, running, with `total` steps to go: kept, the oldest that ended making room
+    /// for it.
+    fn start(&mut self, kind: JobKind, total: u32, by: Option<Author>, at: jiff::Timestamp) -> Job {
+        self.next += 1;
+        let job = Job {
+            id: JobId(self.next.to_string()),
+            status: JobStatus {
+                kind,
+                state: JobState::Running,
+                progress: Progress { done: 0, total },
+                started_by: by,
+                started_at: at,
+                result: None,
+                phase: None,
+                error: None,
+            },
+        };
+        if self.list.len() == MOST_JOBS
+            && let Some(oldest) = self.list.iter().position(|j| j.status.state != JobState::Running)
+        {
+            self.list.remove(oldest);
+        }
+        self.list.push(job.clone());
+        job
+    }
 }
 
 /// How many jobs the engine keeps, the running ones included: a client needs the one it started,
@@ -255,6 +286,7 @@ impl Engine {
             on_box: Mutex::new(None),
             restoring: Mutex::new(Restoring::default()),
             runs_live: std::sync::atomic::AtomicBool::new(false),
+            installing: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -734,26 +766,7 @@ impl Engine {
             if let Some(running) = running {
                 return Ok(running.clone());
             }
-            jobs.next += 1;
-            let job = Job {
-                id: JobId(jobs.next.to_string()),
-                status: JobStatus {
-                    kind: JobKind::Scan,
-                    state: JobState::Running,
-                    progress: Progress { done: 0, total: u32::try_from(total).unwrap_or(u32::MAX) },
-                    started_by: by,
-                    started_at: at,
-                    result: None,
-                    error: None,
-                },
-            };
-            if jobs.list.len() == MOST_JOBS
-                && let Some(oldest) = jobs.list.iter().position(|j| j.status.state != JobState::Running)
-            {
-                jobs.list.remove(oldest);
-            }
-            jobs.list.push(job.clone());
-            job
+            jobs.start(JobKind::Scan, u32::try_from(total).unwrap_or(u32::MAX), by, at)
         };
         self.announce(Changed::Job(job.clone()));
         tokio::spawn(self.clone().run_scan(job.id.clone(), at, range));
@@ -1158,6 +1171,142 @@ impl Engine {
     pub async fn factory_reset_asked(&self) {
         let mut asked = self.factory_reset.subscribe();
         let _ = asked.wait_for(|asked| *asked).await;
+    }
+
+    // ---- installing onto the box's disk, from the install stick ----
+
+    /// The appliance itself, as `GET /system` answers it: whether the box runs live, and then the
+    /// disks it may be installed onto, named ([`crate::disks`]), as the HAL lists them now. None
+    /// while no HAL is connected, or while it can't list them.
+    pub async fn system(&self) -> System {
+        let live = self.runs_live();
+        let disks = if live { self.install_disks().await.unwrap_or_default() } else { vec![] };
+        System::now(live, disks)
+    }
+
+    /// The disks an install may use, named, as the HAL lists them now.
+    async fn install_disks(&self) -> Result<Vec<InstallDisk>, Error> {
+        let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't list its disks"))?;
+        match hal.disks().await {
+            Ok(listed) => Ok(disks::offered(&listed)),
+            Err(e) => {
+                tracing::warn!("the HAL couldn't list the disks: {e}");
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Installs the system onto `disk` (an id of [`Engine::system`]'s disks), from the install stick
+    /// the box runs live from, carrying everything the router has now: the HAL erases the disk, copies
+    /// the system onto it and puts this core's snapshot ([`Snapshot::carry`]) on its new `/var`, so
+    /// the installed router starts on the same setup and certificate. It is a job: it answers at once,
+    /// and clients follow its phases on the `jobs` topic, up to "remove the stick", once the disk is
+    /// ready. Then the box restarts from its disk as soon as the stick is out, and the job is done.
+    /// A failure fails the job, and the live router goes on as it was.
+    ///
+    /// Refused while the box doesn't run live (409 `not_live`), while an install runs (409
+    /// `installing`), with a wrong admin password once there is one (401 `wrong_password`), and for a
+    /// disk that isn't offered (422 `no_such_disk`). It is no revision: it changes nothing of the
+    /// setup.
+    pub async fn install(self: &Arc<Self>, disk: &str, password: &str, by: Option<Author>) -> Result<Job, Error> {
+        if !self.runs_live() {
+            return Err(Refusal::conflict(
+                "not_live",
+                "The router runs from its own disk already, not from the USB stick: there is nothing to install.",
+            )
+            .into());
+        }
+        let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
+        if let Some(hash) = hash
+            && !self.password_matches(password, &hash).await
+        {
+            return Err(Refusal::wrong_password().into());
+        }
+        if self.installing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(Refusal::conflict("installing", "The router is installing already.").into());
+        }
+        let started = self.start_install(disk, by).await;
+        if started.is_err() {
+            self.installing.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        started
+    }
+
+    async fn start_install(self: &Arc<Self>, disk: &str, by: Option<Author>) -> Result<Job, Error> {
+        let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't install"))?;
+        let offered = disks::offered(&hal.disks().await?);
+        let named = offered.into_iter().find(|d| d.id == disk).ok_or_else(|| {
+            Refusal::invalid(
+                "no_such_disk",
+                format!("There is no disk {disk:?} to install onto: choose one the router offers."),
+            )
+        })?;
+        let at = self.now().ok_or_else(|| no_hal("it can't install"))?.timestamp();
+        let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no files to carry"))?;
+        let image = self.store().image()?;
+        let carry = Snapshot::of(files, image)
+            .and_then(|snapshot| snapshot.carry(files))
+            .map_err(|e| StoreError::new(format!("the setup couldn't be written to carry onto the disk: {e}")))?;
+        let stream = match hal.install(disk, &carry.to_string_lossy()).await {
+            Ok(stream) => stream,
+            Err(e) => {
+                discard_carried(files);
+                return Err(e.into());
+            }
+        };
+        let job = self.held_jobs().start(JobKind::Install, INSTALL_PHASES, by, at);
+        tracing::warn!("installing onto {} ({}), carrying the setup", named.name, named.technical);
+        self.announce(Changed::Job(job.clone()));
+        tokio::spawn(self.clone().run_install(job.id.clone(), stream));
+        Ok(job)
+    }
+
+    /// Follows the install of job `id`, phase by phase, to its end: done once the disk is ready and
+    /// the HAL goes away as the box restarts, failed otherwise. The carried snapshot goes from the live
+    /// box either way: by then it is on the disk, or of no use.
+    async fn run_install(self: Arc<Self>, id: JobId, mut phases: BoxStream<'static, Result<HalPhase, HalError>>) {
+        let mut ready = false;
+        let mut failed = None;
+        while let Some(phase) = phases.next().await {
+            let phase = match phase {
+                Ok(phase) => phase,
+                Err(e) => {
+                    failed = Some(format!("The install failed: {e}"));
+                    break;
+                }
+            };
+            let (phase, done) = match phase {
+                HalPhase::Erasing => (InstallPhase::Erasing, 1),
+                HalPhase::Copying => (InstallPhase::Copying, 2),
+                HalPhase::Finishing => (InstallPhase::Finishing, 3),
+                HalPhase::RemoveMedia => (InstallPhase::RemoveStick, 4),
+            };
+            ready = phase == InstallPhase::RemoveStick;
+            if ready {
+                tracing::warn!("the disk is ready: the box restarts from it once the stick is out");
+            }
+            self.change_job(&id, |status| {
+                status.phase = Some(phase);
+                status.progress.done = done;
+                true
+            });
+        }
+        if failed.is_none() && !ready {
+            failed = Some("The install stopped before the disk was ready: the router lost its hardware.".into());
+        }
+        if let Some(files) = self.files.get() {
+            discard_carried(files);
+        }
+        match &failed {
+            Some(why) => tracing::error!("{why}"),
+            None => tracing::info!("the stick is out: the box restarts from its disk"),
+        }
+        self.installing.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.change_job(&id, |status| {
+            status.state = if failed.is_some() { JobState::Failed } else { JobState::Done };
+            status.error = failed;
+            true
+        });
     }
 
     /// The configuration file, encrypted with `password`, once it is the admin password: the whole
@@ -2283,6 +2432,16 @@ async fn stamp_revision(conn: &HalConnection, by: Option<Author>, what: &str) ->
 
 /// Refuses what can't be done while no HAL is connected. `what` ends the message, after "so": "it
 /// can't be activated".
+/// How many phases an install's job counts: erasing, copying, finishing, and the stick to remove.
+const INSTALL_PHASES: u32 = 4;
+
+/// Throws away the snapshot an install carried, on the live box: it failed, or the disk has it.
+fn discard_carried(files: &factory_reset::Files) {
+    if let Err(e) = snapshot::discard(files) {
+        tracing::error!("the setup written for the install couldn't be removed: {e}");
+    }
+}
+
 fn no_hal(what: &str) -> Refusal {
     Refusal::invalid(
         "no_hal",

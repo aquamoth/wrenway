@@ -23,10 +23,10 @@ pub use changesets::{
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};
 pub use infrastructure::{Check, Infrastructure, InfrastructureStatus};
-pub use jobs::{Job, JobId, JobKind, JobState, JobStatus, Progress, ScanResult};
+pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress, ScanResult};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
-pub use system::{Recovery, RecoveryStatus, System, SystemStatus};
+pub use system::{InstallDisk, Recovery, RecoveryStatus, System, SystemStatus};
 pub use wans::{Wan, WanId, WanLease, WanSpec, WanStatus};
 pub use wifi::{Wifi, WifiStatus};

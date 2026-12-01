@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
+    RateLimits, Reachability,
 };
 
 use crate::world::{self, Power, World};
@@ -17,8 +18,6 @@ pub struct SimHal {
     pub contract_version: u32,
     /// Which box it is, as its handshake names it.
     pub box_id: String,
-    /// Whether the simulated box runs live, from the install stick (`run --live`).
-    pub live: bool,
 }
 
 #[async_trait]
@@ -30,7 +29,7 @@ impl Hal for SimHal {
             product: "wrenway-simulator".into(),
             ports: world::PORTS.collect(),
             box_id: self.box_id.clone(),
-            live: self.live,
+            live: self.world.live(),
         })
     }
 
@@ -101,5 +100,33 @@ impl Hal for SimHal {
         println!("rebooting");
         self.world.power(Power::Reboot(0));
         Ok(())
+    }
+
+    /// The stick it runs from and each disk put in it (`disk`), while it runs live.
+    async fn disks(&self) -> Result<Vec<Disk>, HalError> {
+        Ok(self.world.disks())
+    }
+
+    /// Streams each phase a moment apart, then waits for the stick to be pulled (`stick out`): the
+    /// box then restarts, installed, and the stream ends with the HAL's socket. The carried snapshot
+    /// stays where the core wrote it: on this computer, the live box's store is the disk's too.
+    async fn install(
+        &self,
+        disk: &str,
+        carry: &str,
+    ) -> Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError> {
+        self.world.install(disk).map_err(HalError::Failed)?;
+        println!("installing onto {disk}, carrying {carry}");
+        let phases = [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia];
+        let stream = futures_util::stream::iter(phases)
+            .then(|phase| async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                if phase == InstallPhase::RemoveMedia {
+                    println!("installed: remove the stick (`wrenway-sim stick out`) to finish");
+                }
+                Ok(phase)
+            })
+            .chain(futures_util::stream::pending());
+        Ok(stream.boxed())
     }
 }

@@ -12,7 +12,7 @@ use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, Presence,
+    Alarm, ClockReading, Dhcp, Disk, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, Presence,
     RateLimits, Reachability, Time, Upstream, UpstreamLease,
 };
 
@@ -71,6 +71,14 @@ struct Inner {
     /// Every hardware address the HAL heard since the box booted, in the order it first did. A core
     /// that connects hears them first.
     heard: Vec<HeardAddress>,
+    /// Whether the box runs live, from the install stick.
+    live: bool,
+    /// The disks put in the box (`disk`), in the order of their slots.
+    disks: Vec<Disk>,
+    /// The disk an install made ready, waiting for the stick to be pulled.
+    installing: Option<String>,
+    /// The disk the box was installed on, once it restarted from it.
+    installed_on: Option<String>,
 }
 
 impl Default for Inner {
@@ -86,6 +94,10 @@ impl Default for Inner {
             reboots: 0,
             since_boot: (SignedDuration::ZERO, Instant::now()),
             heard: Vec::new(),
+            live: false,
+            disks: Vec::new(),
+            installing: None,
+            installed_on: None,
         }
     }
 }
@@ -402,6 +414,81 @@ impl World {
         self.lock().areas.internet_off = Some(desired);
     }
 
+    // ---- the install stick, the box's disks, and installing ----
+
+    /// Whether the box runs live, from the install stick, as its handshake says.
+    pub fn live(&self) -> bool {
+        self.lock().live
+    }
+
+    /// Says the box runs live from its stick (`run --live`), or not.
+    pub fn set_live(&self, live: bool) {
+        self.lock().live = live;
+    }
+
+    /// A disk is put in the box (`disk`): an NVMe disk, in the next slot on the board. It gives the
+    /// disk as the HAL lists it.
+    pub fn add_disk(&self, model: String, size_bytes: u64, serial: Option<String>) -> Disk {
+        let mut inner = self.lock();
+        let n = inner.disks.len();
+        let disk = Disk {
+            id: format!("nvme{n}n1"),
+            model,
+            size_bytes,
+            serial: serial.unwrap_or_else(|| format!("SIM{:04}", n + 1)),
+            transport: "nvme".into(),
+            bus_position: format!("pci-0000:{:02x}:00.0-nvme-1", n + 1),
+            device_path: format!("/dev/nvme{n}n1"),
+            removable: false,
+            has_partitions: false,
+            boot: false,
+        };
+        inner.disks.push(disk.clone());
+        disk
+    }
+
+    /// The disks the HAL lists while the box runs live: the stick it runs from, then each disk put in
+    /// the box. None once it is installed.
+    pub fn disks(&self) -> Vec<Disk> {
+        let inner = self.lock();
+        if !inner.live {
+            return vec![];
+        }
+        std::iter::once(stick()).chain(inner.disks.iter().cloned()).collect()
+    }
+
+    /// An install onto `disk` started: refused unless the box runs live and the disk can take it.
+    /// From then on `stick out` restarts the box from that disk.
+    pub fn install(&self, disk: &str) -> Result<(), String> {
+        if !self.live() {
+            return Err("not_live: the box doesn't run live".into());
+        }
+        if !self.disks().iter().any(|d| d.id == disk && d.can_take_an_install()) {
+            return Err(format!("no_such_disk: no disk {disk} can take an install"));
+        }
+        self.lock().installing = Some(disk.to_owned());
+        Ok(())
+    }
+
+    /// The stick is pulled (`stick out`), once an install made a disk ready: the box restarts from that
+    /// disk, installed. `None` when no install is waiting for it.
+    pub fn stick_out(&self) -> Option<String> {
+        let disk = {
+            let mut inner = self.lock();
+            let disk = inner.installing.take()?;
+            inner.live = false;
+            inner.installed_on = Some(disk.clone());
+            disk
+        };
+        self.power(Power::Reboot(0));
+        Some(disk)
+    }
+
+    /// The disk the last install was made onto, once the box restarted from it.
+    pub fn installed_on(&self) -> Option<String> {
+        self.lock().installed_on.clone()
+    }
+
     // ---- the box's power ----
 
     /// The OS's part of a factory reset: the box's DHCP server forgets every lease it handed out, so
@@ -508,5 +595,21 @@ fn set_internet(lease: &mut UpstreamLease, up: bool, now: Timestamp) {
     lease.internet = up;
     if up && lease.reached_internet.is_none() {
         lease.reached_internet = Some(Time(now));
+    }
+}
+
+/// The install stick the simulated box runs from while it is live, as the HAL lists it.
+fn stick() -> Disk {
+    Disk {
+        id: "sda".into(),
+        model: "Example USB Stick".into(),
+        size_bytes: 1_000_000_000,
+        serial: "SIMSTICK".into(),
+        transport: "usb".into(),
+        bus_position: "pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0".into(),
+        device_path: "/dev/sda".into(),
+        removable: true,
+        has_partitions: true,
+        boot: true,
     }
 }

@@ -8,6 +8,7 @@ mod clock;
 mod contract;
 mod dhcp;
 mod guarded;
+mod install;
 mod internet_off;
 mod networks;
 mod observations;
@@ -33,6 +34,7 @@ struct HalService {
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
     system: system::SystemInterface,
+    install: install::InstallInterface,
 }
 
 /// A HAL bound to its socket, ready to serve.
@@ -67,7 +69,8 @@ impl HalServer {
             rate_limits: rate_limits::RateLimitsInterface(hal.clone()),
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal.clone()),
-            system: system::SystemInterface(hal),
+            system: system::SystemInterface(hal.clone()),
+            install: install::InstallInterface(hal),
         };
         HalServer { listener, service }
     }
