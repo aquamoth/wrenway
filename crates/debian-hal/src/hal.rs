@@ -16,6 +16,12 @@
 //! whole desired state, converges, and reads the area back before it answers. The drift loop
 //! ([`DebianHal::watch_drift`]) reads every handed area back on its own, under the same lock, and
 //! puts back and reports what drifted.
+//!
+//! The ports are found again each time the HAL renders or looks upstream ([`DebianHal::ports`]):
+//! the handshake names every port in the table, plugged in or not, and a NIC unplugged and plugged
+//! in again (a USB NIC) is the same port. While it is gone, only what needs its device waits: its
+//! place in the bridge, its black hole chains, its HTB when it is the WAN. When it is back, the new
+//! link makes the drift loop read those back and put them in place.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -43,10 +49,11 @@ use crate::{
     clock::{Clock, Timer},
     converge::{self, Converged},
     drift::{self, Area, Change, Found, Invocations, Scope},
+    interfaces,
     internet::{self, Schedule},
     internet_off::Off,
     observations::Observations,
-    ports::Port,
+    ports::{Port, PortTable},
     probe::{self, Heard},
     readback,
     render::{self, Desired, Os, nftables::Family},
@@ -62,7 +69,12 @@ pub const LOOK_UPSTREAM_EVERY: Duration = Duration::from_secs(1);
 
 /// The Debian HAL. It holds no business logic and keeps nothing between boots.
 pub struct DebianHal {
-    ports: Vec<Port>,
+    /// The port table, fixed for the run.
+    table: PortTable,
+    /// Where the HAL finds the interfaces on the box now: normally `/sys`.
+    sysfs: PathBuf,
+    /// The ports as the HAL last found them, each with the name its interface last had.
+    ports: std::sync::Mutex<Vec<Port>>,
     clock: Clock,
     areas: Mutex<Areas>,
     observations: Arc<Observations>,
@@ -101,11 +113,15 @@ struct Areas {
 }
 
 impl DebianHal {
-    /// The HAL of a box with these ports. Making it changes nothing on the box: the HAL waits for
-    /// the core.
-    pub fn new(ports: Vec<Port>) -> Self {
+    /// The HAL of a box with the ports in `table`, whose interfaces it finds in `sysfs` (normally
+    /// [`interfaces::SYSFS`]). Making it changes nothing on the box: the HAL waits for the core.
+    pub fn new(table: PortTable, sysfs: impl Into<PathBuf>) -> Self {
+        let sysfs = sysfs.into();
+        let ports = table.resolve(&interfaces::found(&sysfs).unwrap_or_default());
         DebianHal {
-            ports,
+            table,
+            sysfs,
+            ports: std::sync::Mutex::new(ports),
             clock: Clock::default(),
             areas: Mutex::default(),
             observations: Arc::default(),
@@ -120,6 +136,28 @@ impl DebianHal {
     /// started with `--ssh`.
     pub fn admitting_ssh(self) -> Self {
         DebianHal { ssh: true, ..self }
+    }
+
+    /// Each port with the interface that is it now, found again each time: a NIC unplugged and
+    /// plugged in again (a USB NIC) keeps its port, and the name its interface had. When the
+    /// interfaces can't be listed, the ports stand as the HAL last found them.
+    pub fn ports(&self) -> Vec<Port> {
+        let mut last = self.ports.lock().unwrap_or_else(|p| p.into_inner());
+        match interfaces::found(&self.sysfs) {
+            Ok(found) => {
+                let ports = self.table.resolve_after(&found, &last);
+                for (before, now) in last.iter().zip(&ports) {
+                    match (&before.interface, &now.interface) {
+                        (Some(name), None) => tracing::info!("port {}: {name} is gone", now.number),
+                        (None, Some(name)) => tracing::info!("port {}: {name} is there", now.number),
+                        _ => {}
+                    }
+                }
+                *last = ports;
+            }
+            Err(e) => tracing::warn!("can't list the network interfaces: {e}"),
+        }
+        last.clone()
     }
 
     /// Its clock, which the program runs on the box's timer ([`Clock::run`]).
@@ -173,14 +211,15 @@ impl DebianHal {
                     continue;
                 }
             };
-            for held in schedule.due(&upstream::held(&self.ports, &links), Instant::now()) {
+            let ports = self.ports();
+            for held in schedule.due(&upstream::held(&ports, &links), Instant::now()) {
                 checks.push(Box::pin(async move {
                     let result = internet::check(&held).await;
                     (held, result)
                 }));
             }
             let offers = self.heard().offers(Instant::now());
-            let upstreams = obtained.upstreams(&self.ports, &links, &offers, Time(jiff::Timestamp::now()));
+            let upstreams = obtained.upstreams(&ports, &links, &offers, Time(jiff::Timestamp::now()));
             if let Some(path) = kept.as_ref().filter(|_| obtained != saved) {
                 saved = obtained.clone();
                 let json = serde_json::to_string(&obtained).expect("JSON");
@@ -189,7 +228,7 @@ impl DebianHal {
                 }
             }
             self.observations.upstreams(upstreams);
-            self.follow_wan_dns(&links).await;
+            self.follow_wan_dns(&ports, &links).await;
         }
     }
 
@@ -234,7 +273,7 @@ impl DebianHal {
                 }
             }
             match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
-                Ok(links) => look = Look::new(&self.ports, &links),
+                Ok(links) => look = Look::new(&self.ports(), &links),
                 Err(e) => tracing::debug!("can't list the links: {e}"),
             }
             self.heard().keep_only(&look.ports());
@@ -266,10 +305,10 @@ impl DebianHal {
 
     /// Points the resolver at the DNS servers the WAN lease names in `links`, when they changed.
     /// A call converging now reads them itself, so this waits for nothing.
-    async fn follow_wan_dns(&self, links: &[readback::networkd::Link]) {
+    async fn follow_wan_dns(&self, ports: &[Port], links: &[readback::networkd::Link]) {
         let Ok(mut areas) = self.areas.try_lock() else { return };
         let Some(networks) = &areas.networks else { return };
-        let forwarders = upstream::wan_dns(&self.ports, networks.wan, links);
+        let forwarders = upstream::wan_dns(ports, networks.wan, links);
         if forwarders == areas.forwarders {
             return;
         }
@@ -294,7 +333,7 @@ impl DebianHal {
     /// the HAL leaves the DHCP server, the firewall and the shaping as they are, so a HAL restart
     /// changes nothing.
     async fn converge(&self, areas: &mut Areas) -> Result<(), HalError> {
-        let Some(os) = self.render(areas).await? else { return Ok(()) };
+        let Some(os) = self.render(areas, &self.ports()).await? else { return Ok(()) };
         converge::networks(&os).await.map_err(failed)?;
         // The bridge may have new ports: the probe asks on them at once.
         self.ask_now.notify_one();
@@ -309,7 +348,7 @@ impl DebianHal {
     /// Converges the firewall and the shaping to `areas`, each once the areas it needs have been
     /// handed. Until then the HAL leaves it as it is.
     async fn converge_traffic(&self, areas: &mut Areas) -> Result<(), HalError> {
-        match self.render(areas).await? {
+        match self.render(areas, &self.ports()).await? {
             Some(os) => Self::traffic(&os, areas).await,
             None => Ok(()),
         }
@@ -326,12 +365,13 @@ impl DebianHal {
         }
     }
 
-    /// The OS configuration for `areas`, once the networks area has been handed.
-    async fn render(&self, areas: &Areas) -> Result<Option<Os>, HalError> {
+    /// The OS configuration for `areas` on `ports` as they are now, once the networks area has been
+    /// handed.
+    async fn render(&self, areas: &Areas, ports: &[Port]) -> Result<Option<Os>, HalError> {
         let Some(networks) = areas.networks.clone() else { return Ok(None) };
         let dhcp = match &areas.dhcp {
             Some(dhcp) => dhcp.clone(),
-            None => Dhcp { ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, &self.ports) },
+            None => Dhcp { ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, ports) },
         };
         let internet_off = match (&areas.internet_off, &areas.reachability) {
             (Some(off), _) => off.groups().map(render::nftables::mark).collect(),
@@ -349,7 +389,7 @@ impl DebianHal {
             rate_limits: areas.rate_limits.clone(),
             ssh: self.ssh,
         };
-        render::render(&desired, &self.ports).map(Some).map_err(HalError::Failed)
+        render::render(&desired, ports).map(Some).map_err(HalError::Failed)
     }
 
     /// Keeps the internet off area by the HAL's own `timer`, for as long as the HAL runs: it wakes
@@ -382,8 +422,9 @@ impl DebianHal {
 
     /// The drift loop, for as long as the HAL runs ([`crate::drift`]): it reads back every area the
     /// core has handed in this run `every` so often, the firewall at once on any change to the
-    /// ruleset, and the firewall and the rate limits when a link appears, each event after a
-    /// second of quiet. What differs is converged back and reported.
+    /// ruleset, and the networks area, the firewall and the rate limits when a link appears (a NIC
+    /// plugged in again), each event after a second of quiet. What differs is converged back and
+    /// reported.
     #[cfg(target_os = "linux")]
     pub async fn watch_drift(&self, every: Duration) {
         use crate::{drift::Pending, events};
@@ -423,7 +464,8 @@ impl DebianHal {
     /// nor races a call of the core or the internet off area's timer.
     pub async fn read_back(&self, scope: Scope, by: Option<&Change>) {
         let mut areas = self.areas.lock().await;
-        let os = match self.render(&areas).await {
+        let ports = self.ports();
+        let os = match self.render(&areas, &ports).await {
             Ok(Some(os)) => os,
             Ok(None) => return,
             Err(e) => {
@@ -469,7 +511,9 @@ impl DebianHal {
             }
         }
         if let Some(firewall) = os.firewall.as_ref().filter(|_| scope.firewall) {
-            match converge::firewall_drifted(firewall, &areas.converged).await {
+            // A gone port's chains wait for its NIC: they are read back once it is there again.
+            let held = render::black_hole::gone_chains(&ports);
+            match converge::firewall_drifted(firewall, &areas.converged, &held).await {
                 Ok(Some(differences)) if !differences.is_empty() => {
                     let repaired = converge::firewall(firewall, &mut areas.converged).await.map_err(failed).is_ok();
                     let mut by_area: BTreeMap<Area, Vec<String>> = BTreeMap::new();
@@ -550,11 +594,7 @@ fn failed(e: String) -> HalError {
 #[async_trait]
 impl Hal for DebianHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
-        Ok(Handshake {
-            contract_version: CONTRACT_VERSION,
-            product: PRODUCT.into(),
-            ports: self.ports.iter().map(|p| p.number).collect(),
-        })
+        Ok(Handshake { contract_version: CONTRACT_VERSION, product: PRODUCT.into(), ports: self.table.numbers() })
     }
 
     async fn now(&self) -> Result<ClockReading, HalError> {
@@ -576,7 +616,7 @@ impl Hal for DebianHal {
         // The resolver follows the LAN address, and the DNS servers the WAN lease names now.
         if let Ok(links) = tools::networkd_links().await {
             let wan = areas.networks.as_ref().and_then(|n| n.wan);
-            areas.forwarders = upstream::wan_dns(&self.ports, wan, &links);
+            areas.forwarders = upstream::wan_dns(&self.ports(), wan, &links);
         }
         self.converge_resolver(&mut areas).await
     }
@@ -637,11 +677,10 @@ impl Hal for DebianHal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::Nic;
 
     fn hal() -> DebianHal {
-        let port = |number, name: &str| Port { number, nic: Nic::Name(name.into()), interface: None };
-        DebianHal::new(vec![port(1, "wp1"), port(2, "wp2")])
+        // No interface is there: the ports wait for their NICs.
+        DebianHal::new(PortTable::parse("name wp1\nname wp2\n").unwrap(), "/nonexistent")
     }
 
     #[tokio::test]

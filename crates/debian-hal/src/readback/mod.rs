@@ -127,8 +127,9 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
 }
 
 /// As [`networks`], for the drift loop, which reads back at any moment: a link networkd is still on
-/// its way to configuring ([`crate::drift::link_settling`]) is no difference yet, unless it goes by
-/// a file that isn't the HAL's. The next readback looks again.
+/// its way to configuring ([`crate::drift::link_settling`]) is no difference yet, nor is the bridge it
+/// is in or not yet (a port whose NIC just came back), unless it goes by a file that isn't the
+/// HAL's. The next readback looks again.
 pub fn networks_drifted(os: &Os, seen: &Seen) -> Vec<String> {
     let mut seen = seen.clone();
     for link in &mut seen.networkd {
@@ -136,6 +137,9 @@ pub fn networks_drifted(os: &Os, seen: &Seen) -> Vec<String> {
         if crate::drift::link_settling(&link.state) {
             link.state = "configured".into();
             link.network_file.get_or_insert_with(|| format!("{DIRECTORY}/{}", ours.file));
+            if let Some(listed) = seen.links.iter_mut().find(|l| l.name == link.name) {
+                listed.master = os.bridge.members.contains(&link.name).then(|| BRIDGE.to_string());
+            }
         }
     }
     networks(os, &seen)
@@ -274,6 +278,8 @@ mod tests {
         let (os, mut seen) = recorded();
         seen.networkd[2].state = "pending".into();
         seen.networkd[2].network_file = None;
+        // Not in the bridge yet, as a port whose NIC just came back.
+        seen.links.iter_mut().find(|l| l.name == "wp2").unwrap().master = None;
         seen.networkd[4].state = "configuring".into();
         let mut foreign = seen.clone();
         foreign.networkd[2].network_file = Some("/run/systemd/network/05-by-hand.network".into());

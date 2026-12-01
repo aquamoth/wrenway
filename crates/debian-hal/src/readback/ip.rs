@@ -22,8 +22,11 @@ pub struct SeenRule {
 impl SeenRule {
     /// The rule, when it is one of the shape the HAL writes: from anywhere, perhaps only for sockets
     /// bound to one interface, to a table.
+    /// A rule for an interface that is gone (`"oif_detached": null`, a NIC unplugged) is the same
+    /// rule: it holds again for the interface by that name when it is back.
     pub fn plain(&self) -> Option<Rule> {
         let mut more = self.more.clone();
+        more.remove("oif_detached");
         let oif = match more.remove("oif") {
             None => None,
             Some(Value::String(oif)) => Some(oif),
@@ -170,6 +173,14 @@ mod tests {
 
         let plain: Vec<Option<Rule>> = rules.iter().map(SeenRule::plain).collect();
         assert_eq!(plain, [None, None, None, Some(Rule::lookup(903, 254))]);
+    }
+
+    #[test]
+    fn a_rule_for_an_interface_that_is_gone_is_the_same_rule() {
+        // As ip lists it once the interface is deleted.
+        let rules = rules(r#"[{"priority":1102,"src":"all","oif":"wp2","oif_detached":null,"table":"102"}]"#).unwrap();
+
+        assert_eq!(rules[0].plain(), Some(Rule { oif: Some("wp2".into()), ..Rule::lookup(1102, 102) }));
     }
 
     #[test]

@@ -15,11 +15,11 @@ use super::{
 };
 
 /// How often the HAL reads back here, unless a test waits out the real period.
-const SOON: u64 = 2;
+pub(super) const SOON: u64 = 2;
 
 /// How long a drift the HAL reads back on its own takes at most to be put back and reported: its
 /// period, then the convergence.
-fn within(period: u64) -> Duration {
+pub(super) fn within(period: u64) -> Duration {
     Duration::from_secs(period + 10)
 }
 
@@ -46,7 +46,7 @@ async fn the_box(bed: &Testbed, core: &Core, period: Option<u64>, reachability: 
 }
 
 /// The drift in `area` the core hears after the first `since` observations, within `within`.
-async fn drift(core: &Core, since: usize, area: &str, within: Duration) -> Drift {
+pub(super) async fn drift(core: &Core, since: usize, area: &str, within: Duration) -> Drift {
     let heard = core
         .heard(since, within, |o| o.drift.as_ref().is_some_and(|d| d.area == area))
         .await
@@ -55,7 +55,7 @@ async fn drift(core: &Core, since: usize, area: &str, within: Duration) -> Drift
 }
 
 /// Waits up to ten seconds for `client` to answer from `to` again.
-async fn answers_again(bed: &Testbed, client: &Client, to: &str) -> bool {
+pub(super) async fn answers_again(bed: &Testbed, client: &Client, to: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if bed.ping(client, to).await {

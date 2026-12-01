@@ -81,13 +81,12 @@ mod linux {
             Some(socket) => Listener::handed_over(socket).map_err(|e| format!("the socket systemd passed: {e}"))?,
             None => cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?,
         };
-        let ports = ports(&cli.ports)?;
-        tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&ports));
+        let hal = DebianHal::new(table(&cli.ports)?, interfaces::SYSFS);
+        tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&hal.ports()));
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
         let internet_off_timer =
             Timerfd::new().map_err(|e| format!("can't make the internet off area's timer: {e}"))?;
-        let hal = DebianHal::new(ports);
         let hal = Arc::new(if cli.ssh { hal.admitting_ssh() } else { hal });
         // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
         // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
@@ -113,17 +112,15 @@ mod linux {
         }
     }
 
-    /// The ports: by the model's table when there is one, else by the general rule, each with its
-    /// interface now.
-    fn ports(table: &std::path::Path) -> Result<Vec<Port>, String> {
+    /// The port table: the model's when there is one, else the general rule over the NICs found now.
+    fn table(table: &std::path::Path) -> Result<PortTable, String> {
         let found = interfaces::found(std::path::Path::new(interfaces::SYSFS))
             .map_err(|e| format!("can't list the network interfaces: {e}"))?;
-        let table = match std::fs::read_to_string(table) {
-            Ok(text) => PortTable::parse(&text).map_err(|e| format!("{}: {e}", table.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PortTable::general_rule(&found),
-            Err(e) => return Err(format!("{}: {e}", table.display())),
-        };
-        Ok(table.resolve(&found))
+        match std::fs::read_to_string(table) {
+            Ok(text) => PortTable::parse(&text).map_err(|e| format!("{}: {e}", table.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PortTable::general_rule(&found)),
+            Err(e) => Err(format!("{}: {e}", table.display())),
+        }
     }
 
     fn describe(ports: &[Port]) -> String {

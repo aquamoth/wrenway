@@ -17,14 +17,20 @@
 //!
 //! Each port gets chains of its own, hooked on its interface alone, so a port that comes and goes
 //! adds or deletes only its own chains. On kernel 6.12 a chain hooked on an interface that goes
-//! away (a replugged USB NIC) is deleted with it: the readback then misses that chain, and the
-//! converger adds it again. A port with no interface now gets none.
+//! away (a replugged USB NIC) is deleted with it; on 7.0 it stays, and hooks the new interface by
+//! its name. A port with no interface now gets none, and while its NIC is gone its chains are none
+//! of the drift loop's business ([`gone_chains`]), whichever kernel. When the NIC is back, a chain
+//! the kernel took away, or the HAL left out of a load meanwhile, is missing: the converger adds it
+//! again and the drift loop reports it.
 
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::nftables::{Chain, Element, Family, HARDWARE_ADDRESS, Hook, Set, Table, drop, ether, hardware_address, is};
+use super::nftables::{
+    Chain, Element, Family, HARDWARE_ADDRESS, Hook, Set, TABLE, Table, drop, ether, hardware_address, is,
+};
+use crate::ports::Port;
 
 /// The prefix of each line the black hole logs: it names the group, as the core does.
 pub const LOG_PREFIX: &str = "wrenway black_hole: ";
@@ -63,6 +69,19 @@ pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, 
         sets: vec![Set { name: SET.into(), key: HARDWARE_ADDRESS, map: None, elements }],
         chains,
     })
+}
+
+/// The chains of each port whose NIC is gone (by family, table and name, as nft lists them), which
+/// the drift loop leaves out until it is back: kernel 6.12 deleted them with the interface, 7.0 kept
+/// them.
+pub fn gone_chains(ports: &[Port]) -> BTreeSet<(String, String, String)> {
+    let key = |chain: String| (Family::Netdev.as_str().to_string(), TABLE.to_string(), chain);
+    ports
+        .iter()
+        .filter(|p| p.gone())
+        .filter_map(|p| p.name.as_deref())
+        .flat_map(|name| [key(ingress(name)), key(egress(name))])
+        .collect()
 }
 
 /// The chain on `port`'s ingress.
@@ -241,6 +260,54 @@ mod tests {
         let kinds = kinds(&plan(&rendered, true, &seen));
         assert!(kinds.contains(&"add chain ingress_wp2".to_string()), "{kinds:?}");
         assert!(!kinds.iter().any(|k| k.starts_with("delete")), "{kinds:?}");
+    }
+
+    /// The suite's ports, `wp2`'s NIC gone.
+    fn wp2_gone() -> Vec<Port> {
+        let mut ports = crate::render::tests::ports();
+        ports[1].interface = None;
+        ports
+    }
+
+    fn without_wp2(structure: &crate::readback::nftables::Structure) -> crate::readback::nftables::Structure {
+        structure.without(&gone_chains(&wp2_gone()))
+    }
+
+    #[test]
+    fn while_a_ports_nic_is_gone_its_chains_are_left_out_whether_the_kernel_kept_them_or_not() {
+        let (kept, loaded) = recorded();
+        let mut taken = kept.clone();
+        taken.structure = without_wp2(&kept.structure);
+        let rendered = rendered(&["wp3".to_string()].into(), &["02:00:00:00:00:66"]);
+
+        assert_eq!(
+            gone_chains(&wp2_gone()).into_iter().map(|(_, _, c)| c).collect::<Vec<_>>(),
+            ["egress_wp2", "ingress_wp2"]
+        );
+        for (kernel, seen) in [("7.0", &kept), ("6.12", &taken)] {
+            let mut seen = seen.clone();
+            seen.structure = without_wp2(&seen.structure);
+            let differences = firewall(&rendered, Some(&without_wp2(&loaded.baseline)), &seen);
+            assert_eq!(differences, Vec::<String>::new(), "on {kernel}");
+        }
+    }
+
+    #[test]
+    fn a_port_back_after_the_rules_were_loaded_without_it_misses_its_chains() {
+        // The rules loaded while wp2's NIC was gone, then wp2 back.
+        let (mut seen, _) = recorded();
+        seen.structure = without_wp2(&seen.structure);
+        let while_gone = rendered(&["wp3".to_string()].into(), &["02:00:00:00:00:66"]);
+        let loaded = Loaded { rendered: while_gone.structure(), baseline: seen.structure.clone() };
+        let back = rendered(&served(), &["02:00:00:00:00:66"]);
+
+        assert_eq!(
+            firewall(&back, Some(&loaded.baseline), &seen),
+            ["the chain netdev wrenway ingress_wp2 is missing", "the chain netdev wrenway egress_wp2 is missing"]
+        );
+        assert!(must_load(&back, Some(&loaded), &seen));
+        let kinds = kinds(&plan(&back, true, &seen));
+        assert!(kinds.contains(&"add chain ingress_wp2".to_string()), "{kinds:?}");
     }
 
     #[test]

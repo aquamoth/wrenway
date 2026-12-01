@@ -1,5 +1,5 @@
 //! networkd's files, as the HAL writes them into `/run/systemd/network/`: the LAN bridge, and one
-//! `.network` file per port that has an interface now.
+//! `.network` file per port whose interface has a name in this run.
 //!
 //! - **The bridge** (`10-wrenway-lan.netdev` and `.network`) holds the LAN address, with or without
 //!   carrier.
@@ -11,7 +11,9 @@
 //! Every port is brought up, so carrier is seen, and has no IPv6 (it is off on the box). The bridge
 //! and its ports are kept up (`ActivationPolicy=always-up`); a port with a DHCP client is only
 //! brought up, since `always-up` would keep its lease, and its address, after its cable is pulled.
-//! Ports are matched by their interface's name now.
+//! Ports are matched by their interface's name, the one it has now or last had ([`Port::name`]): a
+//! port whose NIC is gone keeps its file, so networkd configures the new interface by itself when
+//! the NIC comes back with that name.
 
 use std::{collections::BTreeMap, fmt::Write, net::Ipv4Addr};
 
@@ -33,7 +35,7 @@ pub struct Lan {
 pub struct Files {
     /// Each file's contents, by its name in [`DIRECTORY`].
     pub files: BTreeMap<String, String>,
-    /// Each link networkd should configure (the bridge, and every port with an interface), by its
+    /// Each link networkd should configure (the bridge, and every port with an interface now), by its
     /// interface's name.
     pub links: BTreeMap<String, Link>,
 }
@@ -58,20 +60,20 @@ pub fn files(lan: &Lan, ports: &[Port], served: impl Fn(&Port) -> bool) -> Files
         format!("{}[Network]\nAddress={}/{}\n{}", head(BRIDGE, LAN_UP), lan.address, lan.prefix, LAN_SIDE),
     );
     for port in ports {
-        let Some(interface) = &port.interface else { continue };
+        let Some(interface) = &port.name else { continue };
         let name = port_file(port.number);
-        if served(port) {
-            out.add(
-                interface,
-                name,
-                false,
-                format!("{}[Network]\nBridge={BRIDGE}\n{LAN_SIDE}", head(interface, LAN_UP)),
-            );
+        let (dhcp_client, text) = if served(port) {
+            (false, format!("{}[Network]\nBridge={BRIDGE}\n{LAN_SIDE}", head(interface, LAN_UP)))
         } else {
             let mut text = format!("{}[Network]\nDHCP=ipv4\n{NO_IPV6}\n[DHCPv4]\n", head(interface, UP));
             let _ = write!(text, "RouteTable={}\nUseHostname=no\nDenyList={}\n", TABLES + port.number, lan.address);
-            out.add(interface, name, true, text);
+            (true, text)
+        };
+        // A link networkd can configure only while it is there.
+        if port.interface.is_some() {
+            out.links.insert(interface.clone(), Link { file: name.clone(), dhcp_client });
         }
+        out.files.insert(name, text);
     }
     out
 }
@@ -153,9 +155,11 @@ mod tests {
     }
 
     #[test]
-    fn a_port_with_no_interface_now_has_no_file() {
+    fn a_port_whose_nic_is_gone_keeps_its_file_and_one_never_plugged_in_has_none() {
         let mut ports = ports();
         ports[0].interface = None;
+        ports[1].interface = None;
+        ports[1].name = None;
 
         let files = files(&lan(), &ports, |_| true);
 
@@ -165,10 +169,12 @@ mod tests {
             [
                 "10-wrenway-lan.netdev",
                 "10-wrenway-lan.network",
-                "20-wrenway-port-2.network",
+                "20-wrenway-port-1.network",
                 "20-wrenway-port-3.network"
             ]
         );
-        assert!(!files.links.contains_key("wp1"));
+        assert!(files.files["20-wrenway-port-1.network"].starts_with("[Match]\nName=wp1\n"));
+        let links: Vec<&str> = files.links.keys().map(String::as_str).collect();
+        assert_eq!(links, ["lan", "wp3"], "networkd configures only the links there now");
     }
 }

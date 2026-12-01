@@ -483,6 +483,41 @@ impl Testbed {
         self.isp_into(port).await;
     }
 
+    /// Pulls `port`'s NIC out of the box, as a USB NIC unplugged: its interface, `wpN`, is gone, and
+    /// the far end of its cable with it. Whatever the cable led to keeps its place.
+    pub async fn unplug_nic(&self, port: u32) {
+        self.run(&format!("ip link del wp{port}\n")).await;
+    }
+
+    /// Plugs `port`'s NIC back in, after [`Self::unplug_nic`], its cable leading to `switch` again:
+    /// the kernel makes a new interface with the same name, `wpN`, with nothing of the old one's.
+    pub async fn plug_nic_back(&self, port: u32, switch: &Switch) {
+        let switch = &switch.name;
+        self.run(&format!(
+            "set -e\n\
+             ip link add wp{port} type veth peer name cable{port} netns {switch}\n\
+             nsenter --net=/run/netns/{switch} sh -ec '\
+               ip link set cable{port} master br0\n\
+               ip link set cable{port} up'\n\
+             {}",
+            until_forwarding(Some(switch), &format!("cable{port}"))
+        ))
+        .await;
+    }
+
+    /// Plugs `port`'s NIC back in, after [`Self::unplug_nic`], its cable leading to the ISP again,
+    /// whose DHCP server starts again on the new cable.
+    pub async fn plug_nic_back_to_isp(&self, port: u32) {
+        self.run(&format!(
+            "set -e\n\
+             ip link add wp{port} type veth peer name cable{port} netns unplugged\n\
+             systemctl stop wrenway-isp-dhcp\n"
+        ))
+        .await;
+        self.isp_into(port).await;
+        self.run(&isp_dhcp(ISP_DNS[0])).await;
+    }
+
     /// Plugs another router into `port`, as an owner who leaves an old router on the LAN side does:
     /// a namespace, `old-router`, at [`FOREIGN_ROUTER`], whose DHCP server hands out addresses from
     /// `192.0.2.100` up, naming itself the router, and keeps the leases it handed out

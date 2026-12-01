@@ -201,8 +201,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     if let Some(wan) = networks.wan {
         rules.insert(Rule::lookup(WAN_PICK, TABLES + wan));
     }
+    // By name, so a rule stays while its port's NIC is gone, and holds for the NIC when it is back.
     for port in ports.iter().filter(|p| !served(p)) {
-        if let Some(interface) = &port.interface {
+        if let Some(interface) = &port.name {
             rules.insert(Rule {
                 oif: Some(interface.clone()),
                 ..Rule::lookup(BOUND + port.number, TABLES + port.number)
@@ -210,11 +211,14 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         }
     }
 
+    // The WAN's interface by name, for the rules that match it by name; and the one there now, which
+    // shaping needs.
+    let wan_name = wan.and_then(|p| p.name.as_deref());
     let wan_interface = wan.and_then(|p| p.interface.as_deref());
     let throttled = desired.rate_limits.as_ref().map(rate_limits::throttled).transpose()?;
     let firewall = match &desired.reachability {
         Some(reachability) => {
-            let mut ruleset = nftables::ruleset(wan_interface, reachability)?;
+            let mut ruleset = nftables::ruleset(wan_name, reachability)?;
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
                 internet_off::add(inet, &desired.internet_off);
             }
@@ -253,7 +257,7 @@ fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
         Sysctl::set("net/ipv4/conf/all/rp_filter", "0"),
         Sysctl::set("net/ipv4/conf/default/rp_filter", "0"),
     ];
-    let interfaces = ports.iter().filter_map(|p| p.interface.as_deref()).chain([BRIDGE]);
+    let interfaces = ports.iter().filter_map(|p| p.name.as_deref()).chain([BRIDGE]);
     sysctls.extend(
         interfaces.map(|i| Sysctl {
             if_missing: IfMissing::Skip,
@@ -284,7 +288,12 @@ pub(crate) mod tests {
     /// The behaviour suite's box: three ports, all plugged in.
     pub fn ports() -> Vec<Port> {
         (1..=3)
-            .map(|n| Port { number: n, nic: Nic::Name(format!("wp{n}")), interface: Some(format!("wp{n}")) })
+            .map(|n| Port {
+                number: n,
+                nic: Nic::Name(format!("wp{n}")),
+                interface: Some(format!("wp{n}")),
+                name: Some(format!("wp{n}")),
+            })
             .collect()
     }
 
@@ -352,6 +361,7 @@ pub(crate) mod tests {
     fn sockets_bound_to_a_port_with_a_dhcp_client_look_up_its_own_table_wan_or_not() {
         let mut ports = ports();
         ports[1].interface = None;
+        ports[1].name = None;
 
         let os = render(&desired(Some(1), &[3]), &ports).unwrap();
 
@@ -362,7 +372,7 @@ pub(crate) mod tests {
                 "priority 1001: lookup 101",
                 "priority 1101: oif wp1 lookup 101",
             ],
-            "port 2 is unplugged, and port 3 is served"
+            "port 2 hasn't been plugged in, and port 3 is served"
         );
         let none_served = render(&desired(None, &[]), &self::ports()).unwrap();
         assert_eq!(
@@ -373,6 +383,37 @@ pub(crate) mod tests {
                 "priority 1103: oif wp3 lookup 103"
             ]
         );
+    }
+
+    #[test]
+    fn while_a_ports_nic_is_gone_what_matches_its_name_stays_and_what_needs_its_device_waits() {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.reachability = Some(nftables::tests::reachability());
+        desired.rate_limits = Some(rate_limits::tests::rate_limits());
+        let all_there = render(&desired, &ports()).unwrap();
+        let mut gone = ports();
+        gone[0].interface = None;
+        gone[1].interface = None;
+
+        let os = render(&desired, &gone).unwrap();
+
+        assert_eq!(os.networkd.files, all_there.networkd.files, "networkd's files stay");
+        assert_eq!(rules(&os), rules(&all_there), "the WAN's rules stay");
+        assert_eq!(os.sysctls, all_there.sysctls, "the ports' own sysctls are skipped while they are gone");
+        let firewall = os.firewall.unwrap();
+        let inet = |r: &nftables::Ruleset| r.tables.iter().find(|t| t.family == nftables::Family::Inet).cloned();
+        assert_eq!(inet(&firewall), inet(all_there.firewall.as_ref().unwrap()), "NAT out of the WAN stays");
+        assert_eq!(os.bridge.members, ["wp3".to_string()].into(), "only an interface there can be in the bridge");
+        let netdev = firewall.tables.iter().find(|t| t.family == nftables::Family::Netdev).unwrap();
+        let chains: Vec<&str> = netdev.chains.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            chains,
+            ["ingress_wp3", "egress_wp3", rate_limits::DOWN_CHAIN],
+            "no chain hooks a device that is gone"
+        );
+        let shaping = os.shaping.unwrap();
+        assert_eq!(shaping.shapers.keys().collect::<Vec<_>>(), ["lan"], "no HTB on a WAN that is gone");
+        assert_eq!(shaping.unshaped, ["wp3".to_string()].into());
     }
 
     #[test]

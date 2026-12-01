@@ -9,9 +9,11 @@
 //! - **any change to the nftables ruleset** (the kernel's `NFNLGRP_NFTABLES` group): the firewall,
 //!   since one command can open or close the whole box. The kernel names the process behind each
 //!   change ([`changes`]), which the drift's detail carries.
-//! - **a new link**, such as a USB NIC plugged in again ([`Links`]): the firewall, since kernel 6.12
-//!   drops a `netdev` chain hooked only on a device that goes away, and the rate limits, since a new
-//!   device has no qdiscs.
+//! - **a new link**, such as a USB NIC plugged in again ([`Links`]): the networks area, since the new
+//!   interface is in no bridge until networkd puts it there; the firewall, since kernel 6.12 drops a
+//!   `netdev` chain hooked only on a device that goes away; and the rate limits, since a new device
+//!   has no qdiscs. While a port's NIC is gone, what needs its device waits for it: nothing about it
+//!   is a drift until it is back ([`crate::render::black_hole::gone_chains`]).
 //!
 //! Each readback that finds a difference converges the area back at once, then sends one `drift`
 //! per area: the differences in the HAL's words ([`detail`]), and whether converging worked.
@@ -108,7 +110,7 @@ impl Scope {
     /// A change to the ruleset's.
     pub const FIREWALL: Scope = Scope { firewall: true, ..Scope::NOTHING };
     /// A new link's.
-    pub const NEW_LINK: Scope = Scope { firewall: true, shaping: true, ..Scope::NOTHING };
+    pub const NEW_LINK: Scope = Scope { networks: true, firewall: true, shaping: true, ..Scope::NOTHING };
     const NOTHING: Scope = Scope { networks: false, dhcp: false, resolver: false, firewall: false, shaping: false };
 
     fn and(self, other: Scope) -> Scope {
@@ -402,7 +404,7 @@ mod tests {
 
         assert_eq!(pending.due(), Some(start + Duration::from_millis(1900)));
         let (scope, by) = pending.take();
-        assert_eq!(scope, Scope { firewall: true, shaping: true, ..Scope::default() });
+        assert_eq!(scope, Scope { networks: true, firewall: true, shaping: true, ..Scope::default() });
         assert_eq!(by, Some(Change { pid: 1, process: "nft".into() }), "the last process the kernel named");
         assert_eq!(pending, Pending::default());
     }

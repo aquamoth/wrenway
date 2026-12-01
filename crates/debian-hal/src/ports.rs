@@ -10,7 +10,10 @@
 //!
 //! Either way the table is fixed for the run, and each port is found again by where it sits
 //! ([`PortTable::resolve`]): a USB NIC that is unplugged keeps its port, with no interface, until
-//! it is plugged in again, perhaps under another name.
+//! it is plugged in again, perhaps under another name. The HAL resolves the table again each time
+//! it looks ([`PortTable::resolve_after`]), so a port also keeps the name its interface last had:
+//! what matches by name (networkd's files, routing rules, nftables rules) stays in place while the
+//! NIC is gone, and takes the new interface by itself when it comes back with that name.
 
 use std::cmp::Ordering;
 
@@ -53,6 +56,17 @@ pub struct Port {
     pub nic: Nic,
     /// The interface now; none while its NIC is unplugged.
     pub interface: Option<String>,
+    /// Its interface's name: the one it has now, else the last one it had in this run. A port
+    /// named in the table by its interface's name always has that one. None for a NIC on a bus
+    /// that hasn't been plugged in since the HAL started.
+    pub name: Option<String>,
+}
+
+impl Port {
+    /// Whether its NIC is gone, with an interface it had by `name` ([`Port::name`]).
+    pub fn gone(&self) -> bool {
+        self.interface.is_none() && self.name.is_some()
+    }
 }
 
 /// Every port of the box in order, port 1 first.
@@ -103,15 +117,30 @@ impl PortTable {
 
     /// Each port, with the interface that is it among those found now.
     pub fn resolve(&self, found: &[Found]) -> Vec<Port> {
+        self.resolve_after(found, &[])
+    }
+
+    /// As [`Self::resolve`], each port keeping the name it had `before` while its NIC is gone.
+    pub fn resolve_after(&self, found: &[Found], before: &[Port]) -> Vec<Port> {
         self.0
             .iter()
             .zip(1..)
-            .map(|(nic, number)| Port {
-                number,
-                nic: nic.clone(),
-                interface: found.iter().find(|f| f.is(nic)).map(|f| f.name.clone()),
+            .map(|(nic, number)| {
+                let interface = found.iter().find(|f| f.is(nic)).map(|f| f.name.clone());
+                let name = match nic {
+                    Nic::Name(name) => Some(name.clone()),
+                    _ => interface.clone().or_else(|| {
+                        before.iter().find(|p| p.number == number && &p.nic == nic).and_then(|p| p.name.clone())
+                    }),
+                };
+                Port { number, nic: nic.clone(), interface, name }
             })
             .collect()
+    }
+
+    /// The ports' numbers, plugged in or not.
+    pub fn numbers(&self) -> Vec<u32> {
+        (1..).take(self.0.len()).collect()
     }
 }
 
@@ -210,6 +239,27 @@ mod tests {
 
         assert_eq!(interfaces(&unplugged), [(1, Some("eno1")), (2, None)]);
         assert_eq!(interfaces(&plugged_in_again), [(1, Some("eno1")), (2, Some("enx2"))]);
+    }
+
+    #[test]
+    fn a_port_whose_nic_is_gone_keeps_the_name_it_last_had_until_it_is_back() {
+        let path = format!("{HUB}/2-1/2-1:1.0");
+        let table = PortTable::parse(&format!("pci 0000:00:1f.6\nusb {path}\nname wp3\n")).unwrap();
+        let names = |ports: &[Port]| ports.iter().map(|p| (p.name.clone(), p.gone())).collect::<Vec<_>>();
+        let on_board = pci("eno1", "0000:00:1f.6");
+
+        let never_seen = table.resolve(std::slice::from_ref(&on_board));
+        let plugged_in = table.resolve_after(&[on_board.clone(), usb("enx1", &path), veth("wp3")], &never_seen);
+        let unplugged = table.resolve_after(std::slice::from_ref(&on_board), &plugged_in);
+        let still_unplugged = table.resolve_after(std::slice::from_ref(&on_board), &unplugged);
+        let back = table.resolve_after(&[on_board, usb("enx1", &path), veth("wp3")], &still_unplugged);
+
+        let some = |n: &str| Some(n.to_string());
+        assert_eq!(names(&never_seen), [(some("eno1"), false), (None, false), (some("wp3"), true)]);
+        assert_eq!(names(&still_unplugged), [(some("eno1"), false), (some("enx1"), true), (some("wp3"), true)]);
+        assert_eq!(interfaces(&still_unplugged), [(1, Some("eno1")), (2, None), (3, None)]);
+        assert_eq!(back, plugged_in);
+        assert_eq!(table.numbers(), [1, 2, 3], "every port, plugged in or not");
     }
 
     #[test]

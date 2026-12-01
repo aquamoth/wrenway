@@ -104,6 +104,16 @@ pub fn by_set(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) 
                 differences.push(format!("the rules of {} aren't as the HAL loaded them", name(chain)));
             }
         }
+        // A chain the HAL wants now but loaded with neither: one hooked on a port whose NIC came
+        // back since the HAL last loaded the rules.
+        for table in &rendered.tables {
+            for chain in &table.chains {
+                let key = (table.family.as_str().to_string(), TABLE.to_string(), chain.name.clone());
+                if counts(&key) && !baseline.chains.contains_key(&key) && !seen.chains.contains_key(&key) {
+                    differences.push(format!("the chain {} is missing", name(&key)));
+                }
+            }
+        }
     }
     for (key, desired) in rendered.elements() {
         let at = listed_key(&key);
@@ -122,6 +132,18 @@ pub fn by_set(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) 
         }
     }
     differences.into_iter().map(|d| (None, d)).chain(about_sets).collect()
+}
+
+impl Structure {
+    /// The same, without `chains` (by family, table and name) and their rules.
+    pub fn without(&self, chains: &BTreeSet<(String, String, String)>) -> Structure {
+        let keep = |key: &(String, String, String)| !chains.contains(key);
+        Structure {
+            chains: self.chains.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            rules: self.rules.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            sets: self.sets.clone(),
+        }
+    }
 }
 
 /// The family, table and name of a set, as listed.
