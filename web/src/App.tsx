@@ -8,7 +8,8 @@
 // - once the appliance is activated, the daily view (daily/), for good.
 //
 // When the appliance says over the live socket that this browser's session ended, as at a takeover
-// of setup, it shows that at once.
+// of setup, it shows that at once. Once the appliance accepted a factory reset from this page, the page
+// shows only that the router is erasing everything and shutting down (system/ShutDownPage.tsx).
 //
 // On first boot and in the daily view the page follows the appliance live, and the banner at the top
 // (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. The sign-in page
@@ -22,15 +23,19 @@ import { Daily } from './daily/Daily'
 import { FirstBoot } from './setup/FirstBoot'
 import { TakeOverPage } from './setup/takeover/TakeOverPage'
 import { SignInPage } from './signin/SignInPage'
+import { ShutDownPage } from './system/ShutDownPage'
+import { useShutDown } from './system/shutDown'
 import { RefusalNote } from './ui/Refusal'
 
 /** What the appliance said about this browser: nothing yet, sign in first, or where setup is. */
 type Gate = { kind: 'asking' } | { kind: 'sign-in' } | { kind: 'in'; setup: Setup }
 
 export function App() {
+  // Once the appliance accepted this page's factory reset, there is nothing else to show.
+  const down = useShutDown()
   return (
     <>
-      <Gated />
+      {down ? <ShutDownPage /> : <Gated />}
       <RefusalNote />
     </>
   )

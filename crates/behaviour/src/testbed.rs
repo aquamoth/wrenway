@@ -138,9 +138,11 @@ impl Testbed {
             // A network namespace of its own with only `lo`: no outside network, and no clash
             // with any other test or checkout.
             "--network", "none",
-            // The HAL's powers, and SYS_ADMIN for the testbed's namespaces. Each is held in the
-            // container's user namespace only, so none of them reaches the host.
-            "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN",
+            // The HAL's powers, SYS_ADMIN for the testbed's namespaces, and SYS_BOOT, with which the
+            // container's systemd ends it as it ends a box (`Testbed::went_down`). Each is held in the
+            // container's user namespace only, so none of them reaches the host: SYS_BOOT there ends
+            // only the container's own processes.
+            "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN,SYS_BOOT",
             // Network sysctls are per namespace; podman mounts /proc/sys read-only by default.
             "--security-opt", "unmask=/proc/sys",
             "--systemd", "always",
@@ -205,6 +207,25 @@ impl Testbed {
     /// Kills the HAL, as a crash would. systemd starts it again.
     pub async fn crash_hal(&self) {
         self.run("systemctl kill --signal=KILL wrenway-hal.service").await;
+    }
+
+    /// Waits for the box to go down, up to 30 seconds, and says how: turned off, or restarting.
+    /// systemd ends the container as it ends a box, with `reboot(2)`, which in a container ends its
+    /// init with SIGINT for a power off and SIGHUP for a reboot; podman tells which by the exit code
+    /// (128 and the signal). A container can't start again by itself, so a reboot ends there.
+    pub async fn went_down(&self) -> Down {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = podman(&["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", &self.container])
+                .unwrap_or_else(|e| panic!("the container is gone: {e}"));
+            match state.split_whitespace().collect::<Vec<_>>()[..] {
+                ["exited", "130"] => return Down::PoweredOff,
+                ["exited", "129"] => return Down::Rebooted,
+                ["exited", code] => return Down::Otherwise(code.parse().unwrap_or(-1)),
+                _ if Instant::now() > deadline => panic!("the box didn't go down within 30 s: {}", state.trim()),
+                _ => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
     }
 
     /// Plugs a client into `port`: a device of its own (a network namespace named `name`) with
@@ -963,6 +984,15 @@ fn isp_dhcp(dns: &str) -> String {
              --dhcp-option=option:dns-server,{dns} --dhcp-authoritative --leasefile-ro --pid-file= \
              --log-dhcp\n"
     )
+}
+
+/// How the box went down ([`Testbed::went_down`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Down {
+    PoweredOff,
+    Rebooted,
+    /// Some other way, with the container's exit code: a crash, or a box that only stopped.
+    Otherwise(i32),
 }
 
 /// A client: a device of its own, plugged into a port or a switch.

@@ -16,7 +16,11 @@ use rustls::{
     ClientConfig, RootCertStore,
     pki_types::{CertificateDer, pem::PemObject},
 };
-use wrenway_hal::{CONTRACT_VERSION, mock::MockHal, varlink::Endpoint};
+use wrenway_hal::{
+    CONTRACT_VERSION,
+    mock::{Call, MockHal},
+    varlink::Endpoint,
+};
 
 const CORE: &str = env!("CARGO_BIN_EXE_wrenway-core");
 const INDEX_HTML: &str = "<!doctype html><title>Wrenway</title><div id=\"root\"></div>";
@@ -276,4 +280,72 @@ async fn a_hal_of_another_contract_version_exits_with_3() {
 
     assert_eq!(core.exited().code(), Some(3), "{}", core.log());
     assert!(core.log().contains("refusing the HAL"), "{}", core.log());
+}
+
+/// Whether each of these files is still in `place`.
+fn still_there(place: &Place, names: &[&str]) -> Vec<bool> {
+    names.iter().map(|name| place.path().join(name).exists()).collect()
+}
+
+#[tokio::test]
+async fn a_factory_reset_erases_the_store_and_the_certificate_powers_the_box_off_and_exits_with_0() {
+    let place = Place::new();
+    let hal = MockHal::new();
+    let served = hal.serve(Endpoint::loopback(0)).unwrap();
+    let mut args = place.args();
+    args.hal = served.endpoint().clone();
+    let mut core = place.start(CORE, &args.to_vec());
+    core.doorway(args.http).await;
+    let pem = std::fs::read_to_string(place.path().join("certificate.pem")).unwrap();
+    let client = reqwest::Client::builder()
+        .use_preconfigured_tls(trusting(Some(&pem)))
+        .resolve("router.local", args.https)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let url = |path: &str| format!("https://router.local:{}{path}", args.https.port());
+    let saved = client
+        .post(url("/api/v1/accounts"))
+        .header("Wrenway-Anti-Forgery", "1")
+        .json(&serde_json::json!({ "spec": { "password": "otter-maple-canyon-ember-417" } }))
+        .send()
+        .await
+        .unwrap();
+    let cookie = saved.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+
+    let answer = client
+        .post(url("/api/v1/system/factory-reset"))
+        .header("Wrenway-Anti-Forgery", "1")
+        .header("Cookie", cookie)
+        .json(&serde_json::json!({ "password": "otter-maple-canyon-ember-417" }))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(answer.status(), 202);
+    assert_eq!(core.exited().code(), Some(0), "{}", core.log());
+    let calls = hal.calls();
+    assert_eq!(calls[calls.len() - 2..], [Call::FactoryReset, Call::PowerOff], "{calls:?}");
+    let core_files = ["store.sqlite", "certificate.pem", "private-key.pem", "factory-reset"];
+    assert_eq!(still_there(&place, &core_files), [false; 4], "the core's own files are erased");
+    assert_eq!(still_there(&place, &["core.log", "ui"]), [true; 2], "nothing else is");
+}
+
+#[tokio::test]
+async fn a_core_that_starts_while_a_factory_reset_is_under_way_finishes_it_before_anything_else() {
+    let place = Place::new();
+    for name in ["factory-reset", "store.sqlite", "private-key.pem"] {
+        std::fs::write(place.path().join(name), "left by a power cut").unwrap();
+    }
+    let hal = MockHal::new();
+    let served = hal.serve(Endpoint::loopback(0)).unwrap();
+    let mut args = place.args();
+    args.hal = served.endpoint().clone();
+
+    let mut core = place.start(CORE, &args.to_vec());
+
+    assert_eq!(core.exited().code(), Some(0), "{}", core.log());
+    assert_eq!(hal.calls(), [Call::FactoryReset, Call::PowerOff], "no handshake, no area: only the factory reset");
+    let core_files = ["store.sqlite", "certificate.pem", "private-key.pem", "factory-reset"];
+    assert_eq!(still_there(&place, &core_files), [false; 4]);
 }

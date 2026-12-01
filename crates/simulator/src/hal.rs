@@ -10,7 +10,7 @@ use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
 };
 
-use crate::world::{self, World};
+use crate::world::{self, Power, World};
 
 pub struct SimHal {
     pub world: Arc<World>,
@@ -72,6 +72,28 @@ impl Hal for SimHal {
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         println!("core set the alarm: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_alarm(desired);
+        Ok(())
+    }
+
+    /// Forgets every lease the box's DHCP server handed out.
+    async fn factory_reset(&self) -> Result<(), HalError> {
+        println!("factory reset: the leases are forgotten");
+        self.world.factory_reset();
+        Ok(())
+    }
+
+    /// The simulator stops once this has answered, as a box that is turned off.
+    async fn power_off(&self) -> Result<(), HalError> {
+        println!("powering off");
+        self.world.power(Power::Off);
+        Ok(())
+    }
+
+    /// The HAL's socket closes once this has answered, and opens again on a fresh HAL, as on a box
+    /// that restarted: the core connects again and hands it everything.
+    async fn reboot(&self) -> Result<(), HalError> {
+        println!("rebooting");
+        self.world.power(Power::Reboot(0));
         Ok(())
     }
 }

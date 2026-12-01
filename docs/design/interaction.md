@@ -32,6 +32,8 @@ Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.
 
 **Inline field**: a value shown inside a borderless input, edited where it stands, with no separate edit mode.
 
+**Danger zone**: a card outlined red that holds an action which can't be undone and loses the owner's data, such as the factory reset, with a warning that says what is lost, shown before anything is tapped.
+
 ## Principles
 
 1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on, unless its state is what the list is for (the Network tab, which says what is reachable).
@@ -58,6 +60,8 @@ Every action has two separate properties, and each decides one thing:
 | Switch or access point, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
 | Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
+| Router, confirm restart | Cancel (stays) | **Restart now** (leaves, primary) | Restarting leaves the sheet; the banner covers the gap |
+| Router, confirm factory reset | **Erase and shut down** (stays, primary, red), Cancel (stays) | | It waits for the password to be checked; once accepted the page shows only the factory reset |
 
 **A disabled primary button says what it needs** in its own label ("Activate · needs a password").
 
@@ -128,7 +132,7 @@ The wizard follows the same rules: every move (Next, Skip, Back, Forward) is sav
 ## Colour
 
 - Green: fine, current, done. Orange: needs attention. Red: severe, act soon. Severity is carried by the colour of the existing value, such as the installed firmware version, never by an extra badge.
-- Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate.
+- Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate. Filled red only for the factory reset's last step, "Erase and shut down", and red text only for the Factory reset button in its danger zone.
 - A **refusal** is tinted red: pale, with dark red words, since it says no.
 - The one exception is the **pause button** of an access group or a device, as on `prototype/daily-phone-ui` (variant A): filled green while access runs and red while it is paused. Its colour is its state, its label names what a tap does (Pause, Resume), and it keeps its size whichever it says. It is neither a primary nor a text button, so several can share a screen, one on each group's card.
 

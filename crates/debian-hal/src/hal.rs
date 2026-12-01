@@ -55,6 +55,7 @@ use crate::{
     listening::{self, Listening},
     observations::Observations,
     ports::{Port, PortTable},
+    power::{self, Power},
     probe::{self, Heard},
     readback,
     render::{self, Desired, Os, nftables::Family},
@@ -618,6 +619,18 @@ async fn kept_internet_off() -> Result<BTreeSet<u32>, String> {
     Ok(elements.filter_map(|e| e.address.parse().ok()).collect())
 }
 
+/// Turns the box off or restarts it: its target, started through PID 1 ([`power`]).
+#[cfg(target_os = "linux")]
+async fn go_down(power: Power) -> Result<(), HalError> {
+    let target = power::target(power);
+    crate::bus::start_unit(target, power::JOB_MODE).await.map_err(|e| failed(format!("can't start {target}: {e}")))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn go_down(_: Power) -> Result<(), HalError> {
+    Err(HalError::Failed("the Debian HAL runs on Linux only".into()))
+}
+
 /// A convergence that failed, logged.
 fn failed(e: String) -> HalError {
     tracing::error!("{e}");
@@ -704,6 +717,25 @@ impl Hal for DebianHal {
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         self.clock.set_alarm(desired);
         Ok(())
+    }
+
+    /// Erases the DHCP server's leases and the journal (the image's unit does), and forgets the
+    /// leases it knows, so a core that connects later hears none.
+    async fn factory_reset(&self) -> Result<(), HalError> {
+        tools::run("systemctl", &power::factory_reset()).await.map_err(failed)?;
+        self.observations.leases_in_file(vec![]);
+        tracing::info!("factory reset: the leases and the journal are erased");
+        Ok(())
+    }
+
+    async fn power_off(&self) -> Result<(), HalError> {
+        tracing::info!("powering off, as the core asked");
+        go_down(Power::Off).await
+    }
+
+    async fn reboot(&self) -> Result<(), HalError> {
+        tracing::info!("rebooting, as the core asked");
+        go_down(Power::Reboot).await
     }
 }
 

@@ -9,7 +9,7 @@ use std::{
 
 use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Drift, InternetOff, Lease, Networks, Observation, Presence, RateLimits, Reachability,
     Time, Upstream, UpstreamLease,
@@ -35,6 +35,8 @@ pub struct World {
     live: broadcast::Sender<Observation>,
     /// Told whenever the alarm or the clock changes, so the alarm is set again (`run_alarm`).
     rearm: Notify,
+    /// What the core asked of the box's power last: nothing yet, a restart, or off.
+    power: watch::Sender<Power>,
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +59,8 @@ struct Inner {
     /// What answers SNMP on the network, in the order it started to, each with the task that answers
     /// for it.
     snmp: Vec<(Answering, tokio::task::JoinHandle<()>)>,
+    /// How many times the box restarted since the simulator started (`reboot`).
+    reboots: u32,
 }
 
 /// Why a device has no browser.
@@ -66,6 +70,17 @@ pub enum NoBrowser {
     NoSuchDevice,
     /// Its port couldn't be opened.
     CantOpen(std::io::Error),
+}
+
+/// What the core asked of the box's power.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    /// Nothing: the box runs on.
+    On,
+    /// A restart, the how-manyth since the simulator started.
+    Reboot(u32),
+    /// Off: the simulator stops, as a box that is turned off.
+    Off,
 }
 
 /// The desired state the core last handed each area.
@@ -90,6 +105,7 @@ impl World {
             snmp_port,
             live: broadcast::channel(256).0,
             rearm: Notify::new(),
+            power: watch::channel(Power::On).0,
         }
     }
 
@@ -342,6 +358,46 @@ impl World {
 
     pub fn handed_internet_off(&self, desired: InternetOff) {
         self.lock().areas.internet_off = Some(desired);
+    }
+
+    // ---- the box's power ----
+
+    /// The OS's part of a factory reset: the box's DHCP server forgets every lease it handed out, so
+    /// a core that connects later hears none. The devices stay on the network.
+    pub fn factory_reset(&self) {
+        self.lock().leases.clear();
+    }
+
+    /// The core asked the box to restart (`Power::Reboot`) or to turn off (`Power::Off`): the
+    /// simulator does it once its answer has gone out (`main.rs`).
+    pub fn power(&self, power: Power) {
+        let power = match power {
+            Power::Reboot(_) => {
+                let mut inner = self.lock();
+                inner.reboots += 1;
+                Power::Reboot(inner.reboots)
+            }
+            other => other,
+        };
+        self.power.send_replace(power);
+    }
+
+    /// What the core asks of the box's power, as it asks it.
+    pub fn power_asked(&self) -> watch::Receiver<Power> {
+        self.power.subscribe()
+    }
+
+    /// The box has started again: a fresh HAL, which has been handed nothing and holds no alarm. The
+    /// world around it (the devices and their leases, the upstreams, the clock, what answers SNMP)
+    /// is as it was.
+    pub fn booted(&self) {
+        self.lock().areas = Areas::default();
+        self.rearm.notify_one();
+    }
+
+    /// How many times the box restarted since the simulator started.
+    pub fn reboots(&self) -> u32 {
+        self.lock().reboots
     }
 
     pub fn areas(&self) -> Areas {

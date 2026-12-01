@@ -13,6 +13,7 @@ mod networks;
 mod observations;
 mod rate_limits;
 mod reachability;
+mod system;
 
 use std::{future::Future, sync::Arc};
 
@@ -31,6 +32,7 @@ struct HalService {
     rate_limits: rate_limits::RateLimitsInterface,
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
+    system: system::SystemInterface,
 }
 
 /// A HAL bound to its socket, ready to serve.
@@ -64,7 +66,8 @@ impl HalServer {
             reachability: reachability::ReachabilityInterface(hal.clone()),
             rate_limits: rate_limits::RateLimitsInterface(hal.clone()),
             dhcp: dhcp::DhcpInterface(hal.clone()),
-            internet_off: internet_off::InternetOffInterface(hal),
+            internet_off: internet_off::InternetOffInterface(hal.clone()),
+            system: system::SystemInterface(hal),
         };
         HalServer { listener, service }
     }

@@ -63,7 +63,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 10;
+pub const CONTRACT_VERSION: u32 = 11;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -125,6 +125,18 @@ pub trait Hal: Send + Sync {
     /// The clock's alarm: when to wake the core next, with a clock reading on the observation
     /// stream. It replaces the alarm before it.
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError>;
+
+    /// The OS's part of a factory reset: erase what the OS keeps of the household, such as the DHCP
+    /// server's leases and the logs, and forget the leases it knows. The core erases its own store and
+    /// certificate, and then powers the box off ([`Hal::power_off`]). Calling it again does no harm.
+    async fn factory_reset(&self) -> Result<(), HalError>;
+
+    /// Turns the box off. It answers once the box has started going down, which stops the core too.
+    async fn power_off(&self) -> Result<(), HalError>;
+
+    /// Restarts the box. It answers once the box has started going down: the core stops with it, and
+    /// the box starts again with everything it keeps.
+    async fn reboot(&self) -> Result<(), HalError>;
 }
 
 #[cfg(test)]

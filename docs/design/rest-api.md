@@ -31,7 +31,7 @@ Everything sits under `/api/v1`:
 | `wifi` | the household network (name, code); the setup Wi-Fi until Activate | which access points serve it |
 | `links` | none | a link between two items of infrastructure, its expected speed, its last test; test as a job |
 | `setup` | the wizard's place | who drives setup; take over, activate |
-| `system` | none | version, whether an update exists and how severe; update (job), fallback, factory reset |
+| `system` | none | version, whether an update exists and how severe; update (job), fallback, restart, factory reset (with the admin password again) |
 | `revisions` | none | list; roll back (owner only) |
 | `changesets` | none | preview, apply, confirm |
 | `jobs` | none | state, progress, result, who started it |

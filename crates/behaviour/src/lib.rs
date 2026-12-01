@@ -31,7 +31,7 @@ mod podman;
 pub use certificates::CHECK_HOST;
 pub use core_end::Core;
 pub use testbed::{
-    Client, DEAD_MODEM, Direction, EXAMPLE_AT, FOREIGN_ROUTER, Flow, Https, INTERNET, IPERF, ISP_DNS, ISP_ROUTER,
+    Client, DEAD_MODEM, Direction, Down, EXAMPLE_AT, FOREIGN_ROUTER, Flow, Https, INTERNET, IPERF, ISP_DNS, ISP_ROUTER,
     Probe, Switch, Testbed,
 };
 

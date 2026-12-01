@@ -151,6 +151,19 @@ export class Testbed {
     return new Promise((resolve) => core.once('exit', (code) => resolve(code)))
   }
 
+  /**
+   * Resolves with the running core's exit code once it has stopped by itself, as after a factory
+   * reset.
+   */
+  coreStopped(): Promise<number | null> {
+    return stoppedByItself(this.core)
+  }
+
+  /** Resolves with the simulator's exit code once it has stopped by itself, as a box that was turned off. */
+  simulatorStopped(): Promise<number | null> {
+    return stoppedByItself(this.simulator)
+  }
+
   async stopCore() {
     const core = this.core
     this.core = undefined
@@ -356,6 +369,13 @@ export class Testbed {
     const log = fs.openSync(path.join(this.out, logName), 'w')
     return spawn(path.join(bin, `${program}${exe}`), args, { stdio: ['ignore', log, log] })
   }
+}
+
+/** Resolves with `child`'s exit code once it has exited. */
+function stoppedByItself(child: ChildProcess | undefined): Promise<number | null> {
+  if (!child) throw new Error('it was never started')
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(child.exitCode)
+  return new Promise((resolve) => child.once('exit', (code) => resolve(code)))
 }
 
 /**

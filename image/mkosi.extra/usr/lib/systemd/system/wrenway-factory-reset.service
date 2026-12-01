@@ -1,0 +1,26 @@
+# The OS's part of a factory reset: it erases what the OS keeps of the household on /var, the DHCP
+# server's leases and the journal. The core erases its own store and certificate, then has the box
+# powered off. The HAL starts it through PID 1 and waits for it, when the core asks; started again,
+# it runs again. The HAL's own sandbox may write neither file, so this unit does it.
+[Unit]
+Description=Wrenway factory reset: erase the leases and the journal
+# Starting it stops the DHCP server first, so that nothing writes the leases back.
+Conflicts=wrenway-dnsmasq.service
+After=wrenway-dnsmasq.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -f /var/lib/misc/dnsmasq.leases
+# Every journal file is archived, then every archived one deleted (each but the one active file):
+# what is logged after it is only the reset itself and the shutdown.
+ExecStart=/usr/bin/journalctl --rotate --vacuum-files=1
+
+# Writes only the lease file's directory and the journal's.
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/misc -/var/log/journal
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=

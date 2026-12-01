@@ -69,4 +69,16 @@ impl Hal for Guarded {
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         guarded("the alarm", self.0.apply_alarm(desired)).await
     }
+
+    async fn factory_reset(&self) -> Result<(), HalError> {
+        guarded("the factory reset", self.0.factory_reset()).await
+    }
+
+    async fn power_off(&self) -> Result<(), HalError> {
+        guarded("the power off", self.0.power_off()).await
+    }
+
+    async fn reboot(&self) -> Result<(), HalError> {
+        guarded("the reboot", self.0.reboot()).await
+    }
 }

@@ -21,10 +21,11 @@ async function toReady(page: Page, password?: string) {
 /** The daily view, which the web UI opens on once the appliance is activated: its four tabs. */
 const daily = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
 
-/** What the simulator says the core last handed each area (without what answers SNMP, which `show` lists too). */
+/** What the simulator says the core last handed each area (without what answers SNMP and how many times the box restarted, which `show` lists too). */
 async function areas(testbed: Testbed) {
   const shown = JSON.parse(await testbed.sim('show'))
   delete shown.snmp
+  delete shown.reboots
   return shown
 }
 

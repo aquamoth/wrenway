@@ -25,6 +25,9 @@ use rustls::{
 const CERTIFICATE_FILE: &str = "certificate.pem";
 /// The file its private key is kept in, readable only by the core's own user.
 const PRIVATE_KEY_FILE: &str = "private-key.pem";
+/// Both files, the certificate first: what a factory reset erases, in that order, since a private key
+/// left without its certificate is replaced at the next start, but not the other way round.
+pub const FILES: [&str; 2] = [CERTIFICATE_FILE, PRIVATE_KEY_FILE];
 
 /// The names the certificate covers. Browsers reach the appliance as `router.local` (over mDNS),
 /// and its own DNS also answers `router.home.arpa`. `localhost` and the loopback addresses are

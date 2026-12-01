@@ -190,6 +190,21 @@ impl Hal for VarlinkHal {
         let _: Value = self.call(&format!("{}.ApplyAlarm", names::CLOCK), json!({ "desired": desired })).await?;
         Ok(())
     }
+
+    async fn factory_reset(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.FactoryReset", names::SYSTEM), json!({})).await?;
+        Ok(())
+    }
+
+    async fn power_off(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.PowerOff", names::SYSTEM), json!({})).await?;
+        Ok(())
+    }
+
+    async fn reboot(&self) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Reboot", names::SYSTEM), json!({})).await?;
+        Ok(())
+    }
 }
 
 async fn connect(endpoint: &Endpoint) -> Result<Connection, HalError> {

@@ -1,7 +1,7 @@
 //! The part of the testbed that knows the Debian HAL's OS: what a test does to the box behind the
 //! HAL's back (a hand edit of the firewall, a daemon killed or stopped), how the HAL is told to read
-//! back sooner, and what the box's LAN bridge is called. Everything else in the suite speaks only
-//! the contract, and checks only real traffic and what the HAL observes.
+//! back sooner, what the box logs, and what the box's LAN bridge is called. Everything else in the
+//! suite speaks only the contract, and checks only real traffic and what the HAL observes.
 //!
 //! A third-party HAL that runs this suite supplies its own version of this file, with the same
 //! methods doing the same thing to its own OS: a test only says what happens ("someone flushes the
@@ -91,6 +91,17 @@ impl Testbed {
     /// Kills the DHCP server, as a crash would.
     pub async fn crash_dhcp_server(&self) {
         self.run("systemctl kill --signal=KILL wrenway-dnsmasq.service").await;
+    }
+
+    /// Something on the box logs `line`, as any daemon does: into the journal, on `/var`.
+    pub async fn log_on_the_box(&self, line: &str) {
+        self.run(&format!("echo '{line}' | systemd-cat --identifier=wrenway-behaviour\njournalctl --sync\n")).await;
+    }
+
+    /// Whether the box's logs still hold `line` ([`Testbed::log_on_the_box`]).
+    pub async fn logs_hold(&self, line: &str) -> bool {
+        let found = self.run("journalctl --no-pager --quiet --output=cat --identifier=wrenway-behaviour || true").await;
+        found.lines().any(|l| l == line)
     }
 
     /// The box's hardware address on the LAN: its bridge's.

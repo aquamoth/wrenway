@@ -58,7 +58,7 @@ use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
     credentials,
     derive::{self, Desired},
-    lan_pick,
+    factory_reset, lan_pick,
     observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
     random,
     refusal::Refusal,
@@ -148,6 +148,12 @@ pub struct Engine {
     /// How the latest check of each switch and access point went, since the core started: live state,
     /// in memory only (see [`Checks`]).
     checks: Mutex<Checks>,
+    /// The core's files that a factory reset erases, once the core named them ([`Engine::erases`]);
+    /// a core that names none, as in a test, only stops to finish one.
+    files: std::sync::OnceLock<factory_reset::Files>,
+    /// Whether a factory reset was asked for: the core then stops serving and finishes it
+    /// ([`Engine::factory_reset_asked`]).
+    factory_reset: tokio::sync::watch::Sender<bool>,
 }
 
 /// The jobs the engine keeps: the newest, at most [`MOST_JOBS`], oldest first.
@@ -208,7 +214,14 @@ impl Engine {
             scanner,
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
+            files: std::sync::OnceLock::new(),
+            factory_reset: tokio::sync::watch::channel(false).0,
         })
+    }
+
+    /// Names the core's files that a factory reset erases. Only the first naming counts.
+    pub fn erases(&self, files: factory_reset::Files) {
+        let _ = self.files.set(files);
     }
 
     /// Every change from now on. Subscribe before reading the current state, so nothing falls in
@@ -1002,6 +1015,45 @@ impl Engine {
         let desired = self.commit(&mut conn, by, &state, format!("Changed the password of {id}")).await?;
         hand_over_saved(&mut conn, desired).await;
         Ok(account)
+    }
+
+    /// Restarts the box, keeping everything: the HAL reboots it, which stops the core too, and the
+    /// box starts again with all that is in the store. It is no change to the state, so it is no
+    /// revision: History doesn't list it. Refused from nobody signed in, and while no HAL is
+    /// connected.
+    pub async fn restart(&self, by: Option<Author>) -> Result<(), Error> {
+        let by = by.ok_or_else(Refusal::not_signed_in)?;
+        let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't restart"))?;
+        tracing::warn!("restarting the box, as {} asked", by.account);
+        hal.reboot().await?;
+        Ok(())
+    }
+
+    /// Starts a factory reset, once `password` is the admin password, typed again: from now on it is
+    /// under way, even across a power cut (see [`crate::factory_reset`]), and the core stops serving to
+    /// finish it ([`Engine::factory_reset_asked`]). A wrong password is refused, as at sign-in, and
+    /// so is any before the admin password is saved. It is no revision: History is erased with
+    /// everything else.
+    pub async fn factory_reset(&self, password: &str) -> Result<(), Error> {
+        let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
+        let Some(hash) = hash else {
+            return Err(Refusal::wrong_password().into());
+        };
+        if !self.password_matches(password, &hash).await {
+            return Err(Refusal::wrong_password().into());
+        }
+        if let Some(files) = self.files.get() {
+            files.begin().map_err(|e| StoreError::new(format!("the factory reset couldn't begin: {e}")))?;
+        }
+        tracing::warn!("a factory reset was asked for, with the admin password");
+        self.factory_reset.send_replace(true);
+        Ok(())
+    }
+
+    /// Resolves once a factory reset was asked for ([`Engine::factory_reset`]).
+    pub async fn factory_reset_asked(&self) {
+        let mut asked = self.factory_reset.subscribe();
+        let _ = asked.wait_for(|asked| *asked).await;
     }
 
     /// Signs in to an account with its password: a new session, whose token it answers with.

@@ -1,7 +1,8 @@
 // The Network tab of the daily view at phone width: the internet, the router and every trusted switch
 // and access point, each with a dot that says whether it is reachable, live; and the household's
 // Wi-Fi, its name and password with a QR code to join it, to share with a visitor. In this build
-// switches and access points show only as reachable: no speed test, no links.
+// switches and access points show only as reachable: no speed test, no links. The Router's row opens
+// its sheet, tested in router.spec.ts.
 import type { Page } from '@playwright/test'
 import { qrCode } from '../src/pages/network/wifiCode'
 import { expect, test, type Testbed } from './testbed'
@@ -57,8 +58,10 @@ test('the tab lists the internet, the router and each trusted switch and access 
   await expect(rows(page).nth(0)).toHaveText(/Internet/)
   await expect(rows(page).nth(1)).toHaveText(/Router/)
   for (const name of ['Internet', 'Router', 'hall-switch', 'attic-ap']) await expect(reachable(page, name)).toBeVisible()
-  // Nothing opens from a row, and nothing is tested: no chevron, no speed, no links.
-  await expect(rows(page).getByRole('button')).toHaveCount(0)
+  // Only the Router's row opens something (its sheet: router.spec.ts), and nothing is tested: no
+  // chevron on the others, no speed, no links.
+  await expect(rows(page).getByRole('button')).toHaveCount(1)
+  await expect(row(page, 'Router').getByRole('button')).toBeVisible()
   await expect(page.getByText(/Mbps|speed|link/i)).toHaveCount(0)
 
   await testbed.sim('leave', '02:00:00:00:00:21')

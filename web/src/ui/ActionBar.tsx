@@ -3,7 +3,8 @@
 // is a text button. Effect decides the position: actions that stay on the page sit above actions
 // that leave it, so the way out is always the lowest button; within each group the primary comes
 // first. A disabled primary says what it needs in its own label. The primary is filled blue, or
-// filled green (`tone: 'go'`) only for the final Activate.
+// filled green (`tone: 'go'`) only for the final Activate, or filled red (`tone: 'danger'`) only for
+// the factory reset's last step.
 //
 // An action that sends a request (ui/send.ts) is grayed out and does nothing while the page can't
 // reach the router; once tapped, a spinner after its label says its request is pending, and the bar
@@ -27,8 +28,8 @@ export type Action = {
   pending?: boolean
   /** It sends nothing to the appliance, so it works while the router can't be reached. */
   local?: boolean
-  /** `go`: filled green, which only the final Activate is. */
-  tone?: 'go'
+  /** `go`: filled green, which only the final Activate is; `danger`: filled red, which only the factory reset's last step is. */
+  tone?: 'go' | 'danger'
 }
 
 export function ActionBar({ actions }: { actions: Action[] }) {
@@ -62,7 +63,7 @@ export function ActionBar({ actions }: { actions: Action[] }) {
               a.primary
                 ? cx(
                     'min-h-14 rounded-2xl text-lg font-bold text-white disabled:bg-slate-300',
-                    why ? 'cursor-not-allowed bg-slate-300' : a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : 'bg-blue-600 active:bg-blue-700',
+                    why ? 'cursor-not-allowed bg-slate-300' : a.tone === 'go' ? 'bg-emerald-600 active:bg-emerald-700' : a.tone === 'danger' ? 'bg-red-600 active:bg-red-700' : 'bg-blue-600 active:bg-blue-700',
                   )
                 : cx('min-h-11 rounded-xl text-blue-600 disabled:opacity-40', why ? 'cursor-not-allowed opacity-40' : 'active:bg-blue-50'),
             )}

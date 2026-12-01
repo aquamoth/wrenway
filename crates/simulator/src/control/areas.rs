@@ -15,12 +15,14 @@ const DRIFT_AREAS: [&str; 6] = ["networks", "reachability", "internet_off", "rat
 
 pub struct AreasInterface(pub Arc<World>);
 
-/// The desired state the core last handed each area (an area it hasn't handed over is null), and
-/// what answers SNMP on the simulated network.
+/// The desired state the core last handed each area (an area it hasn't handed over is null), what
+/// answers SNMP on the simulated network, and how many times the box restarted.
 #[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Shown {
     pub areas: Areas,
     pub snmp: Vec<Answering>,
+    // How many times the box restarted since the simulator started.
+    pub reboots: u32,
 }
 
 /// The drift the simulator reported to the core.
@@ -36,7 +38,7 @@ pub struct Reported {
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.
     async fn show(&self) -> Shown {
-        Shown { areas: self.0.areas(), snmp: self.0.answering_snmp() }
+        Shown { areas: self.0.areas(), snmp: self.0.answering_snmp(), reboots: self.0.reboots() }
     }
 
     /// The HAL found `area` changed behind its back, as `detail` says, and put it back, or

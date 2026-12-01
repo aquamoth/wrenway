@@ -83,6 +83,13 @@ Settled by [Grilling: our router behind another of our routers](https://github.c
   - The owner confirms, and types the admin password again.
   - Once the wipe is done, the box **shuts down**, so it can be packed and handed on with nothing of the old owner on it. It comes up at first boot on its next start.
 - **Restart** sits beside it, outside the danger zone: one "are you sure?" and the box reboots, keeping everything.
+- **As built** ([#112](https://github.com/aquamoth/wrenway/issues/112), judgement calls made while the owner was away):
+  - Both are in the **Router's sheet**, which its row on the Network tab opens (the row is the appliance itself, so no new card or tile). Restart is in the sheet's action bar; the danger zone is a card outlined red in the sheet, with the warning always shown and the Factory reset button inside it.
+  - Both confirm in place (`interaction.md`): Restart turns the action bar into Cancel and "Restart now"; Factory reset puts the admin password field in the danger zone and turns the bar into a red "Erase and shut down" and Cancel. A wrong password outlines the field red, as at sign-in, and is refused like a sign-in: no lockout, since the caller is signed in already and hashing is limited to two at once.
+  - **While the box restarts** the page stays where it was, and the banner covers the gap ("Can't reach the router · reconnecting…", then "Connected again"); the session is kept.
+  - **After a factory reset is accepted** the page shows only "Factory reset": the router is erasing everything and shutting down, it can be unplugged and handed on once it is off, and it starts at first boot. No banner: losing the router is what it expects. It can't tell when the box is off, so nothing on it changes.
+  - **Neither is in History.** A restart changes nothing people set, so it is no revision; a factory reset erases History with everything else. The journal logs both.
+  - **A power cut in the middle** never leaves a half-erased box: the core writes a marker next to the store before it erases anything, and deletes it last. A core that starts and finds it finishes the factory reset before it opens the store, and powers the box off as asked. The core erases its store and certificate, and the HAL what the OS keeps (the DHCP server's leases, the journal; [`hal.md`](hal.md), "The system calls").
 - **Without the password**: a red **Factory reset** button appears under the password field on the normal sign-in page at `router.local`, only while all of these hold:
   - the box booted less than 10 minutes ago;
   - the device asking is on a wired port;

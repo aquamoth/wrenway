@@ -217,7 +217,7 @@ Returning the appliance to the system version it ran before an update: automatic
 _Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade
 
 **Factory reset**:
-Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on.
+Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on. A power cut in the middle never leaves it half done: the box finishes it at its next start.
 _Avoid_: reset (alone), wipe, reinstall, fallback
 
 ## Development and testing

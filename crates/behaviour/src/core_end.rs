@@ -183,4 +183,19 @@ impl Hal for Core {
         let result = self.hal.apply_alarm(desired).await;
         self.recorded("apply_alarm", Some(handed), result)
     }
+
+    async fn factory_reset(&self) -> Result<(), HalError> {
+        let result = self.hal.factory_reset().await;
+        self.recorded("factory_reset", None, result)
+    }
+
+    async fn power_off(&self) -> Result<(), HalError> {
+        let result = self.hal.power_off().await;
+        self.recorded("power_off", None, result)
+    }
+
+    async fn reboot(&self) -> Result<(), HalError> {
+        let result = self.hal.reboot().await;
+        self.recorded("reboot", None, result)
+    }
 }

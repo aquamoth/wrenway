@@ -16,6 +16,8 @@
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
 //! - [`lan_pick`] and [`wan_pick`]: which subnet the LAN is on, and which port is the WAN (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
+//! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
+//!   power cut too.
 //! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document, and who may
 //!   call it (sessions and the anti-forgery header).
 //! - [`web`]: the web server: HTTPS with the appliance's own certificate for the API and the
@@ -26,6 +28,7 @@ pub mod changeset;
 pub mod credentials;
 pub mod derive;
 pub mod engine;
+pub mod factory_reset;
 pub mod hal_link;
 pub mod lan_pick;
 pub mod observations;

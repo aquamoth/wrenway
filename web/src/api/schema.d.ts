@@ -591,6 +591,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/factory-reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Return the appliance to first boot: its configuration, accounts, sessions, agent grants,
+         *     certificate, logs and statistics are erased, and the installed system version is kept. Then the
+         *     box powers off, ready to hand on; on its next start it is at first boot, with a new
+         *     certificate. It needs the admin password again. Once answered it goes on whatever happens, a
+         *     power cut included: every client loses the appliance at once, and nothing is answered after.
+         */
+        post: operations["factory_reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart the box, keeping everything. It answers once the box has started going down: every
+         *     client then loses the appliance until it is back, signed in still. It is no revision.
+         */
+        post: operations["restart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wans": {
         parameters: {
             query?: never;
@@ -1184,6 +1227,11 @@ export interface components {
             before?: components["schemas"]["Wifi"] | null;
             /** @enum {string} */
             resource: "wifi";
+        };
+        /** @description The admin password, typed again for a factory reset. */
+        FactoryReset: {
+            /** @example otter-maple-canyon-ember-417 */
+            password: string;
         };
         /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
@@ -3203,6 +3251,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["System"];
+                };
+            };
+        };
+    };
+    factory_reset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactoryReset"];
+            };
+        };
+        responses: {
+            /** @description The factory reset is under way; the box powers off once it is done */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That isn't the admin password, or there is none yet (`wrong_password`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    restart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The box is restarting */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in, such as before the admin password is saved */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

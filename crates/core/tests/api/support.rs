@@ -29,7 +29,7 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, client::IntoClientRequest},
 };
-use wrenway_core::{api, engine::Engine, hal_link, scan::Scanner, store::SqliteStore};
+use wrenway_core::{api, engine::Engine, factory_reset::Files, hal_link, scan::Scanner, store::SqliteStore};
 use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::Kind;
@@ -59,12 +59,13 @@ impl TestCore {
     /// A fresh appliance: a core connected to a fresh mock HAL, with an in-memory store, serving
     /// on a free port.
     pub async fn start() -> Self {
-        Self::with_store(SqliteStore::open_in_memory().unwrap()).await
+        Self::with_store(SqliteStore::open_in_memory().unwrap(), None).await
     }
 
-    /// A core whose store is the file at `db`. Start another on the same file to restart it.
+    /// A core whose store is the file at `db`, and whose factory reset begins next to it. Start another
+    /// on the same file to restart it.
     pub async fn start_on(db: &Path) -> Self {
-        Self::with_store(SqliteStore::open(db).unwrap()).await
+        Self::with_store(SqliteStore::open(db).unwrap(), Some(Files::beside(db))).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -86,10 +87,13 @@ impl TestCore {
         core
     }
 
-    async fn with_store(store: SqliteStore) -> Self {
+    async fn with_store(store: SqliteStore, files: Option<Files>) -> Self {
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let scanner = Scanner::snmp(Some(SCAN_RANGE.parse().unwrap()), snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_scanner(store, scanner);
+        if let Some(files) = files {
+            engine.erases(files);
+        }
         let mock = MockHal::new();
         let link = tokio::spawn({
             let (engine, mock) = (engine.clone(), mock.clone());

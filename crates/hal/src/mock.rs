@@ -6,8 +6,8 @@
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_failing`] makes it fail
-//! every area it is handed, and [`MockHal::set_panicking`] makes it panic on each, as a HAL with a
-//! bug.
+//! every area it is handed and every system call (factory reset, power off, reboot), and
+//! [`MockHal::set_panicking`] makes it panic on each, as a HAL with a bug.
 
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +33,9 @@ pub enum Call {
     ApplyDhcp(Dhcp),
     ApplyInternetOff(InternetOff),
     ApplyAlarm(Alarm),
+    FactoryReset,
+    PowerOff,
+    Reboot,
 }
 
 #[derive(Debug)]
@@ -181,7 +184,7 @@ impl MockHal {
         })
     }
 
-    /// Records an `apply_*` call, which fails (or panics) when the mock was told to.
+    /// Records an `apply_*` call or a system call, which fails (or panics) when the mock was told to.
     fn applied(&self, call: Call) -> Result<(), HalError> {
         let mut inner = self.lock();
         inner.calls.push(call);
@@ -248,6 +251,18 @@ impl Hal for MockHal {
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         self.applied(Call::ApplyAlarm(desired))
+    }
+
+    async fn factory_reset(&self) -> Result<(), HalError> {
+        self.applied(Call::FactoryReset)
+    }
+
+    async fn power_off(&self) -> Result<(), HalError> {
+        self.applied(Call::PowerOff)
+    }
+
+    async fn reboot(&self) -> Result<(), HalError> {
+        self.applied(Call::Reboot)
     }
 }
 

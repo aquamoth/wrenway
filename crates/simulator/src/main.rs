@@ -13,7 +13,7 @@ use std::{net::SocketAddr, process::ExitCode, sync::Arc};
 
 use clap::{Parser, Subcommand};
 use wrenway_hal::{
-    CONTRACT_VERSION,
+    CONTRACT_VERSION, Hal,
     varlink::{Endpoint, HalServer, transport::DEVELOPMENT_CONTROL_PORT},
 };
 
@@ -248,6 +248,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             // One object: each area, and what answers SNMP beside them.
             let mut printed = serde_json::to_value(&shown.areas).expect("JSON");
             printed["snmp"] = serde_json::to_value(&shown.snmp).expect("JSON");
+            printed["reboots"] = shown.reboots.into();
             println!("{}", serde_json::to_string_pretty(&printed).expect("JSON"));
             Ok(())
         }
@@ -279,7 +280,8 @@ fn print_upstream(
     Ok(())
 }
 
-/// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM.
+/// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM, or until the core turns
+/// the box off.
 async fn serve(
     socket: Endpoint,
     control: Endpoint,
@@ -288,23 +290,51 @@ async fn serve(
     snmp_port: u16,
 ) -> Result<(), String> {
     let world = Arc::new(world::World::new(core_https, snmp_port));
-    let hal = Arc::new(hal::SimHal { world: world.clone(), contract_version });
-    let hal_server = HalServer::bind(hal, &socket).await.map_err(|e| format!("{socket}: {e}"))?;
+    let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version });
+    let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
+    // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
+    let socket = hal_server.endpoint().clone();
     let control_listener = control.bind().await.map_err(|e| format!("{control}: {e}"))?;
-    // Where each listens, with the port it took for a TCP port 0.
-    println!("HAL socket: {}", hal_server.endpoint());
+    println!("HAL socket: {socket}");
     println!("control socket: {}", control_listener.endpoint());
     let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
 
-    // Both servers run on this one thread: a zlink server can't move between threads. So does the
+    // The box: its HAL serves until the core asks it to turn off. A restart closes the HAL's socket,
+    // and every connection to it, and opens it again on a fresh HAL.
+    let the_box = async {
+        let mut server = hal_server;
+        loop {
+            let mut asked = world.power_asked();
+            server.run_until(asked_of_the_power(&mut asked)).await.map_err(|e| e.to_string())?;
+            if *asked.borrow() == world::Power::Off {
+                println!("powered off");
+                return Ok(());
+            }
+            world.booted();
+            server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
+            println!("rebooted: HAL socket {socket}");
+        }
+    };
+
+    // Everything runs on this one thread: a zlink server can't move between threads. So does the
     // alarm, which wakes the core when the clock reaches the time it asked for. A Unix socket's file
     // is removed as its server stops.
     tokio::select! {
-        r = hal_server.run_until(std::future::pending()) => r.map_err(|e| e.to_string()),
+        r = the_box => r,
         r = control_server.run() => r.map_err(|e| e.to_string()),
         () = world.run_alarm() => Ok(()),
         () = stopped() => Ok(()),
     }
+}
+
+/// Once the core asked to restart the box or turn it off, and the answer has had time to reach it.
+async fn asked_of_the_power(asked: &mut tokio::sync::watch::Receiver<world::Power>) {
+    while asked.changed().await.is_ok() {
+        if *asked.borrow_and_update() != world::Power::On {
+            break;
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 }
 
 /// Ctrl-C, or SIGTERM on Unix. (Windows has no SIGTERM: a program stopped there is ended at once,

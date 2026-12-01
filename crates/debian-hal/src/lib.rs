@@ -43,6 +43,8 @@
 //! - [`observations`]: the observation stream.
 //! - [`hal`]: the contract as this HAL answers it, area by area.
 //! - [`systemd`]: the socket systemd hands over, and `READY=1` and `WATCHDOG=1` back.
+//! - [`power`]: turning the box off and restarting it, and the OS's part of a factory reset, through
+//!   PID 1.
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
@@ -65,6 +67,7 @@ pub mod observations;
 #[cfg(target_os = "linux")]
 pub mod packet;
 pub mod ports;
+pub mod power;
 pub mod presence;
 pub mod probe;
 pub mod readback;

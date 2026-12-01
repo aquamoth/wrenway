@@ -1,9 +1,15 @@
 //! `wrenway-core`: starts the core. See `docs/development.md`.
 //!
-//! Exit codes: 0 when stopped (Ctrl-C or SIGTERM), 1 when it can't start (the store, the
-//! certificate, a port) or its web server stops, 2 when its command line is wrong, 3 when it
+//! Exit codes: 0 when stopped (Ctrl-C or SIGTERM), or once a factory reset is done and the box
+//! powers off; 1 when it can't start (the store, the certificate, a port), its web server stops, or
+//! the box doesn't power off after a factory reset; 2 when its command line is wrong; 3 when it
 //! refuses the HAL (another contract version). On the appliance any exit but 0 reboots the box,
 //! through the core's unit.
+//!
+//! A factory reset stops the core: everything it runs stops with its runtime, so the store is
+//! closed, and every connection with it. Then it finishes the factory reset
+//! (`factory_reset::finish`). A core that starts while one is under way, since the power went in the
+//! middle, finishes it before anything else.
 
 use std::{
     net::SocketAddr,
@@ -16,6 +22,7 @@ use clap::{Parser, Subcommand};
 use wrenway_core::{
     api,
     engine::Engine,
+    factory_reset::{self, Files},
     hal_link,
     scan::{Range, Scanner},
     store::SqliteStore,
@@ -111,9 +118,20 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
+    let files = Files::beside(&cli.db);
+    let hal = cli.hal.clone();
+    if files.under_way() {
+        tracing::warn!("a factory reset was under way when the core stopped: finishing it");
+        return finish_factory_reset(&files, hal);
+    }
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
-    match runtime.block_on(run(cli)) {
-        Ok(code) => code,
+    let stopped = runtime.block_on(run(cli, files.clone()));
+    // Everything the core ran stops with its runtime: the store closes, and every port and
+    // connection with it.
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    match stopped {
+        Ok(Stop::Exit(code)) => code,
+        Ok(Stop::FactoryReset) => finish_factory_reset(&files, hal),
         Err(e) => {
             tracing::error!("{e:#}");
             ExitCode::from(1)
@@ -121,10 +139,44 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+/// Why the core stopped serving.
+enum Stop {
+    /// It exits with this code.
+    Exit(ExitCode),
+    /// A factory reset was asked for: it is finished next, with the store closed.
+    FactoryReset,
+}
+
+/// Finishes a factory reset with the HAL at `hal`: the HAL erases its part, the core its files, and
+/// the box powers off.
+fn finish_factory_reset(files: &Files, hal: Endpoint) -> ExitCode {
+    let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    let hal = VarlinkHal::new(hal);
+    let finished = runtime.block_on(async {
+        tokio::select! {
+            finished = factory_reset::finish(files, &hal, Duration::from_millis(500)) => finished,
+            // The box goes down, or someone stopped the core: what isn't done yet is done at its next
+            // start, since the marker is still there until everything is erased.
+            () = stopped() => {
+                tracing::info!("stopping");
+                Ok(())
+            }
+        }
+    });
+    match finished {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("the factory reset couldn't be finished: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_scanner(store, Scanner::snmp(cli.scan_range, cli.snmp_port));
+    engine.erases(files);
     match cli.scan_range {
         Some(range) => tracing::info!("scan: SNMP on port {} of {range}", cli.snmp_port),
         None => tracing::info!("scan: SNMP on port {} of the LAN subnet", cli.snmp_port),
@@ -169,13 +221,24 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         refused = link => {
             tracing::error!("refusing the HAL: {refused}");
-            Ok(ExitCode::from(3))
+            Ok(Stop::Exit(ExitCode::from(3)))
+        }
+        () = factory_reset_asked(&engine) => {
+            tracing::warn!("stopping, to finish the factory reset");
+            Ok(Stop::FactoryReset)
         }
         () = stopped() => {
             tracing::info!("stopping");
-            Ok(ExitCode::SUCCESS)
+            Ok(Stop::Exit(ExitCode::SUCCESS))
         }
     }
+}
+
+/// Once a factory reset was asked for, and the answer that asked has had a moment to reach the
+/// browser, before every connection closes.
+async fn factory_reset_asked(engine: &Engine) {
+    engine.factory_reset_asked().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
 /// Ctrl-C, or SIGTERM from a service manager. Every change is in the store before it is answered,

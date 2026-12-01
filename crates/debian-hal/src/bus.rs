@@ -1,4 +1,5 @@
-//! The system bus: dnsmasq's lease signals, and dnsmasq coming onto the bus each time it starts.
+//! The system bus: dnsmasq's lease signals, and dnsmasq coming onto the bus each time it starts; and
+//! starting a unit through PID 1 without waiting for it ([`start_unit`]), for a power off or a reboot.
 //! A thin edge: what a signal or the lease file says is [`crate::leases`]'s business.
 //!
 //! The HAL reads the lease file once when it starts, then follows dnsmasq for as long as it runs:
@@ -87,4 +88,19 @@ fn read_lease_file(observations: &Observations) {
     };
     let now = jiff::Timestamp::now().as_second();
     observations.leases_in_file(leases::in_file(&text, now));
+}
+
+/// Starts `unit` through PID 1, in `mode`, without waiting for the job: systemd's `StartUnit` on the
+/// system bus. It answers once the job is queued.
+pub async fn start_unit(unit: &str, mode: &str) -> zbus::Result<()> {
+    let bus = Connection::system().await?;
+    bus.call_method(
+        Some("org.freedesktop.systemd1"),
+        "/org/freedesktop/systemd1",
+        Some("org.freedesktop.systemd1.Manager"),
+        "StartUnit",
+        &(unit, mode),
+    )
+    .await?;
+    Ok(())
 }

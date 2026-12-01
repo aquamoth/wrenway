@@ -567,3 +567,27 @@ async fn a_call_the_hal_panics_on_fails_and_the_hal_goes_on_serving() {
     assert_eq!(client.handshake().await.unwrap().contract_version, CONTRACT_VERSION);
     assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", None)));
 }
+
+#[tokio::test]
+async fn the_hal_gets_the_factory_reset_the_power_off_and_the_reboot() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+
+    client.factory_reset().await.unwrap();
+    client.power_off().await.unwrap();
+    client.reboot().await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::FactoryReset, Call::PowerOff, Call::Reboot]);
+}
+
+#[tokio::test]
+async fn a_hal_that_cant_power_off_says_so() {
+    let mock = MockHal::new();
+    mock.set_failing(true);
+    let served = Served::start(mock.clone());
+
+    let refused = served.client().power_off().await;
+
+    assert!(matches!(&refused, Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.System")), "{refused:?}");
+}

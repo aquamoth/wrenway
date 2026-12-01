@@ -8,17 +8,21 @@
 // the network on purpose, so it isn't listed. While this page can't reach the appliance, nothing else
 // can be known, so the other dots turn grey.
 //
-// In this build switches and access points show only as reachable: the speed test and the links
-// between them wait for adoption, and nothing opens from a row.
+// The Router's row opens its sheet (system/RouterSheet.tsx): Restart, and the factory reset in its
+// danger zone. In this build switches and access points show only as reachable: the speed test and
+// the links between them wait for adoption, and nothing opens from their rows.
 import { useId } from 'react'
 import type { Infrastructure, Wan } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
+import { useOpenSheet } from '../../daily/sheets'
 import { ICON } from '../../infrastructure/InfrastructureRow'
+import { ROUTER_ICON, RouterSheet } from '../../system/RouterSheet'
 import { ReachableRow, type Reach } from './ReachableRow'
 import { WifiCard } from './WifiCard'
 
 export function NetworkTab() {
   const heading = useId()
+  const openSheet = useOpenSheet()
   const wan = useLive('wans')?.[0]
   const infrastructure = useLive('infrastructure')
   const wifi = useLive('wifi')?.[0]
@@ -33,7 +37,7 @@ export function NetworkTab() {
       {wan && infrastructure && (
         <ul aria-labelledby={heading} className="divide-y divide-slate-100 rounded-2xl bg-white px-3 py-1 shadow-sm">
           <ReachableRow icon="🌐" name="Internet" reach={known(internet(wan))} />
-          <ReachableRow icon="📦" name="Router" reach={reach(reached)} />
+          <ReachableRow icon={ROUTER_ICON} name="Router" reach={reach(reached)} onOpen={() => openSheet((sheet) => <RouterSheet {...sheet} />)} />
           {listed.map((item) => (
             <ReachableRow key={item.id} icon={ICON[item.spec.kind]} name={item.spec.name} reach={known(reach(item.status.online))} />
           ))}

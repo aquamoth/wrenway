@@ -1462,6 +1462,74 @@
         }
       }
     },
+    "/api/v1/system/factory-reset": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Return the appliance to first boot: its configuration, accounts, sessions, agent grants,\ncertificate, logs and statistics are erased, and the installed system version is kept. Then the\nbox powers off, ready to hand on; on its next start it is at first boot, with a new\ncertificate. It needs the admin password again. Once answered it goes on whatever happens, a\npower cut included: every client loses the appliance at once, and nothing is answered after.",
+        "operationId": "factory_reset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FactoryReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The factory reset is under way; the box powers off once it is done"
+          },
+          "401": {
+            "description": "That isn't the admin password, or there is none yet (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/restart": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Restart the box, keeping everything. It answers once the box has started going down: every\nclient then loses the appliance until it is back, signed in still. It is no revision.",
+        "operationId": "restart",
+        "responses": {
+          "202": {
+            "description": "The box is restarting"
+          },
+          "401": {
+            "description": "Nobody is signed in, such as before the admin password is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/wans": {
       "get": {
         "tags": [
@@ -3147,6 +3215,20 @@
           }
         ],
         "description": "One item a changeset would change, before and after."
+      },
+      "FactoryReset": {
+        "type": "object",
+        "description": "The admin password, typed again for a factory reset.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "example": "otter-maple-canyon-ember-417"
+          }
+        },
+        "additionalProperties": false
       },
       "Group": {
         "type": "object",
