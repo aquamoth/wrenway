@@ -192,8 +192,14 @@ impl Neighbours {
         let known = match self.entries.entry(key) {
             btree_map::Entry::Occupied(known) => known.into_mut(),
             btree_map::Entry::Vacant(new) => {
-                // Nothing ever came from a device here: an address that was only asked for.
-                let Some(hardware_address) = entry.hardware_address else { return };
+                let Some(hardware_address) = entry.hardware_address else {
+                    // One the HAL made managed before it restarted, whose device left meanwhile.
+                    if entry.managed && entry.state == State::Failed {
+                        actions.push(Action::Forget(key));
+                    }
+                    // Else nothing ever came from a device here: an address that was only asked for.
+                    return;
+                };
                 new.insert(Known { hardware_address, answers: false, managed: false })
             }
         };
@@ -380,6 +386,15 @@ mod tests {
 
         assert_eq!(failed, [Action::Forget((LAN, ip(10)))]);
         assert_eq!(table.next_tick(), None);
+    }
+
+    #[test]
+    fn a_managed_entry_that_failed_before_the_hal_started_is_forgotten() {
+        let mut table = Neighbours::default();
+
+        let dumped = table.dumped(vec![entry(10, State::Failed, None)], Instant::now());
+
+        assert_eq!(dumped, [Action::Forget((LAN, ip(10)))]);
     }
 
     #[test]
