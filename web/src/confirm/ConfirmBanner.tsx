@@ -19,8 +19,15 @@
 // heading, so it covers nothing there. While the window is open it has nothing to tap, and taps go
 // through it: the page that made the change confirms it by itself, and no other client can vouch
 // for it.
+//
+// The same strip says when this page has lost the appliance: once its live socket has been down for
+// two seconds (a shorter blip shows nothing), "Can't reach the router · reconnecting…", gray, until
+// the socket is back. While it lasts it wins over the confirm window's banner: what the page last
+// heard of the window may be stale by then, and the page can't confirm anything meanwhile anyway.
+// Once back, the page hears the window as it is now: its banner again, or how it ended. Otherwise
+// the strip says "Connected again" for a few seconds, as a lingering note.
 import { useEffect, useRef, useState } from 'react'
-import { useLive } from '../api/live'
+import { useLive, useReachable } from '../api/live'
 import type { Schemas } from '../api/client'
 import { Lingering } from '../ui/Lingering'
 
@@ -28,11 +35,16 @@ type Window = Schemas['ConfirmWindow']
 
 /** How long the banner says how the window ended, in milliseconds. */
 const ENDED_FOR = 5_000
+/** How long the page misses the appliance before the banner says so, in milliseconds. */
+const LOST_AFTER = 2_000
+/** How long the banner says the page reaches the appliance again, in milliseconds. */
+const BACK_FOR = 3_000
 
 const STRIP = 'pt-safe border-b text-sm'
 const LINE = 'mx-auto block max-w-3xl truncate px-4 py-0.5'
 const AMBER = 'border-amber-300 bg-amber-100 text-amber-950'
 const GREEN = 'border-green-300 bg-green-100 text-green-950'
+const GRAY = 'border-slate-300 bg-slate-100 text-slate-900'
 
 export function ConfirmBanner() {
   const windows = useLive('confirm_window')
@@ -51,13 +63,33 @@ export function ConfirmBanner() {
     }
   }, [open, windows])
 
+  const { lost, back, settled } = useLost()
+  // The window's banner, or how it ended, says by itself that the page is back.
+  if (back && (open || ended)) settled()
+
   const reverted = ended && endedAs(ended, revisions) === 'reverted'
-  // The status is always there, empty but for an outcome, so screen readers hear what comes into it.
+  // The status is always there, empty but for a note, so screen readers hear what comes into it.
   return (
     <>
-      {open && <Open window={open} />}
+      {open && !lost && <Open window={open} />}
       <div role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50">
-        {!open && ended && (
+        {lost && (
+          <div className={`${STRIP} ${GRAY}`}>
+            <p className={LINE}>
+              <span aria-hidden="true">🔌 </span>
+              <span className="font-semibold">Can't reach the router</span> · reconnecting…
+            </p>
+          </div>
+        )}
+        {!lost && back && !open && !ended && (
+          <Lingering shownFor={BACK_FOR} onGone={settled} className={`${STRIP} w-full ${GREEN}`}>
+            <span className={LINE}>
+              <span aria-hidden="true">✅ </span>
+              <span className="font-semibold">Connected again</span>
+            </span>
+          </Lingering>
+        )}
+        {!lost && !open && ended && (
           <Lingering key={ended.id} shownFor={ENDED_FOR} onGone={() => setEnded(null)} className={`${STRIP} w-full ${reverted ? AMBER : GREEN}`}>
             <span className={LINE}>
               <span aria-hidden="true">{reverted ? '↩️ ' : '✅ '}</span>
@@ -68,6 +100,27 @@ export function ConfirmBanner() {
       </div>
     </>
   )
+}
+
+/**
+ * Whether the page has missed the appliance for `LOST_AFTER` (`lost`), and whether it reaches it
+ * again since (`back`), until `settled` is called.
+ */
+function useLost() {
+  const reachable = useReachable()
+  const [lost, setLost] = useState(false)
+  const [back, setBack] = useState(false)
+  useEffect(() => {
+    if (reachable) return
+    const t = setTimeout(() => setLost(true), LOST_AFTER)
+    return () => clearTimeout(t)
+  }, [reachable])
+  // Back: set as the page renders, so the strip never says "lost" once the socket is open.
+  if (reachable && lost) {
+    setLost(false)
+    setBack(true)
+  }
+  return { lost, back, settled: () => setBack(false) }
 }
 
 /** The banner while the window is open. */

@@ -81,13 +81,18 @@ Every action has two separate properties, and each decides one thing:
 
 ## Banner
 
-**Banner**: a slim strip across the very top of the screen that warns about something the appliance is doing to every client at once. So far there is one: while a confirm window is open, every signed-in page says when the risky change reverts unless confirmed, and which change, cut short to one line ("Reverts at 21:31:30 unless confirmed: Rolled back to revision 3"). A change made meanwhile joins the window and restarts its 90 seconds, and the banner follows: it says how many changes revert together, at the new time, and names them oldest first, so the one that opened the window leads ("2 changes revert at 21:32:40 unless confirmed: Rolled back to revision 3, Renamed device …").
+**Banner**: a slim strip across the very top of the screen that warns about something the appliance is doing to every client at once, or that this page has lost it (below). While a confirm window is open, every signed-in page says when the risky change reverts unless confirmed, and which change, cut short to one line ("Reverts at 21:31:30 unless confirmed: Rolled back to revision 3"). A change made meanwhile joins the window and restarts its 90 seconds, and the banner follows: it says how many changes revert together, at the new time, and names them oldest first, so the one that opened the window leads ("2 changes revert at 21:32:40 unless confirmed: Rolled back to revision 3, Renamed device …").
 
 - It lies over the page and over an open sheet's backdrop, and takes no room: nothing under it moves when it comes or goes. Every page's heading starts below it, so it covers no control.
 - While the window is open it has nothing to tap, and taps go through it. Every signed-in page confirms the change by itself once a new connection of its own gets through: any device that still reaches the management proves the appliance can still be managed, which is all the window guards. So the warning only flashes while some page gets through, and stays while none does.
 - It is orange (needs attention), and stays, on every page, until the window closes, confirmed or reverted, however many changes join it. A revert shows in the history.
 - Once the window closes, the banner says how it ended, in the same place, for about 5 seconds: green "Confirmed: Rolled back to revision 3", or orange "Reverted: …" when the page heard the appliance revert it. Then it fades out (instantly gone with reduced motion). Screen readers hear it as a status.
 - That outcome is a **lingering note**: whoever reads it keeps it (WCAG 2.2.1 Timing Adjustable, as Material's snackbar and Carbon's toast do). Its time stops while the pointer is over it or it has keyboard focus, and runs on once neither is so, with at least a moment left. A tap dismisses it at once.
+
+The banner also says when the page has lost the appliance, as while it restarts: once the page's live connection has been down for about 2 seconds (a shorter blip shows nothing), gray "Can't reach the router · reconnecting…", with nothing to tap, until the connection is back. Screen readers hear it as a status.
+
+- While it lasts it wins over the confirm window's banner: what the page last heard of the window may be stale, and the page can't confirm anything meanwhile anyway.
+- Once the connection is back, the page hears the window as it is now and shows its banner again, or how it ended. Otherwise the banner says green "Connected again" for about 3 seconds, a lingering note.
 
 ## Refusal
 
