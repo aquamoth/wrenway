@@ -206,12 +206,13 @@ cargo xtask image --debug   # the debug profile:   target/image/wrenway-debug.ra
   ```
 
   Then `journalctl -b -u nftables -u wrenway-core -u wrenway-hal` shows the closed ruleset loaded, the core starting, the HAL started by it with its two ports, the handshake, and the HAL's first convergence, whose own ruleset replaces the closed one (`nft list ruleset`). (The OVMF files are where Debian and Ubuntu put them.)
-- **Installing it on the box.** Every build is installed the same way, and each install wipes the store and the certificate, so first boot and the certificate warning come again:
+- **Running it on the box from a USB stick.** The image is a whole bootable disk, so the box runs it straight from a stick, and its internal disk is never touched. Installing onto the internal disk waits for map 4's install media, where this stick becomes the installer. Each new build is written to the stick the same way, which wipes the store and the certificate, so first boot and the certificate warning come again:
   1. Build the image: `cargo xtask image` (or `--debug`).
-  2. Boot the box from a Debian live USB stick, and bring the image to it (another USB stick, or over the network).
-  3. Write the image onto the box's internal disk: `sudo dd if=wrenway-shipped.raw of=/dev/DISK bs=4M conv=fsync status=progress`, with the internal disk's name from `lsblk`. The disk must hold at least the image (about 5 GiB); systemd-repart grows `/var` into the rest at first boot.
-  4. In the firmware's setup: UEFI boot, Secure Boot off.
-  5. Reboot without the stick, and plug the cables in.
+  2. Write it onto a USB stick of at least 8 GB (16 GB gives `/var` room to grow to its cap): on Linux, `sudo dd if=target/image/wrenway-shipped.raw of=/dev/STICK bs=4M conv=fsync status=progress`, with the stick's name from `lsblk`; on Windows, a tool that writes a raw disk image as it is, such as Rufus in its DD image mode. Everything on the stick is lost.
+  3. In the box's firmware setup: UEFI boot, Secure Boot off, and boot from the stick (the firmware's boot menu does it once).
+  4. Plug in the cables. systemd-repart grows `/var` on the stick at first boot.
+
+  Put the stick and the USB NIC in separate USB ports, the NIC in a rear USB 3 port, with no hub.
 
 ## The hands-on lab
 
