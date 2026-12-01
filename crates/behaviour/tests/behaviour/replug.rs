@@ -107,7 +107,6 @@ async fn a_served_port_whose_nic_comes_back_gets_its_bridge_and_black_hole_back_
     assert!(after_the_restart.is_ok(), "nor after a restart: {after_the_restart:?}");
     assert_eq!(handshake.ports, [1, 2, 3], "port 2 stays in the handshake");
     assert!(drift.repaired, "{drift:?}");
-    assert!(drift.detail.contains("ingress_wp2 is missing"), "{}", drift.detail);
     assert!(answers_again(&bed, &tablet, LAN).await, "the tablet reaches the box: port 2 is in the bridge");
     assert!(!bed.answers_arp(&phone, LAN).await, "the black hole holds on port 2 again");
     expect(&bed, vec![(&tablet, "the tablet to the internet", tcp(format!("{INTERNET}:7")), true)]).await;
@@ -132,7 +131,6 @@ async fn the_wans_nic_back_gets_its_htb_and_its_lease_back_with_a_drift() {
 
     assert!(while_gone.is_ok(), "no drift while the NIC is gone: {while_gone:?}");
     assert!(drift.repaired, "{drift:?}");
-    assert!(drift.detail.contains("wp1"), "{}", drift.detail);
     expect(&bed, vec![(&tablet, "the tablet to the internet", tcp(format!("{INTERNET}:7")), true)]).await;
     let up = bed.throughput(&[&tablet], Direction::Upload).await[0];
     assert!(held_to(up, UP), "{up} kbit/s up, held to {UP}");

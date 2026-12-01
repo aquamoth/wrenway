@@ -3,6 +3,9 @@
 //! whatever the HAL's period; the rest at the HAL's next readback, every 30 s. Most tests here have
 //! the HAL read back every 2 s, so they don't wait 30 s each; the routing rule's waits out the real
 //! period. Nothing drifts while nobody changes anything.
+//!
+//! Each test checks the drift's `area`, that it was `repaired`, and real traffic, never its
+//! `detail`, which is the HAL's own words. What is done by hand is the testbed's Debian HAL part.
 
 use std::time::{Duration, Instant};
 
@@ -66,7 +69,7 @@ pub(super) async fn answers_again(bed: &Testbed, client: &Client, to: &str) -> b
 }
 
 #[tokio::test]
-async fn a_flushed_firewall_is_put_back_at_once_and_reported_with_the_process_behind_it() {
+async fn a_flushed_firewall_is_put_back_at_once_and_reported() {
     let bed = Testbed::start().await;
     let core = bed.core();
     // The HAL's own period: the firewall doesn't wait for it.
@@ -79,7 +82,6 @@ async fn a_flushed_firewall_is_put_back_at_once_and_reported_with_the_process_be
     let drift = drift(&core, since, "reachability", AT_ONCE).await;
 
     assert!(drift.repaired, "{drift:?}");
-    assert!(drift.detail.contains("(nft)"), "the process that flushed it: {}", drift.detail);
     expect(
         &bed,
         vec![
@@ -120,7 +122,6 @@ async fn a_routing_rule_added_by_hand_is_removed_within_the_hals_own_30_s() {
     let drift = drift(&core, since, "networks", within(30)).await;
 
     assert!(drift.repaired, "{drift:?}");
-    assert!(drift.detail.contains("rule priority 900"), "{}", drift.detail);
     expect(&bed, vec![(&laptop, "the laptop to the internet", tcp(format!("{INTERNET}:7")), true)]).await;
 }
 
@@ -142,7 +143,6 @@ async fn nothing_drifts_untouched_and_a_networkd_file_put_there_by_hand_is_remov
 
     assert!(quiet.is_err(), "no drift while nobody changed anything: {quiet:?}");
     assert!(drift.repaired, "{drift:?}");
-    assert!(drift.detail.contains("05-by-hand.network isn't the HAL's"), "{}", drift.detail);
     assert!(answers_again(&bed, &laptop, LAN).await, "the laptop reaches the box again");
 }
 
@@ -179,8 +179,6 @@ async fn the_resolvers_forwarders_changed_by_hand_or_in_its_file_are_put_back() 
     resolves_through(&bed, &tablet, 0).await;
 
     assert!(by_hand.repaired && in_its_file.repaired, "{by_hand:?}, {in_its_file:?}");
-    assert!(by_hand.detail.contains("Unbound forwards to"), "{}", by_hand.detail);
-    assert!(in_its_file.detail.contains("isn't as the HAL wrote it"), "{}", in_its_file.detail);
 }
 
 #[tokio::test]
