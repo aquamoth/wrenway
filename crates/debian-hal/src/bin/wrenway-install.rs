@@ -80,9 +80,16 @@ mod linux {
             return Err("the disk the box runs from can't be found".into());
         }
         stage(&request.carry)?;
+        let stick_esp = esp_of(&stick[0]).await?;
+        std::fs::create_dir_all(install::STICK_ESP).map_err(|e| format!("{}: {e}", install::STICK_ESP))?;
+        tools::run("mount", &["-o", "ro", "-t", "vfat", &stick_esp, install::STICK_ESP]).await?;
 
         phase(InstallPhase::Copying);
-        tools::run("systemd-repart", &install::repart(&disk.device_path)).await?;
+        let copied = tools::run("systemd-repart", &install::repart(&disk.device_path)).await;
+        if let Err(e) = tools::run("umount", &[install::STICK_ESP]).await {
+            tracing::warn!("{e}");
+        }
+        copied?;
 
         phase(InstallPhase::Finishing);
         register(&disk.id).await;
@@ -160,11 +167,11 @@ mod linux {
         if let Err(e) = std::fs::create_dir_all(install::ESP_MOUNT) {
             return tracing::warn!("the new disk isn't in the boot menu: {}: {e}", install::ESP_MOUNT);
         }
-        if let Err(e) = tools::run("mount", &["-t", "vfat", &esp, install::ESP_MOUNT]).await {
+        if let Err(e) = tools::run("mount", &["-o", "umask=0077", "-t", "vfat", &esp, install::ESP_MOUNT]).await {
             return tracing::warn!("the new disk isn't in the boot menu: {e}");
         }
-        match tools::run("bootctl", &install::bootctl()).await {
-            Ok(said) => tracing::info!("the new disk is in the firmware's boot menu: {}", said.trim()),
+        match bootctl().await {
+            Ok(_) => tracing::info!("the new disk is in the firmware's boot menu"),
             Err(e) => tracing::warn!("the new disk isn't in the boot menu, the fallback path boots it: {e}"),
         }
         if let Err(e) = tools::run("umount", &[install::ESP_MOUNT]).await {
@@ -172,7 +179,23 @@ mod linux {
         }
     }
 
-    /// The EFI system partition the install made on `disk`.
+    /// `bootctl` with [`install::bootctl`]'s arguments, told that the new ESP may serve as `$BOOT` too
+    /// ([`install::BOOTCTL_ENV`]).
+    async fn bootctl() -> Result<String, String> {
+        let out = tokio::process::Command::new("bootctl")
+            .args(install::bootctl())
+            .env(install::BOOTCTL_ENV, "1")
+            .output()
+            .await
+            .map_err(|e| format!("can't run bootctl: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!("bootctl failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+
+    /// The EFI system partition on `disk`: the stick's, or the one the install made.
     async fn esp_of(disk: &str) -> Result<String, String> {
         // udev may take a moment to see the new partitions.
         let _ = tools::run("udevadm", &["settle", "--timeout=10"]).await;

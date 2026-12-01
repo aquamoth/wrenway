@@ -115,6 +115,18 @@ Settled on [Map: the install stick](https://github.com/aquamoth/wrenway/issues/1
 - **Restore exactly** (judgement call): the LAN subnet, the WAN port and every device come back as the file has them. What the box sees now (its ports, the leases its DHCP server handed out, who is online) is the HAL's, reported afresh. A device cabled to the box follows a new subnet by itself: the HAL drops the served ports' links for about two seconds, so it asks for an address again ("A new LAN subnet drops the served ports' links" in [`hal.md`](hal.md)). A device behind a switch or an access point keeps its old address until it renews or is replugged, until adopted switches bounce their device ports too (the adoption map). The device that restores is placed nowhere new: it is in the group the file has it in.
 - **Sessions come back with the file** (the PRD's call), so a browser that was signed in when the file was downloaded is signed in again. Agent grants will too, once they exist: a revision holds them, as it holds the accounts.
 
+### Install on this box
+
+Settled in [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/117); built in [#121](https://github.com/aquamoth/wrenway/issues/121) for the Router's sheet. The stick's first page offers it too, in a later slice ([#122](https://github.com/aquamoth/wrenway/issues/122)).
+
+- **Only while the router runs live** from the USB stick, and only when a disk can take it: **Install on this box** is the first button of the Router's danger zone, and the card says "Installing on this box erases <the disk> and installs Wrenway on it. Your current setup is kept: the router starts from its disk as it is now."
+- **The disk is named as printed on it**, its model and size ("Example NVMe 500 GB"). One disk is named in the confirmation; several are a list to pick one from, two alike told apart as "first slot" and "second slot" by their places on the board. The device's path, bus position and serial show on hover or a long press. Never the stick, a USB disk, or one too small.
+- **It confirms in the danger zone**, as a factory reset does: the admin password, and a red **Erase and install** (it says what it still needs: a disk, the password).
+- **The page then shows only the install**, under the connection banner: erasing the disk, copying Wrenway onto it, putting the setup on it, then **Remove the USB stick to finish**. The box's screen says "Installing…", then the same. Once the stick is out the box restarts from its disk by itself; the banner covers the gap, and the page goes back to the daily view, signed in still, with the same certificate. A failed install says why, and Back returns to the router, which goes on running from the stick.
+- **Everything is carried**: the configuration, the accounts, the sessions, History and the certificate. It is no restore: nothing waits to be confirmed. The installed router is no longer live, and offers no install.
+- **On the stick, Restart says the session is lost** ("Restart now · the session is lost"): a live router keeps nothing across a restart.
+- **Pull the stick before the installed box is powered on again** (the install restarts it only once the stick is out): with the stick in, the box may take `/usr` from either. Putting it back in later is the owner's own act; pull it again and restart.
+
 ### Regaining access
 
 Settled by [Regain access: a forgotten password, or the only trusted device lost](https://github.com/aquamoth/wrenway/issues/64), the owner's starting proposal, built while the owner was away; the judgement calls made then are marked.

@@ -5,12 +5,15 @@
 //!   `zram`, not read-only. The disk the box runs from is listed even so: a live box makes its stick
 //!   read-only.
 //! - **The disk the box runs from** (`boot`): the one holding the file system mounted on `/usr`
-//!   (through its verity device), and the one holding the EFI system partition the firmware booted
+//!   (behind its verity device, found through sysfs, [`usr_disk`]: `lsblk` lists no device-mapper
+//!   device the image's udev doesn't know), and the one holding the EFI system partition the firmware booted
 //!   from (`LoaderDevicePartUUID`). On the install stick, both are the stick.
 //! - **When no disk holds `/usr`**, as in a container, it lists none: it never guesses which disk it
 //!   runs from, as systemd's own installer refuses to.
 //!
 //! Whether an install may use a disk is the contract's one rule ([`Disk::can_take_an_install`]).
+
+use std::path::Path;
 
 use serde::Deserialize;
 use wrenway_hal::Disk;
@@ -67,20 +70,11 @@ pub struct Device {
 pub const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 
 impl Device {
-    /// This device and every device on it, depth first.
-    fn all(&self) -> Vec<&Device> {
-        std::iter::once(self).chain(self.children.iter().flat_map(Device::all)).collect()
-    }
-
-    fn holds_usr(&self) -> bool {
-        self.all().iter().any(|d| d.mountpoints.iter().flatten().any(|m| m == "/usr"))
-    }
-
     fn holds_partition(&self, partuuid: &str) -> bool {
         self.children.iter().any(|p| p.partuuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(partuuid)))
     }
 
-    /// Its EFI system partition's device path, as an install made it.
+    /// Its EFI system partition's device path.
     pub fn esp(&self) -> Option<String> {
         self.children
             .iter()
@@ -90,22 +84,26 @@ impl Device {
 }
 
 /// The whole, writable disks in `listing`, as the contract lists them, or none when no disk holds
-/// `/usr`. `loader` is the partition UUID of the EFI system partition the firmware booted from
+/// `/usr`: `usr` names the disk that does ([`usr_disk`]), which is listed even when read-only. `loader` is the partition UUID of the EFI system partition the firmware booted from
 /// (`LoaderDevicePartUUID`), if known; `bus_position` gives a disk's place on the board by its
 /// `maj:min`.
-pub fn listed(listing: &Listing, loader: Option<&str>, bus_position: impl Fn(&str) -> Option<String>) -> Vec<Disk> {
+pub fn listed(
+    listing: &Listing,
+    usr: Option<&str>,
+    loader: Option<&str>,
+    bus_position: impl Fn(&str) -> Option<String>,
+) -> Vec<Disk> {
+    let Some(usr) = usr else { return vec![] };
+    let holds_usr = |d: &Device| d.name == usr;
     let disks: Vec<&Device> = listing
         .blockdevices
         .iter()
-        .filter(|d| d.kind.as_deref() == Some("disk") && (!d.ro || d.holds_usr()) && !d.name.starts_with("zram"))
+        .filter(|d| d.kind.as_deref() == Some("disk") && (!d.ro || holds_usr(d)) && !d.name.starts_with("zram"))
         .collect();
-    if !listing.blockdevices.iter().any(Device::holds_usr) {
-        return vec![];
-    }
     disks
         .into_iter()
         .map(|d| {
-            let boot = d.holds_usr() || loader.is_some_and(|uuid| d.holds_partition(uuid));
+            let boot = holds_usr(d) || loader.is_some_and(|uuid| d.holds_partition(uuid));
             Disk {
                 id: d.name.clone(),
                 model: d.model.clone().unwrap_or_default().trim().to_owned(),
@@ -120,6 +118,21 @@ pub fn listed(listing: &Listing, loader: Option<&str>, bus_position: impl Fn(&st
             }
         })
         .collect()
+}
+
+/// The disk `/usr` is on, by its kernel name, through sysfs (`sys`, normally `/sys`), as the image's
+/// `wrenway-var-generator` finds it: the block device `/usr` is mounted from (`usr`, its major and
+/// minor), the first device behind it (dm-verity has the data and the hashes, partitions of one
+/// disk), and that partition's disk. `None` when `/usr` is on no disk, as in a container.
+pub fn usr_disk(sys: &Path, usr: (u32, u32)) -> Option<String> {
+    let mut device = sys.join(format!("dev/block/{}:{}", usr.0, usr.1)).canonicalize().ok()?;
+    if let Some(slave) = std::fs::read_dir(device.join("slaves")).ok().and_then(|mut s| s.next()).and_then(Result::ok) {
+        device = slave.path().canonicalize().ok()?;
+    }
+    if !device.join("partition").exists() {
+        return None;
+    }
+    Some(device.parent()?.file_name()?.to_string_lossy().into_owned())
 }
 
 /// Reads a disk's place on the board from udev's record of it (`/run/udev/data/b<maj:min>`): its
@@ -219,7 +232,7 @@ mod tests {
 
     #[test]
     fn every_whole_writable_disk_is_listed_with_its_facts_and_the_stick_as_the_boot_disk() {
-        let disks = listed(&listing(LIVE), None, position);
+        let disks = listed(&listing(LIVE), Some("sda"), None, position);
 
         let ids: Vec<&str> = disks.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["sda", "nvme0n1", "mmcblk0"], "no CD, no read-only disk, no zram, no loop device");
@@ -250,16 +263,35 @@ mod tests {
         // The ESP it booted from is on the NVMe disk, though /usr is on the stick.
         box_.blockdevices[1].children[0].partuuid = Some("99999999-8888-7777-6666-555555555555".into());
 
-        let disks = listed(&box_, Some("99999999-8888-7777-6666-555555555555"), position);
+        let disks = listed(&box_, Some("sda"), Some("99999999-8888-7777-6666-555555555555"), position);
 
         assert!(disks.iter().find(|d| d.id == "nvme0n1").unwrap().boot);
     }
 
     #[test]
     fn with_usr_on_no_disk_none_is_listed() {
-        let in_a_container = LIVE.replace(r#"["/usr"]"#, "[null]");
+        assert_eq!(listed(&listing(LIVE), None, None, position), vec![]);
+    }
 
-        assert_eq!(listed(&listing(&in_a_container), None, position), vec![]);
+    #[cfg(unix)]
+    #[test]
+    fn the_usr_disk_is_found_through_sysfs_behind_dm_verity() {
+        use std::os::unix::fs::symlink;
+        let sys = tempfile::tempdir().unwrap();
+        let at = |p: &str| sys.path().join(p);
+        std::fs::create_dir_all(at("devices/pci0000:00/usb/block/sda/sda2")).unwrap();
+        std::fs::write(at("devices/pci0000:00/usb/block/sda/sda2/partition"), "2").unwrap();
+        std::fs::create_dir_all(at("devices/virtual/block/dm-0/slaves")).unwrap();
+        symlink("../../../../pci0000:00/usb/block/sda/sda2", at("devices/virtual/block/dm-0/slaves/sda2")).unwrap();
+        std::fs::create_dir_all(at("devices/pci0000:00/nvme/block/nvme0n1/nvme0n1p1")).unwrap();
+        std::fs::write(at("devices/pci0000:00/nvme/block/nvme0n1/nvme0n1p1/partition"), "1").unwrap();
+        std::fs::create_dir_all(at("dev/block")).unwrap();
+        symlink("../../devices/virtual/block/dm-0", at("dev/block/254:0")).unwrap();
+        symlink("../../devices/pci0000:00/nvme/block/nvme0n1/nvme0n1p1", at("dev/block/259:1")).unwrap();
+
+        assert_eq!(usr_disk(sys.path(), (254, 0)).as_deref(), Some("sda"), "behind the verity device");
+        assert_eq!(usr_disk(sys.path(), (259, 1)).as_deref(), Some("nvme0n1"), "straight on a partition");
+        assert_eq!(usr_disk(sys.path(), (0, 42)), None, "an overlay, as in a container");
     }
 
     #[test]

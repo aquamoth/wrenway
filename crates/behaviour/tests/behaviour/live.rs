@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
+use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_behaviour::Testbed;
-use wrenway_hal::{Dhcp, Hal, Networks};
+use wrenway_hal::{Dhcp, Hal, HalError, InstallPhase, Networks};
 
 #[tokio::test]
 async fn a_box_whose_var_is_on_its_disk_doesnt_run_live() {
@@ -35,4 +36,38 @@ async fn a_box_whose_var_is_in_memory_runs_live_and_serves_dhcp_from_an_empty_va
     assert!(handshake.live);
     assert!(address.is_some_and(|a| a.starts_with("192.0.2.")), "the tablet gets an address");
     assert!(heard.is_ok(), "the core hears its lease, which dnsmasq keeps in /var/lib/misc: {heard:?}");
+}
+
+#[tokio::test]
+async fn a_live_box_whose_usr_is_on_no_disk_lists_no_disk_and_installs_nowhere() {
+    let bed = Testbed::start_live().await;
+    let core = bed.core();
+    core.connect().await.expect("the HAL answers");
+
+    let disks = core.disks().await;
+    let refused = refusal(core.install("sda", "/var/lib/wrenway/snapshot").await).await;
+
+    assert_eq!(disks, Ok(vec![]), "the container's /usr is on no disk: the HAL never guesses");
+    assert!(refused.is_some_and(|e| e.to_string().contains("no_such_disk")), "no disk can take an install");
+}
+
+#[tokio::test]
+async fn an_installed_box_lists_no_disk_and_refuses_to_install() {
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    core.connect().await.expect("the HAL answers");
+
+    let disks = core.disks().await;
+    let refused = refusal(core.install("sda", "/var/lib/wrenway/snapshot").await).await;
+
+    assert_eq!(disks, Ok(vec![]));
+    assert!(refused.is_some_and(|e| e.to_string().contains("not_live")));
+}
+
+/// Why an install was refused: as it was asked, or as the first thing its stream says.
+async fn refusal(install: Result<BoxStream<'static, Result<InstallPhase, HalError>>, HalError>) -> Option<HalError> {
+    match install {
+        Err(e) => Some(e),
+        Ok(mut stream) => stream.next().await.and_then(Result::err),
+    }
 }

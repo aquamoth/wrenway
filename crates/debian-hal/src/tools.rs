@@ -110,7 +110,19 @@ pub async fn disks() -> Result<Vec<wrenway_hal::Disk>, String> {
     let loader = std::fs::read(disks::LOADER_DEVICE_PART_UUID).ok().and_then(|v| disks::loader_partition(&v));
     let position =
         |maj_min: &str| std::fs::read_to_string(disks::udev_record(maj_min)).ok().and_then(|r| disks::bus_position(&r));
-    Ok(disks::listed(&listing, loader.as_deref(), position))
+    Ok(disks::listed(&listing, usr_disk().as_deref(), loader.as_deref(), position))
+}
+
+/// The disk `/usr` is on ([`crate::disks::usr_disk`]), from the device it is mounted from.
+#[cfg(target_os = "linux")]
+fn usr_disk() -> Option<String> {
+    let device = rustix::fs::stat("/usr").ok()?.st_dev;
+    crate::disks::usr_disk(std::path::Path::new("/sys"), (rustix::fs::major(device), rustix::fs::minor(device)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn usr_disk() -> Option<String> {
+    None
 }
 
 /// `unit`'s run as systemd shows it: its `InvocationID` (new with each start), `ActiveState` and

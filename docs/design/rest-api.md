@@ -31,7 +31,7 @@ Everything sits under `/api/v1`:
 | `wifi` | the household network (name, code); the setup Wi-Fi until Activate | which access points serve it |
 | `links` | none | a link between two items of infrastructure, its expected speed, its last test; test as a job |
 | `setup` | the wizard's place | who drives setup; take over, activate |
-| `system` | none | version, whether an update exists and how severe; update (job), fallback, restart, factory reset (with the admin password again); `configuration`, the configuration file, downloaded with the admin password, and `restore`, which takes one back ([#118](https://github.com/aquamoth/wrenway/issues/118)); `recovery` beneath it: whether it is open to the device asking, the factory reset without the password, and a restore with the file's password, all before sign-in ([#64](https://github.com/aquamoth/wrenway/issues/64)) |
+| `system` | none | version, whether an update exists and how severe; update (job), fallback, restart, factory reset (with the admin password again); `configuration`, the configuration file, downloaded with the admin password, and `restore`, which takes one back ([#118](https://github.com/aquamoth/wrenway/issues/118)); whether it runs `live` from the install stick, the disks it may then be installed onto, and `install` (job) ([#121](https://github.com/aquamoth/wrenway/issues/121)); `recovery` beneath it: whether it is open to the device asking, the factory reset without the password, and a restore with the file's password, all before sign-in ([#64](https://github.com/aquamoth/wrenway/issues/64)) |
 | `revisions` | none | list; roll back (owner only) |
 | `changesets` | none | preview, apply, confirm |
 | `jobs` | none | state, progress, result, who started it |
@@ -86,6 +86,15 @@ Settled by [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/1
 - Either refuses a file that isn't a whole configuration file (`422` `not_a_configuration`), one made by a newer Wrenway (`422` `too_new`), and, before anything changes, one made on another box (`409` `another_box`, "This configuration comes from another box: ports and devices may not match."), which goes on once sent again with `another_box` set to `true`. They take up to 256 MiB.
 - `202` once accepted: the core exits and starts again on the file, without a reboot. Then the restore is a risky change: the revision "Restored a configuration" is pending in the confirm window, and unless a client confirms it the router goes back to what it had before the restore, files and all.
 - **No job**: a restore takes a second of scrypt and answers; what follows is the core starting again, which no job outlives.
+
+## Installing onto the box's disk
+
+Built in [#121](https://github.com/aquamoth/wrenway/issues/121), from [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/117). Where the web UI offers it: "Install on this box" in [`first-boot.md`](first-boot.md).
+
+- **`GET /system`** answers `live`, and while the box runs live, `disks`: each disk an install may use, `{"id", "name", "technical"}`, named as people tell them apart (the model and the size as printed on disks, "first slot" and "second slot" for two alike, by their places on the board; the device's path, bus position and serial apart, for a tooltip). Never the stick, a USB disk, or one under 8 GB. Empty otherwise.
+- **`POST /system/install`** is a form (`multipart/form-data`, as a restore is, so a saved configuration can come along later): `disk`, and `password`, the admin password once it exists (`401` `wrong_password`). It answers `202` with a job (`kind: install`), whose `phase` goes `erasing`, `copying`, `finishing`, then `remove_stick`, and `progress` 1 to 4 of 4. Refused with `409` `not_live` on a box installed already, `409` `installing` while one runs, and `422` `no_such_disk` for a disk not offered.
+- **It carries everything** the router has: the core writes its snapshot (the store, the certificate and its key) next to its store, marked as carried, and the HAL puts it on the new `/var`, where the installed core puts it in place at its first start. It is no restore: no confirm window, and no revision.
+- **The job ends** done once the stick is out and the box restarts (the HAL goes away), or failed with `error`, the router going on live. The live core never sees the end on a real box: it stops with the box, and the installed core's jobs start afresh.
 
 ## Undoing changes
 
