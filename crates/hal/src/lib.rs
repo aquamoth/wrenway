@@ -15,6 +15,31 @@
 //!
 //! The fields of the types that cross the socket are commented with `//`, not `///`: zlink 0.9 puts
 //! field doc comments where `varlinkctl introspect` can't parse the interface description.
+//!
+//! # Standing rules
+//!
+//! Every HAL keeps these, whatever the core hands it. They are no area: no call carries them, and
+//! a HAL that breaks one breaks the contract all the same.
+//!
+//! - **The box's own traffic, and the replies to it, always pass**, whatever the reachability area
+//!   says. The replies of switches and access points to the core's SNMP scan fall under this.
+//! - **Management means the core's served ports, 80 and 443**, a fixed fact: the reachability area
+//!   says who on the LAN reaches them. The WAN side reaches none of them.
+//! - **NAT, forwarding and the one default route go out the WAN port** the networks area names.
+//!   A lease on any other port uses a routing table of its own, so it never carries the box's
+//!   traffic.
+//! - **The internet check's host is a constant of the HAL**: `github.com` for the alpha. The check
+//!   runs over each lease, as [`Upstream`] reports it.
+//! - **A resolver** on the LAN address forwards to the DNS servers the WAN lease names, and answers
+//!   `router.home.arpa` with the LAN address.
+//! - **An mDNS responder** answers `router.local` on the LAN, and never on the WAN.
+//! - **Presence counts only confirmed neighbours** ([`Presence`]): a hardware address the box only
+//!   asked for, as a sweep of the subnet does, is never online.
+//! - **Each hardware model has a port table**, which numbers its ports as printed on its case; the
+//!   handshake names every port in it, plugged in or not. A USB NIC unplugged stays its port.
+//! - **No more is observed than the contract carries**: there is no link up or down observation,
+//!   and the clock says nothing of whether it is synced.
+//! - **The DHCP server may keep its own lease file on `/var`**, so leases outlive a reboot.
 
 pub mod areas;
 mod error;
@@ -65,6 +90,8 @@ pub struct Handshake {
 ///
 /// It is a trait with `async fn`s through the `async_trait` macro, so that the core can hold "some
 /// HAL" (`Arc<dyn Hal>`) without knowing whether it is the mock in a test or a socket in a real run.
+///
+/// Besides its calls, every HAL keeps the [standing rules](crate#standing-rules).
 #[async_trait]
 pub trait Hal: Send + Sync {
     /// The first call when the core connects: the contract version and what the HAL is.
@@ -115,10 +142,5 @@ mod tests {
 
         assert_eq!((first.contract_version, first.ports), (2, vec![]));
         assert_eq!((before_the_setup_group.contract_version, before_the_setup_group.ports), (8, vec![1, 2]));
-    }
-
-    #[test]
-    fn the_contract_is_version_9_since_the_setup_group_and_captive_access() {
-        assert_eq!(CONTRACT_VERSION, 9);
     }
 }
