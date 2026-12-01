@@ -7,8 +7,8 @@
 //!
 //! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
 //!
-//! `cargo xtask lab up [--debug]`, `lab desktop`, `lab down`, `lab cable <port> up|down`, `lab isp
-//! <port>` and `lab reset [--debug]` run the hands-on lab (see `lab.rs`).
+//! `cargo xtask lab up [--debug]`, `lab desktop`, `lab screen`, `lab down`, `lab cable <port>
+//! up|down`, `lab isp <port>` and `lab reset [--debug]` run the hands-on lab (see `lab.rs`).
 
 mod image;
 #[cfg(unix)]
@@ -90,7 +90,7 @@ fn main() -> ExitCode {
         Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites, run in this order (all when none is named):"
+                "usage: cargo xtask test [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | screen | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites, run in this order (all when none is named):"
             );
             for s in here() {
                 eprintln!("  {:<9} {}", s.name, s.about);

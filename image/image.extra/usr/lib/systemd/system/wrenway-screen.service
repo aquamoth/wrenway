@@ -1,0 +1,48 @@
+# The box's screen once it is up: what the box is and how to reach it, on the first virtual console,
+# once the boot screen (Plymouth) is gone. Nothing else uses that console: getty@tty1 is masked
+# (/etc/systemd/system/getty@tty1.service), in either profile, and logind starts no getty
+# (logind.conf.d/wrenway.conf).
+[Unit]
+Description=Wrenway's message on the screen
+After=plymouth-quit.service plymouth-quit-wait.service wrenway-core.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/wrenway/wrenway-screen
+Restart=always
+RestartSec=5s
+
+StandardInput=null
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+
+# It reads the addresses and writes to the console it is handed: nothing else.
+DynamicUser=yes
+CapabilityBoundingSet=
+# Not PrivateDevices=: systemd then fails to hand it the console.
+DevicePolicy=closed
+DeviceAllow=/dev/tty1 rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

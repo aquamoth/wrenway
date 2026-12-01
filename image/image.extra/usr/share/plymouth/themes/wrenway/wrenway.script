@@ -1,0 +1,58 @@
+# Wrenway's boot screen, for Plymouth's script plugin: the logo in the middle of a dark screen, and
+# three dots under it that pulse while the box starts, shuts down or reboots. Esc shows the boot
+# text instead, and again the picture (Plymouth's own key). The images are drawn from the SVGs in
+# the repository's assets/ (boot-logo.svg says how).
+
+Window.SetBackgroundTopColor(0.07, 0.07, 0.07);
+Window.SetBackgroundBottomColor(0.07, 0.07, 0.07);
+
+global.logo_png = Image("logo.png");
+global.dot_png = Image("dot.png");
+global.background_png = Image("background.png");
+
+# Lays the screen out for its size: the images are their own size on a screen 1080 lines high, and
+# grow and shrink with it. Again when the size changes, as when the graphics driver takes over from
+# the firmware's display.
+fun layout() {
+    global.width = Window.GetWidth();
+    global.height = Window.GetHeight();
+    scale = global.height / 1080;
+
+    background_image = global.background_png.Scale(global.width, global.height);
+    global.background = Sprite(background_image);
+    global.background.SetPosition(Window.GetX(), Window.GetY(), 0);
+
+    logo_image = global.logo_png.Scale(Math.Int(global.logo_png.GetWidth() * scale), Math.Int(global.logo_png.GetHeight() * scale));
+    global.logo = Sprite(logo_image);
+    logo_y = Window.GetY() + Math.Int((global.height - logo_image.GetHeight()) / 2);
+    global.logo.SetPosition(Window.GetX() + Math.Int((global.width - logo_image.GetWidth()) / 2), logo_y, 1);
+
+    dot_image = global.dot_png.Scale(Math.Int(global.dot_png.GetWidth() * scale), Math.Int(global.dot_png.GetHeight() * scale));
+    gap = dot_image.GetWidth() * 2;
+    dots_x = Window.GetX() + Math.Int((global.width - dot_image.GetWidth()) / 2);
+    dots_y = logo_y + logo_image.GetHeight() + Math.Int(80 * scale);
+    for (i = 0; i < 3; i++) {
+        global.dot[i] = Sprite(dot_image);
+        global.dot[i].SetPosition(dots_x + (i - 1) * gap, dots_y, 2);
+    }
+}
+
+layout();
+
+# A wave along the dots, about once a second (Plymouth refreshes 50 times a second). Twice a second
+# the whole screen is drawn again, by a change to the background's opacity too small to see: a
+# display that comes later, from the graphics driver, gets only the parts that change otherwise.
+global.frame = 0;
+fun refresh() {
+    if (Window.GetWidth() != global.width || Window.GetHeight() != global.height) {
+        layout();
+    }
+    global.frame++;
+    for (i = 0; i < 3; i++) {
+        global.dot[i].SetOpacity(0.25 + 0.75 * (0.5 + 0.5 * Math.Sin(global.frame / 8 - i * 0.9)));
+    }
+    if (global.frame % 25 == 0) {
+        global.background.SetOpacity(1 - (global.frame / 25 % 2) * 0.01);
+    }
+}
+Plymouth.SetRefreshFunction(refresh);

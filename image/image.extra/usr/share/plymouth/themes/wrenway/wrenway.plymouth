@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Wrenway
+Description=The logo on a dark screen, and three dots under it that pulse while the box starts.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/wrenway
+ScriptFile=/usr/share/plymouth/themes/wrenway/wrenway.script

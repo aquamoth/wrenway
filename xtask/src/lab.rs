@@ -4,6 +4,7 @@
 //! - `lab up [--debug]` boots the newest build of the shipped image (or the debug one) and the
 //!   client, then opens the client's window. It returns once both are running.
 //! - `lab desktop` opens the client's window again; closing it leaves the client running.
+//! - `lab screen` opens a window on the box's screen, as a display plugged into the box shows it.
 //! - `lab down` shuts both down (the power button, then QEMU's own quit) and closes the window.
 //! - `lab cable <port> up|down` plugs or pulls the cable of one of the box's ports, and `lab isp
 //!   <port>` moves the ISP's cable to that port and the client's to the other (see `lab/cables.rs`).
@@ -23,7 +24,8 @@
 //!   a lease and forwarding DNS to the computer's own DNS servers, and NAT out of `uplink`, which
 //!   reaches no private address;
 //! - the box: q35, one PCIe root port per NIC, so port 1 (the WAN side) and port 2 (the LAN) are
-//!   numbered by their PCI addresses; its disk a copy-on-write layer over the image;
+//!   numbered by their PCI addresses; its disk a copy-on-write layer over the image; its screen
+//!   served over SPICE on a Unix socket, as the client's display is;
 //! - the client, built from `lab/client/` the first time, with a fixed hardware address, its
 //!   display served over SPICE on a Unix socket, which `remote-viewer` opens.
 //!
@@ -47,6 +49,7 @@ use std::{
 const USAGE: &str =
     "usage: cargo xtask lab up [--debug]        boot the box (the shipped image, or the debug one) and the client
        cargo xtask lab desktop             open the client's window again
+       cargo xtask lab screen              open a window on the box's screen
        cargo xtask lab down                stop everything
        cargo xtask lab cable 1|2 up|down   plug or pull the cable of the box's port 1 or 2
        cargo xtask lab isp 1|2             move the ISP's cable to that port, and the client's to the other
@@ -75,6 +78,38 @@ const BOX_DISK: &str = "20G";
 /// How long `lab down` waits for the machines to shut down by themselves.
 const SHUTDOWN: Duration = Duration::from_secs(90);
 
+/// A window on a machine's display, in `remote-viewer` on the computer's desktop: its title, what
+/// it is called in messages, its machine, the machine's SPICE socket, and the files of its
+/// viewer's process ID and log.
+struct Window {
+    title: &'static str,
+    what: &'static str,
+    machine: &'static str,
+    spice: &'static str,
+    pid: &'static str,
+    log: &'static str,
+}
+
+/// The client's desktop, which `lab up` opens.
+const DESKTOP: Window = Window {
+    title: "Wrenway lab: the client",
+    what: "the client's window",
+    machine: "client",
+    spice: "client.spice",
+    pid: "viewer.pid",
+    log: "viewer.log",
+};
+
+/// The box's screen, as a display plugged into the box shows it: only `lab screen` opens it.
+const SCREEN: Window = Window {
+    title: "Wrenway lab: the box's screen",
+    what: "the box's screen",
+    machine: "box",
+    spice: "box.spice",
+    pid: "screen.pid",
+    log: "screen.log",
+};
+
 /// The lab's places: the repository, what persists (`target/lab/`), and what the running lab
 /// keeps (`$XDG_RUNTIME_DIR/wrenway-lab/`, short enough for Unix socket paths).
 pub struct Lab {
@@ -92,7 +127,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let result = match args.as_slice() {
         ["up"] => up(false),
         ["up", "--debug"] => up(true),
-        ["desktop"] => desktop(),
+        ["desktop"] => window(&DESKTOP),
+        ["screen"] => window(&SCREEN),
         ["down"] => down(),
         ["cable", port, state @ ("up" | "down")] if port_number(port).is_some() => {
             Lab::here().and_then(|lab| cables::cable(&lab, port_number(port).expect("checked"), *state == "up"))
@@ -133,9 +169,9 @@ impl Lab {
         alive(&self.run.join("lab.pid"), "pasta")
     }
 
-    /// The process ID of the client's open window, if it is open.
-    fn viewer(&self) -> Option<u32> {
-        alive(&self.run.join("viewer.pid"), "remote-viewer")
+    /// The process ID of a window's `remote-viewer`, if it is open.
+    fn viewer(&self, window: &Window) -> Option<u32> {
+        alive(&self.run.join(window.pid), "remote-viewer")
     }
 
     /// The first process inside the lab's namespaces: pasta's child. None when the lab isn't up.
@@ -240,7 +276,7 @@ fn up(debug: bool) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(200));
     }
-    match open_window(&lab) {
+    match open_window(&lab, &DESKTOP) {
         Ok(()) => say("the client's window is open; closing it leaves the client running"),
         Err(e) => say(&format!("the client's window didn't open ({e}); `cargo xtask lab desktop` opens it")),
     }
@@ -252,28 +288,33 @@ fn up(debug: bool) -> Result<(), String> {
             console.display()
         ));
     }
-    say("`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab down` stops everything");
+    say(
+        "`cargo xtask lab desktop` opens the client's window again, `cargo xtask lab screen` the box's screen, `cargo xtask lab down` stops everything",
+    );
     Ok(())
 }
 
-fn desktop() -> Result<(), String> {
+/// `lab desktop` and `lab screen`: opens the window, unless it is open already.
+fn window(window: &Window) -> Result<(), String> {
     let lab = Lab::here()?;
     if lab.running().is_none() {
         return Err("the lab isn't up; `cargo xtask lab up` starts it".into());
     }
-    if lab.viewer().is_some() {
-        say("the client's window is already open");
+    if lab.viewer(window).is_some() {
+        say(&format!("{} is already open", window.what));
         return Ok(());
     }
-    open_window(&lab)?;
-    say("the client's window is open; closing it leaves the client running");
+    open_window(&lab, window)?;
+    say(&format!("{} is open; closing it leaves the {} running", window.what, window.machine));
     Ok(())
 }
 
 fn down() -> Result<(), String> {
     let lab = Lab::here()?;
-    if let Some(viewer) = lab.viewer() {
-        signal(viewer, rustix::process::Signal::TERM);
+    for window in [&DESKTOP, &SCREEN] {
+        if let Some(viewer) = lab.viewer(window) {
+            signal(viewer, rustix::process::Signal::TERM);
+        }
     }
     let Some(pasta) = lab.running() else {
         say("the lab isn't up");
@@ -339,6 +380,8 @@ fn reset(debug: bool) -> Result<(), String> {
         return Ok(());
     }
 
+    // A window on the box's screen closes when the box stops: it is opened again on the new boot.
+    let screen = lab.viewer(&SCREEN).is_some();
     let held = Held(lab.socket("box.hold"));
     fs::write(&held.0, "").map_err(|e| format!("{}: {e}", held.0.display()))?;
     let cables = cables::box_stopping(&lab)?;
@@ -357,7 +400,7 @@ fn reset(debug: bool) -> Result<(), String> {
     disk(&lab, &name, &image, Some(BOX_DISK))?;
     say(&format!("the box's disk is written again from {}", image.display()));
     // The sockets the box's QEMU made.
-    for file in ["box.qmp", "box.console"] {
+    for file in ["box.qmp", "box.console", "box.spice"] {
         let _ = fs::remove_file(lab.socket(file));
     }
     drop(held);
@@ -370,6 +413,15 @@ fn reset(debug: bool) -> Result<(), String> {
     }
     cables::box_started(&lab, &cables)?;
     say("the box starts again, to first boot");
+    if screen {
+        if let Some(viewer) = lab.viewer(&SCREEN) {
+            signal(viewer, rustix::process::Signal::TERM);
+        }
+        match open_window(&lab, &SCREEN) {
+            Ok(()) => say("the box's screen is open again"),
+            Err(e) => say(&format!("the box's screen didn't open again ({e}); `cargo xtask lab screen` opens it")),
+        }
+    }
     Ok(())
 }
 
@@ -413,21 +465,19 @@ fn signal(pid: u32, signal: rustix::process::Signal) {
     }
 }
 
-/// Opens the client's display in `remote-viewer`, on the computer's desktop, and leaves it there.
-fn open_window(lab: &Lab) -> Result<(), String> {
+/// Opens a machine's display in `remote-viewer`, on the computer's desktop, and leaves it there.
+fn open_window(lab: &Lab, window: &Window) -> Result<(), String> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         return Err("there is no graphical session here".into());
     }
-    let log = lab.state.join("viewer.log");
+    let log = lab.state.join(window.log);
     let mut viewer = Command::new("remote-viewer");
-    viewer
-        .args(["--title", "Wrenway lab: the client"])
-        .arg(format!("spice+unix://{}", lab.socket("client.spice").display()));
+    viewer.args(["--title", window.title]).arg(format!("spice+unix://{}", lab.socket(window.spice).display()));
     let pid = detach(&mut viewer, &log)?;
-    fs::write(lab.run.join("viewer.pid"), pid.to_string()).map_err(|e| format!("{}: {e}", lab.run.display()))?;
+    fs::write(lab.run.join(window.pid), pid.to_string()).map_err(|e| format!("{}: {e}", lab.run.display()))?;
     // A viewer that can't open its window stops at once.
     thread::sleep(Duration::from_secs(2));
-    if lab.viewer().is_none() {
+    if lab.viewer(window).is_none() {
         return Err(format!("remote-viewer stopped:\n{}", tail(&log, 5)));
     }
     Ok(())
@@ -566,7 +616,9 @@ fn machine(lab: &Lab, name: &str, uuid: &str, memory: &str, disk: &Path) -> Vec<
 
 /// The box: two virtio-net NICs, each behind a PCIe root port of its own, so port 1 (the WAN side,
 /// on `port1`) comes before port 2 (the LAN, on `port2`) in PCI order. Its serial console, which
-/// gets systemd's messages, is logged and can be attached to on a socket.
+/// gets systemd's messages, is logged and can be attached to on a socket. Its screen, a plain VGA
+/// display with the PS/2 keyboard q35 has, is served over SPICE, for `lab screen` and QMP's
+/// `screendump`.
 fn box_qemu(lab: &Lab, disk: &Path) -> Vec<String> {
     let mut argv = machine(lab, "box", BOX_UUID, "2048", disk);
     for (port, mac) in [(1, BOX_PORT1_MAC), (2, BOX_PORT2_MAC)] {
@@ -588,6 +640,16 @@ fn box_qemu(lab: &Lab, disk: &Path) -> Vec<String> {
         ),
         "-serial".into(),
         "chardev:console".into(),
+        "-device".into(),
+        "VGA".into(),
+        "-spice".into(),
+        format!("unix=on,addr={},disable-ticketing=on", lab.socket("box.spice").display()),
+        // While the boot screen shows, Plymouth takes what is written to the kernel's console, to
+        // show it when Esc is pressed: systemd's status lines would never reach the serial console.
+        // `plymouth.nolog` leaves them there; the UKI's stub adds it to the kernel command line
+        // from the firmware's SMBIOS (Secure Boot is off), so the image stays as built.
+        "-smbios".into(),
+        "type=11,value=io.systemd.stub.kernel-cmdline-extra=plymouth.nolog".into(),
     ]);
     argv
 }

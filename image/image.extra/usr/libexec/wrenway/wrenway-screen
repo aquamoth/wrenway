@@ -1,0 +1,53 @@
+#!/bin/sh
+# What the box's screen says once it is up (wrenway-screen.service, whose output is the first
+# virtual console): what it is, and how to reach it, with the LAN bridge's address (`lan`, as the
+# HAL names it) for devices that can't resolve .local names. It looks every 2 seconds, and draws the
+# screen again when what it says or the screen's size has changed: the LAN address can change, and
+# the console takes its size from the graphics driver, which may come late.
+set -uf
+
+# The console, for its size: inside $(...) standard output is a pipe.
+exec 3>&1
+
+shown=
+
+draw() {
+    # `ip -o` prints an address on one line: "7: lan    inet 192.0.2.1/24 brd ... scope global lan".
+    set -- $(ip -4 -o address show dev lan scope global 2>/dev/null)
+    text="Wrenway router is running.
+Open http://router.local/ from a device on a LAN port."
+    [ $# -ge 4 ] && text="$text
+or http://${4%/*}/"
+
+    set -- $(stty size <&3 2>/dev/null)
+    rows=${1:-25} columns=${2:-80}
+    [ "$rows $columns $text" = "$shown" ] && return
+    shown="$rows $columns $text"
+
+    # In the middle of the screen: the block of lines, left-aligned, centred as one.
+    width=0 height=0
+    while IFS= read -r line; do
+        [ ${#line} -gt "$width" ] && width=${#line}
+        height=$((height + 1))
+    done <<EOF
+$text
+EOF
+    top=$(( (rows - height) / 2 )) left=$(( (columns - width) / 2 ))
+    [ "$top" -lt 0 ] && top=0
+    [ "$left" -lt 0 ] && left=0
+
+    # Clear the screen and its scrollback, hide the cursor, then the lines.
+    printf '\033[H\033[2J\033[3J\033[?25l'
+    row=$top
+    while IFS= read -r line; do
+        row=$((row + 1))
+        printf '\033[%d;%dH%s' "$row" "$((left + 1))" "$line"
+    done <<EOF
+$text
+EOF
+}
+
+while :; do
+    draw
+    sleep 2
+done
