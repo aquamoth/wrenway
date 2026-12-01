@@ -79,6 +79,9 @@ struct Areas {
     /// The reachability area, once handed: the firewall is converged once it and the networks area
     /// have been. Until then it stays as it is, closed at boot or as the HAL left it before a restart.
     reachability: Option<Reachability>,
+    /// The rate limits area, once handed: the shaping is converged once it and the networks area
+    /// have been, and the maps that sort traffic into it once the firewall is too.
+    rate_limits: Option<RateLimits>,
     converged: Converged,
 }
 
@@ -267,9 +270,10 @@ impl DebianHal {
     }
 
     /// Converges what has been handed in `areas`: the networks area, once it has been handed; then
-    /// the DHCP server on the LAN bridge, once the DHCP area has been handed too; and the firewall,
-    /// once the reachability area has been handed too, since NAT and the internet go out of the WAN.
-    /// Before that the HAL leaves the DHCP server and the firewall as they are, so a HAL restart
+    /// the DHCP server on the LAN bridge, once the DHCP area has been handed too; the firewall, once
+    /// the reachability area has been handed too, since NAT and the internet go out of the WAN; and
+    /// the shaping, once the rate limits area has, since the WAN port shapes the upload. Before that
+    /// the HAL leaves the DHCP server, the firewall and the shaping as they are, so a HAL restart
     /// changes nothing.
     async fn converge(&self, areas: &mut Areas) -> Result<(), HalError> {
         let Some(os) = self.render(areas)? else { return Ok(()) };
@@ -279,17 +283,25 @@ impl DebianHal {
         if areas.dhcp.is_some() {
             converge::dnsmasq::converge(&os).await.map_err(failed)?;
         }
-        match &os.firewall {
-            Some(firewall) => converge::firewall(firewall, &mut areas.converged).await.map_err(failed),
+        Self::traffic(&os, areas).await
+    }
+
+    /// Converges the firewall and the shaping to `areas`, each once the areas it needs have been
+    /// handed. Until then the HAL leaves it as it is.
+    async fn converge_traffic(&self, areas: &mut Areas) -> Result<(), HalError> {
+        match self.render(areas)? {
+            Some(os) => Self::traffic(&os, areas).await,
             None => Ok(()),
         }
     }
 
-    /// Converges the firewall to `areas`, once the networks and reachability areas have both been
-    /// handed. Until then the HAL leaves it as it is.
-    async fn converge_firewall(&self, areas: &mut Areas) -> Result<(), HalError> {
-        match self.render(areas)?.and_then(|os| os.firewall) {
-            Some(firewall) => converge::firewall(&firewall, &mut areas.converged).await.map_err(failed),
+    /// Converges the firewall, then the shaping, as far as `os` has them.
+    async fn traffic(os: &Os, areas: &mut Areas) -> Result<(), HalError> {
+        if let Some(firewall) = &os.firewall {
+            converge::firewall(firewall, &mut areas.converged).await.map_err(failed)?;
+        }
+        match &os.shaping {
+            Some(shaping) => converge::shaping(shaping).await.map_err(failed),
             None => Ok(()),
         }
     }
@@ -301,7 +313,12 @@ impl DebianHal {
             Some(dhcp) => dhcp.clone(),
             None => Dhcp { ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, &self.ports) },
         };
-        let desired = Desired { networks, dhcp, reachability: areas.reachability.clone() };
+        let desired = Desired {
+            networks,
+            dhcp,
+            reachability: areas.reachability.clone(),
+            rate_limits: areas.rate_limits.clone(),
+        };
         render::render(&desired, &self.ports).map(Some).map_err(HalError::Failed)
     }
 }
@@ -361,11 +378,19 @@ impl Hal for DebianHal {
         render::black_hole::table(&Default::default(), &desired.black_hole).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.reachability = Some(desired);
-        self.converge_firewall(&mut areas).await
+        self.converge_traffic(&mut areas).await
     }
 
-    async fn apply_rate_limits(&self, _: RateLimits) -> Result<(), HalError> {
-        Err(not_yet("rate limits"))
+    /// Converges the shaping (each throttled device's class on the LAN bridge and the WAN port) and
+    /// the firewall's maps that sort its traffic into them. It waits for the networks area, and the
+    /// maps for the reachability area, changing nothing before them. A state the HAL can't carry is
+    /// refused, and the last one stands: an address that isn't one, a device in two throttled
+    /// groups, or a limit of 0.
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        render::rate_limits::throttled(&desired).map_err(HalError::Failed)?;
+        let mut areas = self.areas.lock().await;
+        areas.rate_limits = Some(desired);
+        self.converge_traffic(&mut areas).await
     }
 
     /// The DHCP area's ports form the LAN bridge, and dnsmasq serves the bridge from the rest of the
@@ -410,15 +435,30 @@ mod tests {
     async fn an_area_it_doesnt_converge_yet_is_refused_saying_so() {
         let hal = hal();
 
-        let refused = hal.apply_rate_limits(RateLimits::default()).await.unwrap_err();
+        let refused = hal.apply_internet_off(InternetOff::default()).await.unwrap_err();
 
-        assert_eq!(refused, HalError::Failed("the Debian HAL doesn't converge the rate limits area yet".into()));
-        assert!(hal.apply_internet_off(InternetOff::default()).await.is_err());
+        assert_eq!(refused, HalError::Failed("the Debian HAL doesn't converge the internet off area yet".into()));
     }
 
     #[tokio::test]
     async fn the_dhcp_areas_ports_wait_for_the_networks_area_and_change_nothing_before_it() {
         assert_eq!(hal().apply_dhcp(Dhcp { ports: vec![1, 2] }).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_rate_limits_wait_for_the_networks_area_and_change_nothing_before_it() {
+        assert_eq!(hal().apply_rate_limits(crate::render::rate_limits::tests::rate_limits()).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn rate_limits_the_hal_cant_carry_are_refused() {
+        let mut zero = crate::render::rate_limits::tests::rate_limits();
+        zero.groups[0].upload_kbps = 0;
+
+        assert_eq!(
+            hal().apply_rate_limits(zero).await,
+            Err(HalError::Failed("the group \"untrusted\" has a limit of 0 kbit/s".into()))
+        );
     }
 
     #[tokio::test]

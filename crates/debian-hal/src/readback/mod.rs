@@ -19,12 +19,14 @@
 //! resolver, a standing rule ([`unbound::resolver`]): where Unbound forwards, and its local data;
 //! and the nftables ruleset ([`nftables`]), which the networks and reachability areas share: exactly
 //! the HAL's tables, its rules as nft listed them right after it loaded them, and its set elements
-//! as the core handed them.
+//! as the core handed them. And the rate limits' HTBs ([`tc::shaping`]): each class's rate, its
+//! fq_codel leaf and its `fw` filter.
 
 pub mod files;
 pub mod ip;
 pub mod networkd;
 pub mod nftables;
+pub mod tc;
 pub mod unbound;
 
 use std::collections::BTreeMap;

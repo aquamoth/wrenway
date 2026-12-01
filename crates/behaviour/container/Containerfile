@@ -6,11 +6,12 @@ FROM docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d
 # The shipped image's packages, from image/mkosi.conf.d/packages.conf, installed as mkosi
 # installs them. Then the testbed's own tools, which never go in the image: socat for the core's
 # stand-in and for connections from clients, tcpdump for a pcap of each port, busybox for its DHCP
-# client (udhcpc), which clients ask for an address with.
+# client (udhcpc), which clients ask for an address with, iperf3 for the throughput of a client
+# to and from the fake internet.
 ARG PACKAGES
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump busybox \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump busybox iperf3 \
  && rm -rf /var/lib/apt/lists/*
 
 # The host's AppArmor profile for dnsmasq (/usr/{bin,sbin}/dnsmasq, on Ubuntu) confines the

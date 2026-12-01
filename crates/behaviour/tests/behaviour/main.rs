@@ -12,5 +12,6 @@ mod dhcp;
 mod networks;
 mod observations;
 mod presence;
+mod rate_limits;
 mod reachability;
 mod resolver;

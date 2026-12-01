@@ -9,12 +9,14 @@
 //! - [`sysctl`]: writes only the values that differ.
 //! - [`nftables`]: one `nft -j` transaction: set elements added and deleted, never flushed, and the
 //!   rules loaded again only when they change.
+//! - [`tc`]: one `tc -batch`: the HAL's HTB on each interface it shapes, a class with its leaf per
+//!   throttled device (a new limit is a `class change`), and an `fw` filter per class on the WAN.
 //! - [`unbound`]: the resolver's file and unit, and its forwarders through `unbound-control`, then
 //!   its readback.
 //!
 //! [`networks`] runs the first three in order, then reads the area back until it matches, within
 //! the core's time limit for the call. [`firewall`] converges the ruleset, which the networks and
-//! reachability areas share, and reads it back.
+//! reachability areas share, and reads it back; [`shaping`] converges the rate limits' HTBs.
 //!
 //! - [`dnsmasq`]: the DHCP area's server. Its file is written only when it differs, and its unit
 //!   started when it isn't running, or restarted when its file changed (only the LAN subnet changes
@@ -25,13 +27,14 @@ pub mod networkd;
 pub mod nftables;
 pub mod rules;
 pub mod sysctl;
+pub mod tc;
 pub mod unbound;
 
 use std::time::{Duration, Instant};
 
 use crate::{
     readback,
-    render::{Os, nftables::Ruleset},
+    render::{Os, nftables::Ruleset, rate_limits::Shaping},
     tools,
 };
 
@@ -60,6 +63,11 @@ pub async fn networks(os: &Os) -> Result<(), String> {
 /// Converges the nftables ruleset to `ruleset`, then reads it back.
 pub async fn firewall(ruleset: &Ruleset, converged: &mut Converged) -> Result<(), String> {
     nftables::converge(ruleset, &mut converged.firewall).await
+}
+
+/// Converges the HTB on each interface to `shaping`, then reads it back.
+pub async fn shaping(shaping: &Shaping) -> Result<(), String> {
+    tc::converge(shaping).await
 }
 
 /// Reads the networks area back until it matches `os`, or `deadline` passes. A link networkd left

@@ -40,7 +40,9 @@
 //! replugged USB NIC is a new interface.
 //!
 //! The black hole has a third table, `netdev` ([`super::black_hole`]), which drops a black-holed
-//! device's frames on the served ports before any of this sees them.
+//! device's frames on the served ports before any of this sees them. The rate limits add their own
+//! chains and maps, in `inet` and in the `netdev` table on the bridge's egress, from their module
+//! ([`super::rate_limits::firewall`]).
 //!
 //! Room is left for internet off, still to come: it keys on the connection's mark too.
 
@@ -132,26 +134,40 @@ pub struct Hook {
     pub device: Option<String>,
 }
 
-/// A named set of hardware addresses, or a map from them to a chain to jump to.
+/// A named set of hardware addresses, or a map from them to `map`: `verdict` (a chain to jump
+/// to), `mark` or `classid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Set {
     pub name: String,
-    pub map: bool,
+    pub map: Option<&'static str>,
     pub elements: BTreeSet<Element>,
 }
 
-/// One element: a hardware address (lowercase), and in a map the chain it jumps to.
+/// One element: a hardware address (lowercase), and in a map what it maps to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Element {
     pub address: String,
-    pub jump: Option<String>,
+    pub data: Option<Data>,
+}
+
+/// What a map's element maps its address to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Data {
+    /// A chain to jump to.
+    Jump(String),
+    /// A packet mark.
+    Mark(u32),
+    /// A tc class, as nft and tc write it: `1:1f3`, in hexadecimal.
+    Class(String),
 }
 
 impl Element {
     /// The element as `nft -j` writes it in `elem`.
     pub fn to_json(&self) -> Value {
-        match &self.jump {
-            Some(chain) => json!([self.address, {"jump": {"target": chain}}]),
+        match &self.data {
+            Some(Data::Jump(chain)) => json!([self.address, {"jump": {"target": chain}}]),
+            Some(Data::Mark(mark)) => json!([self.address, mark]),
+            Some(Data::Class(class)) => json!([self.address, class]),
             None => json!(self.address),
         }
     }
@@ -159,8 +175,10 @@ impl Element {
 
 impl std::fmt::Display for Element {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.jump {
-            Some(chain) => write!(f, "{} : jump {chain}", self.address),
+        match &self.data {
+            Some(Data::Jump(chain)) => write!(f, "{} : jump {chain}", self.address),
+            Some(Data::Mark(mark)) => write!(f, "{} : {mark:#x}", self.address),
+            Some(Data::Class(class)) => write!(f, "{} : {class}", self.address),
             None => write!(f, "{}", self.address),
         }
     }
@@ -217,11 +235,12 @@ impl Set {
     /// `{"set": …}` or `{"map": …}`, without its elements.
     pub fn declaration(&self, family: Family) -> Value {
         let mut set = json!({"family": family.as_str(), "table": TABLE, "name": self.name, "type": "ether_addr"});
-        if self.map {
-            set["map"] = json!("verdict");
-            json!({"map": set})
-        } else {
-            json!({"set": set})
+        match self.map {
+            Some(data) => {
+                set["map"] = json!(data);
+                json!({"map": set})
+            }
+            None => json!({"set": set}),
         }
     }
 }
@@ -278,7 +297,10 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         marks
     };
     let elements = |chain: &dyn Fn(&str) -> String| -> BTreeSet<Element> {
-        members.iter().map(|(address, id)| Element { address: address.clone(), jump: Some(chain(id)) }).collect()
+        members
+            .iter()
+            .map(|(address, id)| Element { address: address.clone(), data: Some(Data::Jump(chain(id))) })
+            .collect()
     };
     let group_chains: Vec<Chain> = groups
         .iter()
@@ -364,7 +386,7 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     inet_chains.extend(group_chains.iter().cloned());
     let inet = Table {
         family: Family::Inet,
-        sets: vec![Set { name: "groups".into(), map: true, elements: elements(&group_chain) }],
+        sets: vec![Set { name: "groups".into(), map: Some("verdict"), elements: elements(&group_chain) }],
         chains: inet_chains,
     };
 
@@ -419,12 +441,12 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     let bridge = Table {
         family: Family::Bridge,
         sets: vec![
-            Set { name: "groups".into(), map: true, elements: elements(&group_chain) },
-            Set { name: "destinations".into(), map: true, elements: elements(&to_chain) },
+            Set { name: "groups".into(), map: Some("verdict"), elements: elements(&group_chain) },
+            Set { name: "destinations".into(), map: Some("verdict"), elements: elements(&to_chain) },
             Set {
                 name: "paused".into(),
-                map: false,
-                elements: paused.into_iter().map(|address| Element { address, jump: None }).collect(),
+                map: None,
+                elements: paused.into_iter().map(|address| Element { address, data: None }).collect(),
             },
         ],
         chains: bridge_chains,

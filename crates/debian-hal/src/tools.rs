@@ -1,4 +1,4 @@
-//! Running the OS's own tools (`ip`, `nft -j`, `networkctl`, `systemctl`), and reading what they
+//! Running the OS's own tools (`ip`, `nft -j`, `tc`, `networkctl`, `systemctl`), and reading what they
 //! list. A thin edge: what the output means is the readback's (pure) business.
 
 use std::{collections::BTreeMap, process::Stdio};
@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, process::Stdio};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    readback::{Seen, ip, networkd, nftables},
+    readback::{Seen, ip, networkd, nftables, tc},
     render::networkd::DIRECTORY,
 };
 
@@ -81,4 +81,16 @@ pub async fn nft_listing() -> Result<nftables::Listing, String> {
 /// Carries out `commands` (`{"nftables": […]}`) in one transaction (`nft -j -f -`).
 pub async fn nft_apply(commands: &serde_json::Value) -> Result<(), String> {
     run_with_input("nft", &["-j", "-f", "-"], Some(&commands.to_string())).await.map(drop)
+}
+
+/// The qdiscs, classes and filters on `interface` as tc lists them now (`tc -j`, never `-s`).
+pub async fn tc_listing(interface: &str) -> Result<tc::Listing, String> {
+    let show = |what: &'static str| async move { run("tc", &["-j", what, "show", "dev", interface]).await };
+    tc::listing(&show("qdisc").await?, &show("class").await?, &show("filter").await?)
+}
+
+/// Carries out `lines` (`class add dev …`) with one `tc -batch -`, which stops at the first that
+/// fails.
+pub async fn tc_batch(lines: &[String]) -> Result<(), String> {
+    run_with_input("tc", &["-batch", "-"], Some(&format!("{}\n", lines.join("\n")))).await.map(drop)
 }

@@ -1,0 +1,1 @@
+[{"parent":"1:","protocol":"all","pref":1,"kind":"fw","chain":0},{"parent":"1:","protocol":"all","pref":1,"kind":"fw","chain":0,"options":{"fw":{"mark":"0x10100","mask":"0xffffffff"},"classid":"1:100"}},{"parent":"1:","protocol":"all","pref":1,"kind":"fw","chain":0,"options":{"fw":{"mark":"0x10200","mask":"0xffffffff"},"classid":"1:200"}}]

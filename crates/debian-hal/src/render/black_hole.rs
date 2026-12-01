@@ -45,7 +45,7 @@ const FIRST: i32 = -500;
 pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, String> {
     let elements = black_hole
         .iter()
-        .map(|a| hardware_address(a).map(|address| Element { address, jump: None }))
+        .map(|a| hardware_address(a).map(|address| Element { address, data: None }))
         .collect::<Result<BTreeSet<_>, _>>()?;
     let from = || is(ether("saddr"), json!(format!("@{SET}")));
     let to = || is(ether("daddr"), json!(format!("@{SET}")));
@@ -58,7 +58,7 @@ pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, 
         });
         chains.push(Chain { name: egress(port), hook: Some(on(port, "egress")), rules: vec![vec![to(), drop()]] });
     }
-    Ok(Table { family: Family::Netdev, sets: vec![Set { name: SET.into(), map: false, elements }], chains })
+    Ok(Table { family: Family::Netdev, sets: vec![Set { name: SET.into(), map: None, elements }], chains })
 }
 
 /// The chain on `port`'s ingress.

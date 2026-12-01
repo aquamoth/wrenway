@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::render::nftables::{Element, Ruleset, SetKey, TABLE};
+use crate::render::nftables::{Data, Element, Ruleset, SetKey, TABLE};
 
 /// The ruleset as listed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -163,7 +163,7 @@ fn plain(value: &Value) -> Value {
 }
 
 /// One element as listed: a bare value, an object with its value in `val` (with a counter, say),
-/// or a map's `[key, value]` pair.
+/// or a map's `[key, value]` pair, whose value is a verdict, a mark or a tc class.
 fn element(listed: &Value) -> Result<Element, String> {
     let address = |value: &Value| -> Result<String, String> {
         let value = value.get("elem").and_then(|e| e.get("val")).unwrap_or(value);
@@ -171,11 +171,20 @@ fn element(listed: &Value) -> Result<Element, String> {
     };
     match listed {
         Value::Array(pair) if pair.len() == 2 => {
-            let jump = pair[1].get("jump").and_then(|j| j["target"].as_str()).map(String::from);
-            let jump = jump.or_else(|| Some(pair[1].to_string()));
-            Ok(Element { address: address(&pair[0])?, jump })
+            let data = match &pair[1] {
+                Value::Object(verdict) if verdict.contains_key("jump") => {
+                    Data::Jump(verdict["jump"]["target"].as_str().unwrap_or_default().to_string())
+                }
+                Value::Number(mark) if mark.as_u64().is_some_and(|m| m <= u64::from(u32::MAX)) => {
+                    Data::Mark(mark.as_u64().unwrap_or_default() as u32)
+                }
+                Value::String(class) => Data::Class(class.clone()),
+                // Nothing the HAL writes: it differs from every element the HAL wants.
+                other => Data::Class(other.to_string()),
+            };
+            Ok(Element { address: address(&pair[0])?, data: Some(data) })
         }
-        single => Ok(Element { address: address(single)?, jump: None }),
+        single => Ok(Element { address: address(single)?, data: None }),
     }
 }
 
@@ -218,10 +227,15 @@ mod tests {
         let counted =
             element(&serde_json::json!({"elem": {"val": "02:00:00:00:00:aa", "counter": {"packets": 0, "bytes": 0}}}));
         let mapped = element(&serde_json::json!(["02:00:00:00:00:aa", {"jump": {"target": "group_home"}}])).unwrap();
+        let marked = element(&serde_json::json!(["02:00:00:00:00:aa", 65792])).unwrap();
+        let classed = element(&serde_json::json!(["02:00:00:00:00:aa", "1:100"])).unwrap();
 
-        assert_eq!(bare, Element { address: "02:00:00:00:00:aa".into(), jump: None });
+        let at = |data| Element { address: "02:00:00:00:00:aa".into(), data };
+        assert_eq!(bare, at(None));
         assert_eq!(counted.unwrap(), bare);
-        assert_eq!(mapped, Element { address: "02:00:00:00:00:aa".into(), jump: Some("group_home".into()) });
+        assert_eq!(mapped, at(Some(Data::Jump("group_home".into()))));
+        assert_eq!(marked, at(Some(Data::Mark(0x10100))));
+        assert_eq!(classed, at(Some(Data::Class("1:100".into()))));
     }
 
     #[test]

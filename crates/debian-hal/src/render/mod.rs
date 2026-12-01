@@ -15,10 +15,16 @@
 //!   the served ports;
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
-//! and the DHCP area's server:
+//! the DHCP area's server:
 //!
 //! - **dnsmasq's configuration** ([`dnsmasq`]): DHCPv4 only, on the bridge, from the rest of the
-//!   LAN subnet.
+//!   LAN subnet;
+//!
+//! and the rate limits area ([`rate_limits`]):
+//!
+//! - **the shaping**: an HTB on the LAN bridge (download) and on the WAN port (upload), with a
+//!   class per throttled device; and the nftables chains and maps that sort each device's traffic
+//!   into its class, added to the ruleset.
 //!
 //! Later areas add to [`Desired`], to [`Os`] and to the rendering of the tools they share.
 //!
@@ -29,11 +35,12 @@ pub mod black_hole;
 pub mod dnsmasq;
 pub mod networkd;
 pub mod nftables;
+pub mod rate_limits;
 pub mod unbound;
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 
-use wrenway_hal::{Dhcp, Networks, Reachability};
+use wrenway_hal::{Dhcp, Networks, RateLimits, Reachability};
 
 use crate::ports::Port;
 
@@ -69,6 +76,9 @@ pub struct Desired {
     /// The reachability area, once the core has handed it in this run. Until then the HAL leaves the
     /// firewall as it is: closed at boot, or as the HAL last converged it before a restart.
     pub reachability: Option<Reachability>,
+    /// The rate limits area, once the core has handed it in this run. Until then the HAL leaves the
+    /// shaping as it is.
+    pub rate_limits: Option<RateLimits>,
 }
 
 /// The OS configuration that carries the desired state out.
@@ -82,6 +92,9 @@ pub struct Os {
     pub rules: BTreeSet<Rule>,
     /// The HAL's whole nftables ruleset, once the reachability area has been handed.
     pub firewall: Option<nftables::Ruleset>,
+    /// The HTB on the LAN bridge and the WAN port, once the rate limits area has been handed. Its
+    /// maps are in the firewall.
+    pub shaping: Option<rate_limits::Shaping>,
     /// The sysctls the HAL relies on.
     pub sysctls: Vec<Sysctl>,
     /// dnsmasq's configuration file: the DHCP server on the LAN bridge.
@@ -190,20 +203,27 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         }
     }
 
+    let wan_interface = wan.and_then(|p| p.interface.as_deref());
+    let throttled = desired.rate_limits.as_ref().map(rate_limits::throttled).transpose()?;
     let firewall = match &desired.reachability {
         Some(reachability) => {
-            let mut ruleset = nftables::ruleset(wan.and_then(|p| p.interface.as_deref()), reachability)?;
+            let mut ruleset = nftables::ruleset(wan_interface, reachability)?;
             ruleset.tables.push(black_hole::table(&members, &reachability.black_hole)?);
+            if let Some(throttled) = &throttled {
+                rate_limits::firewall(&mut ruleset, throttled);
+            }
             Some(ruleset)
         }
         None => None,
     };
+    let interfaces: Vec<&str> = ports.iter().filter_map(|p| p.interface.as_deref()).collect();
 
     Ok(Os {
         networkd,
         bridge: Bridge { address, prefix: networks.lan_prefix, members },
         rules,
         firewall,
+        shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
         dnsmasq: dnsmasq::config(address, networks.lan_prefix),
         sysctls: sysctls(ports),
     })
@@ -260,6 +280,7 @@ pub(crate) mod tests {
             networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24 },
             dhcp: Dhcp { ports: served.to_vec() },
             reachability: None,
+            rate_limits: None,
         }
     }
 
@@ -376,5 +397,26 @@ pub(crate) mod tests {
         let mut bad = desired(None, &[]);
         bad.networks.lan_prefix = 31;
         assert_eq!(render(&bad, &ports()), Err("the LAN prefix length 31 isn't from 1 to 30".into()));
+    }
+
+    #[test]
+    fn the_rate_limits_shape_the_bridge_and_the_wan_and_share_the_black_holes_netdev_table() {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.rate_limits = Some(rate_limits::tests::rate_limits());
+
+        let without_firewall = render(&desired, &ports()).unwrap();
+        desired.reachability = Some(nftables::tests::reachability());
+        let os = render(&desired, &ports()).unwrap();
+
+        assert!(without_firewall.firewall.is_none(), "the maps wait for the reachability area");
+        let shaping = os.shaping.unwrap();
+        assert_eq!(shaping.shapers.keys().collect::<Vec<_>>(), ["lan", "wp1"]);
+        assert_eq!(shaping.unshaped, ["wp2".to_string(), "wp3".to_string()].into());
+        let firewall = os.firewall.unwrap();
+        let netdev: Vec<&nftables::Table> =
+            firewall.tables.iter().filter(|t| t.family == nftables::Family::Netdev).collect();
+        assert_eq!(netdev.len(), 1);
+        assert!(netdev[0].chains.iter().any(|c| c.name == rate_limits::DOWN_CHAIN));
+        assert!(netdev[0].sets.iter().any(|s| s.name == black_hole::SET));
     }
 }

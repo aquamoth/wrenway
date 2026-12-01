@@ -22,7 +22,7 @@
 //! Edges, kept thin:
 //!
 //! - [`converge`]: the convergers, one per tool, each with the smallest change (its plan is pure).
-//! - [`tools`]: running `ip`, `nft`, `networkctl` and `systemctl`, and reading what they list.
+//! - [`tools`]: running `ip`, `nft`, `tc`, `networkctl` and `systemctl`, and reading what they list.
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
 //! - `packet`: the probe's packet socket, on `ETH_P_ALL` (Linux).
 //! - `neighbours`: the neighbour table over rtnetlink, which presence follows (Linux).

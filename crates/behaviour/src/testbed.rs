@@ -37,6 +37,12 @@ pub const PORTS: [u32; 3] = [1, 2, 3];
 /// The fake internet behind the ISP: one address, which answers on port 7.
 pub const INTERNET: &str = "203.0.113.10";
 
+/// The fake internet's first iperf3 server's port ([`Testbed::throughput`]).
+pub const IPERF: u16 = 5201;
+
+/// What the throughput script prints between two clients' results.
+const RESULTS_APART: &str = "--- next client ---";
+
 /// The ISP's router and DHCP and DNS server, on the ISP's side of the WAN port.
 pub const ISP_ROUTER: &str = "198.51.100.1";
 
@@ -100,6 +106,8 @@ pub struct Testbed {
     record: Arc<Record>,
     /// The port the ISP is plugged into, if it is.
     isp: Mutex<Option<u32>>,
+    /// How many iperf3 servers the fake internet runs, from port [`IPERF`] up.
+    iperf_servers: tokio::sync::Mutex<usize>,
     /// Its turn among the containers that may run at once, given back once it is removed.
     _turn: OwnedSemaphorePermit,
 }
@@ -141,7 +149,14 @@ impl Testbed {
         podman(&run).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
 
         let test = std::thread::current().name().unwrap_or("unnamed").to_string();
-        let bed = Testbed { container, test, record: Record::new(), isp: Mutex::default(), _turn: turn };
+        let bed = Testbed {
+            container,
+            test,
+            record: Record::new(),
+            isp: Mutex::default(),
+            iperf_servers: tokio::sync::Mutex::default(),
+            _turn: turn,
+        };
         bed.booted().await;
         // The box sends every ICMP error it makes, unthrottled: a probe the box refuses (a UDP
         // "port unreachable") is then always seen as refused, never as silence.
@@ -669,6 +684,72 @@ impl Testbed {
         self.run("cat /sys/class/net/lan/address").await.trim().to_string()
     }
 
+    /// How fast each of `clients` moves data to or from the fake internet, all of them at once, in
+    /// kilobits per second: TCP with iperf3, measured where it is received over three seconds, after
+    /// one to get going (TCP's slow start, and a shaper's first burst). The fake internet runs an
+    /// iperf3 server per client, from port [`IPERF`] up. Panics when a client gets no connection.
+    pub async fn throughput(&self, clients: &[&Client], direction: Direction) -> Vec<u64> {
+        self.serve_iperf(clients.len()).await;
+        let reverse = match direction {
+            Direction::Download => " -R",
+            Direction::Upload => "",
+        };
+        let mut script = String::from("d=$(mktemp -d)\n");
+        for (i, client) in clients.iter().enumerate() {
+            script.push_str(&format!(
+                "nsenter --net=/run/netns/{} iperf3 -c {INTERNET} -p {} -t 3 -O 1 -J --connect-timeout 2000{reverse} \
+                   > $d/{i} 2>&1 &\n",
+                client.name,
+                IPERF + i as u16
+            ));
+        }
+        script.push_str(&format!(
+            "wait\nfor i in $(seq 0 {}); do cat $d/$i; echo; echo {RESULTS_APART}; done\nrm -r $d\n",
+            clients.len() as i64 - 1
+        ));
+        let out = self.run(&script).await;
+        let results: Vec<&str> = out.split(RESULTS_APART).filter(|r| !r.trim().is_empty()).collect();
+        assert_eq!(results.len(), clients.len(), "iperf3 answers for every client: {out}");
+        results
+            .iter()
+            .zip(clients)
+            .map(|(result, client)| {
+                let json: serde_json::Value = serde_json::from_str(result.trim())
+                    .unwrap_or_else(|e| panic!("iperf3 for {}: {e}: {result}", client.name));
+                match json["end"]["sum_received"]["bits_per_second"].as_f64() {
+                    Some(bits) => (bits / 1000.0).round() as u64,
+                    None => panic!("iperf3 for {} measured nothing: {}", client.name, json["error"]),
+                }
+            })
+            .collect()
+    }
+
+    /// Has the fake internet run at least `servers` iperf3 servers, from port [`IPERF`] up.
+    async fn serve_iperf(&self, servers: usize) {
+        let mut running = self.iperf_servers.lock().await;
+        if *running >= servers {
+            return;
+        }
+        let ports: Vec<u16> = (*running..servers).map(|i| IPERF + i as u16).collect();
+        let mut script = String::from("set -e\n");
+        for port in &ports {
+            script.push_str(&format!(
+                "systemd-run --quiet --unit=wrenway-iperf-{port} nsenter --net=/run/netns/isp \
+                   iperf3 --server --bind {INTERNET} --port {port}\n"
+            ));
+        }
+        let listening = ports.iter().map(|p| format!("sport = :{p}")).collect::<Vec<_>>().join(" or ");
+        script.push_str(&format!(
+            "for i in $(seq 50); do\n\
+               [ $(nsenter --net=/run/netns/isp ss -Hltn '( {listening} )' | wc -l) = {} ] && exit 0; sleep 0.1\n\
+             done\n\
+             echo the iperf3 servers never listened; exit 1\n",
+            ports.len()
+        ));
+        self.run(&script).await;
+        *running = servers;
+    }
+
     /// Runs a shell script in the box; panics when it fails.
     async fn run(&self, script: &str) -> String {
         exec(&self.container, script).await.unwrap_or_else(|e| panic!("the testbed failed: {e}"))
@@ -704,7 +785,10 @@ impl Testbed {
              systemctl list-units --all --no-pager > units.txt 2>&1\n\
              nft -j list ruleset > box.nft.json 2>&1\n\
              tc -j -s qdisc show > box.tc-qdisc.json 2>&1\n\
-             for p in {ports}; do tc -j -s class show dev $p > box.tc-class.$p.json 2>&1; done\n\
+             for p in {ports} lan; do\n\
+               tc -j -s class show dev $p > box.tc-class.$p.json 2>&1\n\
+               tc -j filter show dev $p > box.tc-filter.$p.json 2>&1\n\
+             done\n\
              listings() {{\n\
                for what in link address rule neighbour; do $2 ip -j $what show > $1.ip-$what.json 2>&1; done\n\
                $2 ip -j route show table all > $1.ip-route.json 2>&1\n\
@@ -774,6 +858,15 @@ pub struct Client {
 #[derive(Debug, Clone)]
 pub struct Switch {
     name: String,
+}
+
+/// Which way data goes, as a client sees it, in [`Testbed::throughput`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// From the fake internet to the client.
+    Download,
+    /// From the client to the fake internet.
+    Upload,
 }
 
 /// What a client probes, in [`Testbed::answered`].
