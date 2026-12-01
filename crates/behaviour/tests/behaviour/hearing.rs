@@ -88,6 +88,8 @@ async fn a_second_client_on_another_port_is_heard_too_and_a_core_that_connects_a
 async fn a_switch_that_only_speaks_spanning_tree_is_heard_though_nothing_behind_it_talks() {
     let (bed, core) = the_box().await;
     let switch = bed.plug_switch(3).await;
+    // Switched off and on again with its cable in, it says nothing then either.
+    bed.restart_switch(&switch).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let before = reports(&core, 0);
 

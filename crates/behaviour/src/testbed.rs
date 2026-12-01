@@ -312,8 +312,10 @@ impl Testbed {
     /// Plugs an unmanaged switch into `port`: a namespace of its own (`switchN`) holding a plain
     /// bridge, which clients are plugged into ([`Testbed::plug_client_into`]). Clients behind the
     /// same switch reach each other without the box, as they would at home. Like an unmanaged
-    /// switch, it has no IP of its own: IPv6 is off in its namespace, and none of its interfaces
-    /// joins a multicast group (no IGMP report), so it says nothing itself.
+    /// switch, it has no IP of its own and says nothing itself: IPv6 is off in its namespace, none
+    /// of its interfaces joins a multicast group, and its bridge doesn't snoop multicast, since a
+    /// snooping Linux bridge joins the snoopers' group (224.0.0.106) and sends an IGMP report from
+    /// its own hardware address whenever it comes up, `multicast off` or not.
     pub async fn plug_switch(&self, port: u32) -> Switch {
         let name = format!("switch{port}");
         self.run(&format!(
@@ -324,7 +326,7 @@ impl Testbed {
                echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6'\n\
              nsenter --net=/run/netns/unplugged ip link set cable{port} netns {name}\n\
              nsenter --net=/run/netns/{name} sh -ec '\
-               ip link add br0 type bridge\n\
+               ip link add br0 type bridge mcast_snooping 0\n\
                ip link set br0 multicast off\n\
                ip link set cable{port} multicast off master br0\n\
                ip link set cable{port} up\n\
@@ -334,7 +336,23 @@ impl Testbed {
             until_forwarding(Some(&name), &format!("cable{port}"))
         ))
         .await;
-        Switch { name }
+        Switch { name, port }
+    }
+
+    /// `switch` is switched off and on again, as a power cut does to it: its bridge goes down and
+    /// comes up again, its cable to the box still in. Whatever a switch says when it comes up, the
+    /// box then hears for sure.
+    pub async fn restart_switch(&self, switch: &Switch) {
+        let Switch { name, port } = switch;
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set br0 down\n\
+               ip link set br0 up'\n\
+             {}",
+            until_forwarding(Some(name), &format!("cable{port}"))
+        ))
+        .await;
     }
 
     /// `switch` starts to speak spanning tree, as a managed switch does: every two seconds it sends a
@@ -1018,6 +1036,8 @@ pub struct Client {
 #[derive(Debug, Clone)]
 pub struct Switch {
     name: String,
+    /// The box's port its cable leads to.
+    port: u32,
 }
 
 /// Which way data goes, as a client sees it, in [`Testbed::throughput`].
