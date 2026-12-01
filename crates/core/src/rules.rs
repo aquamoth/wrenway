@@ -63,6 +63,9 @@ pub fn check(change: &Change) -> Result<Verdict, Refusal> {
 /// cut the device off, such as turning off its group's management access, are risky too, not refused.
 /// From no device the appliance can tell (`caller` is `None`), nothing is refused for this.
 ///
+/// The web UI tells the same from what the API says and never offers these changes
+/// (`web/src/devices/lockout.ts`, in these words): keep the two in step.
+///
 /// A rollback is never refused for it: it returns the appliance to a revision that worked, so it may
 /// move or pause the caller's own device too. It is risky like every rollback, so if it does cut the
 /// caller off, it reverts unless confirmed within the confirm window.

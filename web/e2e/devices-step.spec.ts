@@ -132,3 +132,60 @@ test('the access groups offered are the appliance\'s, by the names it has for th
   await expect(groups.getByRole('radio', { name: 'Family' })).toBeChecked()
   await expect(row(page, /tablet/)).toContainText('Family')
 })
+
+test('on the device this page is on, the groups that could cut it off are grayed out with the reason, and the rest, rename and Done still work', async ({ testbed }) => {
+  const LAPTOP = '02:00:00:00:00:02'
+  await testbed.start()
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'devices' } })
+  await testbed.device('02:00:00:00:00:01', 'tablet')
+  const laptop = await testbed.device(LAPTOP, 'laptop')
+  const page = await testbed.phone({ signedIn: true, device: LAPTOP })
+  await page.goto('/')
+
+  await row(page, /laptop/).click()
+  const sheet = page.getByRole('dialog')
+  const groups = sheet.getByRole('radiogroup', { name: 'Access group' })
+  const choice = (group: string) => groups.getByRole('radio', { name: group })
+  const ruledOut = (group: string) =>
+    `"laptop" is the device you are using: moving it to access group "${group}" could cut you off, so you can't move it.`
+
+  // The page took setup, so the laptop is in Home. Moved to Untrusted by a client that is no device,
+  // it may go back to Home, the one group with management access, and nowhere else.
+  await expect(choice('Home')).toBeChecked()
+  await testbed.request('PATCH', `/api/v1/devices/${laptop}`, { spec: { group: 'untrusted' } })
+  await expect(choice('Untrusted')).toBeChecked()
+  for (const group of ['Visitors', 'Black hole']) await expect(choice(group)).toBeDisabled()
+  await expect(choice('Home')).toBeEnabled()
+  await choice('Home').click()
+  await expect(choice('Home')).toBeChecked()
+  await page.waitForFunction(() => document.getAnimations().length === 0)
+
+  for (const group of ['Visitors', 'Untrusted', 'Black hole']) {
+    await expect(choice(group)).toBeDisabled()
+    await expect(choice(group)).toHaveAttribute('title', ruledOut(group))
+    await expect(choice(group)).toHaveAccessibleDescription(ruledOut(group))
+    // A tap on it does nothing, and nothing shows over the sheet.
+    await choice(group).click({ force: true })
+  }
+  await expect(choice('Home')).toBeChecked()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect((await testbed.get(`/api/v1/devices/${laptop}`)).body).toMatchObject({ spec: { group: 'home' } })
+
+  const name = sheet.getByRole('textbox', { name: 'Name' })
+  await name.fill('Work laptop')
+  await name.press('Enter')
+  await expect.poll(async () => (await testbed.get(`/api/v1/devices/${laptop}`)).body).toMatchObject({ spec: { name: 'Work laptop' } })
+  await sheet.getByRole('button', { name: 'Done' }).click()
+  await expect(sheet).toBeHidden()
+  await expect(row(page, /Work laptop/)).toContainText('Home')
+
+  // Another device's sheet offers every group.
+  await row(page, /tablet/).click()
+  for (const group of ['Home', 'Visitors', 'Untrusted', 'Black hole']) await expect(choice(group)).toBeEnabled()
+  await choice('Visitors').click()
+  await expect(choice('Visitors')).toBeChecked()
+  await sheet.getByRole('button', { name: 'Done' }).click()
+  await expect(sheet).toBeHidden()
+  await expect(row(page, /tablet/)).toContainText('Visitors')
+})
