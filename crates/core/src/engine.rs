@@ -51,7 +51,6 @@ use std::{
 use futures_util::StreamExt;
 
 use jiff::Zoned;
-use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, Drift, Hal, HalError, Observation};
 
@@ -61,6 +60,7 @@ use crate::{
     derive::{self, Desired},
     lan_pick,
     observations::{Checks, Online, PortLeases, Ports, SeenDevice, SeenInfrastructure},
+    random,
     refusal::Refusal,
     resources::{
         Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
@@ -1583,7 +1583,7 @@ impl Engine {
         let mut store = self.store();
         let mut state = store.state()?;
         let leases = self.ports().as_ref().map(|p| p.leases.clone()).unwrap_or_default();
-        let lan = lan_pick::pick(state.lan, &leases, state.activated, random());
+        let lan = lan_pick::pick(state.lan, &leases, state.activated, random::below);
         if state.lan == Some(lan) {
             return Ok(());
         }
@@ -1892,13 +1892,6 @@ pub(crate) fn not_pending(id: Option<RevisionId>) -> Refusal {
         None => "No change is pending.".into(),
     };
     Refusal::not_found("not_pending", message)
-}
-
-/// A random number from the OS, for the LAN subnet pick.
-fn random() -> u32 {
-    let mut bytes = [0; 4];
-    SystemRandom::new().fill(&mut bytes).expect("the OS gives random bytes");
-    u32::from_ne_bytes(bytes)
 }
 
 fn no_account(id: &AccountId) -> Refusal {

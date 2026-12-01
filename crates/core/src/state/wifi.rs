@@ -7,11 +7,10 @@
 //! router can't change an access point set up by hand: the owner sets the same name and password on
 //! each, by hand.
 
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use super::Done;
-use crate::refusal::Refusal;
+use crate::{random, refusal::Refusal};
 
 /// The household's Wi-Fi as people set it: what every device sees in its list of networks, and the
 /// password it joins with. The password is a secret the owner must be able to read and share, so it
@@ -53,11 +52,10 @@ impl WifiSpec {
     /// on one fast graphics card, trying half of them takes a few years. It is 32 characters at most,
     /// which fit the field on a narrow phone.
     pub fn suggested() -> WifiSpec {
-        let random = SystemRandom::new();
-        let pick = |words: &[&'static str]| words[random_below(&random, words.len())];
+        let pick = |words: &[&'static str]| words[random::below(words.len())];
         let name = format!("{} {}", pick(NAME_FIRST), pick(NAME_SECOND));
         let words: Vec<&str> = (0..4).map(|_| pick(WORDS)).collect();
-        let password = format!("{}-{}", words.join("-"), 1000 + random_below(&random, 9000));
+        let password = format!("{}-{}", words.join("-"), 1000 + random::below(9000));
         WifiSpec { name, password }
     }
 
@@ -127,20 +125,6 @@ impl WifiSpecPatch {
             changed.password = password.clone();
         }
         Ok(changed)
-    }
-}
-
-/// A random whole number from 0 up to, not including, `n` (at most 65536), with every value as likely.
-fn random_below(random: &SystemRandom, n: usize) -> usize {
-    // A draw past the last whole multiple of n is drawn again, so no value comes up more often.
-    let limit = (0x10000 / n) * n;
-    loop {
-        let mut bytes = [0u8; 2];
-        random.fill(&mut bytes).expect("the OS gives random bytes");
-        let draw = usize::from(u16::from_le_bytes(bytes));
-        if draw < limit {
-            return draw % n;
-        }
     }
 }
 

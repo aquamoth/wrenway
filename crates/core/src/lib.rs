@@ -29,6 +29,7 @@ pub mod engine;
 pub mod hal_link;
 pub mod lan_pick;
 pub mod observations;
+pub mod random;
 pub mod refusal;
 pub mod resources;
 pub mod rules;

@@ -42,7 +42,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
-    RateLimits, Reachability, Time,
+    RateLimits, Reachability,
 };
 
 use crate::{
@@ -188,7 +188,7 @@ impl DebianHal {
                     let lease = LeaseId::from(&held.lease);
                     let passed = result.is_ok();
                     schedule.ended(held.port, lease, passed, Instant::now());
-                    let changed = obtained.checked(held.port, lease, passed, Time(jiff::Timestamp::now()));
+                    let changed = obtained.checked(held.port, lease, passed, self.clock.now().now);
                     // Each pass after a failure is logged, and each new reason for a failure.
                     match &result {
                         Ok(()) if changed => tracing::info!("port {}: the internet check passes", held.port),
@@ -219,7 +219,7 @@ impl DebianHal {
                 }));
             }
             let offers = self.heard().offers(Instant::now());
-            let upstreams = obtained.upstreams(&ports, &links, &offers, Time(jiff::Timestamp::now()));
+            let upstreams = obtained.upstreams(&ports, &links, &offers, self.clock.now().now);
             if let Some(path) = kept.as_ref().filter(|_| obtained != saved) {
                 saved = obtained.clone();
                 let json = serde_json::to_string(&obtained).expect("JSON");
@@ -333,7 +333,7 @@ impl DebianHal {
     /// the HAL leaves the DHCP server, the firewall and the shaping as they are, so a HAL restart
     /// changes nothing.
     async fn converge(&self, areas: &mut Areas) -> Result<(), HalError> {
-        let Some(os) = self.render(areas, &self.ports()).await? else { return Ok(()) };
+        let Some(os) = self.gather_desired(areas, &self.ports()).await? else { return Ok(()) };
         converge::networks(&os).await.map_err(failed)?;
         // The bridge may have new ports: the probe asks on them at once.
         self.ask_now.notify_one();
@@ -348,7 +348,7 @@ impl DebianHal {
     /// Converges the firewall and the shaping to `areas`, each once the areas it needs have been
     /// handed. Until then the HAL leaves it as it is.
     async fn converge_traffic(&self, areas: &mut Areas) -> Result<(), HalError> {
-        match self.render(areas, &self.ports()).await? {
+        match self.gather_desired(areas, &self.ports()).await? {
             Some(os) => Self::traffic(&os, areas).await,
             None => Ok(()),
         }
@@ -365,9 +365,11 @@ impl DebianHal {
         }
     }
 
-    /// The OS configuration for `areas` on `ports` as they are now, once the networks area has been
+    /// Gathers the desired state for `areas` on `ports` as they are now, reading from the box what the
+    /// areas handed so far leave open (the bridge's ports, the groups whose internet is off), and
+    /// renders it ([`render::render`]): the OS configuration, once the networks area has been
     /// handed.
-    async fn render(&self, areas: &Areas, ports: &[Port]) -> Result<Option<Os>, HalError> {
+    async fn gather_desired(&self, areas: &Areas, ports: &[Port]) -> Result<Option<Os>, HalError> {
         let Some(networks) = areas.networks.clone() else { return Ok(None) };
         let dhcp = match &areas.dhcp {
             Some(dhcp) => dhcp.clone(),
@@ -465,7 +467,7 @@ impl DebianHal {
     pub async fn read_back(&self, scope: Scope, by: Option<&Change>) {
         let mut areas = self.areas.lock().await;
         let ports = self.ports();
-        let os = match self.render(&areas, &ports).await {
+        let os = match self.gather_desired(&areas, &ports).await {
             Ok(Some(os)) => os,
             Ok(None) => return,
             Err(e) => {
@@ -538,7 +540,7 @@ impl DebianHal {
                 Err(e) => tracing::debug!("can't read the rate limits back: {e}"),
             }
         }
-        for drift in found.drifts(Time(jiff::Timestamp::now()), by) {
+        for drift in found.drifts(self.clock.now().now, by) {
             self.observations.drift(drift);
         }
     }
@@ -661,7 +663,7 @@ impl Hal for DebianHal {
     /// area, for the networks and reachability areas, changing nothing before them. A group named
     /// twice is refused, and the last state stands.
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
-        let off = Off::handed(&desired, jiff::Timestamp::now()).map_err(HalError::Failed)?;
+        let off = Off::handed(&desired, self.clock.now().now.0).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.internet_off = Some(off);
         self.internet_off_handed.notify_one();
@@ -751,7 +753,7 @@ mod tests {
                 .iter()
                 .map(|(id, until)| wrenway_hal::InternetOffGroup {
                     id: id.to_string(),
-                    until: until.map(|t| Time(t.parse().unwrap())),
+                    until: until.map(|t| wrenway_hal::Time(t.parse().unwrap())),
                 })
                 .collect(),
         }
