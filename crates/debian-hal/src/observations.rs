@@ -60,13 +60,14 @@ impl Observations {
         for upstream in now {
             if known.upstream.get(&upstream.port) != Some(&upstream) {
                 tracing::info!(
-                    "port {}: {}",
+                    "port {}: {}{}",
                     upstream.port,
                     upstream.lease.as_ref().map_or("no lease".into(), |l| format!(
                         "a lease of {}, {}",
                         l.address,
                         if l.internet { "with internet" } else { "no internet" }
-                    ))
+                    )),
+                    if upstream.listened { "" } else { ", still listening" }
                 );
                 let _ = self.live.send(Observation::upstream(upstream.clone()));
                 known.upstream.insert(upstream.port, upstream);
@@ -140,8 +141,8 @@ impl Observations {
     }
 
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
-    /// lease, each hardware address on the LAN, and each port with a lease upstream), then each new
-    /// thing it sees.
+    /// lease, each hardware address on the LAN, and each port with a lease upstream or listened on),
+    /// then each new thing it sees.
     pub async fn observe(&self) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
         let mut neighbours = self.read_neighbours.subscribe();
@@ -156,7 +157,8 @@ impl Observations {
         let leases = known.leases.values().cloned().map(Observation::lease);
         let online =
             known.online.iter().map(|a| Observation::presence(Presence { hardware_address: a.clone(), online: true }));
-        let upstream = known.upstream.values().filter(|u| u.lease.is_some()).cloned().map(Observation::upstream);
+        let upstream =
+            known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
         let first: Vec<Observation> = leases.chain(online).chain(upstream).collect();
         let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
         futures_util::stream::iter(first).chain(live).boxed()
@@ -181,7 +183,7 @@ mod tests {
             internet: false,
             reached_internet: None,
         };
-        Upstream { port, lease: Some(lease) }
+        Upstream { port, lease: Some(lease), listened: true }
     }
 
     fn lease(n: u8, ip_address: &str) -> Lease {
@@ -197,14 +199,32 @@ mod tests {
         let observations = Observations::default();
         observations.leases_in_file(vec![]);
         observations.read_neighbours();
-        observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None }]);
+        observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None, listened: false }]);
 
         let mut stream = observations.observe().await;
-        observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None }]);
-        observations.upstreams(vec![Upstream { port: 1, lease: None }, Upstream { port: 2, lease: None }]);
+        observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None, listened: false }]);
+        observations.upstreams(vec![
+            Upstream { port: 1, lease: None, listened: true },
+            Upstream { port: 2, lease: None, listened: false },
+        ]);
 
         assert_eq!(stream.next().await, Some(Observation::upstream(leased(1))));
-        assert_eq!(stream.next().await, Some(Observation::upstream(Upstream { port: 1, lease: None })));
+        assert_eq!(stream.next().await, Some(Observation::upstream(Upstream { port: 1, lease: None, listened: true })));
+    }
+
+    #[tokio::test]
+    async fn a_core_that_starts_observing_hears_first_each_port_listened_on_with_no_lease_too() {
+        let observations = Observations::default();
+        observations.leases_in_file(vec![]);
+        observations.read_neighbours();
+        let quiet = Upstream { port: 2, lease: None, listened: true };
+        observations.upstreams(vec![Upstream { port: 1, lease: None, listened: false }, quiet.clone()]);
+
+        let mut stream = observations.observe().await;
+        observations.upstreams(vec![leased(1)]);
+
+        assert_eq!(stream.next().await, Some(Observation::upstream(quiet)), "port 2 can be served");
+        assert_eq!(stream.next().await, Some(Observation::upstream(leased(1))));
     }
 
     #[tokio::test(start_paused = true)]

@@ -43,10 +43,11 @@ test('the core hands the simulator a networks state that names the WAN port', as
   expect(reported).toEqual({
     port: 2,
     lease: { address: '198.51.100.102', gateway: '198.51.100.1', obtained: expect.any(String), internet: false },
+    listened: true,
   })
   await expect.poll(networks).toEqual(networksArea(2))
 
-  expect(JSON.parse(await testbed.sim('unplug', '2'))).toEqual({ port: 2 })
+  expect(JSON.parse(await testbed.sim('unplug', '2'))).toEqual({ port: 2, listened: true })
   await expect.poll(networks).toEqual(networksArea(null))
 })
 

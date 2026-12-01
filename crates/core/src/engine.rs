@@ -59,7 +59,7 @@ use crate::{
     credentials,
     derive::{self, Desired},
     lan_pick,
-    observations::{Checks, Online, PortLeases, Ports, SeenDevice, SeenInfrastructure},
+    observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
     random,
     refusal::Refusal,
     resources::{
@@ -1415,7 +1415,7 @@ impl Engine {
         // derives from them (the WAN's, the DHCP area's) reads the same however a HAL wrote them.
         ports.sort_unstable();
         ports.dedup();
-        let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;
+        let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, ..Ports::default() }))?;
         // At first start the LAN subnet is picked here, before the HAL is handed anything.
         self.pick_lan()?;
         changed.extend(self.change_online(Online::clear)?);
@@ -1522,10 +1522,14 @@ impl Engine {
         let mut settled = Ok(());
         if let Some(upstream) = observation.upstream {
             changed.extend(self.change_ports(|known| {
-                let leases = &mut known.get_or_insert_with(Ports::default).leases;
+                let known = known.get_or_insert_with(Ports::default);
                 match upstream.lease {
-                    Some(lease) => leases.insert(upstream.port, lease),
-                    None => leases.remove(&upstream.port),
+                    Some(lease) => known.leases.insert(upstream.port, lease),
+                    None => known.leases.remove(&upstream.port),
+                };
+                match upstream.listened {
+                    true => known.listened.insert(upstream.port),
+                    false => known.listened.remove(&upstream.port),
                 };
             })?);
             // Before Activate, a lease that landed in the LAN subnet moves it.
@@ -1995,7 +1999,8 @@ mod tests {
     #[tokio::test]
     async fn a_hal_that_connects_is_handed_every_area() {
         let (engine, first) = connected_engine().await;
-        let every_port = Dhcp { ports: BOX.to_vec() };
+        // Before Activate, no port is served until the HAL has listened on it.
+        let no_port = Dhcp::default();
         let networks = first.networks().expect("the HAL was handed the networks");
         assert_eq!(
             first.calls(),
@@ -2006,7 +2011,7 @@ mod tests {
                 Call::ApplyReachability(in_setup(&[])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
-                Call::ApplyDhcp(every_port.clone()),
+                Call::ApplyDhcp(no_port.clone()),
             ]
         );
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
@@ -2024,7 +2029,7 @@ mod tests {
                 Call::ApplyReachability(in_setup(&["02:00:00:00:00:01"])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
-                Call::ApplyDhcp(every_port),
+                Call::ApplyDhcp(no_port),
             ]
         );
     }
@@ -2516,12 +2521,25 @@ mod tests {
                 internet,
                 reached_internet: reached.map(at),
             }),
+            listened: true,
         })
     }
 
     /// The cable on `port` was pulled.
     fn unplugged(port: u32) -> Observation {
-        Observation::upstream(Upstream { port, lease: None })
+        Observation::upstream(Upstream { port, lease: None, listened: false })
+    }
+
+    /// The HAL has listened on `port` long enough, and nothing there hands out addresses.
+    fn quiet(port: u32) -> Observation {
+        Observation::upstream(Upstream { port, lease: None, listened: true })
+    }
+
+    /// The HAL has listened on every port of the box.
+    async fn listened_on_every_port(engine: &Engine) {
+        for port in BOX {
+            engine.observed(quiet(*port)).await.unwrap();
+        }
     }
 
     fn wan_port(mock: &MockHal) -> Option<u32> {
@@ -2753,8 +2771,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_nothing_upstream_the_dhcp_server_serves_every_port_of_the_box() {
+    async fn with_nothing_upstream_the_dhcp_server_serves_every_port_of_the_box_once_the_hal_has_listened_there() {
         let (engine, mock) = connected_engine().await;
+        assert_eq!(dhcp_ports(&mock), Vec::<u32>::new(), "nothing listened on yet");
+
+        engine.observed(quiet(3)).await.unwrap();
+        assert_eq!(dhcp_ports(&mock), vec![3]);
+        listened_on_every_port(&engine).await;
 
         assert_eq!(dhcp_ports(&mock), vec![1, 2, 3, 4]);
         assert_eq!(engine.wans().unwrap()[0].status.ports, vec![1, 2, 3, 4]);
@@ -2763,6 +2786,7 @@ mod tests {
     #[tokio::test]
     async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_that_port_gets_no_dhcp() {
         let (engine, mock) = connected_engine().await;
+        listened_on_every_port(&engine).await;
         // The modem on port 2 reaches the internet; an old router left on port 3 hands out
         // addresses too.
         engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
@@ -2775,7 +2799,8 @@ mod tests {
         assert_eq!(wan.status.other_routers, vec![3]);
         assert_eq!(live.try_recv().unwrap(), Changed::Wan(wan.clone()), "clients hear it");
 
-        engine.observed(unplugged(3)).await.unwrap();
+        // The old router is taken away, and a device plugged in in its place.
+        engine.observed(quiet(3)).await.unwrap();
         assert_eq!(dhcp_ports(&mock), vec![1, 3, 4]);
         assert_eq!(engine.wans().unwrap()[0].status.other_routers, Vec::<u32>::new());
     }
@@ -2783,12 +2808,24 @@ mod tests {
     #[tokio::test]
     async fn a_wan_set_by_hand_gets_no_dhcp_even_with_no_lease_and_the_modem_elsewhere_is_another_router() {
         let (engine, mock) = connected_engine().await;
+        listened_on_every_port(&engine).await;
         engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
 
         engine.update_wan(&WanId::first(), &by_hand(4), None).await.unwrap();
 
         assert_eq!(dhcp_ports(&mock), vec![1, 3]);
         assert_eq!(engine.wans().unwrap()[0].status.other_routers, vec![2]);
+    }
+
+    #[tokio::test]
+    async fn before_activate_a_port_whose_link_went_down_is_served_again_once_the_hal_has_listened_there_again() {
+        let (engine, mock) = connected_engine().await;
+        listened_on_every_port(&engine).await;
+
+        engine.observed(unplugged(2)).await.unwrap();
+        assert_eq!(dhcp_ports(&mock), vec![1, 3, 4]);
+        engine.observed(quiet(2)).await.unwrap();
+        assert_eq!(dhcp_ports(&mock), vec![1, 2, 3, 4]);
     }
 
     // ---- Activate ----
@@ -2903,6 +2940,17 @@ mod tests {
             mock.reachability(),
             Some(activated_area(routed(&[macs[0]], &[macs[1]], &[macs[2], macs[4]]), &[macs[3]]))
         );
+    }
+
+    #[tokio::test]
+    async fn from_activate_on_every_port_but_the_wan_is_served_whether_the_hal_has_listened_there_or_not() {
+        let (engine, mock) = engine_with_password().await;
+        engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
+        assert_eq!(dhcp_ports(&mock), Vec::<u32>::new(), "before Activate");
+
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        assert_eq!(dhcp_ports(&mock), vec![2, 3, 4]);
     }
 
     #[tokio::test]
@@ -3363,6 +3411,7 @@ mod tests {
                 internet: true,
                 reached_internet: Some(at(0)),
             }),
+            listened: true,
         })
     }
 

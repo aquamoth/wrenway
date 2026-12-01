@@ -8,7 +8,9 @@
 //! A served port, in the LAN bridge, runs no DHCP client. There the HAL's probe asks for an
 //! address and never takes it ([`crate::probe`]): an offer it heard is reported as that port's
 //! lease, so the core names the other router on the check page. Nothing of it is configured on
-//! the box, so no internet comes through it.
+//! the box, so no internet comes through it. The probe asks on a port while the HAL listens there
+//! too ([`crate::listening`]), in or out of the bridge, so an offer heard then counts at once,
+//! before networkd's client holds a lease.
 //!
 //! The DNS servers the WAN lease named ([`wan_dns`]) are what the resolver forwards to.
 //!
@@ -88,11 +90,13 @@ impl First {
 
 impl Obtained {
     /// What each of `ports` sees upstream now, by networkd's `links` and the probe's `offers` (on
-    /// served ports, by port number), at `now`. A lease the HAL hasn't seen on its port before was
+    /// the ports it asks on, by port number), at `now`, none of it `listened` yet: that is
+    /// [`crate::listening::Listening::mark`]'s. A lease the HAL hasn't seen on its port before was
     /// obtained `now`, and has no internet until a check passes over it. A port that holds no lease
     /// now has no internet when its lease comes back, until the next check. A served port holds no
     /// lease: another router's offer stands for one there, though nothing of it is configured, so
-    /// it never has internet.
+    /// it never has internet. So does an offer on a port outside the bridge, until networkd's client
+    /// holds a lease there.
     pub fn upstreams(
         &mut self,
         ports: &[Port],
@@ -113,7 +117,7 @@ impl Obtained {
                     if let Some(first) = self.0.get_mut(&port.number) {
                         first.internet = false;
                     }
-                    return Upstream { port: port.number, lease: None };
+                    return Upstream { port: port.number, lease: None, listened: false };
                 };
                 let first = self.0.entry(port.number).or_insert_with(|| First::new(id, now));
                 if first.id() != id {
@@ -129,7 +133,7 @@ impl Obtained {
                     internet: first.internet,
                     reached_internet: first.reached_internet,
                 };
-                Upstream { port: port.number, lease: Some(lease) }
+                Upstream { port: port.number, lease: Some(lease), listened: false }
             })
             .collect()
     }
@@ -213,8 +217,8 @@ mod tests {
             internet: false,
             reached_internet: None,
         };
-        assert_eq!(first[2], Upstream { port: 3, lease: Some(lease.clone()) });
-        assert_eq!(again[2], Upstream { port: 3, lease: Some(lease) });
+        assert_eq!(first[2], Upstream { port: 3, lease: Some(lease.clone()), listened: false });
+        assert_eq!(again[2], Upstream { port: 3, lease: Some(lease), listened: false });
         assert_eq!(another[2].lease.as_ref().unwrap().obtained, at(20));
         assert_eq!(first[0].lease.as_ref().unwrap().address, "198.51.100.192", "port 1 keeps networkd's lease");
     }
@@ -255,9 +259,9 @@ mod tests {
         assert_eq!(
             upstreams,
             [
-                Upstream { port: 1, lease: Some(lease) },
-                Upstream { port: 2, lease: None },
-                Upstream { port: 3, lease: None }
+                Upstream { port: 1, lease: Some(lease), listened: false },
+                Upstream { port: 2, lease: None, listened: false },
+                Upstream { port: 3, lease: None, listened: false }
             ]
         );
     }

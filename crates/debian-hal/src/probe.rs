@@ -7,10 +7,15 @@
 //! is reported upstream as that port's lease ([`crate::upstream`]), so the core names the other
 //! router on the check page.
 //!
+//! It asks too, every [`crate::listening::ASK_EVERY`], on each port the HAL is listening on, in the
+//! bridge or not, so that another router there is heard before the port is served
+//! ([`crate::listening`]).
+//!
 //! Its socket ([`crate::packet`]) sees every frame on the box, and the box's own DHCP server sends
 //! offers on the bridge too, to the devices asking it. So an offer counts only when it answers the
-//! probe (it is for a served port's hardware address), it came in on a served port, and neither
-//! its sender's hardware address nor its server's address is the box's own ([`Look::port_of`]).
+//! probe (it is for the hardware address of a port it asks on), it came in on such a port, and
+//! neither its sender's hardware address nor its server's address is the box's own
+//! ([`Look::port_of`]).
 //!
 //! Here: [`offer`] reads a frame, [`discover`] makes one, [`Look`] tells which offers count, and
 //! [`Heard`] remembers them for a while.
@@ -175,12 +180,14 @@ fn checksum(header: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-/// What the probe goes by between two rounds of asking: the served ports, and the box's own
-/// addresses, from `ip -j address show`.
+/// What the probe goes by between two rounds of asking: the ports it asks on, the served ones and
+/// those the HAL listens on, and the box's own addresses, from `ip -j address show`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Look {
-    /// Each served port, by its interface's index: its number and its hardware address.
-    served: BTreeMap<u32, (u32, HardwareAddress)>,
+    /// Each port the probe asks on, by its interface's index: its number and its hardware address.
+    asked: BTreeMap<u32, (u32, HardwareAddress)>,
+    /// The ports among them the HAL listens on, by number.
+    listening: BTreeSet<u32>,
     /// Every hardware address of the box.
     own_hardware: BTreeSet<HardwareAddress>,
     /// Every IPv4 address of the box.
@@ -188,46 +195,56 @@ pub struct Look {
 }
 
 impl Look {
-    /// The served ports among `ports` (those in the LAN bridge) and the box's own addresses, by the
-    /// `links` listed now.
-    pub fn new(ports: &[Port], links: &[ip::Link]) -> Self {
+    /// The ports among `ports` the probe asks on, those in the LAN bridge and those in `listening`
+    /// ([`crate::listening`]) in the bridge or not, and the box's own addresses, by the `links`
+    /// listed now.
+    pub fn new(ports: &[Port], links: &[ip::Link], listening: &[u32]) -> Self {
         let hardware = |l: &ip::Link| l.hardware_address.as_deref().and_then(|a| a.parse().ok());
-        let served = links
+        let asked: BTreeMap<_, _> = links
             .iter()
-            .filter(|l| l.master.as_deref() == Some(BRIDGE))
             .filter_map(|l| {
                 let port = ports.iter().find(|p| p.interface.as_ref() == Some(&l.name))?;
+                let served = l.master.as_deref() == Some(BRIDGE);
+                if !served && !listening.contains(&port.number) {
+                    return None;
+                }
                 Some((l.index, (port.number, hardware(l)?)))
             })
             .collect();
         Look {
-            served,
+            listening: asked.values().map(|(port, _)| *port).filter(|p| listening.contains(p)).collect(),
+            asked,
             own_hardware: links.iter().filter_map(hardware).collect(),
             own_addresses: links.iter().flat_map(|l| l.ipv4.iter().map(|(a, _)| *a)).collect(),
         }
     }
 
-    /// Where the probe asks, and as whom: each served port's interface index and hardware address.
-    pub fn asking(&self) -> impl Iterator<Item = (u32, HardwareAddress)> + '_ {
-        self.served.iter().map(|(index, (_, hardware))| (*index, *hardware))
+    /// Where the probe asks, and as whom: each port's interface index and hardware address. Every
+    /// port it asks on when `all`, and otherwise only those the HAL listens on, which it asks on
+    /// every [`crate::listening::ASK_EVERY`].
+    pub fn asking(&self, all: bool) -> impl Iterator<Item = (u32, HardwareAddress)> + '_ {
+        self.asked
+            .iter()
+            .filter(move |(_, (port, _))| all || self.listening.contains(port))
+            .map(|(index, (_, hardware))| (*index, *hardware))
     }
 
-    /// The served ports, by number.
+    /// The ports the probe asks on, by number.
     pub fn ports(&self) -> Vec<u32> {
-        self.served.values().map(|(port, _)| *port).collect()
+        self.asked.values().map(|(port, _)| *port).collect()
     }
 
     /// The port that `offer`, which came in on the interface `index`, finds another router on:
-    /// when it came in on a served port, answers the probe, and isn't the box's own.
+    /// when it came in on a port the probe asks on, answers the probe, and isn't the box's own.
     pub fn port_of(&self, index: u32, offer: &Offer) -> Option<u32> {
-        let (port, _) = self.served.get(&index)?;
-        let answers_the_probe = self.served.values().any(|(_, hardware)| *hardware == offer.client);
+        let (port, _) = self.asked.get(&index)?;
+        let answers_the_probe = self.asked.values().any(|(_, hardware)| *hardware == offer.client);
         let the_boxs_own = self.own_hardware.contains(&offer.source) || self.own_addresses.contains(&offer.server);
         (answers_the_probe && !the_boxs_own).then_some(*port)
     }
 }
 
-/// The offer each served port heard last, and when.
+/// The offer each port heard last, and when.
 #[derive(Debug, Clone, Default)]
 pub struct Heard(BTreeMap<u32, (Offer, Instant)>);
 
@@ -237,10 +254,12 @@ impl Heard {
         self.0.insert(port, (offer, at));
     }
 
-    /// Forgets what every port but `served` heard: a port that left the bridge has a DHCP client of
-    /// its own.
-    pub fn keep_only(&mut self, served: &[u32]) {
-        self.0.retain(|port, _| served.contains(port));
+    /// Forgets what every port but those in `up` heard: what a port heard before its link went
+    /// down no longer stands. A port that left the bridge keeps what it heard until networkd's
+    /// client holds a lease there, which then counts first ([`crate::upstream`]), so the core never
+    /// sees its router go away in between.
+    pub fn keep_only(&mut self, up: &[u32]) {
+        self.0.retain(|port, _| up.contains(port));
     }
 
     /// The offer each port heard within [`FORGET_AFTER`] of `now`.
@@ -286,7 +305,12 @@ mod tests {
     }
 
     fn look() -> Look {
-        Look::new(&ports(), &ip::links(LINKS).unwrap())
+        listening_on(&[])
+    }
+
+    /// The same, while the HAL listens on `listening`.
+    fn listening_on(listening: &[u32]) -> Look {
+        Look::new(&ports(), &ip::links(LINKS).unwrap(), listening)
     }
 
     /// The interface index of `name` in [`LINKS`].
@@ -331,7 +355,7 @@ mod tests {
         let sent_by_the_box = Offer { source: hw("02:00:00:00:00:06"), ..foreign };
         let from_the_boxs_address = Offer { server: ip("192.168.37.1"), ..foreign };
 
-        assert_eq!(look().port_of(index("wp1"), &foreign), None, "port 1 isn't served");
+        assert_eq!(look().port_of(index("wp1"), &foreign), None, "port 1 isn't served, nor listened on");
         assert_eq!(look().port_of(index("lan"), &foreign), None, "the bridge is no port");
         assert_eq!(look().port_of(index("wp3"), &to_a_device), None);
         assert_eq!(look().port_of(index("wp3"), &sent_by_the_box), None);
@@ -344,9 +368,25 @@ mod tests {
 
         assert_eq!(look.ports(), [2, 3]);
         assert_eq!(
-            look.asking().collect::<Vec<_>>(),
+            look.asking(true).collect::<Vec<_>>(),
             [(index("wp2"), hw("02:00:00:00:00:03")), (index("wp3"), hw("02:00:00:00:00:04"))]
         );
+        assert_eq!(look.asking(false).count(), 0, "it listens on none of them");
+    }
+
+    #[test]
+    fn the_probe_asks_on_each_port_the_hal_listens_on_every_round_in_the_bridge_or_not() {
+        let look = listening_on(&[1, 3]);
+        let foreign = offer(&frame(FOREIGN)).unwrap();
+        let to_port_1 = Offer { client: hw("02:00:00:00:00:02"), ..foreign };
+
+        assert_eq!(look.ports(), [1, 2, 3]);
+        assert_eq!(
+            look.asking(false).collect::<Vec<_>>(),
+            [(index("wp1"), hw("02:00:00:00:00:02")), (index("wp3"), hw("02:00:00:00:00:04"))]
+        );
+        assert_eq!(look.asking(true).count(), 3);
+        assert_eq!(look.port_of(index("wp1"), &to_port_1), Some(1), "port 1 is outside the bridge");
     }
 
     #[test]
@@ -390,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_stands_for_a_while_and_only_while_its_port_is_served() {
+    fn an_offer_stands_for_a_while_and_only_while_its_ports_link_is_up() {
         let offer = offer(&frame(FOREIGN)).unwrap();
         let start = Instant::now();
         let mut heard = Heard::default();

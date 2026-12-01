@@ -179,7 +179,14 @@ impl TestCore {
             internet,
             reached_internet: internet.then_some(now),
         };
-        self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease) }));
+        self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease), listened: true }));
+    }
+
+    /// The HAL has listened on every port of the box long enough, and nothing hands out addresses there.
+    pub fn report_quiet_ports(&self) {
+        for port in 1..=4 {
+            self.mock.report(Observation::upstream(Upstream { port, lease: None, listened: true }));
+        }
     }
 
     /// Something at `ip_address` (in [`SCAN_RANGE`]) that answers SNMP as a `kind` of `model`, named

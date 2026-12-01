@@ -265,8 +265,9 @@ async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
             internet: true,
             reached_internet: Some(Time("2030-01-01T10:00:02.5Z".parse().unwrap())),
         }),
+        listened: true,
     });
-    let pulled = Observation::upstream(Upstream { port: 2, lease: None });
+    let pulled = Observation::upstream(Upstream { port: 2, lease: None, listened: false });
     let mock = MockHal::new();
     mock.report(leased.clone());
     mock.report(pulled.clone());

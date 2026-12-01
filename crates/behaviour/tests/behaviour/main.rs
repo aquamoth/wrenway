@@ -10,6 +10,7 @@ mod clock;
 mod contract;
 mod dhcp;
 mod drift;
+mod first_boot;
 mod internet_off;
 mod networks;
 mod observations;

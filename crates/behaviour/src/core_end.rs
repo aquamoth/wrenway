@@ -89,6 +89,11 @@ impl Core {
         self.record.heard.lock().unwrap().len()
     }
 
+    /// Every observation after the first `since`, as heard so far.
+    pub fn heard_after(&self, since: usize) -> Vec<Observation> {
+        self.record.heard.lock().unwrap().iter().skip(since).cloned().collect()
+    }
+
     /// The first observation after the first `since` that `matches`, waiting up to `within` for it.
     pub async fn heard(
         &self,

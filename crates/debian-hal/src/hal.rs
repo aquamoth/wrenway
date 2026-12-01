@@ -52,6 +52,7 @@ use crate::{
     interfaces,
     internet::{self, Schedule},
     internet_off::Off,
+    listening::{self, Listening},
     observations::Observations,
     ports::{Port, PortTable},
     probe::{self, Heard},
@@ -78,9 +79,11 @@ pub struct DebianHal {
     clock: Clock,
     areas: Mutex<Areas>,
     observations: Arc<Observations>,
-    /// The offers from another router that the probe heard on the served ports.
+    /// The offers from another router that the probe heard on the ports it asks on.
     heard: std::sync::Mutex<Heard>,
-    /// Tells the probe to ask at once: the bridge may have changed.
+    /// Which ports the HAL has listened on long enough, since their link came up.
+    listening: std::sync::Mutex<Listening>,
+    /// Tells the probe to ask at once: the bridge may have changed, or a link came up.
     ask_now: Notify,
     /// Whether the LAN bridge reaches sshd too: the debug profile's ([`DebianHal::admitting_ssh`]).
     ssh: bool,
@@ -126,6 +129,7 @@ impl DebianHal {
             areas: Mutex::default(),
             observations: Arc::default(),
             heard: std::sync::Mutex::default(),
+            listening: std::sync::Mutex::default(),
             ask_now: Notify::new(),
             ssh: false,
             internet_off_handed: Notify::new(),
@@ -212,6 +216,15 @@ impl DebianHal {
                 }
             };
             let ports = self.ports();
+            let now = Instant::now();
+            let up = ports.iter().map(|port| {
+                let link = port.interface.as_ref().and_then(|i| links.iter().find(|l| &l.name == i));
+                (port.number, link.is_some_and(|l| l.carrier))
+            });
+            if self.listening().links(up, now) {
+                // A link came up: the probe asks there at once.
+                self.ask_now.notify_one();
+            }
             for held in schedule.due(&upstream::held(&ports, &links), Instant::now()) {
                 checks.push(Box::pin(async move {
                     let result = internet::check(&held).await;
@@ -219,7 +232,8 @@ impl DebianHal {
                 }));
             }
             let offers = self.heard().offers(Instant::now());
-            let upstreams = obtained.upstreams(&ports, &links, &offers, self.clock.now().now);
+            let mut upstreams = obtained.upstreams(&ports, &links, &offers, self.clock.now().now);
+            self.listening().mark(&mut upstreams, now);
             if let Some(path) = kept.as_ref().filter(|_| obtained != saved) {
                 saved = obtained.clone();
                 let json = serde_json::to_string(&obtained).expect("JSON");
@@ -233,7 +247,8 @@ impl DebianHal {
     }
 
     /// Asks for an address on each served port every [`probe::ASK_EVERY`], and at once when the
-    /// bridge may have changed, for as long as the HAL runs; and remembers each offer from another
+    /// bridge or a link may have changed, and on each port the HAL listens on every
+    /// [`listening::ASK_EVERY`], for as long as the HAL runs; and remembers each offer from another
     /// router that answers, for [`Self::watch_upstream`] to report. It never takes one.
     #[cfg(target_os = "linux")]
     pub async fn probe(&self) {
@@ -247,13 +262,16 @@ impl DebianHal {
             tokio::time::sleep(probe::ASK_EVERY).await;
         };
         let mut look = Look::default();
-        let mut every = tokio::time::interval(probe::ASK_EVERY);
+        let mut every = tokio::time::interval(listening::ASK_EVERY);
+        // When it last asked on every port, the served ones too.
+        let mut asked_all: Option<Instant> = None;
         let mut xid =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         loop {
+            let mut all = false;
             tokio::select! {
                 _ = every.tick() => {}
-                () = self.ask_now.notified() => {}
+                () = self.ask_now.notified() => all = true,
                 received = socket.receive() => {
                     match received {
                         Ok((received, frame)) if !received.outgoing => {
@@ -272,12 +290,21 @@ impl DebianHal {
                     continue;
                 }
             }
+            let now = Instant::now();
+            let (listening, up) = {
+                let listening = self.listening();
+                (listening.listening(now), listening.up())
+            };
             match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
-                Ok(links) => look = Look::new(&self.ports(), &links),
+                Ok(links) => look = Look::new(&self.ports(), &links, &listening),
                 Err(e) => tracing::debug!("can't list the links: {e}"),
             }
-            self.heard().keep_only(&look.ports());
-            for (index, hardware) in look.asking() {
+            self.heard().keep_only(&up);
+            all |= asked_all.is_none_or(|at| now.saturating_duration_since(at) >= probe::ASK_EVERY);
+            if all {
+                asked_all = Some(now);
+            }
+            for (index, hardware) in look.asking(all) {
                 xid = xid.wrapping_add(1);
                 if let Err(e) = socket.send(index, &probe::discover(hardware, xid)).await {
                     tracing::debug!("can't ask for an address as {hardware}: {e}");
@@ -288,6 +315,10 @@ impl DebianHal {
 
     fn heard(&self) -> std::sync::MutexGuard<'_, Heard> {
         self.heard.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn listening(&self) -> std::sync::MutexGuard<'_, Listening> {
+        self.listening.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Follows the leases dnsmasq hands out, for as long as the HAL runs, and reports each one.

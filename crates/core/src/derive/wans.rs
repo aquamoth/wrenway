@@ -48,7 +48,7 @@ mod tests {
 
     /// A box with four ports, with these leases.
     fn four_ports(leases: impl IntoIterator<Item = (u32, UpstreamLease)>) -> Ports {
-        Ports { all: vec![1, 2, 3, 4], leases: leases.into_iter().collect() }
+        Ports { all: vec![1, 2, 3, 4], leases: leases.into_iter().collect(), ..Ports::default() }
     }
 
     fn status(checking: bool, ports: Vec<u32>) -> WanStatus {

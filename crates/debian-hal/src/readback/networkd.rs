@@ -1,6 +1,6 @@
 //! networkd's own view of its links: `networkctl --json=short status`, which is networkd's
-//! `Describe` over D-Bus. Only the compared fields are kept, the DHCPv4 lease a link holds, and the
-//! DNS servers that lease named.
+//! `Describe` over D-Bus. Only the compared fields are kept, whether the link is up, the DHCPv4
+//! lease a link holds, and the DNS servers that lease named.
 
 use std::net::Ipv4Addr;
 
@@ -14,6 +14,8 @@ pub struct Link {
     pub network_file: Option<String>,
     /// How far networkd got configuring it: `configured`, `configuring`, `unmanaged`, `failed`, ….
     pub state: String,
+    /// Whether its link is up: it has carrier, in the bridge (`enslaved`) or not.
+    pub carrier: bool,
     /// The DHCPv4 lease it holds, if any.
     pub lease: Option<Lease>,
     /// The DNS servers its DHCPv4 lease named, in its order: none without a lease.
@@ -44,6 +46,8 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
         name: String,
         network_file: Option<String>,
         administrative_state: String,
+        #[serde(default)]
+        carrier_state: String,
         #[serde(default)]
         addresses: Vec<Address>,
         #[serde(default)]
@@ -105,7 +109,8 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
                 .filter(|d| d.family == IPV4 && dhcp(&d.config_source))
                 .filter_map(|d| v4(&d.address))
                 .collect();
-            Link { name: i.name, network_file: i.network_file, state: i.administrative_state, lease, dns }
+            let carrier = matches!(i.carrier_state.as_str(), "carrier" | "degraded-carrier" | "enslaved");
+            Link { name: i.name, network_file: i.network_file, state: i.administrative_state, carrier, lease, dns }
         })
         .collect())
 }
@@ -117,14 +122,15 @@ mod tests {
     const STATUS: &str = include_str!("../../testdata/networkctl-status.json");
 
     #[test]
-    fn each_link_reads_with_its_file_its_state_and_the_lease_it_holds_with_its_dns_servers() {
+    fn each_link_reads_with_its_file_its_state_its_carrier_and_the_lease_it_holds_with_its_dns_servers() {
         let links = links(STATUS).unwrap();
 
         let file = |name: &str| Some(format!("/run/systemd/network/{name}"));
-        let link = |name: &str, network_file, state: &str, lease: Option<Lease>| Link {
+        let link = |name: &str, network_file, state: &str, carrier, lease: Option<Lease>| Link {
             name: name.into(),
             network_file,
             state: state.into(),
+            carrier,
             lease,
             dns: lease.map(|_| vec!["198.51.100.1".parse().unwrap()]).unwrap_or_default(),
         };
@@ -137,11 +143,11 @@ mod tests {
         assert_eq!(
             links,
             [
-                link("lo", None, "unmanaged", None),
-                link("wp1", file("20-wrenway-port-1.network"), "configured", Some(lease)),
-                link("wp2", file("20-wrenway-port-2.network"), "configured", None),
-                link("wp3", file("20-wrenway-port-3.network"), "configuring", None),
-                link("lan", file("10-wrenway-lan.network"), "configured", None),
+                link("lo", None, "unmanaged", true, None),
+                link("wp1", file("20-wrenway-port-1.network"), "configured", true, Some(lease)),
+                link("wp2", file("20-wrenway-port-2.network"), "configured", true, None),
+                link("wp3", file("20-wrenway-port-3.network"), "configuring", false, None),
+                link("lan", file("10-wrenway-lan.network"), "configured", true, None),
             ]
         );
     }

@@ -341,6 +341,56 @@ impl Testbed {
         Client { name: name.into() }
     }
 
+    /// Plugs a client into `switch` that gets its address by DHCP, as [`Testbed::plug_dhcp_client`]
+    /// plugs one into a port: no address until it asks for one ([`Testbed::ask_for_address`]).
+    /// `name` has at most 12 characters.
+    pub async fn plug_dhcp_client_into(&self, switch: &Switch, name: &str, hardware_address: &str) -> Client {
+        let switch = &switch.name;
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/{switch} sh -ec '\
+               ip link add sw-{name} type veth peer name eth0 netns {name}\n\
+               ip link set sw-{name} master br0\n\
+               ip link set sw-{name} up'\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set eth0 address {hardware_address}\n\
+               ip link set eth0 up\n\
+               ip link set lo up'\n\
+             {}",
+            until_forwarding(Some(switch), &format!("sw-{name}"))
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// Starts recording every DHCP answer (a datagram from port 67: an offer, an ACK or a NAK) that
+    /// the box sends out of `port`, at the far end of its cable, in the switch plugged into it
+    /// ([`Self::plug_switch`]). [`Self::dhcp_answers_from`] says what it recorded.
+    pub async fn record_dhcp_answers_from(&self, port: u32) {
+        self.run(&format!(
+            "set -e\n\
+             mkdir -p {TESTBED}\n\
+             systemd-run --quiet --unit=wrenway-answers-{port} nsenter --net=/run/netns/switch{port} \
+               tcpdump -Z root -U -n -Q in -i cable{port} -w {TESTBED}/answers-{port}.pcap 'udp src port 67'\n\
+             for i in $(seq 50); do \
+               journalctl -q -o cat -u wrenway-answers-{port} | grep -q 'listening on' && exit 0; sleep 0.1; \
+             done\n\
+             echo the recording never started; exit 1\n"
+        ))
+        .await;
+    }
+
+    /// The DHCP answers the box sent out of `port` since [`Self::record_dhcp_answers_from`] started,
+    /// one line each, as `tcpdump` prints them: none, when it sent none.
+    pub async fn dhcp_answers_from(&self, port: u32) -> String {
+        self.run(&format!(
+            "systemctl stop wrenway-answers-{port}\n\
+             tcpdump -n -r {TESTBED}/answers-{port}.pcap 2>/dev/null\n"
+        ))
+        .await
+    }
+
     /// Routes `prefix` (`192.168.37.0/24`) from the ISP through `via`, the WAN lease's address, as
     /// someone upstream trying to reach the LAN would.
     pub async fn route_from_isp(&self, prefix: &str, via: &str) {
@@ -363,6 +413,39 @@ impl Testbed {
     /// The DHCP server listens on whichever `eth0` the namespace has, so it serves a cable moved to
     /// another port too.
     pub async fn plug_isp(&self, port: u32) {
+        self.isp_behind_its_cable().await;
+        self.isp_into(port).await;
+        self.run(&isp_dhcp(ISP_DNS[0])).await;
+    }
+
+    /// Plugs the ISP into `switch` instead of a port, as [`Self::plug_isp`] plugs it into one: a
+    /// network of someone else's, with a DHCP server and devices of its own
+    /// ([`Self::plug_dhcp_client_into`]), which the box is plugged into. It can't be moved.
+    pub async fn plug_isp_into(&self, switch: &Switch) {
+        let [first, second] = ISP_DNS;
+        let switch = &switch.name;
+        self.isp_behind_its_cable().await;
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/{switch} sh -ec '\
+               ip link add sw-isp type veth peer name eth0 netns isp\n\
+               ip link set sw-isp master br0\n\
+               ip link set sw-isp up'\n\
+             nsenter --net=/run/netns/isp sh -ec '\
+               ip address add {ISP_ROUTER}/24 dev eth0\n\
+               ip address add {first}/32 dev eth0\n\
+               ip address add {second}/32 dev eth0\n\
+               ip link set eth0 up'\n\
+             {}{}",
+            until_forwarding(Some(switch), "sw-isp"),
+            isp_dhcp(first)
+        ))
+        .await;
+    }
+
+    /// The ISP's namespace and all behind it, with its cable plugged in nowhere yet: its DNS servers,
+    /// the fake internet, and the test CA in the box's trust store.
+    async fn isp_behind_its_cable(&self) {
         let certificates = certificates();
         let [first, second] = ISP_DNS;
         let dns = |n: usize| {
@@ -400,8 +483,6 @@ impl Testbed {
         ))
         .await;
         self.serve_https(Https::Trusted).await;
-        self.isp_into(port).await;
-        self.run(&isp_dhcp(first)).await;
     }
 
     /// Has the ISP's DHCP server name `dns` as the DNS server from now on, as an ISP changing its

@@ -94,6 +94,12 @@ pub struct Presence {
 /// DHCP server at the same time, so no port waits for another. A new report for a port replaces
 /// the one before it.
 ///
+/// A port is `listened` once the HAL has asked for an address on it, with its link up, for long
+/// enough that any DHCP server there would have answered: the slowest ones ping an address for a few
+/// seconds before they first offer it. Until then nobody can tell whether another router is there,
+/// so the core serves the port no DHCP (until Activate), and the box never answers a DHCP client on
+/// someone else's network.
+///
 /// The times in it are the HAL's, from when things happened, not from when the core hears of them:
 /// a core that connects later, or again, hears the same times and so picks the same WAN.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
@@ -104,6 +110,11 @@ pub struct Upstream {
     // hands out addresses: no cable, the cable was pulled, or the far end is a device, not a router.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<UpstreamLease>,
+    // Whether the HAL has listened on this port, since its link last came up, for long enough to
+    // have heard any DHCP server there: false while the port has no link, and for a few seconds
+    // after it comes up. A lease heard meanwhile is reported at once.
+    #[serde(default)]
+    pub listened: bool,
 }
 
 /// A lease an upstream DHCP server gave the appliance on one of its ports (DHCPv4), and whether the

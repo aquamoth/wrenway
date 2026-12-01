@@ -66,8 +66,8 @@ pub type Online = BTreeSet<String>;
 /// the WAN; one that isn't the WAN has another router on it, which hands out addresses there.
 pub type PortLeases = BTreeMap<u32, UpstreamLease>;
 
-/// The box's ports as the connected HAL sees them: which ports the box has, and what each one sees
-/// upstream.
+/// The box's ports as the connected HAL sees them: which ports the box has, what each one sees
+/// upstream, and which ones the HAL has listened on long enough to tell.
 ///
 /// This is live state: the engine keeps it in memory for as long as one HAL is connected, never in
 /// the store, and the next HAL names and reports it afresh. So the WAN check runs again after every
@@ -78,6 +78,10 @@ pub struct Ports {
     pub all: Vec<u32>,
     /// The lease on each port that has one.
     pub leases: PortLeases,
+    /// The ports the HAL has listened on, since their link last came up, for long enough to have
+    /// heard any DHCP server there. On any other port nobody can tell yet whether another router is
+    /// there.
+    pub listened: BTreeSet<u32>,
 }
 
 /// Whether the appliance's latest check of each switch and access point passed, by its id: one it

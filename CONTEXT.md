@@ -103,7 +103,7 @@ The network on the appliance's LAN side, which its DHCP server hands out address
 _Avoid_: LAN range, local network (as a name for it)
 
 **LAN bridge**:
-The served ports joined into one network on the box, holding the appliance's address in the LAN subnet. A port is served when the appliance's DHCP server hands out addresses on it: every port but the WAN and those where another router does. Every other port takes a lease from upstream, each in a routing table of its own, and only the WAN's carries the box's traffic out.
+The served ports joined into one network on the box, holding the appliance's address in the LAN subnet. A port is served when the appliance's DHCP server hands out addresses on it: every port but the WAN, those where another router does and, until Activate, those the appliance hasn't yet listened on long enough to tell (see "The WAN" in `docs/design/first-boot.md`). Every other port takes a lease from upstream, each in a routing table of its own, and only the WAN's carries the box's traffic out.
 _Avoid_: LAN interface, LAN switch (a switch is the household's)
 
 **Internet check**:

@@ -16,8 +16,10 @@
 //! - [`internet`]: when to run the internet check on each port, and the DNS it asks ([`internet::dns`]).
 //! - [`internet_off`]: the groups whose internet is off, each until its time, and what a clock jump
 //!   means for them.
-//! - [`probe`]: another router on a served port, from the offers that answer the HAL's own
-//!   DHCPDISCOVER, which it never takes.
+//! - [`probe`]: another router on a served port, or a port the HAL listens on, from the offers that
+//!   answer the HAL's own DHCPDISCOVER, which it never takes.
+//! - [`listening`]: which ports the HAL has listened on long enough, since their link came up, to
+//!   tell whether another router is there.
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
 //!   to make managed or forget.
 //! - [`drift`]: when the drift loop reads which areas back, which area a difference belongs to, and
@@ -56,6 +58,7 @@ pub mod interfaces;
 pub mod internet;
 pub mod internet_off;
 pub mod leases;
+pub mod listening;
 #[cfg(target_os = "linux")]
 pub mod neighbours;
 pub mod observations;

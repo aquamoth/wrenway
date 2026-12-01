@@ -230,7 +230,7 @@ impl World {
             reached_internet: None,
         });
         set_internet(lease, internet, now);
-        let upstream = Upstream { port, lease: Some(lease.clone()) };
+        let upstream = Upstream { port, lease: Some(lease.clone()), listened: true };
         self.report(upstream)
     }
 
@@ -238,7 +238,7 @@ impl World {
     pub fn unplug(&self, port: u32) -> Upstream {
         let mut inner = self.lock();
         inner.upstreams.remove(&port);
-        self.report(Upstream { port, lease: None })
+        self.report(Upstream { port, lease: None, listened: true })
     }
 
     /// The internet beyond the upstream on `port` came up or went down. `None`: the port has no
@@ -248,7 +248,7 @@ impl World {
         let now = inner.now();
         let lease = inner.upstreams.get_mut(&port)?;
         set_internet(lease, up, now);
-        let upstream = Upstream { port, lease: Some(lease.clone()) };
+        let upstream = Upstream { port, lease: Some(lease.clone()), listened: true };
         Some(self.report(upstream))
     }
 
@@ -260,10 +260,11 @@ impl World {
             .online
             .iter()
             .map(|address| Observation::presence(Presence { hardware_address: address.clone(), online: true }));
-        let upstreams = inner
-            .upstreams
-            .iter()
-            .map(|(port, lease)| Observation::upstream(Upstream { port: *port, lease: Some(lease.clone()) }));
+        // The simulated box has listened on every port from the start: it has no links, and its
+        // listening takes no time.
+        let upstreams = PORTS.map(|port| {
+            Observation::upstream(Upstream { port, lease: inner.upstreams.get(&port).cloned(), listened: true })
+        });
         (leases.chain(online).chain(upstreams).collect(), self.live.subscribe())
     }
 

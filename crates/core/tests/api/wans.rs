@@ -123,7 +123,15 @@ async fn setting_a_wan_that_does_not_exist_or_a_field_that_cannot_be_set_is_refu
 #[tokio::test]
 async fn another_router_on_a_port_that_is_not_the_wan_is_named_and_that_port_gets_no_dhcp() {
     let core = TestCore::start().await;
-    assert_eq!(core.mock.dhcp().unwrap().ports, vec![1, 2, 3, 4]);
+    core.report_quiet_ports();
+    let served = || core.mock.dhcp().is_some_and(|d| d.ports == [1, 2, 3, 4]);
+    for _ in 0..500 {
+        if served() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(served(), "every port is served once the HAL has listened on it");
 
     // The modem on port 2; an old router left on port 3, with no internet of its own.
     core.report_upstream(2, true);
