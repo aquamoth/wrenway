@@ -28,8 +28,10 @@ tracing-subscriber.workspace = true
 sd-notify.workspace = true
 
 # The clock's timer: a timerfd with cancel-on-set; the system bus, for dnsmasq's lease signals;
-# the internet check's HTTPS, verified against the OS trust store; and the probe's packet socket.
+# the internet check's HTTPS, verified against the OS trust store; the probe's packet socket;
+# and rtnetlink, for the neighbour table.
 [target.'cfg(target_os = "linux")'.dependencies]
+rtnetlink.workspace = true
 rustix = { workspace = true, features = ["time"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true

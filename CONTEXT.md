@@ -110,6 +110,10 @@ _Avoid_: LAN interface, LAN switch (a switch is the household's)
 Whether the internet comes through a port's upstream lease: the check host's name resolves, and HTTPS opens to it with a certificate the appliance's trust store verifies. A captive upstream or a dead modem is no internet. The HAL checks every port with a lease, each over its own lease, never through the WAN's.
 _Avoid_: connectivity check, ping test
 
+**Presence**:
+Whether a hardware address is on the LAN now: online once it has answered the box, offline when it no longer answers. The box asks again by itself, so a silent device that still answers stays online, and one that left is offline within a minute. A lease says nothing about it.
+_Avoid_: connected, active, seen (a device is seen once, for good)
+
 **Scan**:
 Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN subnet. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
 _Avoid_: search, network discovery (as a feature name)

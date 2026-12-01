@@ -1,9 +1,9 @@
 //! The observation stream: what the HAL knows now, for a core that starts observing, and each new
-//! thing it sees, for every core observing. So far: what each port sees upstream, and the leases
-//! the DHCP server hands out.
+//! thing it sees, for every core observing. So far: what each port sees upstream, the leases the
+//! DHCP server hands out, and which hardware addresses are on the LAN.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -11,11 +11,11 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use tokio_stream::wrappers::BroadcastStream;
-use wrenway_hal::{Lease, Observation, Upstream};
+use wrenway_hal::{Lease, Observation, Presence, Upstream};
 
-/// How long a core that starts observing waits for the HAL's first look at its ports and at the
-/// lease file, so that it never hears "nothing upstream" or "no leases" from a HAL that just hasn't
-/// looked yet.
+/// How long a core that starts observing waits for the HAL's first look at its ports, at the
+/// lease file and at the neighbour table, so that it never hears "nothing upstream", "no leases"
+/// or "nobody online" from a HAL that just hasn't looked yet.
 const FIRST_LOOK_WITHIN: Duration = Duration::from_secs(3);
 
 /// What the HAL knows, and the live feed to every observing core.
@@ -26,6 +26,8 @@ pub struct Observations {
     looked: watch::Sender<bool>,
     /// Whether the HAL has read the lease file once.
     read_leases: watch::Sender<bool>,
+    /// Whether the HAL has read the neighbour table once.
+    read_neighbours: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -34,6 +36,8 @@ struct Known {
     upstream: BTreeMap<u32, Upstream>,
     /// Each device's lease now, by its hardware address.
     leases: BTreeMap<String, Lease>,
+    /// The hardware addresses on the LAN now.
+    online: BTreeSet<String>,
 }
 
 impl Default for Observations {
@@ -43,6 +47,7 @@ impl Default for Observations {
             live: broadcast::channel(256).0,
             looked: watch::channel(false).0,
             read_leases: watch::channel(false).0,
+            read_neighbours: watch::channel(false).0,
         }
     }
 }
@@ -102,20 +107,45 @@ impl Observations {
         self.read_leases.send_replace(true);
     }
 
+    /// A hardware address came onto the LAN or left it: sent to every observing core when that
+    /// changes what the HAL told.
+    pub fn presence(&self, presence: Presence) {
+        let mut known = self.lock();
+        let changed = match presence.online {
+            true => known.online.insert(presence.hardware_address.clone()),
+            false => known.online.remove(&presence.hardware_address),
+        };
+        if changed {
+            let now = if presence.online { "online" } else { "offline" };
+            tracing::info!("{} is {now}", presence.hardware_address);
+            let _ = self.live.send(Observation::presence(presence));
+        }
+    }
+
+    /// The HAL has read the neighbour table once, and told each hardware address on the LAN.
+    pub fn read_neighbours(&self) {
+        self.read_neighbours.send_replace(true);
+    }
+
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
-    /// lease, and each port with a lease upstream), then each new thing it sees.
+    /// lease, each hardware address on the LAN, and each port with a lease upstream), then each new
+    /// thing it sees.
     pub async fn observe(&self) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
+        let mut neighbours = self.read_neighbours.subscribe();
         let first_look = async {
             let _ = looked.wait_for(|looked| *looked).await;
             let _ = read.wait_for(|read| *read).await;
+            let _ = neighbours.wait_for(|read| *read).await;
         };
         let _ = tokio::time::timeout(FIRST_LOOK_WITHIN, first_look).await;
         // Under the lock, so that a report sent meanwhile is heard exactly once.
         let known = self.lock();
         let leases = known.leases.values().cloned().map(Observation::lease);
+        let online =
+            known.online.iter().map(|a| Observation::presence(Presence { hardware_address: a.clone(), online: true }));
         let upstream = known.upstream.values().filter(|u| u.lease.is_some()).cloned().map(Observation::upstream);
-        let first: Vec<Observation> = leases.chain(upstream).collect();
+        let first: Vec<Observation> = leases.chain(online).chain(upstream).collect();
         let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
         futures_util::stream::iter(first).chain(live).boxed()
     }
@@ -154,6 +184,7 @@ mod tests {
     async fn a_core_that_starts_observing_hears_each_lease_first_then_only_what_changes() {
         let observations = Observations::default();
         observations.leases_in_file(vec![]);
+        observations.read_neighbours();
         observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None }]);
 
         let mut stream = observations.observe().await;
@@ -178,6 +209,7 @@ mod tests {
     async fn a_core_that_starts_observing_hears_every_devices_lease_first_then_each_renewal() {
         let observations = Observations::default();
         observations.upstreams(vec![]);
+        observations.read_neighbours();
         observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(2, "192.168.37.11")]);
         observations.leased(lease(3, "192.168.37.12"));
         observations.lease_ended("02:00:00:00:00:02");
@@ -194,6 +226,7 @@ mod tests {
     async fn reading_the_lease_file_again_tells_only_what_is_new_and_forgets_what_it_no_longer_has() {
         let observations = Observations::default();
         observations.upstreams(vec![]);
+        observations.read_neighbours();
         observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(2, "192.168.37.11")]);
         let mut stream = observations.observe().await;
         let _known_first = (stream.next().await, stream.next().await);
@@ -204,5 +237,24 @@ mod tests {
         assert_eq!(stream.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));
         assert_eq!(later.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))));
         assert_eq!(later.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));
+    }
+
+    #[tokio::test]
+    async fn a_core_that_starts_observing_hears_whos_online_first_then_each_change_once() {
+        let presence = |n: u8, online| Presence { hardware_address: format!("02:00:00:00:00:{n:02x}"), online };
+        let observations = Observations::default();
+        observations.upstreams(vec![]);
+        observations.leases_in_file(vec![]);
+        observations.presence(presence(1, true));
+        observations.presence(presence(2, true));
+        observations.presence(presence(2, false));
+        observations.read_neighbours();
+
+        let mut stream = observations.observe().await;
+        observations.presence(presence(1, true));
+        observations.presence(presence(1, false));
+
+        assert_eq!(stream.next().await, Some(Observation::presence(presence(1, true))));
+        assert_eq!(stream.next().await, Some(Observation::presence(presence(1, false))), "told once");
     }
 }

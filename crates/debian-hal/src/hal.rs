@@ -231,6 +231,13 @@ impl DebianHal {
         crate::bus::follow_leases(&self.observations).await
     }
 
+    /// Follows the neighbour table on the LAN, for as long as the HAL runs, and reports each
+    /// hardware address that comes onto the LAN or leaves it ([`crate::presence`]).
+    #[cfg(target_os = "linux")]
+    pub async fn follow_presence(&self) {
+        crate::neighbours::follow(&self.observations).await
+    }
+
     /// Points the resolver at the DNS servers the WAN lease names in `links`, when they changed.
     /// A call converging now reads them itself, so this waits for nothing.
     async fn follow_wan_dns(&self, links: &[readback::networkd::Link]) {

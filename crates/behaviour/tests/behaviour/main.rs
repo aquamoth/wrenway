@@ -10,5 +10,6 @@ mod contract;
 mod dhcp;
 mod networks;
 mod observations;
+mod presence;
 mod reachability;
 mod resolver;

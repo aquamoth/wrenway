@@ -210,7 +210,8 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 }
 
 /// Forwarding on, reverse-path filtering off everywhere (a reply on a port that isn't the WAN
-/// would be dropped by it), IPv6 off, and room in the neighbour table for every device to stay.
+/// would be dropped by it), IPv6 off, room in the neighbour table for every device to stay, and
+/// the LAN bridge's neighbour entries confirmed often enough for presence.
 /// A new interface takes `default`'s values, and one that exists keeps its own, so each port and
 /// the bridge get theirs too.
 fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
@@ -230,6 +231,14 @@ fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
         Sysctl::set("net/ipv6/conf/all/disable_ipv6", "1"),
         Sysctl::set("net/ipv6/conf/default/disable_ipv6", "1"),
         Sysctl { if_missing: IfMissing::Warn, ..Sysctl::set("net/ipv4/neigh/default/gc_thresh1", "512") },
+        // Presence: a device that left is probed again soon enough to be offline within a minute.
+        Sysctl {
+            if_missing: IfMissing::Skip,
+            ..Sysctl::set(
+                format!("net/ipv4/neigh/{BRIDGE}/base_reachable_time_ms"),
+                crate::presence::REACHABLE_FOR_MS.to_string(),
+            )
+        },
     ]);
     sysctls
 }
@@ -331,7 +340,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn forwarding_is_on_reverse_path_filtering_off_on_every_interface_and_ipv6_off() {
+    fn forwarding_is_on_reverse_path_filtering_off_on_every_interface_ipv6_off_and_lan_entries_confirmed_often() {
         let os = render(&desired(Some(1), &[2]), &ports()).unwrap();
 
         let set: Vec<String> = os.sysctls.iter().map(|s| format!("{}={}", s.path, s.value)).collect();
@@ -348,13 +357,14 @@ pub(crate) mod tests {
                 "net/ipv6/conf/all/disable_ipv6=1",
                 "net/ipv6/conf/default/disable_ipv6=1",
                 "net/ipv4/neigh/default/gc_thresh1=512",
+                "net/ipv4/neigh/lan/base_reachable_time_ms=10000",
             ]
         );
         let warn: Vec<&str> =
             os.sysctls.iter().filter(|s| s.if_missing == IfMissing::Warn).map(|s| s.path.as_str()).collect();
         assert_eq!(warn, ["net/ipv4/neigh/default/gc_thresh1"], "a container has no neighbour thresholds");
         let skip = os.sysctls.iter().filter(|s| s.if_missing == IfMissing::Skip).count();
-        assert_eq!(skip, 4, "the ports' and the bridge's own, while they aren't there");
+        assert_eq!(skip, 5, "the ports' and the bridge's own, while they aren't there");
     }
 
     #[test]

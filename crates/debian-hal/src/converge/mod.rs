@@ -52,7 +52,9 @@ pub async fn networks(os: &Os) -> Result<(), String> {
     sysctl::converge(&os.sysctls)?;
     networkd::converge(&os.networkd).await?;
     rules::converge(&os.rules).await?;
-    settled(os, started + SETTLE_WITHIN).await
+    settled(os, started + SETTLE_WITHIN).await?;
+    // Again, for an interface networkd has only just made: the LAN bridge, the first time.
+    sysctl::converge(&os.sysctls)
 }
 
 /// Converges the nftables ruleset to `ruleset`, then reads it back.

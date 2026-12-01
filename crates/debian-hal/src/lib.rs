@@ -16,6 +16,8 @@
 //! - [`internet`]: when to run the internet check on each port, and the DNS it asks ([`internet::dns`]).
 //! - [`probe`]: another router on a served port, from the offers that answer the HAL's own
 //!   DHCPDISCOVER, which it never takes.
+//! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
+//!   to make managed or forget.
 //!
 //! Edges, kept thin:
 //!
@@ -23,6 +25,7 @@
 //! - [`tools`]: running `ip`, `nft`, `networkctl` and `systemctl`, and reading what they list.
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
 //! - `packet`: the probe's packet socket, on `ETH_P_ALL` (Linux).
+//! - `neighbours`: the neighbour table over rtnetlink, which presence follows (Linux).
 //! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs.
 //! - [`internet::check`]: the internet check itself, over sockets bound to one port (Linux).
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
@@ -42,10 +45,13 @@ pub mod hal;
 pub mod interfaces;
 pub mod internet;
 pub mod leases;
+#[cfg(target_os = "linux")]
+pub mod neighbours;
 pub mod observations;
 #[cfg(target_os = "linux")]
 pub mod packet;
 pub mod ports;
+pub mod presence;
 pub mod probe;
 pub mod readback;
 pub mod render;

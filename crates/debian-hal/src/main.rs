@@ -93,6 +93,7 @@ mod linux {
             () = hal.watch_upstream(kept) => Ok(()),
             () = hal.follow_leases() => Ok(()),
             () = hal.probe() => Ok(()),
+            () = hal.follow_presence() => Ok(()),
         }
     }
 

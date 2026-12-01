@@ -231,6 +231,25 @@ impl Testbed {
         out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)
     }
 
+    /// `client` pings `to` once (busybox's `ping`), and says whether an answer came within two
+    /// seconds.
+    pub async fn ping(&self, client: &Client, to: &str) -> bool {
+        let name = &client.name;
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{name} busybox ping -c 1 -W 2 {to} > /dev/null 2>&1 \
+                   && echo answered || true\n"
+            ))
+            .await;
+        out.trim() == "answered"
+    }
+
+    /// `client` leaves the network, as a phone that walks out of an access point's range: its
+    /// cable stays in, but nothing answers at its address any more.
+    pub async fn leave(&self, client: &Client) {
+        self.run(&format!("nsenter --net=/run/netns/{} ip address flush dev eth0\n", client.name)).await;
+    }
+
     /// Kills the DHCP server, as a crash would.
     pub async fn crash_dhcp_server(&self) {
         self.run("systemctl kill --signal=KILL wrenway-dnsmasq.service").await;
