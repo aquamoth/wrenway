@@ -7,7 +7,7 @@ import path from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, PASSWORD, test, type Testbed } from './testbed'
 
-const LOST = "🔌 Can't reach the router · reconnecting…"
+const LOST = "Can't reach the router · reconnecting…"
 
 /** A signed-in phone on an activated appliance, with the Router's sheet open. */
 async function routerSheet(testbed: Testbed): Promise<Page> {
