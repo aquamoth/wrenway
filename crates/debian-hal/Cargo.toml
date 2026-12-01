@@ -1,0 +1,26 @@
+[package]
+name = "wrenway-debian-hal"
+description = "The Debian HAL: the HAL of the first platform, a Debian 13 image on an x86 box. Linux only."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wrenway-debian-hal"
+path = "src/main.rs"
+
+[dependencies]
+wrenway-hal.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# The socket systemd hands the HAL, and READY=1 and WATCHDOG=1 back to it.
+[target.'cfg(unix)'.dependencies]
+sd-notify.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

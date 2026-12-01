@@ -1,0 +1,148 @@
+//! The core's end of the HAL's socket, as the suite plays it.
+//!
+//! It is `VarlinkHal`, the core's own client, with the core's time limit on each call, so the suite
+//! never writes a second client and never imports the core. Every call and every observation is
+//! recorded, and left on disk when a test fails.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use async_trait::async_trait;
+use futures_util::{StreamExt, stream::BoxStream};
+use serde_json::{Value, json};
+use wrenway_hal::{
+    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+    varlink::{Endpoint, VarlinkHal},
+};
+
+/// What the core did and heard in one test, in order, each stamped with the seconds since the
+/// testbed started.
+#[derive(Debug)]
+pub(crate) struct Record {
+    started: Instant,
+    pub calls: Mutex<Vec<Value>>,
+    pub observations: Mutex<Vec<Value>>,
+}
+
+impl Record {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Record { started: Instant::now(), calls: Mutex::default(), observations: Mutex::default() })
+    }
+
+    fn stamp(&self, mut entry: Value) -> Value {
+        entry["t"] = json!((self.started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0);
+        entry
+    }
+
+    fn call(&self, call: &str, handed: Option<Value>, result: Result<Value, &HalError>) {
+        let mut entry = json!({ "call": call });
+        if let Some(handed) = handed {
+            entry["desired"] = handed;
+        }
+        match result {
+            Ok(answer) => entry["answer"] = answer,
+            Err(e) => entry["error"] = json!(e.to_string()),
+        }
+        let entry = self.stamp(entry);
+        self.calls.lock().unwrap().push(entry);
+    }
+
+    fn observed(&self, observation: &Observation) {
+        let entry = self.stamp(json!({ "observation": observation }));
+        self.observations.lock().unwrap().push(entry);
+    }
+}
+
+/// The core, as the suite plays it: every call of the contract, recorded.
+pub struct Core {
+    hal: VarlinkHal,
+    record: Arc<Record>,
+}
+
+impl Core {
+    pub(crate) fn new(socket: Endpoint, record: Arc<Record>) -> Self {
+        Core { hal: VarlinkHal::new(socket), record }
+    }
+
+    /// Connects as the core does: the handshake, then the observation stream, recorded as it
+    /// comes. It is how the core connects again after the HAL went away too.
+    pub async fn connect(&self) -> Result<Handshake, HalError> {
+        let handshake = self.handshake().await?;
+        let mut stream = self.observe().await?;
+        // The observations are recorded as they come, until the HAL goes away.
+        tokio::spawn(async move { while stream.next().await.is_some() {} });
+        Ok(handshake)
+    }
+
+    fn recorded<T: serde::Serialize>(
+        &self,
+        call: &str,
+        handed: Option<Value>,
+        result: Result<T, HalError>,
+    ) -> Result<T, HalError> {
+        let answer = match &result {
+            Ok(answer) => Ok(serde_json::to_value(answer).unwrap_or(Value::Null)),
+            Err(e) => Err(e),
+        };
+        self.record.call(call, handed, answer);
+        result
+    }
+}
+
+#[async_trait]
+impl Hal for Core {
+    async fn handshake(&self) -> Result<Handshake, HalError> {
+        let result = self.hal.handshake().await;
+        self.recorded("handshake", None, result)
+    }
+
+    async fn now(&self) -> Result<ClockReading, HalError> {
+        let result = self.hal.now().await;
+        self.recorded("now", None, result)
+    }
+
+    async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
+        let result = self.hal.observe().await;
+        self.record.call("observe", None, result.as_ref().map(|_| Value::Null));
+        let record = self.record.clone();
+        Ok(result?.inspect(move |o| record.observed(o)).boxed())
+    }
+
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_networks(desired).await;
+        self.recorded("apply_networks", Some(handed), result)
+    }
+
+    async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_reachability(desired).await;
+        self.recorded("apply_reachability", Some(handed), result)
+    }
+
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_rate_limits(desired).await;
+        self.recorded("apply_rate_limits", Some(handed), result)
+    }
+
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_dhcp(desired).await;
+        self.recorded("apply_dhcp", Some(handed), result)
+    }
+
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_internet_off(desired).await;
+        self.recorded("apply_internet_off", Some(handed), result)
+    }
+
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_alarm(desired).await;
+        self.recorded("apply_alarm", Some(handed), result)
+    }
+}

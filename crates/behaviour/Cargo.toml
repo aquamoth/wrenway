@@ -1,0 +1,16 @@
+[package]
+name = "wrenway-behaviour"
+description = "The HAL behaviour suite: a HAL in containers of its platform's OS, played by the core over its socket, checked by real traffic. Linux and rootless podman."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wrenway-hal.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process"] }

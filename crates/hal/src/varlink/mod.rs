@@ -16,7 +16,7 @@ pub mod transport;
 
 pub use client::{CALL_TIME_LIMIT, VarlinkHal};
 pub use server::HalServer;
-pub use transport::{Connection, Endpoint, EndpointError};
+pub use transport::{Connection, Endpoint, EndpointError, Listener};
 
 /// The interface names, shared by both ends.
 mod names {

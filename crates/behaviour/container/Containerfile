@@ -1,0 +1,21 @@
+# The behaviour suite's container: Debian 13 with systemd as PID 1, the shipped image's packages
+# and files, and the testbed's tools. The suite builds it (crates/behaviour/src/image.rs) and tags
+# it by a hash of what goes in. Only building it reaches the internet; the tests never do.
+FROM docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+# The shipped image's packages, from image/mkosi.conf.d/packages.conf, installed as mkosi
+# installs them. Then the testbed's own tools, which never go in the image: socat for the core's
+# stand-in and for connections from clients, tcpdump for a pcap of each port.
+ARG PACKAGES
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump \
+ && rm -rf /var/lib/apt/lists/*
+
+# The shipped image's own files (image/mkosi.extra): the HAL's units, its group, networkd's
+# directory. The HAL's binary is bind-mounted at /usr/libexec/wrenway/ when a test starts.
+COPY extra/ /
+RUN systemd-sysusers && systemctl enable wrenway-hal.socket
+
+# The suite's port table: its veths, by name.
+COPY ports.conf /usr/lib/wrenway/ports.conf

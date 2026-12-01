@@ -4,7 +4,8 @@
 //! Unix. This is ours: an [`Endpoint`] names where to meet, [`Endpoint::bind`] listens there and
 //! [`Endpoint::connect`] connects, and either way zlink gets a [`Socket`] over the stream. The Unix
 //! socket is the default on Linux and loopback TCP on Windows, which has no Unix sockets in Tokio;
-//! each works on Linux, so the tests cover both.
+//! each works on Linux, so the tests cover both. On an appliance systemd binds the HAL's socket
+//! and hands it over ([`Listener::handed_over`]); such a listener never removes the file.
 //!
 //! TCP is refused anywhere but the loopback: only the HAL is privileged (ADR 0002), so nothing
 //! but the core may reach it, and nothing off this computer can reach the loopback.
@@ -102,14 +103,14 @@ impl Endpoint {
             Endpoint::Unix(path) => {
                 prepare_socket_path(path)?;
                 let listener = tokio::net::UnixListener::bind(path)?;
-                Ok(Listener { inner: Inner::Unix(listener), endpoint: self.clone() })
+                Ok(Listener { inner: Inner::Unix(listener), endpoint: self.clone(), owns_file: true })
             }
             #[cfg(not(unix))]
             Endpoint::Unix(_) => Err(no_unix_sockets()),
             Endpoint::Tcp(address) => {
                 let listener = tokio::net::TcpListener::bind(loopback_only(*address)?).await?;
                 let endpoint = Endpoint::Tcp(listener.local_addr()?);
-                Ok(Listener { inner: Inner::Tcp(listener), endpoint })
+                Ok(Listener { inner: Inner::Tcp(listener), endpoint, owns_file: false })
             }
         }
     }
@@ -273,11 +274,15 @@ impl socket::WriteHalf for WriteHalf {
     }
 }
 
-/// An [`Endpoint`] listened on, from [`Endpoint::bind`]: what a zlink server takes. A Unix socket
-/// file is removed when it is dropped.
+/// An [`Endpoint`] listened on, from [`Endpoint::bind`], or a socket systemd handed over
+/// ([`Listener::handed_over`]): what a zlink server takes. A Unix socket file it bound itself is
+/// removed when it is dropped; one systemd handed over stays.
 pub struct Listener {
     inner: Inner,
     endpoint: Endpoint,
+    /// Whether the socket file is this listener's to remove: true when it bound the file itself.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    owns_file: bool,
 }
 
 enum Inner {
@@ -287,6 +292,22 @@ enum Inner {
 }
 
 impl Listener {
+    /// A listening Unix socket that systemd opened and handed this process (socket activation:
+    /// `ListenStream=` in a `.socket` unit, read with `sd_notify::listen_fds`). The socket and its
+    /// file are systemd's: connections wait in its backlog while the program restarts, so the
+    /// file is never removed, not even when this listener is dropped.
+    ///
+    /// Call it inside a Tokio runtime.
+    #[cfg(unix)]
+    pub fn handed_over(listener: std::os::unix::net::UnixListener) -> std::io::Result<Self> {
+        let path = listener.local_addr()?.as_pathname().map(std::path::Path::to_path_buf).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "the socket handed over has no file: name one")
+        })?;
+        listener.set_nonblocking(true)?;
+        let listener = tokio::net::UnixListener::from_std(listener)?;
+        Ok(Listener { inner: Inner::Unix(listener), endpoint: Endpoint::Unix(path), owns_file: false })
+    }
+
     /// Where it listens, the port it took included, for a TCP port 0.
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
@@ -342,7 +363,7 @@ impl zlink::Listener for Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let (Inner::Unix(_), Endpoint::Unix(path)) = (&self.inner, &self.endpoint) {
+        if let (true, Inner::Unix(_), Endpoint::Unix(path)) = (self.owns_file, &self.inner, &self.endpoint) {
             let _ = std::fs::remove_file(path);
         }
     }

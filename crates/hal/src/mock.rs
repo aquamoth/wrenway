@@ -244,14 +244,30 @@ impl MockHal {
     /// on the thread that runs it) and stops when the returned guard is stopped or dropped. A TCP
     /// endpoint on port 0 takes a free port, which [`Served::endpoint`] tells.
     pub fn serve(self: &Arc<Self>, endpoint: crate::varlink::Endpoint) -> std::io::Result<Served> {
+        self.serve_from(Socket::Bind(endpoint))
+    }
+
+    /// Serves this mock on a listening Unix socket made elsewhere, as systemd hands a HAL program
+    /// its socket ([`crate::varlink::Listener::handed_over`]).
+    #[cfg(unix)]
+    pub fn serve_handed_over(self: &Arc<Self>, listener: std::os::unix::net::UnixListener) -> std::io::Result<Served> {
+        self.serve_from(Socket::HandedOver(listener))
+    }
+
+    fn serve_from(self: &Arc<Self>, socket: Socket) -> std::io::Result<Served> {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let hal: Arc<dyn Hal> = self.clone();
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
             runtime.block_on(async move {
-                let server = match crate::varlink::HalServer::bind(hal, &endpoint).await {
-                    Ok(server) => server,
+                let listener = match socket {
+                    Socket::Bind(endpoint) => endpoint.bind().await,
+                    #[cfg(unix)]
+                    Socket::HandedOver(listener) => crate::varlink::Listener::handed_over(listener),
+                };
+                let server = match listener {
+                    Ok(listener) => crate::varlink::HalServer::listen(hal, listener),
                     Err(e) => return ready_tx.send(Err(e)).unwrap_or(()),
                 };
                 let _ = ready_tx.send(Ok(server.endpoint().clone()));
@@ -265,6 +281,13 @@ impl MockHal {
         let endpoint = ready_rx.recv().map_err(std::io::Error::other)??;
         Ok(Served { endpoint, stop: Some(stop), thread: Some(thread) })
     }
+}
+
+/// Where [`MockHal::serve_from`] serves: an endpoint it binds, or a socket handed over.
+enum Socket {
+    Bind(crate::varlink::Endpoint),
+    #[cfg(unix)]
+    HandedOver(std::os::unix::net::UnixListener),
 }
 
 /// A mock served on a socket, from [`MockHal::serve`].

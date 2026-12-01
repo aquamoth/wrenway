@@ -47,7 +47,12 @@ impl HalServer {
     /// left by a HAL that died is replaced; one that a running HAL still answers on is not
     /// (see [`Endpoint::bind`]).
     pub async fn bind(hal: Arc<dyn Hal>, endpoint: &Endpoint) -> std::io::Result<Self> {
-        let listener = endpoint.bind().await?;
+        Ok(Self::listen(hal, endpoint.bind().await?))
+    }
+
+    /// Serves on a socket already listened on, such as one systemd handed over
+    /// ([`Listener::handed_over`]).
+    pub fn listen(hal: Arc<dyn Hal>, listener: Listener) -> Self {
         let service = HalService {
             contract: contract::ContractInterface(hal.clone()),
             clock: clock::ClockInterface(hal.clone()),
@@ -58,7 +63,7 @@ impl HalServer {
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal),
         };
-        Ok(HalServer { listener, service })
+        HalServer { listener, service }
     }
 
     /// Where it listens: the endpoint it was bound to, with the port it took for a TCP port 0.

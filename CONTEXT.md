@@ -140,6 +140,10 @@ _Avoid_: hardware abstraction layer, platform adapter, driver, backend
 A difference the HAL finds when it reads an area of the box back and it no longer matches what the core handed it, such as a firewall rule edited by hand. The HAL puts the area back and tells the core, which only logs it.
 _Avoid_: tampering, config drift
 
+**Port table**:
+Which interface is which port, by the numbers printed on the box. One general rule numbers a box's Ethernet ports: built-in PCI NICs first in PCI order, then USB NICs by USB path. A hardware model has a table of its own only where the numbers on its case disagree, and a table may name interfaces by name, as the behaviour suite's does. A port stays a port while its NIC is unplugged.
+_Avoid_: port map, interface list, port order
+
 **Store**:
 The core's database of the appliance's state, such as revisions, plugins' settings, the wizard's place, observations and statistics. It is the only source of truth: the HAL keeps nothing between boots.
 _Avoid_: database, config
@@ -227,5 +231,5 @@ A description of what a test is wired to: the appliance and its ports, the ISP, 
 _Avoid_: scenario (kept for the test steps), setup, network
 
 **Testbed**:
-What a scripted test drives, whatever backs it: the hardware simulator or a real bench, and virtual machines if map 4 brings them back. Tests reach ports, the ISP, clients, cables, power, the console and the appliance's API only through it.
+What a scripted test drives, whatever backs it: the behaviour suite's container of the HAL's platform, the hardware simulator or a real bench, and virtual machines if map 4 brings them back. Tests reach ports, the ISP, clients, cables, power, the console and the appliance's API only through it.
 _Avoid_: target, environment

@@ -1,0 +1,47 @@
+# The Debian HAL: the only privileged part of Wrenway (ADR 0002). Started by its socket.
+[Unit]
+Description=Wrenway HAL (Debian)
+After=nftables.service systemd-networkd.service
+Wants=systemd-networkd.service
+# Never give up: a HAL that is down leaves the box routing as it was last converged.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/libexec/wrenway/wrenway-debian-hal
+# Restarted on any exit, and on a hang through the watchdog: the HAL says it is alive every 10 s.
+Restart=always
+RestartSec=1s
+RestartSteps=5
+RestartMaxDelaySec=30s
+WatchdogSec=30s
+
+# Privileges: root, with only these two.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+
+# Writes only here: its own runtime directory, kept across its restarts, and networkd's.
+RuntimeDirectory=wrenway-hal
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/run/systemd/network
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6 AF_PACKET
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

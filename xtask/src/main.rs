@@ -1,9 +1,9 @@
 //! `cargo xtask`: the project's own task runner, in Rust so that it runs wherever cargo does.
 //!
 //! `cargo xtask test [SUITE ...]` runs the test suites (all of them when none is named), in the
-//! order lint, rust, web, e2e. Each suite's output goes to the terminal and to
-//! `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It exits 0 only
-//! when every suite passed.
+//! order lint, rust, behaviour (on Linux only), web, e2e. Each suite's output goes to the terminal
+//! and to `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It exits 0
+//! only when every suite passed.
 
 use std::{
     fs::File,
@@ -19,6 +19,8 @@ struct Suite {
     name: &'static str,
     about: &'static str,
     commands: &'static [&'static [&'static str]],
+    /// Whether it runs on this platform. One that doesn't is neither run nor named here.
+    here: bool,
 }
 
 const PNPM: &str = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
@@ -31,11 +33,19 @@ const SUITES: &[Suite] = &[
             &["cargo", "fmt", "--all", "--", "--check"],
             &["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ],
+        here: true,
     },
     Suite {
         name: "rust",
-        about: "every Rust test: unit tests with the mock HAL, store tests on SQLite, API tests",
-        commands: &[&["cargo", "test", "--workspace"]],
+        about: "every Rust test but the behaviour suite: unit tests with the mock HAL, store tests, API tests",
+        commands: &[&["cargo", "test", "--workspace", "--exclude", "wrenway-behaviour"]],
+        here: true,
+    },
+    Suite {
+        name: "behaviour",
+        about: "the Debian HAL in rootless podman containers, played by the core over its socket",
+        commands: &[&["cargo", "test", "-p", "wrenway-behaviour"]],
+        here: cfg!(target_os = "linux"),
     },
     Suite {
         name: "web",
@@ -46,13 +56,20 @@ const SUITES: &[Suite] = &[
             &[PNPM, "--dir", "web", "typecheck"],
             &[PNPM, "--dir", "web", "build"],
         ],
+        here: true,
     },
     Suite {
         name: "e2e",
         about: "Playwright at phone width against the real core on the hardware simulator",
         commands: &[&[PNPM, "--dir", "web", "test:e2e"]],
+        here: true,
     },
 ];
+
+/// The suites that run on this platform, in their order.
+fn here() -> impl Iterator<Item = &'static Suite> {
+    SUITES.iter().filter(|s| s.here)
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,8 +77,8 @@ fn main() -> ExitCode {
         Some("test") => test(&args[1..]),
         _ => {
             eprintln!("usage: cargo xtask test [SUITE ...]\n\nsuites, run in this order (all when none is named):");
-            for s in SUITES {
-                eprintln!("  {:<5} {}", s.name, s.about);
+            for s in here() {
+                eprintln!("  {:<9} {}", s.name, s.about);
             }
             ExitCode::from(2)
         }
@@ -69,16 +86,17 @@ fn main() -> ExitCode {
 }
 
 fn test(names: &[String]) -> ExitCode {
-    let unknown: Vec<&String> = names.iter().filter(|n| !SUITES.iter().any(|s| s.name == n.as_str())).collect();
+    let unknown: Vec<&String> = names.iter().filter(|n| !here().any(|s| s.name == n.as_str())).collect();
     if !unknown.is_empty() {
-        eprintln!("xtask: no such suite: {unknown:?}; the suites are lint, rust, web and e2e");
+        let suites: Vec<&str> = here().map(|s| s.name).collect();
+        eprintln!("xtask: no such suite: {unknown:?}; the suites are {}", suites.join(", "));
         return ExitCode::from(2);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
     let results = root.join("test-results");
     std::fs::create_dir_all(&results).expect("test-results/ can be made");
 
-    let chosen: Vec<&Suite> = SUITES.iter().filter(|s| names.is_empty() || names.iter().any(|n| n == s.name)).collect();
+    let chosen: Vec<&Suite> = here().filter(|s| names.is_empty() || names.iter().any(|n| n == s.name)).collect();
     let mut summary = Vec::new();
     let mut all_passed = true;
     for suite in chosen {
@@ -99,7 +117,7 @@ fn test(names: &[String]) -> ExitCode {
     let summary = serde_json::json!({ "passed": all_passed, "suites": summary });
     let text = serde_json::to_string_pretty(&summary).expect("JSON") + "\n";
     std::fs::write(results.join("summary.json"), &text).expect("test-results/summary.json can be written");
-    println!("xtask: results in test-results/ (summary.json, <suite>.log, e2e/)");
+    println!("xtask: results in test-results/ (summary.json, <suite>.log, behaviour/, e2e/)");
     if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 

@@ -529,3 +529,23 @@ async fn a_call_after_one_that_ran_out_of_time_gets_its_own_answer() {
 
     assert_eq!(client.now().await.unwrap(), mock.now().await.unwrap());
 }
+
+// A socket systemd hands over (socket activation): systemd binds the file before the HAL starts,
+// keeps it while the HAL restarts, and the core's calls wait in its backlog meanwhile.
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hal_answers_on_a_socket_systemd_handed_over_and_leaves_its_file_when_it_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hal.sock");
+    // What systemd does for `ListenStream=`: bind and listen, then hand the listener over.
+    let systemds = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let mut served = MockHal::new().serve_handed_over(systemds).unwrap();
+
+    let handshake = VarlinkHal::new(Endpoint::Unix(path.clone())).handshake().await.unwrap();
+    served.stop();
+
+    assert_eq!(handshake.contract_version, CONTRACT_VERSION);
+    assert_eq!(served.endpoint(), &Endpoint::Unix(path.clone()));
+    assert!(path.exists(), "the socket file is systemd's, so it stays");
+}

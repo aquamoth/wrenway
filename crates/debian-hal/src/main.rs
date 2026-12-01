@@ -1,0 +1,116 @@
+//! `wrenway-debian-hal`: the Debian HAL as a program. See `lib.rs`.
+//!
+//! It takes its socket from systemd (or binds `--socket` when started by hand), finds its ports,
+//! tells systemd it is ready, then serves the core, telling systemd every 10 seconds that it is
+//! alive. It changes nothing on the box when it starts: it waits for the core.
+//!
+//! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports), 2
+//! when its command line is wrong.
+
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    linux::main()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> std::process::ExitCode {
+    eprintln!("wrenway-debian-hal: the Debian HAL runs on Linux only");
+    std::process::ExitCode::FAILURE
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::{path::PathBuf, process::ExitCode, sync::Arc};
+
+    use clap::Parser;
+    use wrenway_debian_hal::{
+        hal::DebianHal,
+        interfaces,
+        ports::{Port, PortTable},
+        systemd,
+    };
+    use wrenway_hal::varlink::{Endpoint, HalServer, Listener};
+
+    /// The Debian HAL. On the box systemd starts it on the core's first connection to its socket.
+    #[derive(Debug, Parser)]
+    #[command(name = "wrenway-debian-hal", version)]
+    struct Cli {
+        /// The model's port table, when it has one: one port per line, port 1 first, each
+        /// `pci ADDRESS`, `usb PATH` or `name INTERFACE`. Without the file the ports are numbered
+        /// by the general rule: PCI NICs in PCI order, then USB NICs in USB path order.
+        #[arg(long, value_name = "FILE", default_value = "/usr/lib/wrenway/ports.conf")]
+        ports: PathBuf,
+
+        /// The socket to listen on when systemd hands over none: a Unix socket (unix:PATH, or just
+        /// PATH) or TCP on the loopback (tcp:127.0.0.1:PORT).
+        #[arg(long, value_name = "SOCKET", default_value = "/run/wrenway/hal.sock")]
+        socket: Endpoint,
+    }
+
+    pub fn main() -> ExitCode {
+        let cli = Cli::parse();
+        // The journal stamps each line, so the log has no time of its own.
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+            .init();
+        // One thread: a zlink server stays on the thread that runs it.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
+        match runtime.block_on(run(cli)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("wrenway-debian-hal: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    async fn run(cli: Cli) -> Result<(), String> {
+        let listener = match systemd::socket().map_err(|e| format!("the socket systemd passed: {e}"))? {
+            Some(socket) => Listener::handed_over(socket).map_err(|e| format!("the socket systemd passed: {e}"))?,
+            None => cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?,
+        };
+        let ports = ports(&cli.ports)?;
+        tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&ports));
+
+        let server = HalServer::listen(Arc::new(DebianHal::new(ports)), listener);
+        if let Err(e) = systemd::ready() {
+            tracing::warn!("can't tell systemd the HAL is ready: {e}");
+        }
+        tokio::select! {
+            r = server.run_until(stopped()) => r.map_err(|e| e.to_string()),
+            () = systemd::keep_alive() => Ok(()),
+        }
+    }
+
+    /// The ports: by the model's table when there is one, else by the general rule, each with its
+    /// interface now.
+    fn ports(table: &std::path::Path) -> Result<Vec<Port>, String> {
+        let found = interfaces::found(std::path::Path::new(interfaces::SYSFS))
+            .map_err(|e| format!("can't list the network interfaces: {e}"))?;
+        let table = match std::fs::read_to_string(table) {
+            Ok(text) => PortTable::parse(&text).map_err(|e| format!("{}: {e}", table.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PortTable::general_rule(&found),
+            Err(e) => return Err(format!("{}: {e}", table.display())),
+        };
+        Ok(table.resolve(&found))
+    }
+
+    fn describe(ports: &[Port]) -> String {
+        if ports.is_empty() {
+            return "none".into();
+        }
+        let port = |p: &Port| format!("{} = {}", p.number, p.interface.as_deref().unwrap_or("(none now)"));
+        ports.iter().map(port).collect::<Vec<_>>().join(", ")
+    }
+
+    /// SIGTERM, as systemd stops it, or Ctrl-C.
+    async fn stopped() {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+    }
+}

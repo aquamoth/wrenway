@@ -1,0 +1,273 @@
+//! One test's box: a container of its own, its ports, and what is plugged into them.
+//!
+//! The container's own network namespace is the box, where the HAL runs under its units. Each port
+//! is a veth, `wp1` to `wp3` (the suite's port table names them, `container/ports.conf`). Its far
+//! end, `cable1` to `cable3`, waits unplugged in the namespace `unplugged` until something is
+//! plugged in: then it moves into that thing's namespace. Namespaces are entered with `nsenter`,
+//! never `ip netns exec` or `ip -n`, which can't remount `/sys` in a rootless container.
+
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use wrenway_hal::varlink::Endpoint;
+
+use crate::{
+    core_end::{Core, Record},
+    podman::{exec, exec_blocking, podman},
+    preflight::{self, RUN_LABEL},
+};
+
+/// The box's ports, by number. Port N is the veth `wpN`.
+pub const PORTS: [u32; 3] = [1, 2, 3];
+
+/// Where, inside the container, the evidence of a failing test is gathered.
+const EVIDENCE: &str = "/var/tmp/wrenway-evidence";
+
+/// Set to `1`, a failing test's container is kept running for a look, and its name printed.
+pub const KEEP: &str = "WRENWAY_BEHAVIOUR_KEEP";
+
+/// The directory on the host that is the HAL's socket directory (`/run/wrenway`) in `container`.
+pub fn socket_dir(container: &str) -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    runtime.join("wrenway-behaviour").join(container)
+}
+
+/// One test's box. Dropped at the end of the test, it removes its container; when the test failed,
+/// it first leaves its evidence in `test-results/behaviour/<test>/`.
+pub struct Testbed {
+    container: String,
+    test: String,
+    record: Arc<Record>,
+}
+
+impl Testbed {
+    /// Starts the box: its container, booted, with its ports unplugged. The HAL starts on the
+    /// core's first connection, as on the appliance. Panics when the box can't be made.
+    pub async fn start() -> Self {
+        let prepared = preflight::prepared();
+        static STARTED: AtomicU32 = AtomicU32::new(0);
+        let run = std::process::id();
+        let container = format!("wrenway-behaviour-{run}-{}", STARTED.fetch_add(1, Ordering::Relaxed));
+        let sockets = socket_dir(&container);
+        std::fs::create_dir_all(&sockets).unwrap_or_else(|e| panic!("{}: {e}", sockets.display()));
+
+        let label = format!("{RUN_LABEL}={run}");
+        let sockets_mount = format!("{}:/run/wrenway", sockets.display());
+        let hal_mount = format!("{}:/usr/libexec/wrenway/wrenway-debian-hal:ro", prepared.hal.display());
+        #[rustfmt::skip]
+        let run = [
+            "run", "--detach", "--name", &container, "--label", &label, "--hostname", "router",
+            // A network namespace of its own with only `lo`: no outside network, and no clash
+            // with any other test or checkout.
+            "--network", "none",
+            // The HAL's powers, and SYS_ADMIN for the testbed's namespaces. Each is held in the
+            // container's user namespace only, so none of them reaches the host.
+            "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN",
+            // Network sysctls are per namespace; podman mounts /proc/sys read-only by default.
+            "--security-opt", "unmask=/proc/sys",
+            "--systemd", "always",
+            "--volume", &sockets_mount,
+            "--volume", &hal_mount,
+            &prepared.image, "/sbin/init",
+        ];
+        podman(&run).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
+
+        let test = std::thread::current().name().unwrap_or("unnamed").to_string();
+        let bed = Testbed { container, test, record: Record::new() };
+        bed.booted().await;
+        let mut script = String::from("set -e\nip netns add unplugged\n");
+        for n in PORTS {
+            script.push_str(&format!("ip link add wp{n} type veth peer name cable{n} netns unplugged\n"));
+        }
+        // One pcap of the box's every interface, ports included: evidence, never a check.
+        script.push_str(&format!(
+            "mkdir -p {EVIDENCE}\n\
+             systemd-run --quiet --unit=wrenway-pcap tcpdump -Z root -U -n -i any -w {EVIDENCE}/box.pcap\n"
+        ));
+        bed.run(&script).await;
+        bed
+    }
+
+    /// The core, playing it over the HAL's socket. Every call and observation is recorded.
+    pub fn core(&self) -> Core {
+        Core::new(Endpoint::Unix(socket_dir(&self.container).join("hal.sock")), self.record.clone())
+    }
+
+    /// Restarts the HAL under systemd, as an update of it or `systemctl restart` would: it stops,
+    /// and starts again. The core connects again by itself on its next call.
+    pub async fn restart_hal(&self) {
+        self.run("systemctl restart wrenway-hal.service").await;
+    }
+
+    /// Kills the HAL, as a crash would. systemd starts it again.
+    pub async fn crash_hal(&self) {
+        self.run("systemctl kill --signal=KILL wrenway-hal.service").await;
+    }
+
+    /// Plugs a client into `port`: a device of its own (a network namespace named `name`) with
+    /// `hardware_address`, at the fixed `address` (with its prefix, `192.0.2.10/24`), on `eth0`.
+    pub async fn plug_client(&self, port: u32, name: &str, hardware_address: &str, address: &str) -> Client {
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/unplugged ip link set cable{port} netns {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set cable{port} name eth0\n\
+               ip link set eth0 address {hardware_address}\n\
+               ip address add {address} dev eth0\n\
+               ip link set eth0 up\n\
+               ip link set lo up'\n"
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// Stands in for the HAL's last convergence of the networks area, until the HAL converges it:
+    /// the box's `address` (with its prefix) on `port`, which is up. A test uses it to see that
+    /// the HAL changes nothing when it starts.
+    pub async fn converged_by_hand(&self, port: u32, address: &str) {
+        self.run(&format!("set -e\nip address add {address} dev wp{port}\nip link set wp{port} up\n")).await;
+    }
+
+    /// The core's stand-in on the box: port 80 at `ip_address`, answering each line with the
+    /// same line. On the appliance the core serves there.
+    pub async fn serve_as_core(&self, ip_address: &str) {
+        self.run(&format!(
+            "systemd-run --quiet --unit=wrenway-core-stand-in \
+               socat TCP-LISTEN:80,bind={ip_address},reuseaddr,fork EXEC:cat\n\
+             for i in $(seq 50); do ss -Hltn 'sport = :80' | grep -q . && exit 0; sleep 0.1; done\n\
+             echo the stand-in for the core never listened; exit 1\n"
+        ))
+        .await;
+    }
+
+    /// Opens a TCP connection from `client` to `to` (`192.0.2.1:80`), and keeps it open until
+    /// the flow is dropped.
+    pub async fn connect(&self, client: &Client, to: &str) -> Flow {
+        let mut child = tokio::process::Command::new("podman")
+            .args(["exec", "--interactive", &self.container])
+            .args(["nsenter", &format!("--net=/run/netns/{}", client.name)])
+            .args(["socat", "-", &format!("TCP:{to},connect-timeout=1")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("podman");
+        let input = child.stdin.take().expect("piped");
+        let output = BufReader::new(child.stdout.take().expect("piped"));
+        Flow { _child: child, input, output }
+    }
+
+    /// Runs a shell script in the box; panics when it fails.
+    async fn run(&self, script: &str) -> String {
+        exec(&self.container, script).await.unwrap_or_else(|e| panic!("the testbed failed: {e}"))
+    }
+
+    /// Waits until systemd has booted the container.
+    async fn booted(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = exec(&self.container, "systemctl is-system-running --wait || true").await;
+            match state.as_deref().map(str::trim) {
+                Ok("running" | "degraded") => return,
+                _ if Instant::now() > deadline => panic!("the container didn't boot within 30 s: {state:?}"),
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    /// What a failing test leaves for whoever looks into it: the calls and observations, the
+    /// container's journal, the listings of every namespace (never read to pass a check), the
+    /// lease file and the pcap.
+    fn leave_evidence(&self) -> PathBuf {
+        let dir = preflight::prepared().results.join(self.test.replace("::", "/"));
+        let _ = std::fs::create_dir_all(&dir);
+        let jsonl = |entries: &[serde_json::Value]| entries.iter().map(|e| format!("{e}\n")).collect::<String>();
+        let _ = std::fs::write(dir.join("hal-calls.jsonl"), jsonl(&self.record.calls.lock().unwrap()));
+        let _ = std::fs::write(dir.join("observations.jsonl"), jsonl(&self.record.observations.lock().unwrap()));
+
+        let ports = PORTS.map(|n| format!("wp{n}")).join(" ");
+        let script = format!(
+            "mkdir -p {EVIDENCE} && cd {EVIDENCE}\n\
+             journalctl -b --no-pager -o short-precise > journal.txt 2>&1\n\
+             systemctl list-units --all --no-pager > units.txt 2>&1\n\
+             nft -j list ruleset > box.nft.json 2>&1\n\
+             tc -j -s qdisc show > box.tc-qdisc.json 2>&1\n\
+             for p in {ports}; do tc -j -s class show dev $p > box.tc-class.$p.json 2>&1; done\n\
+             listings() {{\n\
+               for what in link address rule neighbour; do $2 ip -j $what show > $1.ip-$what.json 2>&1; done\n\
+               $2 ip -j route show table all > $1.ip-route.json 2>&1\n\
+             }}\n\
+             listings box ''\n\
+             for ns in $(ls /run/netns 2>/dev/null); do listings $ns \"nsenter --net=/run/netns/$ns\"; done\n\
+             cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n"
+        );
+        if let Err(e) = exec_blocking(&self.container, &script) {
+            let _ = std::fs::write(dir.join("evidence-failed.txt"), e);
+        }
+        let from = format!("{}:{EVIDENCE}/.", self.container);
+        if let Err(e) = podman(&["cp", &from, &dir.to_string_lossy()]) {
+            let _ = std::fs::write(dir.join("evidence-failed.txt"), e);
+        }
+        dir
+    }
+}
+
+impl Drop for Testbed {
+    fn drop(&mut self) {
+        let failed = std::thread::panicking();
+        if failed {
+            let dir = self.leave_evidence();
+            eprintln!("behaviour: the evidence of {} is in {}", self.test, dir.display());
+        }
+        if failed && std::env::var_os(KEEP).is_some_and(|v| v == "1") {
+            eprintln!(
+                "behaviour: kept the container {0} ({KEEP}=1): look in with `podman exec -it {0} bash`, \
+                 and namespaces with `nsenter --net=/run/netns/NAME`. The suite's next run removes it, \
+                 or `podman rm -f {0}`.",
+                self.container
+            );
+            return;
+        }
+        let _ = podman(&["rm", "--force", "--time", "0", &self.container]);
+        let _ = std::fs::remove_dir_all(socket_dir(&self.container));
+    }
+}
+
+/// A client: a device of its own, plugged into a port.
+#[derive(Debug, Clone)]
+pub struct Client {
+    name: String,
+}
+
+/// A TCP connection from a client, open until it is dropped.
+pub struct Flow {
+    _child: tokio::process::Child,
+    input: tokio::process::ChildStdin,
+    output: BufReader<tokio::process::ChildStdout>,
+}
+
+impl Flow {
+    /// Sends `line` and gives the line that comes back within 2 s (starting `podman exec` takes a
+    /// fraction of that), or why none did.
+    pub async fn exchange(&mut self, line: &str) -> Result<String, String> {
+        self.input.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| format!("can't send: {e}"))?;
+        self.input.flush().await.map_err(|e| format!("can't send: {e}"))?;
+        let mut answer = String::new();
+        match tokio::time::timeout(Duration::from_secs(2), self.output.read_line(&mut answer)).await {
+            Err(_) => Err("no answer within 2 s".into()),
+            Ok(Err(e)) => Err(format!("can't read: {e}")),
+            Ok(Ok(0)) => Err("the connection is closed".into()),
+            Ok(Ok(_)) => Ok(answer.trim_end().into()),
+        }
+    }
+}
