@@ -4,4 +4,5 @@
 //! `cargo test -p wrenway-behaviour contract`.
 #![cfg(target_os = "linux")]
 
+mod clock;
 mod contract;

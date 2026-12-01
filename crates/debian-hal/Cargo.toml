@@ -14,13 +14,19 @@ wrenway-hal.workspace = true
 async-trait.workspace = true
 clap.workspace = true
 futures-util.workspace = true
+jiff.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 # The socket systemd hands the HAL, and READY=1 and WATCHDOG=1 back to it.
 [target.'cfg(unix)'.dependencies]
 sd-notify.workspace = true
+
+# The clock's timer: a timerfd with cancel-on-set.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 tempfile.workspace = true

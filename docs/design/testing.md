@@ -36,7 +36,7 @@ How the system is tested, from unit tests to whole images, as settled by [Grilli
 
 From [Research: the behaviour suite in containers](https://github.com/aquamoth/wrenway/issues/76) and the PRD of map 3 ([#80](https://github.com/aquamoth/wrenway/issues/80)); the first slice is [#86](https://github.com/aquamoth/wrenway/issues/86). How to run it and where its parts go are in [`development.md`](../development.md).
 
-- **A crate of its own**, `crates/behaviour`, run on the host by `cargo xtask test behaviour`, after `rust`, on Linux only. Its tests are one module per area of the contract, each written when the HAL gets that area. So far: contract and restarts.
+- **A crate of its own**, `crates/behaviour`, run on the host by `cargo xtask test behaviour`, after `rust`, on Linux only. Its tests are one module per area of the contract, each written when the HAL gets that area. So far: contract and restarts, and the clock.
 - **One container per test**, so tests run in parallel, and so do several checkouts. Rootless podman runs `debian:trixie`, pinned by digest, with systemd as PID 1 and no outside network (`--network none`). `NET_ADMIN`, `NET_RAW` and `SYS_ADMIN` are held only in the container's user namespace. A container boots in about a second.
 - **The image** comes from `crates/behaviour/container/Containerfile`:
   - the shipped image's package list (`image/mkosi.conf.d/packages.conf`), installed without recommends, as mkosi installs it;
@@ -51,6 +51,7 @@ From [Research: the behaviour suite in containers](https://github.com/aquamoth/w
 - **The checks** are real traffic and the observation stream, never the HAL's OS state, so the suite stays valid for any HAL. Until the HAL converges an area, the testbed may stand in for the HAL's last convergence by hand, so that a restart test has traffic to keep.
 - **A failing test** leaves its calls, observations, journal, the `nft`, `tc` and `ip` listings of every namespace, the lease file and a pcap of the box in `test-results/behaviour/<module>/<test>/`. With `WRENWAY_BEHAVIOUR_KEEP=1` its container is kept for a look.
 - **A missing prerequisite** (podman, `newuidmap`, a subordinate ID range, cgroup v2 with delegation, a glibc newer than trixie's) fails the suite with what to run. A skip would let a HAL change pass untested.
+- **Clock jumps are left out**: setting the clock needs `CAP_SYS_TIME` on the host, and timesyncd doesn't run in a container. The clock module checks `Now` against the host's clock and that an alarm goes off once. How the Debian HAL handles a jump is unit-tested with a timer of the tests' own; the real jump (`date -s` on the debug console, then NTP stepping back) is checked by hand in the lab.
 - **Found along the way:** Unbound's stock unit fails in the container, since `dns-root-data` isn't installed without recommends. It stays failed until the HAL starts Unbound with its own configuration. The host's `rp_filter=2` leaks into the container's namespace, as the research found.
 
 ## The VM lab (deferred to map 4)

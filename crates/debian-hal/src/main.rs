@@ -2,10 +2,10 @@
 //!
 //! It takes its socket from systemd (or binds `--socket` when started by hand), finds its ports,
 //! tells systemd it is ready, then serves the core, telling systemd every 10 seconds that it is
-//! alive. It changes nothing on the box when it starts: it waits for the core.
+//! alive, and runs the clock. It changes nothing on the box when it starts: it waits for the core.
 //!
-//! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports), 2
-//! when its command line is wrong.
+//! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, the
+//! clock's timer) or its clock's timer fails, 2 when its command line is wrong.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -28,6 +28,7 @@ mod linux {
         interfaces,
         ports::{Port, PortTable},
         systemd,
+        timerfd::Timerfd,
     };
     use wrenway_hal::varlink::{Endpoint, HalServer, Listener};
 
@@ -73,13 +74,16 @@ mod linux {
         let ports = ports(&cli.ports)?;
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&ports));
 
-        let server = HalServer::listen(Arc::new(DebianHal::new(ports)), listener);
+        let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
+        let hal = Arc::new(DebianHal::new(ports));
+        let server = HalServer::listen(hal.clone(), listener);
         if let Err(e) = systemd::ready() {
             tracing::warn!("can't tell systemd the HAL is ready: {e}");
         }
         tokio::select! {
             r = server.run_until(stopped()) => r.map_err(|e| e.to_string()),
             () = systemd::keep_alive() => Ok(()),
+            r = hal.clock().run(timer) => r.map_err(|e| format!("the clock's timer failed: {e}")),
         }
     }
 

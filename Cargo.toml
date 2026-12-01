@@ -28,6 +28,8 @@ rasn = { version = "0.30", default-features = false }
 rasn-smi = "0.30"
 rasn-snmp = "0.30"
 rusqlite = { version = "0.43", features = ["bundled"] }
+# System calls std has no wrapper for, such as the Debian HAL's timerfd.
+rustix = "1.1"
 # The sockets systemd passes a service (socket activation), on Unix only.
 sd-notify = "0.5"
 serde = { version = "1", features = ["derive"] }

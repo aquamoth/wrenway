@@ -1,17 +1,19 @@
 //! The contract, as the Debian HAL answers it.
 //!
-//! So far it answers the handshake with its ports and opens an observation stream that stays
-//! quiet. Every area it doesn't converge yet is refused, saying so, so a core sees at once what is
-//! missing. Each area gets a module of its own as it is built, and its `apply_*` call here.
+//! So far it answers the handshake with its ports, and the clock: the time now, and readings on the
+//! observation stream when the alarm goes off or the clock jumps. Every area it doesn't converge
+//! yet is refused, saying so, so a core sees at once what is missing. Each area gets a module of its
+//! own as it is built, and its `apply_*` call here.
 
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
+use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
     RateLimits, Reachability,
 };
 
-use crate::ports::Port;
+use crate::{clock::Clock, ports::Port};
 
 /// What the HAL tells the core it is.
 pub const PRODUCT: &str = "wrenway-debian-hal";
@@ -19,13 +21,19 @@ pub const PRODUCT: &str = "wrenway-debian-hal";
 /// The Debian HAL. It holds no business logic and keeps nothing between boots.
 pub struct DebianHal {
     ports: Vec<Port>,
+    clock: Clock,
 }
 
 impl DebianHal {
     /// The HAL of a box with these ports. Making it changes nothing on the box: the HAL waits for
     /// the core.
     pub fn new(ports: Vec<Port>) -> Self {
-        DebianHal { ports }
+        DebianHal { ports, clock: Clock::default() }
+    }
+
+    /// Its clock, which the program runs on the box's timer ([`Clock::run`]).
+    pub fn clock(&self) -> &Clock {
+        &self.clock
     }
 }
 
@@ -45,12 +53,14 @@ impl Hal for DebianHal {
     }
 
     async fn now(&self) -> Result<ClockReading, HalError> {
-        Err(not_yet("clock"))
+        Ok(self.clock.now())
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
-        // Nothing is observed yet, so the stream stays open and quiet until the HAL goes away.
-        Ok(futures_util::stream::pending().boxed())
+        // Only the clock is observed yet. Its readings are about their moment, so a new observer
+        // hears only those after it. The stream stays open until the HAL goes away.
+        let readings = BroadcastStream::new(self.clock.readings()).filter_map(|r| async { r.ok() });
+        Ok(readings.map(Observation::clock).boxed())
     }
 
     async fn apply_networks(&self, _: Networks) -> Result<(), HalError> {
@@ -73,8 +83,9 @@ impl Hal for DebianHal {
         Err(not_yet("internet off"))
     }
 
-    async fn apply_alarm(&self, _: Alarm) -> Result<(), HalError> {
-        Err(not_yet("clock"))
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        self.clock.set_alarm(desired);
+        Ok(())
     }
 }
 
@@ -109,7 +120,5 @@ mod tests {
         assert!(hal.apply_rate_limits(RateLimits::default()).await.is_err());
         assert!(hal.apply_dhcp(Dhcp::default()).await.is_err());
         assert!(hal.apply_internet_off(InternetOff::default()).await.is_err());
-        assert!(hal.apply_alarm(Alarm::default()).await.is_err());
-        assert!(hal.now().await.is_err());
     }
 }
