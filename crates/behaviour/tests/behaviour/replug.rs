@@ -58,13 +58,16 @@ async fn the_box(bed: &Testbed, core: &Core) {
     wan_lease(core, 0).await;
 }
 
-/// Waits for the WAN's lease, after the first `since` observations.
+/// Waits for the WAN's lease, with the internet check passed over it, after the first `since`
+/// observations. A lease is reported as soon as networkd holds it, which may be before networkd has
+/// put its routes in; the check passing says they are in, so a client's probe right after it
+/// isn't racing networkd.
 async fn wan_lease(core: &Core, since: usize) {
     core.heard(since, Duration::from_secs(30), |o| {
-        o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some())
+        o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.as_ref().is_some_and(|l| l.internet))
     })
     .await
-    .expect("the WAN's lease");
+    .expect("the WAN's lease, with the internet over it");
 }
 
 /// Whether nothing drifted in a few readbacks after the first `since` observations.
