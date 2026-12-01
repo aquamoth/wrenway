@@ -9,12 +9,10 @@ use crate::{
 /// The rate limits area: every built-in group whose devices are throttled (see
 /// [`GroupId::rate_limit`]), with its limit and who is in it. So far that is Untrusted alone.
 ///
-/// Devices are placed as the reachability area places them (see `placed_in`): until Activate
-/// nothing is routed and every device is black-holed but the one driving setup, which is in Home, so
-/// nobody is throttled; from Activate on, each device is in its access group, and a device moved out of Untrusted is no longer throttled.
-///
-/// A switch or an access point (`infrastructure`) is placed as the reachability area places it too:
-/// by its own access group, before Activate as well, so one in Untrusted is throttled.
+/// Devices, switches and access points are placed as the reachability area places them (see
+/// `placed_in`): until Activate every one is in the setup group but the device driving setup, which
+/// is in Home, so nobody is throttled; from Activate on, each is in its access group, and one moved
+/// out of Untrusted is no longer throttled.
 pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> RateLimits {
     let mut groups: Vec<GroupRateLimit> = GroupId::built_in()
         .into_iter()
@@ -30,12 +28,12 @@ pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInf
         .collect();
     for seen in seen {
         let group = placed_in(state, seen);
-        if let Some(limited) = group.and_then(|g| groups.iter_mut().find(|limited| limited.id == g.0)) {
+        if let Some(limited) = groups.iter_mut().find(|limited| limited.id == group.0) {
             limited.devices.extend(seen.hardware_addresses.iter().cloned());
         }
     }
     for item in infrastructure {
-        let group = super::infrastructure_spec(state, item).group;
+        let group = super::infrastructure::placed_in(state, item);
         if let Some(limited) = groups.iter_mut().find(|limited| limited.id == group.0) {
             limited.devices.push(item.hardware_address.clone());
         }
@@ -85,7 +83,8 @@ mod tests {
     }
 
     #[test]
-    fn before_activate_nobody_is_throttled_since_every_device_is_black_holed_but_the_one_driving_setup_in_home() {
+    fn before_activate_nobody_is_throttled_since_every_device_is_in_the_setup_group_but_the_one_driving_setup_in_home()
+    {
         // Device 3 drives setup, though someone placed it in Untrusted: until Activate it is in Home.
         let mut state = State { driving_setup: Some(DeviceId("3".into())), ..State::default() };
         placed(&mut state, "1", GroupId::untrusted());
@@ -135,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_or_access_point_in_untrusted_is_throttled_before_activate_too_and_one_moved_out_is_not() {
+    fn a_switch_or_access_point_in_untrusted_is_throttled_from_activate_on_and_one_moved_out_is_not() {
         let access_point = SeenInfrastructure {
             id: crate::state::InfrastructureId("1".into()),
             kind: crate::state::InfrastructureKind::AccessPoint,
@@ -147,6 +146,10 @@ mod tests {
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
         };
         let mut state = State::default();
+        let before = rate_limits(&state, &[], std::slice::from_ref(&access_point));
+        assert_eq!(before, untrusted(&[]), "in the setup group before Activate, which isn't throttled");
+
+        state.activated = true;
         assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&["02:00:00:00:00:21"]));
 
         let intent =

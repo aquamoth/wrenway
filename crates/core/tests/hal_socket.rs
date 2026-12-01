@@ -48,15 +48,16 @@ async fn comes_back_on(endpoint: Endpoint) {
         ip_address: "192.0.2.10".into(),
         hostname: Some("tablet".into()),
     }));
-    let black_holed =
-        |reachability: Option<Reachability>| reachability.is_some_and(|r| r.black_hole == ["02:00:00:00:00:01"]);
-    eventually("the first HAL to get the device", || black_holed(first.reachability())).await;
+    let in_setup = |reachability: Option<Reachability>| {
+        reachability.is_some_and(|r| r.groups.iter().any(|g| g.id == "setup" && g.devices == ["02:00:00:00:00:01"]))
+    };
+    eventually("the first HAL to get the device", || in_setup(first.reachability())).await;
 
     // The HAL program stops, and another starts on the same socket, knowing nothing.
     served.stop();
     let second = MockHal::new();
     let _served = second.serve(endpoint).unwrap();
 
-    eventually("the second HAL to get every area", || black_holed(second.reachability())).await;
+    eventually("the second HAL to get every area", || in_setup(second.reachability())).await;
     link.abort();
 }

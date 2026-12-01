@@ -29,17 +29,22 @@ pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
     state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(seen))
 }
 
-/// The access group the HAL is to treat a device as in: its own (the one someone placed it in, or
-/// Untrusted) once the appliance is activated. Until Activate nothing is routed and every device is
-/// black-holed (none), but for the device driving setup once the admin password is saved, which is
-/// in Home whatever its own group says: the claim gives it Home's access, the internet and the
-/// management, until Activate routes it as its group says. Every area that depends on a device's group places it by this, so they all
-/// agree.
-pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> Option<GroupId> {
+/// The access group the HAL is to treat a device as in. From Activate on it is the device's own: the
+/// one someone placed it in, or Untrusted (the Black hole and a group that doesn't exist route
+/// nobody, so the device is black-holed). Until Activate every device is in the setup group
+/// ([`GroupId::setup`]), whatever its own group says, but the device driving setup once the admin
+/// password is saved: that one is in Home, since the claim gives it Home's access, the internet and
+/// the management, until Activate routes it as its group says. Every area that depends on a
+/// device's group places it by this, so they all agree.
+pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> GroupId {
     if state.activated {
-        return Some(spec(state, seen).group);
+        return spec(state, seen).group;
     }
-    (state.password_saved() && state.driving_setup.as_ref() == Some(&seen.id)).then(GroupId::home)
+    if state.password_saved() && state.driving_setup.as_ref() == Some(&seen.id) {
+        GroupId::home()
+    } else {
+        GroupId::setup()
+    }
 }
 
 fn default_spec(seen: &SeenDevice) -> DeviceSpec {

@@ -35,7 +35,7 @@ pub struct SetupStatus {
     /// The device driving setup, by its id: the one that opened setup while nobody drove it, took it
     /// over (`POST /api/v1/setup/takeover`) or saved the admin password, whichever came last. Once
     /// the password is saved and until Activate it alone is routed, in Home, with the internet;
-    /// every other device stays black-holed. `null` while nobody drives setup (it was last taken
+    /// every other device stays in the setup group, which reaches only the appliance. `null` while nobody drives setup (it was last taken
     /// from no device the appliance can tell, or by nobody yet), and once the appliance is activated.
     #[schema(required)]
     pub driven_by: Option<DeviceId>,

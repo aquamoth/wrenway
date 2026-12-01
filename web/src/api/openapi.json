@@ -4586,7 +4586,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DeviceId",
-                "description": "The device driving setup, by its id: the one that opened setup while nobody drove it, took it\nover (`POST /api/v1/setup/takeover`) or saved the admin password, whichever came last. Once\nthe password is saved and until Activate it alone is routed, in Home, with the internet;\nevery other device stays black-holed. `null` while nobody drives setup (it was last taken\nfrom no device the appliance can tell, or by nobody yet), and once the appliance is activated."
+                "description": "The device driving setup, by its id: the one that opened setup while nobody drove it, took it\nover (`POST /api/v1/setup/takeover`) or saved the admin password, whichever came last. Once\nthe password is saved and until Activate it alone is routed, in Home, with the internet;\nevery other device stays in the setup group, which reaches only the appliance. `null` while nobody drives setup (it was last taken\nfrom no device the appliance can tell, or by nobody yet), and once the appliance is activated."
               },
               {
                 "type": "null"

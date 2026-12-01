@@ -74,7 +74,7 @@ pub struct State {
     pub overrides: Vec<Override>,
     /// The device driving setup: the one the admin password was saved from (the claim, see
     /// [`crate::rules::claim`]). Until Activate it is the one device that is routed, in Home; every
-    /// other device stays black-holed. `None` before the password is saved, when it was saved from no
+    /// other device stays in the setup group, which reaches only the appliance. `None` before the password is saved, when it was saved from no
     /// device the appliance can tell, and from Activate on, when first boot is over.
     #[serde(default)]
     pub driving_setup: Option<DeviceId>,

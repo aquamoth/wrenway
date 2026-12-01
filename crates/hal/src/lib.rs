@@ -37,7 +37,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 8;
+pub const CONTRACT_VERSION: u32 = 9;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -104,11 +104,19 @@ mod tests {
 
     #[test]
     fn the_handshake_of_a_hal_of_an_older_contract_still_reads_so_it_can_be_refused_by_its_version() {
-        let older = serde_json::json!({ "contract_version": 2, "product": "an older HAL" });
+        let first = serde_json::json!({ "contract_version": 2, "product": "an older HAL" });
+        let before_the_setup_group =
+            serde_json::json!({ "contract_version": 8, "product": "an older HAL", "ports": [1, 2] });
 
-        let handshake: Handshake = serde_json::from_value(older).unwrap();
+        let first: Handshake = serde_json::from_value(first).unwrap();
+        let before_the_setup_group: Handshake = serde_json::from_value(before_the_setup_group).unwrap();
 
-        assert_eq!(handshake.contract_version, 2);
-        assert_eq!(handshake.ports, Vec::<u32>::new());
+        assert_eq!((first.contract_version, first.ports), (2, vec![]));
+        assert_eq!((before_the_setup_group.contract_version, before_the_setup_group.ports), (8, vec![1, 2]));
+    }
+
+    #[test]
+    fn the_contract_is_version_9_since_the_setup_group_and_captive_access() {
+        assert_eq!(CONTRACT_VERSION, 9);
     }
 }

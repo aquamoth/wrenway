@@ -26,7 +26,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | Area | What the core hands over or asks |
 | --- | --- |
 | Networks | interfaces, VLANs and subnets per access group, the WAN port |
-| Reachability | which groups reach which other groups and the appliance's management; pauses of groups and devices; the black hole |
+| Reachability | which groups reach which other groups and the appliance's management; which groups are captive; the default group for an address in no list; pauses of groups and devices; the black hole |
 | Internet off | the groups and devices whose internet is off, each with an optional end time the HAL keeps by itself |
 | Rate limits | speed per access group, for each of its devices on its own, including Untrusted's throttle |
 | DNS | filtering per access group, and logging the lookups of devices in Untrusted |
@@ -37,6 +37,8 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | Clock | the time now, whether it is synced, an event when it jumps, and timers that wake the core at a time or after a duration |
 | Plugin installer | install, remove and mark broken a plugin's OS component; start and stop its daemons; give it a network namespace |
 | Observations | a stream of what the HAL sees: links up and down, new hardware addresses, leases, drift |
+
+**Before Activate** the box is closed but usable. The core hands the reachability area a built-in **setup group**, with every device, switch and access point in it but the device driving setup (in Home, with the internet, once the admin password is saved). The setup group is captive (the appliance's DNS answers every name with the appliance at a TTL of 0, and plain HTTP to any address lands on the doorway), has management access, no internet and reaches no group. It is the **default group**: a hardware address in no list, such as a new device whose lease the core hasn't heard yet, gets its rules. The black hole is empty until Activate. Activate hands a reachability area with no setup group, at once, and Untrusted as the default group. This is contract version 9.
 
 **Feature hooks** are optional. Schedules are the first: the core has a **base implementation** built from primitive hooks (it works out the blocks and calls Internet off). A HAL that can do better, for example with nftables time matching, may take the feature over. It then only enforces, and the core still computes everything derived, such as the next block. This is how a better HAL adds progressive enhancement.
 

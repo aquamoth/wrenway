@@ -15,6 +15,12 @@ fn names(list: &Value) -> Vec<String> {
     names
 }
 
+/// The hardware addresses the HAL was last handed in the setup group (none once it is gone).
+fn in_setup(core: &TestCore) -> Vec<String> {
+    let reachability = core.mock.reachability().unwrap();
+    reachability.groups.into_iter().find(|g| g.id == "setup").map(|g| g.devices).unwrap_or_default()
+}
+
 #[tokio::test]
 async fn a_scan_answers_202_with_a_job_and_lists_the_switches_and_access_points_that_answer() {
     let mut core = TestCore::signed_in().await;
@@ -75,8 +81,8 @@ async fn a_device_with_a_fixed_address_that_only_the_scan_finds_is_listed_among_
     assert_eq!(printer["status"]["ip_address"], "127.0.5.4");
     assert_eq!(job["status"]["result"], json!({ "infrastructure": [], "devices": [printer["id"]] }));
     assert_eq!(core.get("/api/v1/infrastructure").await.1["items"], json!([]), "a printer lists only as a device");
-    // Before Activate every device is black-holed, by its hardware address.
-    assert_eq!(core.mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:31".to_string()]);
+    // Before Activate every device is in the setup group, by its hardware address.
+    assert_eq!(in_setup(&core), ["02:00:00:00:00:31"]);
 }
 
 #[tokio::test]
@@ -227,20 +233,20 @@ async fn the_check_of_a_switch_that_no_longer_answers_fails() {
 }
 
 #[tokio::test]
-async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_which_black_holes_it_at_the_hal() {
+async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_and_stays_in_the_setup_group_until_activate() {
     let mut core = TestCore::signed_in().await;
     let (_, path) = scanned_switch(&mut core).await;
-    // In Untrusted, it is placed there at the HAL before Activate too.
-    assert_eq!(core.mock.reachability().unwrap().groups[2].devices, ["02:00:00:00:00:21"]);
+    // In Untrusted, it is in the setup group at the HAL before Activate, as every device is.
+    assert_eq!(in_setup(&core), ["02:00:00:00:00:21"]);
 
     let (status, named) = core.patch(&path, json!({ "spec": { "name": "Hall switch" } })).await;
     assert_eq!((status, &named["spec"]["name"]), (200, &json!("Hall switch")));
     let (status, holed) = core.patch(&path, json!({ "spec": { "group": "black_hole" } })).await;
     assert_eq!((status, &holed["spec"]["group"]), (200, &json!("black_hole")));
 
-    let reachability = core.mock.reachability().unwrap();
-    assert_eq!(reachability.black_hole, ["02:00:00:00:00:21"]);
-    assert!(reachability.groups.iter().all(|group| group.devices.is_empty()));
+    // Nobody is black-holed before Activate: the Black hole takes effect then.
+    assert_eq!(core.mock.reachability().unwrap().black_hole, Vec::<String>::new());
+    assert_eq!(in_setup(&core), ["02:00:00:00:00:21"]);
     let (status, refusal) = core.patch(&path, json!({ "spec": { "kind": "access_point" } })).await;
     assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_request")), "its kind is the scan's");
     let (status, refusal) = core.patch(&path, json!({ "spec": { "name": " " } })).await;
@@ -281,7 +287,7 @@ async fn names_trust_and_the_black_hole_survive_a_restart_of_the_core() {
         "unchecked",
         "checks are kept only while it runs"
     );
-    assert_eq!(core.mock.reachability().unwrap().black_hole, ["02:00:00:00:00:21"]);
+    assert_eq!(in_setup(&core), ["02:00:00:00:00:21", "02:00:00:00:00:22"], "both in the setup group until Activate");
 }
 
 #[tokio::test]
@@ -330,10 +336,7 @@ async fn an_access_point_that_asked_for_an_address_is_listed_only_as_infrastruct
 
     assert_eq!(core.get("/api/v1/devices").await.1, json!({ "items": [] }));
     assert_eq!(names(&core.get("/api/v1/infrastructure").await.1), ["attic-ap"]);
-    // At the HAL it is placed once, as infrastructure, in Untrusted.
-    let reachability = core.mock.reachability().unwrap();
-    assert_eq!(
-        (reachability.groups[2].devices.clone(), reachability.black_hole),
-        (vec!["02:00:00:00:00:22".to_string()], vec![])
-    );
+    // At the HAL it is placed once, as infrastructure: in the setup group, until Activate.
+    assert_eq!(in_setup(&core), ["02:00:00:00:00:22"]);
+    assert_eq!(core.mock.reachability().unwrap().black_hole, Vec::<String>::new());
 }

@@ -1,13 +1,13 @@
 // The claim, at phone width: from the moment the admin password is saved, the device it was saved
 // from drives setup. It is placed in Home and alone has the internet until Activate; every other
-// device stays in Untrusted and black-holed. Two browsers on simulated devices, each reaching the
+// device stays in Untrusted, and in the setup group at the HAL. Two browsers on simulated devices, each reaching the
 // core from its own device's address (`testbed.phone({ device })`).
 import { PASSWORD, expect, test, type Testbed } from './testbed'
 
 const TABLET = '02:00:00:00:00:01'
 const LAPTOP = '02:00:00:00:00:02'
 
-/** Who the simulator was last handed in each routed access group, and who is black-holed. */
+/** Who the simulator was last handed in each access group (the setup group too), and who is black-holed. */
 async function routed(testbed: Testbed) {
   const { reachability } = JSON.parse(await testbed.sim('show')) as {
     reachability: { groups: { id: string; devices: string[] }[]; black_hole: string[] }
@@ -25,7 +25,7 @@ async function drivenBy(testbed: Testbed) {
 
 const nobody = { home: [], visitors: [], untrusted: [] }
 
-test('the device that saves the password gets internet in Home, the other stays black-holed in Untrusted, across a restart', async ({ testbed }) => {
+test('the device that saves the password gets internet in Home, the other stays in the setup group, across a restart', async ({ testbed }) => {
   await testbed.start()
   const tabletId = await testbed.device(TABLET, 'tablet')
   await testbed.device(LAPTOP, 'laptop')
@@ -33,8 +33,8 @@ test('the device that saves the password gets internet in Home, the other stays 
   await onTheTablet.goto('/')
   await onTheTablet.getByRole('button', { name: 'Continue without internet' }).click()
   await onTheTablet.getByLabel('Admin password').fill(PASSWORD)
-  // Before the password is saved nobody is routed, the tablet included.
-  expect(await routed(testbed)).toEqual({ groups: nobody, black_hole: [TABLET, LAPTOP] })
+  // Before the password is saved nobody is routed, the tablet included: both are in the setup group.
+  expect(await routed(testbed)).toEqual({ groups: { ...nobody, setup: [TABLET, LAPTOP] }, black_hole: [] })
 
   await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()
 
@@ -45,7 +45,7 @@ test('the device that saves the password gets internet in Home, the other stays 
   await expect(tablet).toContainText('this device')
   await expect(tablet).toContainText('Home')
   await expect(onTheTablet.getByRole('button', { name: /laptop/ })).toContainText('Untrusted')
-  expect(await routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET] }, black_hole: [LAPTOP] })
+  expect(await routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET], setup: [LAPTOP] }, black_hole: [] })
   await testbed.signIn()
   expect(await drivenBy(testbed)).toBe(tabletId)
 
@@ -55,6 +55,6 @@ test('the device that saves the password gets internet in Home, the other stays 
   await testbed.restartSimulator()
   await testbed.startCore()
 
-  await expect.poll(() => routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET] }, black_hole: [LAPTOP] })
+  await expect.poll(() => routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET], setup: [LAPTOP] }, black_hole: [] })
   expect(await drivenBy(testbed)).toBe(tabletId)
 })

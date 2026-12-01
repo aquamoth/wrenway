@@ -31,10 +31,22 @@ async function areas(testbed: Testbed) {
 /** The built-in groups that route, as the simulator is handed them, with these devices in each. */
 function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[]; visitors?: string[]; untrusted?: string[] }) {
   return [
-    { id: 'home', devices: home, reaches: ['home'], internet: true, management: true },
-    { id: 'visitors', devices: visitors, reaches: [], internet: true, management: false },
-    { id: 'untrusted', devices: untrusted, reaches: [], internet: true, management: false },
+    { id: 'home', devices: home, reaches: ['home'], internet: true, management: true, captive: false },
+    { id: 'visitors', devices: visitors, reaches: [], internet: true, management: false, captive: false },
+    { id: 'untrusted', devices: untrusted, reaches: [], internet: true, management: false, captive: false },
   ]
+}
+
+/** The reachability area before Activate, with nobody driving setup: every device in the setup group, which is
+ *  captive, reaches the management and nothing else, and is the default group. Nobody is black-holed. */
+function inSetup(devices: string[]) {
+  const setup = { id: 'setup', devices, reaches: [], internet: false, management: true, captive: true }
+  return { groups: [...routed({}), setup], default_group: 'setup', black_hole: [], paused: [] }
+}
+
+/** The reachability area from Activate on: no setup group, and Untrusted the default group. */
+function afterActivate(groups: ReturnType<typeof routed>, black_hole: string[] = []) {
+  return { groups, default_group: 'untrusted', black_hole, paused: [] }
 }
 
 /** The rate limits as the simulator is handed them: Untrusted's throttle, with these devices in it. */
@@ -76,21 +88,17 @@ test('a browser still on the wizard when another activates leaves it at its next
   await expect(daily(page)).toBeVisible()
 })
 
-test('before Activate every device is black-holed; after it each is routed in its access group, new ones in Untrusted', async ({ testbed }) => {
+test('before Activate every device is in the setup group; after it each is routed in its access group, new ones in Untrusted', async ({ testbed }) => {
   await testbed.start()
   await testbed.savePassword()
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
-  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({ groups: routed({}), black_hole: ['02:00:00:00:00:01'], paused: [] })
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(inSetup(['02:00:00:00:00:01']))
 
   await testbed.activate()
 
-  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({ groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [], paused: [] })
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(afterActivate(routed({ untrusted: ['02:00:00:00:00:01'] })))
   await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'laptop')
-  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
-    groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
-    black_hole: [],
-    paused: [],
-  })
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(afterActivate(routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] })))
 })
 
 test('devices placed on the Devices step are routed by their groups once Activate is pressed, and the Black hole stays black-holed', async ({ testbed }) => {
@@ -122,17 +130,15 @@ test('devices placed on the Devices step are routed by their groups once Activat
     await expect(page.getByRole('button', { name: new RegExp(name) })).toContainText(groups[groups.length - 1])
   }
   const every = devices.map(([mac]) => mac)
-  expect((await areas(testbed)).reachability).toEqual({ groups: routed({}), black_hole: every, paused: [] })
+  expect((await areas(testbed)).reachability).toEqual(inSetup(every))
   await page.getByRole('button', { name: 'Next', exact: true }).click()
 
   await page.getByRole('button', { name: 'Activate', exact: true }).click()
 
   await expect(daily(page)).toBeVisible()
-  await expect.poll(async () => (await areas(testbed)).reachability).toEqual({
-    groups: routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04', '02:00:00:00:00:05'] }),
-    black_hole: ['02:00:00:00:00:03'],
-    paused: [],
-  })
+  await expect.poll(async () => (await areas(testbed)).reachability).toEqual(
+    afterActivate(routed({ home: ['02:00:00:00:00:01'], visitors: ['02:00:00:00:00:02'], untrusted: ['02:00:00:00:00:04', '02:00:00:00:00:05'] }), ['02:00:00:00:00:03']),
+  )
 })
 
 test('after Activate a lease on another port does not move the WAN, and that port gets no DHCP', async ({ testbed }) => {
@@ -155,7 +161,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   await testbed.activate()
   const activated = {
     networks: { wan: 1 },
-    reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01'] }), black_hole: [], paused: [] },
+    reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01'] })),
     rate_limits: throttled(['02:00:00:00:00:01']),
     dhcp: { ports: [2, 3, 4] },
     internet_off: { groups: [] },
@@ -179,7 +185,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   // lease there (a core that wasn't activated would have no WAN, and serve DHCP on port 1).
   await expect.poll(() => areas(testbed)).toEqual({
     networks: { wan: 1 },
-    reachability: { groups: routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }), black_hole: [], paused: [] },
+    reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] })),
     rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
     dhcp: { ports: [2, 3, 4] },
     internet_off: { groups: [] },

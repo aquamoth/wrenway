@@ -123,8 +123,10 @@ async fn activate_with_no_wan_and_no_internet_makes_revision_1_with_when_who_and
 async fn after_activate_the_hal_routes_a_device_as_its_access_group_says() {
     let core = TestCore::signed_in().await;
     core.report_lease("02:00:00:00:00:01", "tablet").await;
-    eventually("the device black-holed", || {
-        core.mock.reachability().is_some_and(|r| r.black_hole == ["02:00:00:00:00:01"])
+    eventually("the device in the setup group", || {
+        core.mock
+            .reachability()
+            .is_some_and(|r| r.groups.iter().any(|g| g.id == "setup" && g.devices == ["02:00:00:00:00:01"]))
     })
     .await;
 
@@ -132,6 +134,8 @@ async fn after_activate_the_hal_routes_a_device_as_its_access_group_says() {
 
     let reachability = core.mock.reachability().unwrap();
     assert_eq!(reachability.black_hole, Vec::<String>::new());
+    assert_eq!(reachability.default_group, "untrusted");
+    assert!(reachability.groups.iter().all(|g| g.id != "setup"), "the setup group is gone, in the same hand-over");
     let untrusted = reachability.groups.iter().find(|g| g.id == "untrusted").unwrap();
     assert_eq!(untrusted.devices, ["02:00:00:00:00:01"]);
 }
@@ -208,7 +212,8 @@ async fn the_devices_step_comes_between_the_password_and_ready_and_needs_the_pas
 const TABLET: &str = "02:00:00:00:00:01";
 const LAPTOP: &str = "02:00:00:00:00:02";
 
-/// The devices in each routed access group, and the black-holed ones, as the HAL was last handed.
+/// The devices in each access group (the setup group too, before Activate), and the black-holed ones, as
+/// the HAL was last handed.
 fn routed(core: &TestCore) -> serde_json::Value {
     let reachability = core.mock.reachability().unwrap();
     let mut groups = serde_json::Map::new();
@@ -218,18 +223,20 @@ fn routed(core: &TestCore) -> serde_json::Value {
     json!({ "groups": groups, "black_hole": reachability.black_hole })
 }
 
-fn nothing_routed(black_hole: &[&str]) -> serde_json::Value {
-    json!({ "groups": { "home": [], "visitors": [], "untrusted": [] }, "black_hole": black_hole })
+/// Before Activate with nobody driving setup: every device in the setup group, nobody black-holed.
+fn in_setup(setup: &[&str]) -> serde_json::Value {
+    json!({ "groups": { "home": [], "visitors": [], "untrusted": [], "setup": setup }, "black_hole": [] })
 }
 
 #[tokio::test]
-async fn before_the_password_is_saved_every_device_is_black_holed_and_nobody_drives_setup() {
+async fn before_the_password_is_saved_every_device_is_in_the_setup_group_and_nobody_drives_setup() {
     let core = TestCore::start().await;
     core.device_browser(TABLET, "tablet", "127.0.2.1").await;
     core.report_lease(LAPTOP, "laptop").await;
-    eventually("both devices handed", || core.mock.reachability().is_some_and(|r| r.black_hole.len() == 2)).await;
+    eventually("both devices handed", || core.mock.reachability().is_some_and(|r| r.groups[3].devices.len() == 2))
+        .await;
 
-    assert_eq!(routed(&core), nothing_routed(&[TABLET, LAPTOP]));
+    assert_eq!(routed(&core), in_setup(&[TABLET, LAPTOP]));
     assert_eq!(core.get("/api/v1/setup").await.1["status"]["driven_by"], json!(null));
 }
 
@@ -243,7 +250,7 @@ async fn the_device_that_saves_the_password_drives_setup_and_alone_gets_internet
 
     assert_eq!(
         routed(&core),
-        json!({ "groups": { "home": [TABLET], "visitors": [], "untrusted": [] }, "black_hole": [LAPTOP] })
+        json!({ "groups": { "home": [TABLET], "visitors": [], "untrusted": [], "setup": [LAPTOP] }, "black_hole": [] })
     );
     let home = core.mock.reachability().unwrap().groups.into_iter().find(|g| g.id == "home").unwrap();
     assert!(home.internet && home.management, "Home's access: the internet and the management");
@@ -261,7 +268,7 @@ async fn a_password_saved_from_no_device_the_appliance_can_tell_gives_nobody_int
 
     core.client.save_password(PASSWORD).await;
 
-    assert_eq!(routed(&core), nothing_routed(&[TABLET]));
+    assert_eq!(routed(&core), in_setup(&[TABLET]));
     assert_eq!(core.get("/api/v1/setup").await.1["status"]["driven_by"], json!(null));
 }
 
@@ -281,7 +288,7 @@ async fn the_device_driving_setup_keeps_its_internet_across_a_restart_and_nothin
 
     assert_eq!(
         routed(&restarted),
-        json!({ "groups": { "home": [TABLET], "visitors": [], "untrusted": [] }, "black_hole": [LAPTOP] })
+        json!({ "groups": { "home": [TABLET], "visitors": [], "untrusted": [], "setup": [LAPTOP] }, "black_hole": [] })
     );
     assert_eq!(restarted.get("/api/v1/setup").await.1["status"]["driven_by"], tablet["id"]);
 }
@@ -324,7 +331,7 @@ async fn a_device_that_opens_setup_while_nobody_drives_it_takes_it_in_home_with_
     );
     assert_eq!(core.get("/api/v1/setup").await.1["status"]["driven_by_this_device"], false, "not from 127.0.0.1");
     assert_eq!(spec_of(&core.client, &tablet).await["group"], "home");
-    assert_eq!(routed(&core), nothing_routed(&[TABLET, LAPTOP]), "no internet before the password");
+    assert_eq!(routed(&core), in_setup(&[TABLET, LAPTOP]), "no internet before the password");
 }
 
 #[tokio::test]
@@ -384,7 +391,7 @@ async fn after_the_password_a_takeover_needs_it_and_the_first_device_loses_its_s
     assert_eq!(on_the_tablet.get("/api/v1/setup").await.0, 401, "the tablet is signed out");
     assert_eq!(
         routed(&core),
-        json!({ "groups": { "home": [LAPTOP], "visitors": [], "untrusted": [] }, "black_hole": [TABLET] })
+        json!({ "groups": { "home": [LAPTOP], "visitors": [], "untrusted": [], "setup": [TABLET] }, "black_hole": [] })
     );
     assert_eq!(spec_of(&core.client, &tablet).await["group"], "untrusted");
     let laptop = spec_of(&core.client, &laptop).await;

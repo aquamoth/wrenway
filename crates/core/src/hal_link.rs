@@ -108,6 +108,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hal_of_contract_version_8_from_before_the_setup_group_is_refused() {
+        let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+        let mock = MockHal::new();
+        mock.set_contract_version(8);
+
+        let refused = run(engine, mock.clone(), Duration::from_millis(10)).await;
+
+        assert_eq!(
+            refused,
+            HalRefused::ContractVersion { product: "mock HAL".into(), theirs: 8, ours: CONTRACT_VERSION }
+        );
+        assert_eq!(mock.calls(), vec![Call::Handshake], "handed nothing after the handshake");
+    }
+
+    #[tokio::test]
     async fn what_the_hal_reports_reaches_the_engine() {
         let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
         let mock = MockHal::new();

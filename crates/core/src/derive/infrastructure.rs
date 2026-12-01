@@ -52,6 +52,14 @@ pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     InfrastructureSpec::of(seen.kind, intent)
 }
 
+/// The access group the HAL is to treat a switch or an access point as in, as a device is placed
+/// (see `devices::placed_in`): its own from Activate on, and the setup group until then, whatever
+/// its own group says. The appliance still reads it over SNMP before Activate, since the replies to
+/// the appliance's own traffic always pass.
+pub(super) fn placed_in(state: &State, seen: &SeenInfrastructure) -> GroupId {
+    if state.activated { spec(state, seen).group } else { GroupId::setup() }
+}
+
 fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
     let name = seen.name.clone().unwrap_or_else(|| {
         let kind = match seen.kind {

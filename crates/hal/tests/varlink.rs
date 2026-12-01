@@ -189,13 +189,25 @@ async fn the_hal_gets_the_whole_reachability_area() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     let desired = Reachability {
-        groups: vec![AccessGroup {
-            id: "home".into(),
-            devices: vec!["02:00:00:00:00:02".into(), "02:00:00:00:00:03".into()],
-            reaches: vec!["home".into()],
-            internet: true,
-            management: true,
-        }],
+        groups: vec![
+            AccessGroup {
+                id: "home".into(),
+                devices: vec!["02:00:00:00:00:02".into(), "02:00:00:00:00:03".into()],
+                reaches: vec!["home".into()],
+                internet: true,
+                management: true,
+                captive: false,
+            },
+            AccessGroup {
+                id: "setup".into(),
+                devices: vec!["02:00:00:00:00:04".into()],
+                reaches: vec![],
+                internet: false,
+                management: true,
+                captive: true,
+            },
+        ],
+        default_group: "setup".into(),
         black_hole: vec!["02:00:00:00:00:01".into()],
         paused: vec!["02:00:00:00:00:02".into()],
     };

@@ -9,12 +9,13 @@ import { PASSWORD, expect, test, type Testbed } from './testbed'
 const TABLET = '02:00:00:00:00:01'
 const LAPTOP = '02:00:00:00:00:02'
 
-/** Who the simulator was last handed in Home, and who is black-holed. */
+/** Who the simulator was last handed in Home, and who in the setup group. */
 async function routed(testbed: Testbed) {
   const { reachability } = JSON.parse(await testbed.sim('show')) as {
-    reachability: { groups: { id: string; devices: string[] }[]; black_hole: string[] }
+    reachability: { groups: { id: string; devices: string[] }[] }
   }
-  return { home: reachability.groups.find((g) => g.id === 'home')?.devices, black_hole: reachability.black_hole }
+  const devices = (id: string) => reachability.groups.find((g) => g.id === id)?.devices
+  return { home: devices('home'), setup: devices('setup') }
 }
 
 /** A device's access group, as the API has it (the testbed must be signed in once the password exists). */
@@ -72,7 +73,7 @@ test('after the password, a second device signs in to take over; the first is si
   await expect(heading(onTheTablet, 'Your devices')).toBeVisible()
   await testbed.signIn()
   await testbed.request('PATCH', `/api/v1/devices/${laptopId}`, { spec: { name: 'Work laptop' } })
-  await expect.poll(() => routed(testbed)).toEqual({ home: [TABLET], black_hole: [LAPTOP] })
+  await expect.poll(() => routed(testbed)).toEqual({ home: [TABLET], setup: [LAPTOP] })
 
   // The laptop has no session: it signs in with the password, then takes over.
   const onTheLaptop = await testbed.phone({ device: LAPTOP })
@@ -86,7 +87,7 @@ test('after the password, a second device signs in to take over; the first is si
   // The tablet is told at once, signed out; the laptop has the internet in Home instead.
   await expect(heading(onTheTablet, 'Setup moved to another device')).toBeVisible()
   await expect(onTheTablet.getByLabel('Admin password')).toBeVisible()
-  await expect.poll(() => routed(testbed)).toEqual({ home: [LAPTOP], black_hole: [TABLET] })
+  await expect.poll(() => routed(testbed)).toEqual({ home: [LAPTOP], setup: [TABLET] })
   expect(await groupOf(testbed, tabletId)).toBe('untrusted')
 
   // On the laptop the wizard starts again at the check, with everything saved still in place.
@@ -108,5 +109,5 @@ test('after the password, a second device signs in to take over; the first is si
   await onTheTablet.getByRole('button', { name: 'Take over setup' }).click()
   await expect(heading(onTheTablet, 'Checking your router')).toBeVisible()
   await expect(heading(onTheLaptop, 'Setup moved to another device')).toBeVisible()
-  await expect.poll(() => routed(testbed)).toEqual({ home: [TABLET], black_hole: [LAPTOP] })
+  await expect.poll(() => routed(testbed)).toEqual({ home: [TABLET], setup: [LAPTOP] })
 })

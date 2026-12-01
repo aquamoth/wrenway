@@ -553,9 +553,9 @@ impl Engine {
     /// Changes what people set for a switch or an access point: its name, its access group (the Black
     /// hole, or out of it), and whether it is trusted, which is refused until its latest check has
     /// passed ([`Engine::check`]). The change is saved before this returns, the HAL is handed what
-    /// follows (a switch in the Black hole is black-holed), and clients hear the item as it is now,
-    /// and the Wi-Fi when its access points changed: the first access point trusted brings it in, with
-    /// the wizard's Wi-Fi step, which they hear in `setup`.
+    /// follows (from Activate on, a switch in the Black hole is black-holed), and clients hear the
+    /// item as it is now, and the Wi-Fi when its access points changed: the first access point
+    /// trusted brings it in, with the wizard's Wi-Fi step, which they hear in `setup`.
     pub async fn update_infrastructure(
         &self,
         id: &InfrastructureId,
@@ -728,11 +728,10 @@ impl Engine {
     }
 
     /// Keeps what a scan found, stamped `at`, and tells clients: a switch or an access point as
-    /// infrastructure, anything else as a device. A new device is placed at the HAL at once, in
-    /// Untrusted (black-holed until Activate), by its hardware address, as one that asked for an
-    /// address would be; so is a switch or an access point, by its access group (Untrusted until
-    /// someone moves it). One that asked for an address is no device from then on, and clients hear
-    /// every device without it.
+    /// infrastructure, anything else as a device. Each is placed at the HAL at once, by its hardware
+    /// address, as one that asked for an address would be: in the setup group until Activate, and
+    /// from then on in its access group (Untrusted until someone moves it). One that asked for an
+    /// address is no device from then on, and clients hear every device without it.
     async fn found(&self, found: &Found, at: jiff::Timestamp) -> Result<Recorded, Error> {
         let mut conn = self.connection.lock().await;
         if let Some(kind) = found.kind {
@@ -1857,6 +1856,7 @@ mod tests {
             reaches: reaches.iter().map(|r| r.to_string()).collect(),
             internet: true,
             management,
+            captive: false,
         };
         vec![
             group("home", home, &["home"], true),
@@ -1865,10 +1865,28 @@ mod tests {
         ]
     }
 
-    /// The reachability area before Activate: nobody routed, these addresses black-holed.
-    fn nothing_routed(black_hole: &[&str]) -> Reachability {
+    /// The reachability area before Activate, with nobody driving setup: these addresses in the
+    /// setup group, which is captive, reaches the management and nothing else, and is the default
+    /// group; nobody routed and nobody black-holed.
+    fn in_setup(setup: &[&str]) -> Reachability {
+        let mut groups = routed(&[], &[], &[]);
+        groups.push(AccessGroup {
+            id: "setup".into(),
+            devices: setup.iter().map(|d| d.to_string()).collect(),
+            reaches: vec![],
+            internet: false,
+            management: true,
+            captive: true,
+        });
+        Reachability { groups, default_group: "setup".into(), black_hole: vec![], paused: vec![] }
+    }
+
+    /// The reachability area from Activate on: these groups (see [`routed`]), these addresses
+    /// black-holed, nobody paused, and Untrusted the default group.
+    fn activated_area(groups: Vec<AccessGroup>, black_hole: &[&str]) -> Reachability {
         Reachability {
-            groups: routed(&[], &[], &[]),
+            groups,
+            default_group: "untrusted".into(),
             black_hole: black_hole.iter().map(|a| a.to_string()).collect(),
             paused: vec![],
         }
@@ -1884,7 +1902,7 @@ mod tests {
                 Call::Now,
                 Call::ApplyAlarm(Alarm::default()),
                 Call::ApplyNetworks(Networks::default()),
-                Call::ApplyReachability(nothing_routed(&[])),
+                Call::ApplyReachability(in_setup(&[])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
                 Call::ApplyDhcp(every_port.clone()),
@@ -1902,7 +1920,7 @@ mod tests {
                 Call::Now,
                 Call::ApplyAlarm(Alarm::default()),
                 Call::ApplyNetworks(Networks::default()),
-                Call::ApplyReachability(nothing_routed(&["02:00:00:00:00:01"])),
+                Call::ApplyReachability(in_setup(&["02:00:00:00:00:01"])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
                 Call::ApplyDhcp(every_port),
@@ -1941,12 +1959,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_device_is_black_holed_at_the_hal() {
+    async fn before_activate_a_new_device_is_in_the_setup_group_at_the_hal() {
         let (engine, mock) = connected_engine().await;
 
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
 
-        assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:01".to_string()]);
+        assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:01"])));
     }
 
     #[tokio::test]
@@ -2038,7 +2056,7 @@ mod tests {
         engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
 
         assert_eq!(engine.device(&id).unwrap().spec.name, "Kitchen tablet");
-        assert_eq!(later.reachability().unwrap().black_hole, vec!["02:00:00:00:00:01".to_string()]);
+        assert_eq!(later.reachability(), Some(in_setup(&["02:00:00:00:00:01"])));
     }
 
     #[tokio::test]
@@ -2162,7 +2180,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn before_activate_a_device_moved_out_of_untrusted_stays_black_holed() {
+    async fn before_activate_a_device_moved_out_of_untrusted_stays_in_the_setup_group() {
         let (engine, mock) = connected_engine().await;
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
         engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
@@ -2173,7 +2191,7 @@ mod tests {
         engine.update_device(&laptop, &move_to(GroupId::visitors()), None, None).await.unwrap();
 
         assert_eq!(mock.calls(), handed, "nothing is routed until Activate, so the HAL is handed nothing new");
-        assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:01", "02:00:00:00:00:02"]);
+        assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:01", "02:00:00:00:00:02"])));
     }
 
     #[tokio::test]
@@ -2699,17 +2717,13 @@ mod tests {
         engine.update_device(&ids[2], &move_to(GroupId::home()), None, None).await.unwrap();
         engine.update_device(&ids[2], &move_to(GroupId::untrusted()), None, None).await.unwrap();
         engine.update_device(&ids[3], &move_to(GroupId::black_hole()), None, None).await.unwrap();
-        assert_eq!(mock.reachability(), Some(nothing_routed(&macs)), "before Activate");
+        assert_eq!(mock.reachability(), Some(in_setup(&macs)), "before Activate");
 
         engine.activate(root_on_the_web()).await.unwrap();
 
         assert_eq!(
             mock.reachability(),
-            Some(Reachability {
-                groups: routed(&[macs[0]], &[macs[1]], &[macs[2], macs[4]]),
-                black_hole: vec![macs[3].into()],
-                paused: vec![],
-            })
+            Some(activated_area(routed(&[macs[0]], &[macs[1]], &[macs[2], macs[4]]), &[macs[3]]))
         );
     }
 
@@ -2721,13 +2735,10 @@ mod tests {
         engine.activate(root_on_the_web()).await.unwrap();
 
         engine.update_device(&id, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
-        assert_eq!(
-            mock.reachability(),
-            Some(Reachability { groups: routed(&["02:00:00:00:00:01"], &[], &[]), black_hole: vec![], paused: vec![] })
-        );
+        assert_eq!(mock.reachability(), Some(activated_area(routed(&["02:00:00:00:00:01"], &[], &[]), &[])));
 
         engine.update_device(&id, &move_to(GroupId::black_hole()), root_on_the_web(), None).await.unwrap();
-        assert_eq!(mock.reachability(), Some(nothing_routed(&["02:00:00:00:00:01"])));
+        assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &[]), &["02:00:00:00:00:01"])));
     }
 
     #[tokio::test]
@@ -2738,10 +2749,7 @@ mod tests {
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
 
         assert_eq!(engine.devices().unwrap()[0].spec.group, GroupId::untrusted());
-        assert_eq!(
-            mock.reachability(),
-            Some(Reachability { groups: routed(&[], &[], &["02:00:00:00:00:01"]), black_hole: vec![], paused: vec![] })
-        );
+        assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &["02:00:00:00:00:01"]), &[])));
     }
 
     #[tokio::test]
@@ -3019,9 +3027,8 @@ mod tests {
         assert_eq!(
             mock.reachability(),
             Some(Reachability {
-                groups: routed(&[], &[], &["02:00:00:00:00:01"]),
-                black_hole: vec![],
                 paused: vec!["02:00:00:00:00:01".into()],
+                ..activated_area(routed(&[], &[], &["02:00:00:00:00:01"]), &[])
             })
         );
 
@@ -3050,9 +3057,8 @@ mod tests {
         assert_eq!(
             mock.reachability(),
             Some(Reachability {
-                groups: routed(&[], &[], &["02:00:00:00:00:01", "02:00:00:00:00:02"]),
-                black_hole: vec![],
                 paused: vec!["02:00:00:00:00:01".into()],
+                ..activated_area(routed(&[], &[], &["02:00:00:00:00:01", "02:00:00:00:00:02"]), &[])
             })
         );
         assert_eq!(engine.group(&GroupId::untrusted()).unwrap().status.access, Access::Free, "its group is untouched");
@@ -3270,7 +3276,11 @@ mod tests {
         let schedule = engine.create_schedule(&both, root_on_the_web()).await.unwrap();
 
         assert_eq!(mock.internet_off(), off(&[("home", "2030-01-08T07:00:00Z"), ("visitors", "2030-01-08T07:00:00Z")]));
-        assert_eq!(mock.reachability(), Some(nothing_routed(&[])), "reachability, management included, is untouched");
+        assert_eq!(
+            mock.reachability(),
+            Some(activated_area(routed(&[], &[], &[]), &[])),
+            "reachability, management included, is untouched"
+        );
         assert_eq!(mock.alarm(), wakes_at("2030-01-08T07:00:00Z"), "woken when it ends");
         assert_eq!(times(&schedule.status.running), from_to("2030-01-07T21:00:00Z", "2030-01-08T07:00:00Z"));
         let home = engine.group(&GroupId::home()).unwrap().status;
@@ -3702,11 +3712,7 @@ mod tests {
         assert_eq!(
             handed(&mock),
             vec![
-                Call::ApplyReachability(Reachability {
-                    groups: routed(&["02:00:00:00:00:01"], &[], &[]),
-                    black_hole: vec![],
-                    paused: vec![]
-                }),
+                Call::ApplyReachability(activated_area(routed(&["02:00:00:00:00:01"], &[], &[]), &[])),
                 Call::ApplyRateLimits(throttled(&[])),
             ]
         );
@@ -3723,7 +3729,7 @@ mod tests {
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
 
         engine.update_device(&tablet, &move_to(GroupId::black_hole()), root_on_the_web(), None).await.unwrap();
-        assert_eq!(mock.reachability(), Some(nothing_routed(&[mac])));
+        assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &[]), &[mac])));
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
 
         engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
@@ -3784,11 +3790,7 @@ mod tests {
             handed(&mock),
             vec![
                 Call::ApplyAlarm(Alarm { wake_at: Some(Time(utc("2030-01-07T12:01:30Z"))) }),
-                Call::ApplyReachability(Reachability {
-                    groups: routed(&[], &[], &[TABLET]),
-                    black_hole: vec![],
-                    paused: vec![]
-                }),
+                Call::ApplyReachability(activated_area(routed(&[], &[], &[TABLET]), &[])),
                 Call::ApplyRateLimits(throttled(&[TABLET])),
             ]
         );
@@ -3922,7 +3924,7 @@ mod tests {
 
         assert_eq!(
             reachability_handed(&mock),
-            [Reachability { groups: routed(&[TABLET], &[], &[]), black_hole: vec![], paused: vec![] }],
+            [activated_area(routed(&[TABLET], &[], &[]), &[])],
             "only revision 2's state, the confirmed one"
         );
         assert_eq!(engine.confirm_window().unwrap(), None);
@@ -4006,10 +4008,7 @@ mod tests {
         engine.connected(again.clone(), BOX.to_vec()).await.unwrap();
         assert_eq!(engine.confirm_window().unwrap(), None);
         assert_eq!(summaries(&engine).last().unwrap(), "Reverted revision 4: nobody confirmed it");
-        assert_eq!(
-            reachability_handed(&again),
-            [Reachability { groups: routed(&[TABLET], &[], &[]), ..Default::default() }]
-        );
+        assert_eq!(reachability_handed(&again), [activated_area(routed(&[TABLET], &[], &[]), &[])]);
     }
 
     #[tokio::test]
@@ -4665,7 +4664,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_device_with_a_fixed_address_that_the_scan_found_lands_in_untrusted_black_holed_at_the_hal() {
+    async fn a_device_with_a_fixed_address_that_the_scan_found_lands_in_untrusted_and_in_the_setup_group_at_the_hal() {
         // A printer: layers 4 and 7, no bridge.
         let (engine, mock) = scanning(vec![answering(29, 72, false, "printer")]).await;
 
@@ -4678,7 +4677,7 @@ mod tests {
         assert_eq!(devices[0].status.ip_address.as_deref(), Some("192.0.2.29"));
         assert_eq!(devices[0].status.hardware_addresses, vec!["02:00:00:00:00:1d".to_string()]);
         assert_eq!(done.status.result.unwrap().devices, vec![devices[0].id.clone()]);
-        assert_eq!(mock.reachability().unwrap().black_hole, vec!["02:00:00:00:00:1d".to_string()]);
+        assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:1d"])));
         assert_eq!(engine.infrastructure().unwrap(), vec![]);
     }
 
@@ -4759,14 +4758,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_switch_the_scan_found_is_in_untrusted_and_placed_there_at_the_hal_before_activate_too() {
-        let (_engine, mock, switch) = with_a_switch().await;
+    async fn a_switch_the_scan_found_is_in_untrusted_and_in_the_setup_group_at_the_hal_until_activate() {
+        let (engine, mock, switch) = with_a_switch().await;
 
         assert_eq!(switch.spec.group, GroupId::untrusted());
         assert!(!switch.spec.trusted);
         assert_eq!(switch.status.check, crate::resources::Check::Unchecked);
-        let reach = mock.reachability().unwrap();
-        assert_eq!((reach.groups, reach.black_hole), (routed(&[], &[], &["02:00:00:00:00:15"]), vec![]));
+        assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:15"])));
+        assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+
+        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.activate(root()).await.unwrap();
+
+        assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &["02:00:00:00:00:15"]), &[])));
+        assert_eq!(mock.rate_limits(), Some(throttled(&["02:00:00:00:00:15"])));
     }
 
     #[tokio::test]
@@ -4874,7 +4879,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_which_black_holes_it_at_the_hal() {
+    async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_which_black_holes_it_at_the_hal_from_activate() {
         let (engine, mock, switch) = with_a_switch().await;
 
         let named = infrastructure_patch(Some("Hall switch"), None, None);
@@ -4883,12 +4888,18 @@ mod tests {
         let holed = engine.update_infrastructure(&switch.id, &holed, None).await.unwrap();
 
         assert_eq!(holed.spec.group, GroupId::black_hole());
-        let reach = mock.reachability().unwrap();
-        assert_eq!((reach.groups, reach.black_hole), (routed(&[], &[], &[]), vec!["02:00:00:00:00:15".to_string()]));
+        assert_eq!(
+            mock.reachability(),
+            Some(in_setup(&["02:00:00:00:00:15"])),
+            "nobody is black-holed before Activate"
+        );
+        engine.save_password(PASSWORD, None).await.unwrap();
+        engine.activate(root()).await.unwrap();
+        assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &[]), &["02:00:00:00:00:15"])));
         assert_eq!(mock.rate_limits(), Some(throttled(&[])));
 
         let out = infrastructure_patch(None, Some(GroupId::untrusted()), None);
-        engine.update_infrastructure(&switch.id, &out, None).await.unwrap();
+        engine.update_infrastructure(&switch.id, &out, root()).await.unwrap();
         assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:15"]));
         assert_eq!(engine.infrastructure_item(&switch.id).unwrap().spec.name, "Hall switch");
     }
@@ -4935,9 +4946,8 @@ mod tests {
             heard.push(changed);
         }
         assert!(heard.contains(&Changed::Devices(vec![])), "clients drop it from the devices");
-        // At the HAL it is placed once, as infrastructure, in Untrusted: no longer black-holed.
-        let reach = mock.reachability().unwrap();
-        assert_eq!((reach.groups, reach.black_hole), (routed(&[], &[], &["02:00:00:00:00:16"]), vec![]));
+        // At the HAL it is placed once, as infrastructure: in the setup group, until Activate.
+        assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:16"])));
         // Its next lease is no device's either: it is where the access point is now.
         let mut live = engine.subscribe();
         engine.observed(lease("02:00:00:00:00:16", "attic-ap")).await.unwrap();

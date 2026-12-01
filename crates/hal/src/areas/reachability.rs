@@ -1,19 +1,31 @@
 use serde::{Deserialize, Serialize};
 
 /// Area: reachability. Who may reach what: which access groups reach which other groups, the
-/// appliance's management and the internet; who is paused; and the black hole.
+/// appliance's management and the internet; which groups are captive; who is paused; and the black
+/// hole.
 ///
-/// Every device is either in one of `groups` or in `black_hole`. The groups are listed even while
-/// they have no devices, so that a device moving between groups changes only who is in which, never
-/// the rules themselves. A paused device stays in its group, and is in `paused` too, so a resume
-/// changes nothing but `paused`.
+/// Every device the core knows is either in one of `groups` or in `black_hole`. A hardware address
+/// in neither, such as a device whose lease the core hasn't heard yet, is treated as in
+/// `default_group`. The groups are listed even while they have no devices, so that a device moving
+/// between groups changes only who is in which, never the rules themselves. A paused device stays in
+/// its group, and is in `paused` too, so a resume changes nothing but `paused`.
+///
+/// Before Activate the core lists the setup group, `setup`: captive, with management access, no
+/// internet, reaching no other group. Every device is in it but the one driving setup, and it is the
+/// default group. Nothing is black-holed then. From Activate on there is no setup group, and the
+/// default group is Untrusted.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Reachability {
     // The access groups whose devices are routed, each with its devices and what they may reach.
     pub groups: Vec<AccessGroup>,
+    // The id of the group, one of `groups`, whose rules apply to a hardware address in no list
+    // here: a device the core hasn't heard of yet, so that its first DHCP request and its first
+    // captive-portal probe never fall into a gap before the core hands a new state. The setup group
+    // before Activate, Untrusted after.
+    pub default_group: String,
     // The hardware addresses of the devices that are black-holed: everything they send is logged
-    // and silently dropped, with no answer of any kind. The core decides who is on it, such as
-    // every device until Activate.
+    // and silently dropped, with no answer of any kind. Only from Activate on: the devices the owner
+    // put in the Black hole.
     pub black_hole: Vec<String>,
     // The hardware addresses of the devices that are paused, each one also in its group above: they
     // reach nothing (no other device, not the management, not the internet, not the appliance's
@@ -40,4 +52,8 @@ pub struct AccessGroup {
     // Every device that isn't black-holed or paused reaches the appliance's DHCP and DNS whatever
     // this says.
     pub management: bool,
+    // Whether its devices are captive: the appliance's DNS answers every name they look up with the
+    // appliance itself, at a TTL of 0, and their plain HTTP to any address lands on the doorway.
+    // Only the setup group is.
+    pub captive: bool,
 }

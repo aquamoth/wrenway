@@ -1,7 +1,7 @@
 // The hardware simulator's command line against the real core, without the web UI.
 import { expect, test } from './testbed'
 
-test('a device reported from the command line is in Untrusted, and the simulator shows it black-holed', async ({ testbed }) => {
+test('a device reported from the command line is in Untrusted, and the simulator shows it in the captive setup group', async ({ testbed }) => {
   await testbed.start()
 
   const lease = JSON.parse(await testbed.sim('lease', '02:00:00:00:00:0A', '--hostname', 'tv'))
@@ -10,16 +10,19 @@ test('a device reported from the command line is in Untrusted, and the simulator
   await expect.poll(async () => ((await testbed.get('/api/v1/devices')).body as { items: unknown[] }).items).toEqual([
     expect.objectContaining({ spec: { name: 'tv', group: 'untrusted', paused: false } }),
   ])
-  // Before Activate the access groups are there with their rules, but nobody is routed.
+  // Before Activate the access groups are there with their rules, but nobody is routed: every device is in the
+  // setup group, which is captive, reaches the management and nothing else, and is the default group.
   await expect.poll(async () => JSON.parse(await testbed.sim('show'))).toEqual({
     networks: { wan: null },
     reachability: {
       groups: [
-        { id: 'home', devices: [], reaches: ['home'], internet: true, management: true },
-        { id: 'visitors', devices: [], reaches: [], internet: true, management: false },
-        { id: 'untrusted', devices: [], reaches: [], internet: true, management: false },
+        { id: 'home', devices: [], reaches: ['home'], internet: true, management: true, captive: false },
+        { id: 'visitors', devices: [], reaches: [], internet: true, management: false, captive: false },
+        { id: 'untrusted', devices: [], reaches: [], internet: true, management: false, captive: false },
+        { id: 'setup', devices: ['02:00:00:00:00:0a'], reaches: [], internet: false, management: true, captive: true },
       ],
-      black_hole: ['02:00:00:00:00:0a'],
+      default_group: 'setup',
+      black_hole: [],
       paused: [],
     },
     rate_limits: { groups: [{ id: 'untrusted', devices: [], download_kbps: 1000, upload_kbps: 1000 }] },

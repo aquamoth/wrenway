@@ -94,9 +94,10 @@ test('the Devices step scans the network too, and a device with a fixed address 
 
   await expect(page.getByRole('button', { name: /office-printer/ })).toContainText('Untrusted')
   await expect(button(page, 'Scan again')).toBeVisible()
-  // Before Activate it is black-holed, by its hardware address, like every device.
-  const shown = JSON.parse(await testbed.sim('show'))
-  expect(shown.reachability.black_hole).toEqual(['02:00:00:00:00:31'])
+  // Before Activate it is in the setup group, by its hardware address, like every device.
+  const { reachability } = JSON.parse(await testbed.sim('show'))
+  expect(reachability.groups.find((g: { id: string }) => g.id === 'setup').devices).toEqual(['02:00:00:00:00:31'])
+  expect(reachability.black_hole).toEqual([])
 })
 
 test('what a scan found survives a restart of the core', async ({ testbed }) => {

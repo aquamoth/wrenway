@@ -101,7 +101,7 @@ test('names and groups survive a return to the step and a restart of the core', 
   await expect(row(page, /Hall speaker/)).toContainText('Visitors')
 })
 
-test('nothing is routed before Activate: a device moved to Home stays black-holed in what the simulator is handed', async ({ testbed }) => {
+test('nothing is routed before Activate: a device moved to Home stays in the setup group in what the simulator is handed', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.sim('lease', '02:00:00:00:00:02', '--hostname', 'laptop')
@@ -112,8 +112,9 @@ test('nothing is routed before Activate: a device moved to Home stays black-hole
   await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
   await expect(row(page, /tablet/)).toContainText('Home')
 
-  const shown = JSON.parse(await testbed.sim('show'))
-  expect(shown.reachability.black_hole).toEqual(['02:00:00:00:00:01', '02:00:00:00:00:02'])
+  const { reachability } = JSON.parse(await testbed.sim('show'))
+  expect(reachability.groups.find((g: { id: string }) => g.id === 'setup').devices).toEqual(['02:00:00:00:00:01', '02:00:00:00:00:02'])
+  expect(reachability.black_hole).toEqual([])
 })
 
 test('the access groups offered are the appliance\'s, by the names it has for them, live', async ({ testbed }) => {

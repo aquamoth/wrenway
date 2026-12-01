@@ -47,12 +47,16 @@ The access group for guests' devices: good internet speed, isolated from each ot
 _Avoid_: guest (ambiguous with Untrusted)
 
 **Black hole**:
-The access group for devices that must stay off the network for good, such as a visitor who should not come back. A device there seems to be online, but all of its traffic is logged and silently discarded, with no feedback of any kind.
+The access group for devices that must stay off the network for good, such as a visitor who should not come back. A device there seems to be online, but all of its traffic is logged and silently discarded, with no feedback of any kind. It takes effect at Activate: until then a device placed there is in the setup group, like every other.
 _Avoid_: blacklist, ban, blocked
 
 **Setup group**:
-The access group every device is in before the owner activates the appliance. It has the captive portal and management access, reaches no other device, has no internet except for the device driving setup, and its dropped traffic is logged. It is built in and exists only until Activate.
+The access group every device is in before the owner activates the appliance, switches and access points included, whatever group the owner has placed it in. The one exception is the device driving setup: once the admin password is saved it is in Home, with the internet. The setup group is captive, has management access, reaches no other device and has no internet, and its dropped traffic is logged. It is built in, nobody can move a device into it, and it exists only until Activate.
 _Avoid_: setup network, onboarding group
+
+**Default group**:
+The access group whose rules the HAL applies to a hardware address the appliance hasn't placed yet, such as a new device whose lease the core hasn't heard: the setup group before Activate, Untrusted after. So a new device's first DHCP request and first captive-portal probe never fall into a gap.
+_Avoid_: fallback group, catch-all
 
 **Promotion**:
 Moving a device from Untrusted into another access group, done by a person from a phone.
@@ -109,7 +113,7 @@ _Avoid_: level, security level, isolation level
 ## System
 
 **Captive portal**:
-How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is a rule of the setup group. It is never a login gate for internet access.
+How the appliance steers a device to its setup before the owner has set it up: every web request, on the setup Wi-Fi or on a port, lands on the appliance's setup in the device's own browser. It is a rule of the setup group. At the HAL the setup group is captive: the appliance's DNS answers every name with the appliance, at a TTL of 0, and plain HTTP to any address lands on the doorway. It is never a login gate for internet access.
 _Avoid_: splash page, login page, hotspot portal
 
 **Platform**:

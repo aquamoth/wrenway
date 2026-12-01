@@ -42,6 +42,13 @@ impl GroupId {
         GroupId("black_hole".into())
     }
 
+    /// The setup group: where every device is until Activate, but the one driving setup. It exists
+    /// only in what the HAL is handed (see `derive::reachability`): it is no group of
+    /// [`GroupId::built_in`], nobody can place a device in it, and it is gone from Activate on.
+    pub fn setup() -> Self {
+        GroupId("setup".into())
+    }
+
     /// The access groups every appliance has from the start, in the order they are offered. So
     /// far they are the only ones; groups that owners create join them later.
     pub fn built_in() -> [GroupId; 4] {
