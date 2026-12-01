@@ -99,6 +99,7 @@ The banner also says when the page has lost the appliance, as while it restarts:
 - A link that dies without closing the connection, as when a cable is pulled or the appliance hangs, goes silent: the appliance sends a heartbeat every 2 seconds, and a page that has heard nothing for 5 seconds takes it as lost, shows the banner at once (it has missed the appliance for longer than 2 seconds by then), and connects again.
 - While it lasts it wins over the confirm window's banner: what the page last heard of the window may be stale, and the page can't confirm anything meanwhile anyway.
 - Once the connection is back, the page hears the window as it is now and shows its banner again, or how it ended. Otherwise the banner says green "Connected again" for about 3 seconds, a lingering note.
+- Once the connection has been down for about 30 seconds, the page may never get it back by itself: after a reset or a reinstall the appliance has a new certificate, which the page's new connections fail on, silently to the page. The banner then says "Can't reach the router" with **Reload**, a text button at its end, the one thing on it that takes a tap; reloading shows the browser's certificate warning, which explains it. The page goes on trying meanwhile, and if it gets through the banner says "Connected again" as before.
 
 ## Refusal
 

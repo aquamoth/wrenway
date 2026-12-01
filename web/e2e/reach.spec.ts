@@ -3,7 +3,8 @@
 // moving anything; once the socket is back it says "Connected again" for a few seconds. A shorter
 // blip shows nothing. While it lasts it wins over a confirm window's banner. It shows on first boot's
 // pages too, and a link that goes silent without closing the socket, as when a cable is pulled, shows
-// it as well: the appliance's heartbeat stops.
+// it as well: the appliance's heartbeat stops. A page that can't get the router back for about 30
+// seconds, as after a reset, offers to reload.
 import type { Page, WebSocketRoute } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -130,4 +131,42 @@ test('a link that goes silent without closing the socket shows the banner within
   testbed.thawCore()
   await expect(status).toHaveText('✅ Connected again', { timeout: 10_000 })
   await expect(status).toBeEmpty({ timeout: 5_000 })
+})
+
+test('a page that can\'t get the router back for about 30 seconds offers to reload, as after a reset', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  // After a reset the appliance has a new certificate, and every socket this page opens fails on it.
+  const page = await testbed.phone({ signedIn: true })
+  const link = { through: true }
+  await page.routeWebSocket(/\/api\/v1\/events$/, (ws) => {
+    if (link.through) return ws.connectToServer()
+    void ws.close()
+  })
+  // The page's clock is the test's, so half a minute passes at once.
+  await page.clock.install()
+  await page.goto('/')
+  const heading = page.getByRole('heading', { name: 'Home', level: 1 })
+  await expect(heading).toBeVisible()
+  const before = await heading.boundingBox()
+  const status = page.getByRole('status')
+  const reload = status.getByRole('button', { name: 'Reload' })
+
+  link.through = false
+  await page.evaluate(() => ((window as { before?: boolean }).before = true))
+  await testbed.restartCore()
+  await expect(status).toHaveText(LOST, { timeout: 5_000 })
+  await page.clock.fastForward(20_000)
+  await expect(status, 'not yet: it may still come back by itself').toHaveText(LOST)
+
+  await page.clock.fastForward(10_000)
+  await expect(status).toHaveText("Can't reach the router Reload")
+  expect(await heading.boundingBox(), 'the banner moves nothing under it').toEqual(before)
+
+  // Reloaded, the page meets the appliance as it is now.
+  link.through = true
+  await reload.click()
+  await expect(heading).toBeVisible()
+  expect(await page.evaluate(() => (window as { before?: boolean }).before), 'the page was loaded again').toBeUndefined()
+  await expect(status).toBeEmpty()
 })

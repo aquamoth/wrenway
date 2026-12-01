@@ -22,7 +22,10 @@
 //
 // The same strip says when this page has lost the appliance: once its live socket has been down for
 // two seconds (a shorter blip shows nothing), "Can't reach the router · reconnecting…", dark gray,
-// with a spinner where the other notes have their sign, until the socket is back. A link that went silent without closing the socket, as when a cable is pulled,
+// with a spinner where the other notes have their sign, until the socket is back. Once it has been
+// down for about 30 seconds the page may never get it back by itself, as after a reset, when the
+// appliance has a new certificate (api/reach.ts): the strip says "Can't reach the router" and offers
+// Reload, a text button at its end, the one thing on it that takes a tap. A link that went silent without closing the socket, as when a cable is pulled,
 // is noticed once the appliance's heartbeat has been missing for five seconds (api/live.ts), and the
 // strip says so at once then. While it lasts it wins over the confirm window's banner: what the page
 // last heard of the window may be stale by then, and the page can't confirm anything meanwhile
@@ -90,10 +93,19 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
       <div role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50">
         {lost && (
           <div className={`${STRIP} ${GRAY}`}>
-            <p className={LINE}>
-              <Spinner className="mr-2 text-slate-400" />
-              <span className="font-semibold">Can't reach the router</span> <span className="text-slate-300">· reconnecting…</span>
-            </p>
+            {reach.long ? (
+              <p className="mx-auto flex max-w-3xl items-baseline justify-between gap-4 px-4 py-0.5">
+                <span className="truncate font-semibold">Can't reach the router</span>{' '}
+                <button type="button" onClick={() => location.reload()} className="pointer-events-auto shrink-0 font-semibold text-sky-300">
+                  Reload
+                </button>
+              </p>
+            ) : (
+              <p className={LINE}>
+                <Spinner className="mr-2 text-slate-400" />
+                <span className="font-semibold">Can't reach the router</span> <span className="text-slate-300">· reconnecting…</span>
+              </p>
+            )}
           </div>
         )}
         {!lost && back && !open && !ended && (
