@@ -136,12 +136,11 @@ Unblocked by the alpha: the first build running on real hardware, on the Debian 
 
 The real HAL for a two-NIC x86 box on Debian 13, with the behaviour suite in Debian 13 containers and a hands-on lab where the unchanged image is tried by hand with real internet. Scripted VM tests wait for map 4 ([Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72)). It starts from [`design/hal.md`](design/hal.md), [`design/testing.md`](design/testing.md) (including the measurements handed to the Debian HAL) and the stub on `prototype/hal-hooks`.
 
-Open on this map:
+Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. What the map left out:
 
-- the Debian HAL's packages (decided in [Grilling: the Debian HAL's packages and how it converges each area](https://github.com/aquamoth/wrenway/issues/71): dnsmasq as a DHCPv4-only server, Unbound as the resolver, networkd, nftables and tc with HTB);
-- the exact systemd confinement of an OS component in its own network namespace;
-- checking the Varlink interface description against the Rust types;
-- a hardware watchdog with a health check into the core.
+- the systemd confinement of an OS component in its own network namespace, which comes with the plugin installer (map 5);
+- a hardware watchdog with a health check into the core, which returns with a later HAL;
+- checking the Varlink interface description against the Rust types, which isn't needed: zlink derives it from them.
 
 ### 4. Requirements
 
