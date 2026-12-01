@@ -122,6 +122,18 @@ The image ([#101](https://github.com/aquamoth/wrenway/issues/101)), both profile
 - **The debug profile with no serial port** ([#110](https://github.com/aquamoth/wrenway/issues/110)), booted with `-serial none` and a virtio console (`hvc0`) to log in on: the kernel still makes `ttyS0` at the legacy address and puts its console there, so the getty generator starts `serial-getty@ttyS0`, but the port's type is `0` (no UART found), and the unit's `ExecCondition=` skips it once, with no restart and no failed unit. With that condition taken away at run time, agetty fails ("failed to get terminal attributes: Input/output error"), waits 10 seconds and exits, and systemd starts it again: the alpha's loop. With a serial port (the lab's box) the type is `4`, a 16550A that ACPI declares, and root is logged in by itself.
 - **The machine ID** is the VM's SMBIOS UUID, so it stays the same from boot to boot.
 - **Restart and factory reset** ([#112](https://github.com/aquamoth/wrenway/issues/112)), on the debug image in plain QEMU, driven from the box's serial console with `curl` to `https://localhost`: Restart answered 202 and the box rebooted, the store kept. A factory reset answered 202; the factory reset's unit ran, the core logged that everything was erased, the HAL started `poweroff.target` over the system bus, and QEMU exited. On the next boot the core's state directory held only a new store and certificate, `GET /api/v1/accounts` was empty, dnsmasq's lease file was empty (a line added by hand before was gone), and a line logged two boots earlier was gone. Plain QEMU without `-uuid` gives each boot another machine ID, so the box had a journal directory per boot: the first run found the oldest one left, so the unit now deletes every other machine's directory too.
+- **A slimmer image** ([#119](https://github.com/aquamoth/wrenway/issues/119), after [`research/installer`](https://github.com/aquamoth/wrenway/blob/research/installer/docs/research/installer.md)), measured on the build computer before and after (shipped profile; debug in brackets):
+
+  | | Before | After |
+  | --- | --- | --- |
+  | the disk image | 5.1 GiB | 5.1 GiB: the layout is unchanged |
+  | the kernel image (UKI) | 144.3 MB | 57.7 MB |
+  | its initrd | 132.1 MB | 45.4 MB |
+  | `/usr`'s file system | 340 MiB (375 MiB), uncompressed | 224 MiB (242 MiB), zstd |
+
+  The initrd lost all but the kernel modules booting needs (5,164 before). Both profiles booted in plain QEMU (`-vga std`, screendumps every half second): `bochs-drm` loaded in the initrd 1.75 seconds into the kernel, before the switch to the real root at 2.3, and the logo with its pulsing dots showed from then, as before; "Your router is running" with the LAN address followed. dm-verity checked the compressed `/usr`. The debug image booted with its `/var` partition replaced by an empty ext4: no unit failed, the core, the HAL, Unbound and dnsmasq ran, dnsmasq's lease file was made in `/var/lib/misc`, and the journal was on `/var` from that first boot. In the lab the shipped image took its WAN lease from the ISP, and the client its address from the box's dnsmasq and a 200 from `https://router.local/`.
+
+  Not done yet, and measured instead: shrinking slot A to its content (`Minimize=`) would leave it about 224 MiB and its verity hashes about 2 MiB, but slot B must match slot A's size, and the boot-time `repart.d` asks for 2 GiB slots. That waits for the installer, when the stick drops slot B and `/var`: then the stick is the 512 MiB ESP, about 226 MiB of slot A and nothing else, under 750 MiB, and with a smaller ESP about 330 MiB. `e2fsprogs` and `dosfstools` are in the image for the installer.
 
 ## Checked by hand in the hands-on lab
 
