@@ -100,9 +100,12 @@ test('rolling back from History hands the simulator that revision in every area,
   await expect(rows.first()).toHaveText(/^Rolled back to revision 1.* · root, web UI$/)
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('untrusted')
   expect(await throttled(testbed)).toEqual([TABLET])
-  // Confirmed with no tap: the window is gone, and with it the banner.
+  // Confirmed with no tap: the window is gone, and the banner says so in its place; a tap dismisses it.
   await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
   await expect(page.getByRole('alert')).toBeHidden()
+  await expect(page.getByRole('status')).toHaveText('✅ Confirmed: Rolled back to revision 1')
+  await page.getByRole('status').getByRole('button').tap()
+  await expect(page.getByRole('status')).toBeEmpty({ timeout: 1000 })
 
   // Long past the 90 seconds by the simulator's clock, nothing reverts. (The core handles the
   // simulator's reports in order, so once it lists the laptop it has handled the clock's too.)
@@ -112,7 +115,49 @@ test('rolling back from History hands the simulator that revision in every area,
   expect(await groupOf(testbed, TABLET)).toBe('untrusted')
 })
 
-test('while a change is pending every signed-in page shows the banner without moving anything, and with no confirm it reverts and every page is told', async ({ testbed }) => {
+test('once the page confirms a rollback the banner says so for a few seconds, and stays while the pointer is over it', async ({ testbed }) => {
+  test.setTimeout(60_000)
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  const page = await onHome(testbed)
+  const rows = await openHistory(page)
+  await rows.last().getByRole('button').click()
+  await page.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back to revision 1' }).click()
+
+  const outcome = page.getByRole('status')
+  await expect(outcome).toHaveText('✅ Confirmed: Rolled back to revision 1')
+  await page.waitForTimeout(2_000)
+  await expect(outcome, 'still there two seconds on').toHaveText('✅ Confirmed: Rolled back to revision 1')
+
+  // Held past its five seconds while the pointer is over it, and gone soon after it leaves.
+  await outcome.getByRole('button').hover()
+  await page.waitForTimeout(5_000)
+  await expect(outcome, 'kept while hovered').toHaveText('✅ Confirmed: Rolled back to revision 1')
+  await page.mouse.move(200, 600)
+  await expect(outcome).toBeEmpty({ timeout: 4_000 })
+})
+
+test('with reduced motion the confirm window\'s outcome goes by itself, without moving anything', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  const page = await onHome(testbed)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const card = page.getByRole('main').getByRole('button', { name: /^1 device/ })
+  const before = await card.boundingBox()
+
+  await rollBackByScript(testbed, '1')
+
+  const outcome = page.getByRole('status')
+  await expect(outcome).toHaveText('✅ Confirmed: Rolled back to revision 1')
+  expect(await card.boundingBox(), 'the outcome moves nothing under it').toEqual(before)
+  await expect(outcome).toBeEmpty({ timeout: 7_000 })
+})
+
+test('while a change is pending every signed-in page shows the banner without moving anything, and with no confirm it reverts and every page is told',async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
@@ -136,6 +181,7 @@ test('while a change is pending every signed-in page shows the banner without mo
 
   for (const p of [page, other]) {
     await expect(p.getByRole('alert')).toBeHidden()
+    await expect(p.getByRole('status')).toHaveText('↩️ Reverted: Rolled back to revision 1')
     const rows = await openHistory(p)
     await expect(rows.first()).toHaveText(/^Reverted revision 3: nobody confirmed it.* · the appliance$/)
   }
