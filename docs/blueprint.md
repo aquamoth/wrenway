@@ -136,7 +136,7 @@ Unblocked by the alpha: the first build running on real hardware, on the Debian 
 
 The real HAL for a two-NIC x86 box on Debian 13, with the behaviour suite in Debian 13 containers and a hands-on lab where the unchanged image is tried by hand with real internet. Scripted VM tests wait for map 4 ([Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72)). It starts from [`design/hal.md`](design/hal.md), [`design/testing.md`](design/testing.md) (including the measurements handed to the Debian HAL) and the stub on `prototype/hal-hooks`.
 
-Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. What the map left out:
+Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. **Done:** the alpha was built and ran on its box from a USB stick (PRD closed; follow-ups #64 and #106 to #111), which unblocks map 2. What the map left out:
 
 - the systemd confinement of an OS component in its own network namespace, which comes with the plugin installer (map 5);
 - a hardware watchdog with a health check into the core, which returns with a later HAL;
