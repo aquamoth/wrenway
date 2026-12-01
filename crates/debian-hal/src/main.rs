@@ -23,7 +23,11 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{path::PathBuf, process::ExitCode, sync::Arc};
+    use std::{
+        path::{Path, PathBuf},
+        process::ExitCode,
+        sync::Arc,
+    };
 
     use clap::Parser;
     use wrenway_debian_hal::{
@@ -45,7 +49,8 @@ mod linux {
     struct Cli {
         /// The model's port table, when it has one: one port per line, port 1 first, each
         /// `pci ADDRESS`, `usb PATH` or `name INTERFACE`. Without the file the ports are numbered
-        /// by the general rule: PCI NICs in PCI order, then USB NICs in USB path order.
+        /// by the general rule: PCI NICs in PCI order, then USB NICs in USB path order, as found at the
+        /// first start since boot (kept in the runtime directory).
         #[arg(long, value_name = "FILE", default_value = "/usr/lib/wrenway/ports.conf")]
         ports: PathBuf,
 
@@ -84,16 +89,18 @@ mod linux {
             Some(socket) => Listener::handed_over(socket).map_err(|e| format!("the socket systemd passed: {e}"))?,
             None => cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?,
         };
-        let hal = DebianHal::new(table(&cli.ports)?, interfaces::SYSFS);
+        // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
+        // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
+        let runtime = std::env::var_os("RUNTIME_DIRECTORY").map(PathBuf::from);
+        let ports = runtime.as_ref().map(|dir| dir.join("ports.conf"));
+        let hal = DebianHal::new(table(&cli.ports, ports.as_deref())?, interfaces::SYSFS);
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&hal.ports()));
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
         let internet_off_timer =
             Timerfd::new().map_err(|e| format!("can't make the internet off area's timer: {e}"))?;
         let hal = Arc::new(if cli.ssh { hal.admitting_ssh() } else { hal });
-        // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
-        // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
-        let kept = std::env::var_os("RUNTIME_DIRECTORY").map(|dir| PathBuf::from(dir).join("upstream.json"));
+        let kept = runtime.map(|dir| dir.join("upstream.json"));
         // The behaviour suite reads back sooner; the image never sets it.
         let every = drift::read_back_every(std::env::var(drift::READ_BACK_EVERY_VARIABLE).ok().as_deref());
         let server = HalServer::listen(hal.clone(), listener);
@@ -123,13 +130,25 @@ mod linux {
         }
     }
 
-    /// The port table: the model's when there is one, else the general rule over the NICs found now.
-    fn table(table: &std::path::Path) -> Result<PortTable, String> {
-        let found = interfaces::found(std::path::Path::new(interfaces::SYSFS))
+    /// The port table: the model's when there is one, else the general rule as the HAL first applied
+    /// it since boot, kept in `kept` (in its runtime directory), so a USB NIC unplugged across a HAL
+    /// restart keeps its port; at the first start, the general rule over the NICs found now.
+    fn table(table: &Path, kept: Option<&Path>) -> Result<PortTable, String> {
+        let found = interfaces::found(Path::new(interfaces::SYSFS))
             .map_err(|e| format!("can't list the network interfaces: {e}"))?;
         match std::fs::read_to_string(table) {
             Ok(text) => PortTable::parse(&text).map_err(|e| format!("{}: {e}", table.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PortTable::general_rule(&found)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let first = kept.and_then(|path| std::fs::read_to_string(path).ok());
+                let general_rule = PortTable::first_found(first.as_deref(), &found);
+                let text = general_rule.to_string();
+                if let Some(path) = kept.filter(|_| first.as_deref() != Some(text.as_str()))
+                    && let Err(e) = std::fs::write(path, text)
+                {
+                    tracing::warn!("{}: {e}", path.display());
+                }
+                Ok(general_rule)
+            }
             Err(e) => Err(format!("{}: {e}", table.display())),
         }
     }

@@ -3,8 +3,11 @@
 //! A port is a NIC where it sits: a PCI address, a USB path, or (for interfaces with neither, such
 //! as the behaviour suite's veths) a name. A table lists them in port order, port 1 first.
 //!
-//! - **The general rule** numbers the box's Ethernet NICs as found when the HAL starts: built-in
-//!   PCI NICs first in PCI order, then USB NICs in USB path order ([`PortTable::general_rule`]).
+//! - **The general rule** numbers the box's Ethernet NICs as found when the HAL first starts after
+//!   a boot: built-in PCI NICs first in PCI order, then USB NICs in USB path order
+//!   ([`PortTable::general_rule`]). The HAL keeps that table in its runtime directory, so it
+//!   numbers the ports the same after a restart, a USB NIC unplugged then included
+//!   ([`PortTable::first_found`]).
 //! - **A model's own table** ([`PortTable::parse`]) is needed only where the numbers printed on
 //!   its case disagree with the general rule, or where its NICs have no bus.
 //!
@@ -15,7 +18,7 @@
 //! what matches by name (networkd's files, routing rules, nftables rules) stays in place while the
 //! NIC is gone, and takes the new interface by itself when it comes back with that name.
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, fmt};
 
 /// Where a port's NIC sits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +92,13 @@ impl PortTable {
         )
     }
 
+    /// The general rule as the HAL first applied it since the box booted: `kept`, the table it
+    /// wrote out then ([`fmt::Display`]), when it reads; else the general rule over `found` now. So
+    /// a USB NIC unplugged while the HAL restarts keeps its port.
+    pub fn first_found(kept: Option<&str>, found: &[Found]) -> Self {
+        kept.and_then(|text| Self::parse(text).ok()).unwrap_or_else(|| Self::general_rule(found))
+    }
+
     /// A model's own table: one port per line, port 1 first, each `pci ADDRESS`, `usb PATH` or
     /// `name INTERFACE`. A `#` starts a comment.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -141,6 +151,20 @@ impl PortTable {
     /// The ports' numbers, plugged in or not.
     pub fn numbers(&self) -> Vec<u32> {
         (1..).take(self.0.len()).collect()
+    }
+}
+
+/// The table as [`PortTable::parse`] reads it: one port per line, port 1 first.
+impl fmt::Display for PortTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for nic in &self.0 {
+            match nic {
+                Nic::Pci(address) => writeln!(f, "pci {address}")?,
+                Nic::Usb(path) => writeln!(f, "usb {path}")?,
+                Nic::Name(name) => writeln!(f, "name {name}")?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -304,5 +328,33 @@ mod tests {
         assert_eq!(PortTable::parse("name\n"), Err(r#"line 1: "name" is not `KIND VALUE`"#.into()));
         assert_eq!(PortTable::parse("name wp 1\n"), Err(r#"line 1: "name wp 1" is not `KIND VALUE`"#.into()));
         assert_eq!(PortTable::parse("# nothing\n"), Err("it names no port".into()));
+    }
+
+    #[test]
+    fn the_general_rule_kept_at_the_first_start_still_numbers_an_unplugged_usb_nic_after_a_restart() {
+        let on_board = pci("eno1", "0000:00:1f.6");
+        let at_the_first_start =
+            PortTable::first_found(None, &[on_board.clone(), usb("enx1", &format!("{HUB}/2-1/2-1:1.0"))]);
+
+        let kept = at_the_first_start.to_string();
+        let after_a_restart = PortTable::first_found(Some(&kept), std::slice::from_ref(&on_board));
+
+        assert_eq!(after_a_restart, at_the_first_start);
+        assert_eq!(interfaces(&after_a_restart.resolve(&[on_board])), [(1, Some("eno1")), (2, None)]);
+    }
+
+    #[test]
+    fn a_kept_table_that_does_not_read_gives_way_to_the_general_rule() {
+        let found = [pci("eno1", "0000:00:1f.6")];
+
+        assert_eq!(PortTable::first_found(Some(""), &found), PortTable::general_rule(&found));
+        assert_eq!(PortTable::first_found(Some("slot 3\n"), &found), PortTable::general_rule(&found));
+    }
+
+    #[test]
+    fn a_table_written_out_reads_back_the_same() {
+        let table = PortTable::parse(&format!("pci 0000:00:1f.6\nusb {HUB}/2-1/2-1:1.0\nname wp3\n")).unwrap();
+
+        assert_eq!(PortTable::parse(&table.to_string()), Ok(table));
     }
 }
