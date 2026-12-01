@@ -29,9 +29,13 @@ test('a device reported from the command line is in Untrusted, and the simulator
     dhcp: { ports: [1, 2, 3, 4] },
     internet_off: { groups: [] },
     alarm: { wake_at: null },
-    // Nothing answers SNMP until `wrenway-sim snmp` says so, and the box hasn't restarted.
+    // Nothing answers SNMP until `wrenway-sim snmp` says so, and the box hasn't restarted. It isn't
+    // live, so its HAL lists no disk, and it was never installed.
     snmp: [],
     reboots: 0,
+    live: false,
+    disks: [],
+    installed_on: null,
   })
 })
 
