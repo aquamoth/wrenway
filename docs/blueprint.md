@@ -199,7 +199,8 @@ Open on this map:
 - One-port boxes, which probably start offline with a first basic configuration.
 - On-board Wi-Fi, with lab topologies using `mac80211_hwsim` and `vwifi`.
 - FreeBSD as a possible base for a wired-only platform ([Research: what router systems run on, and FreeBSD as a base](https://github.com/aquamoth/wrenway/issues/24)).
+- Dedicated router hardware on ARM: eventually, any box OpenWrt runs on, with a firmware image and a HAL of its own (the owner's call, overriding the earlier "out of scope").
 
 ## Out of scope
 
-Ruled out on the map, and not taken by any follow-up map: native Android and iOS apps (later, and the REST API must not rule them out), the owner's own domain with a public certificate, a project-run naming service, sign-in with external OpenID providers, OpenWrt-class and OPNsense-class targets, our own routing, firewall, DHCP, DNS or VPN daemons, a view for children, schedules that turn off only part of the internet, and a floor plan with a Wi-Fi coverage map.
+Ruled out on the map, and not taken by any follow-up map: native Android and iOS apps (later, and the REST API must not rule them out), the owner's own domain with a public certificate, a project-run naming service, sign-in with external OpenID providers, OPNsense-class targets, our own routing, firewall, DHCP, DNS or VPN daemons, a view for children, schedules that turn off only part of the internet, and a floor plan with a Wi-Fi coverage map.
