@@ -96,7 +96,7 @@ Settled by [Grilling: our router behind another of our routers](https://github.c
   - 60 seconds of listening on every port and radio found nothing else: no other address, no LLDP or other switch traffic, no Wi-Fi client, no upstream DHCP server.
 
   It leads to a page that explains the danger carefully; continuing there resets the router. An unmanaged switch with only that device behind it can't be detected, and that is accepted: someone who can unplug everything and power-cycle the box could reinstall it anyway. Built with the recovery sign-in: see Regaining access below.
-- **What it wipes**: see Factory reset in `CONTEXT.md`. The new certificate means linked CLIs must link again. Adopted switches and access points keep what the router pushed to them until the next scan adopts them again.
+- **What it wipes**: see Factory reset in `CONTEXT.md`. The new certificate means linked CLIs must link again. Adopted switches and access points keep what the router pushed to them until the next scan adopts them again. The fresh box picks a new random LAN subnet: a device whose link never dropped (behind a switch or an access point) keeps its old address until its lease runs out, up to about an hour, or until it is unplugged and plugged in again. Accepted as it is: it only follows a deliberate reset, and an owner who cares about the range changes it (the owner's call, #106).
 - **How to get there in a disaster** (unplug everything, power-cycle, connect one computer by cable) is described in the documentation only, never in the web UI.
 - A boot-menu entry is not planned, but not ruled out.
 - **An owner who still knows the password but lost the only trusted device** signs in with the same proof of presence: see Regaining access.
