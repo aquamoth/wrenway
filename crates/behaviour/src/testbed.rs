@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
@@ -27,6 +27,12 @@ use crate::{
 
 /// The box's ports, by number. Port N is the veth `wpN`.
 pub const PORTS: [u32; 3] = [1, 2, 3];
+
+/// The fake internet behind the ISP: one address, which answers on port 7.
+pub const INTERNET: &str = "203.0.113.10";
+
+/// The ISP's router and DHCP server, on the ISP's side of the WAN port.
+pub const ISP_ROUTER: &str = "198.51.100.1";
 
 /// Where, inside the container, the evidence of a failing test is gathered.
 const EVIDENCE: &str = "/var/tmp/wrenway-evidence";
@@ -46,6 +52,8 @@ pub struct Testbed {
     container: String,
     test: String,
     record: Arc<Record>,
+    /// The port the ISP is plugged into, if it is.
+    isp: Mutex<Option<u32>>,
 }
 
 impl Testbed {
@@ -81,7 +89,7 @@ impl Testbed {
         podman(&run).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
 
         let test = std::thread::current().name().unwrap_or("unnamed").to_string();
-        let bed = Testbed { container, test, record: Record::new() };
+        let bed = Testbed { container, test, record: Record::new(), isp: Mutex::default() };
         bed.booted().await;
         let mut script = String::from("set -e\nip netns add unplugged\n");
         for n in PORTS {
@@ -113,8 +121,16 @@ impl Testbed {
     }
 
     /// Plugs a client into `port`: a device of its own (a network namespace named `name`) with
-    /// `hardware_address`, at the fixed `address` (with its prefix, `192.0.2.10/24`), on `eth0`.
-    pub async fn plug_client(&self, port: u32, name: &str, hardware_address: &str, address: &str) -> Client {
+    /// `hardware_address`, at the fixed `address` (with its prefix, `192.0.2.10/24`), on `eth0`,
+    /// routing through `router`, the box's address on the LAN.
+    pub async fn plug_client(
+        &self,
+        port: u32,
+        name: &str,
+        hardware_address: &str,
+        address: &str,
+        router: &str,
+    ) -> Client {
         self.run(&format!(
             "set -e\n\
              ip netns add {name}\n\
@@ -124,17 +140,67 @@ impl Testbed {
                ip link set eth0 address {hardware_address}\n\
                ip address add {address} dev eth0\n\
                ip link set eth0 up\n\
-               ip link set lo up'\n"
+               ip link set lo up\n\
+               ip route add default via {router}'\n"
         ))
         .await;
         Client { name: name.into() }
     }
 
-    /// Stands in for the HAL's last convergence of the networks area, until the HAL converges it:
-    /// the box's `address` (with its prefix) on `port`, which is up. A test uses it to see that
-    /// the HAL changes nothing when it starts.
-    pub async fn converged_by_hand(&self, port: u32, address: &str) {
-        self.run(&format!("set -e\nip address add {address} dev wp{port}\nip link set wp{port} up\n")).await;
+    /// Plugs the ISP into `port`: a namespace, `isp`, whose DHCP server ([`ISP_ROUTER`]) hands out
+    /// two-minute leases from `198.51.100.100` up, naming itself the router, and behind which lies
+    /// the fake internet: [`INTERNET`], whose port 7 answers each line with the line and where it
+    /// came from (`hello from 198.51.100.150`), so a test sees the address NAT gave it.
+    ///
+    /// The DHCP server is started once and never stopped: the host's AppArmor profile for dnsmasq,
+    /// which also confines the container's, lets no signal from systemd through. It listens on
+    /// whichever `eth0` the namespace has, so it serves a cable moved to another port too.
+    pub async fn plug_isp(&self, port: u32) {
+        self.run(&format!(
+            "set -e\n\
+             ip netns add isp\n\
+             nsenter --net=/run/netns/isp sh -ec '\
+               ip link set lo up\n\
+               ip address add {INTERNET}/32 dev lo'\n\
+             systemd-run --quiet --unit=wrenway-internet nsenter --net=/run/netns/isp \
+               socat TCP-LISTEN:7,bind={INTERNET},reuseaddr,fork \
+               'SYSTEM:while read line; do echo \"$line from $SOCAT_PEERADDR\"; done'\n"
+        ))
+        .await;
+        self.isp_into(port).await;
+        self.run(&format!(
+            "systemd-run --quiet --unit=wrenway-isp-dhcp nsenter --net=/run/netns/isp \
+               dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
+                 --dhcp-range=198.51.100.100,198.51.100.199,2m --dhcp-option=option:router,{ISP_ROUTER} \
+                 --dhcp-option=option:dns-server,{ISP_ROUTER} --leasefile-ro --pid-file= --log-dhcp\n"
+        ))
+        .await;
+    }
+
+    /// Moves the ISP's cable to `port`, as an owner plugging the modem into another port does.
+    pub async fn move_isp(&self, port: u32) {
+        let from = self.isp.lock().unwrap().take().expect("the ISP is plugged in");
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/isp ip link set eth0 netns unplugged\n\
+             nsenter --net=/run/netns/unplugged ip link set eth0 name cable{from}\n"
+        ))
+        .await;
+        self.isp_into(port).await;
+    }
+
+    /// The ISP's end of `port`'s cable, into the ISP's namespace.
+    async fn isp_into(&self, port: u32) {
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/unplugged ip link set cable{port} netns isp\n\
+             nsenter --net=/run/netns/isp sh -ec '\
+               ip link set cable{port} name eth0\n\
+               ip address add {ISP_ROUTER}/24 dev eth0\n\
+               ip link set eth0 up'\n"
+        ))
+        .await;
+        *self.isp.lock().unwrap() = Some(port);
     }
 
     /// The core's stand-in on the box: port 80 at `ip_address`, answering each line with the
@@ -209,6 +275,8 @@ impl Testbed {
              }}\n\
              listings box ''\n\
              for ns in $(ls /run/netns 2>/dev/null); do listings $ns \"nsenter --net=/run/netns/$ns\"; done\n\
+             networkctl --json=short status > box.networkd.json 2>&1\n\
+             cp -r /run/systemd/network networkd 2>/dev/null || true\n\
              cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n"
         );
         if let Err(e) = exec_blocking(&self.container, &script) {

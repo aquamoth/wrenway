@@ -50,9 +50,10 @@ mod linux {
 
     pub fn main() -> ExitCode {
         let cli = Cli::parse();
-        // The journal stamps each line, so the log has no time of its own.
+        // The journal stamps each line, so the log has no time of its own, and colours only a terminal.
         tracing_subscriber::fmt()
             .without_time()
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
             .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
             .init();
         // One thread: a zlink server stays on the thread that runs it.
@@ -76,6 +77,9 @@ mod linux {
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
         let hal = Arc::new(DebianHal::new(ports));
+        // systemd names the HAL's runtime directory (`RuntimeDirectory=`), which it keeps across the
+        // HAL's restarts and empties at boot. Started by hand, the HAL keeps nothing.
+        let kept = std::env::var_os("RUNTIME_DIRECTORY").map(|dir| PathBuf::from(dir).join("upstream.json"));
         let server = HalServer::listen(hal.clone(), listener);
         if let Err(e) = systemd::ready() {
             tracing::warn!("can't tell systemd the HAL is ready: {e}");
@@ -84,6 +88,7 @@ mod linux {
             r = server.run_until(stopped()) => r.map_err(|e| e.to_string()),
             () = systemd::keep_alive() => Ok(()),
             r = hal.clock().run(timer) => r.map_err(|e| format!("the clock's timer failed: {e}")),
+            () = hal.watch_upstream(kept) => Ok(()),
         }
     }
 

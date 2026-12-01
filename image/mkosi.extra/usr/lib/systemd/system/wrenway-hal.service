@@ -20,10 +20,11 @@ WatchdogSec=30s
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 NoNewPrivileges=yes
 
-# Writes only here: its own runtime directory, kept across its restarts, and networkd's.
+# Writes only here: its own runtime directory, kept across its restarts, networkd's, and the
+# network sysctls it relies on (ProtectKernelTunables= leaves the rest of /proc/sys read-only).
 RuntimeDirectory=wrenway-hal
 RuntimeDirectoryPreserve=yes
-ReadWritePaths=/run/systemd/network
+ReadWritePaths=/run/systemd/network /proc/sys/net
 
 ProtectSystem=strict
 ProtectHome=yes

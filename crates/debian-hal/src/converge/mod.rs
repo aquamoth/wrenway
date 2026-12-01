@@ -1,0 +1,90 @@
+//! Convergers: each brings one tool's part of the box to what the renderer says, with the smallest
+//! change, and changes nothing when it is already so. What to change is worked out purely (each
+//! converger's `plan`, unit-tested); carrying it out is a thin edge.
+//!
+//! - [`networkd`]: writes only the files that differ and removes the ones that aren't the HAL's,
+//!   then `networkctl reload`, and reconfigures the links whose files changed.
+//! - [`rules`]: adds the HAL's missing rules first, then deletes every rule that isn't the HAL's
+//!   (the kernel's three stay), so moving the WAN leaves no moment without one.
+//! - [`sysctl`]: writes only the values that differ.
+//! - nftables: the ruleset is loaded whole, and only when it differs from the one the HAL loaded
+//!   last in this run.
+//!
+//! [`networks`] runs them in order, then reads the area back until it matches, within the core's
+//! time limit for the call.
+
+pub mod networkd;
+pub mod rules;
+pub mod sysctl;
+
+use std::time::{Duration, Instant};
+
+use crate::{
+    readback,
+    render::{Os, nftables::FLUSH},
+    tools,
+};
+
+/// How long a convergence waits for networkd before it fails: inside the core's 10 seconds.
+pub const SETTLE_WITHIN: Duration = Duration::from_secs(8);
+
+/// What the HAL remembers of its own convergences in this run.
+#[derive(Debug, Default)]
+pub struct Converged {
+    /// The nftables ruleset it loaded last.
+    nftables: Option<String>,
+}
+
+/// Converges the networks area to `os`, then reads it back until it matches. Fails, saying how
+/// the box still differs, when it doesn't within [`SETTLE_WITHIN`].
+pub async fn networks(os: &Os, converged: &mut Converged) -> Result<(), String> {
+    let started = Instant::now();
+    sysctl::converge(&os.sysctls)?;
+    networkd::converge(&os.networkd).await?;
+    rules::converge(&os.rules).await?;
+    nftables(&os.nftables, converged).await?;
+    settled(os, started + SETTLE_WITHIN).await
+}
+
+/// Loads `ruleset` unless it is the one the HAL loaded last. After a restart the HAL remembers none,
+/// so it loads it unless nft lists the same ruleset now.
+async fn nftables(ruleset: &str, converged: &mut Converged) -> Result<(), String> {
+    let loaded = match &converged.nftables {
+        Some(last) => last == ruleset,
+        None => tools::run("nft", &["list", "ruleset"]).await?.trim() == ruleset.trim_start_matches(FLUSH).trim(),
+    };
+    if !loaded {
+        tracing::info!("loading the nftables ruleset");
+        tools::run_with_input("nft", &["-f", "-"], Some(ruleset)).await?;
+    }
+    converged.nftables = Some(ruleset.into());
+    Ok(())
+}
+
+/// Reads the networks area back until it matches `os`, or `deadline` passes. A link networkd left
+/// unmanaged (as it may leave a port that just left the bridge) is reconfigured.
+async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
+    let mut nudged = Instant::now();
+    loop {
+        let seen = tools::seen().await?;
+        let differences = readback::networks(os, &seen);
+        if differences.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the networks area didn't converge: {}", differences.join("; ")));
+        }
+        let unmanaged: Vec<&str> = seen
+            .networkd
+            .iter()
+            .filter(|l| l.state == "unmanaged" && os.networkd.links.contains_key(&l.name))
+            .map(|l| l.name.as_str())
+            .collect();
+        if !unmanaged.is_empty() && nudged.elapsed() > Duration::from_secs(1) {
+            tracing::info!("networkd left {} unmanaged: reconfiguring", unmanaged.join(", "));
+            networkd::reconfigure(&unmanaged).await?;
+            nudged = Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

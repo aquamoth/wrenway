@@ -3,8 +3,8 @@
 //! Each test starts a [`Testbed`]: a container of the HAL's platform (`debian:trixie`, with systemd
 //! as PID 1, the shipped image's packages and files, and no outside network), with the HAL running
 //! in it under its own units. The container's network namespace is the box; each port is a veth,
-//! `wp1` to `wp3`, whose far end is plugged into a namespace of its own: a client, and later the
-//! ISP, a switch or a foreign router. A test never writes `ip` commands: the testbed names each
+//! `wp1` to `wp3`, whose far end is plugged into a namespace of its own: a client or the ISP,
+//! and later a switch or a foreign router. A test never writes `ip` commands: the testbed names each
 //! piece once, here.
 //!
 //! The suite plays the core with [`Core`], over the HAL's socket, through the contract only. It
@@ -24,4 +24,4 @@ mod image;
 mod podman;
 
 pub use core_end::Core;
-pub use testbed::{Client, Flow, Testbed};
+pub use testbed::{Client, Flow, INTERNET, ISP_ROUTER, Testbed};

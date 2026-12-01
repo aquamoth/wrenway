@@ -102,6 +102,10 @@ _Avoid_: unmanaged, unsupported
 The network on the appliance's LAN side, which its DHCP server hands out addresses from; the appliance takes its first address. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one; from Activate on it stays.
 _Avoid_: LAN range, local network (as a name for it)
 
+**LAN bridge**:
+The served ports joined into one network on the box, holding the appliance's address in the LAN subnet. A port is served when the appliance's DHCP server hands out addresses on it: every port but the WAN and those where another router does. Every other port takes a lease from upstream, each in a routing table of its own, and only the WAN's carries the box's traffic out.
+_Avoid_: LAN interface, LAN switch (a switch is the household's)
+
 **Scan**:
 Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN subnet. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
 _Avoid_: search, network discovery (as a feature name)

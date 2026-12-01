@@ -1,39 +1,118 @@
 //! The contract, as the Debian HAL answers it.
 //!
-//! So far it answers the handshake with its ports, and the clock: the time now, and readings on the
-//! observation stream when the alarm goes off or the clock jumps. Every area it doesn't converge
-//! yet is refused, saying so, so a core sees at once what is missing. Each area gets a module of its
-//! own as it is built, and its `apply_*` call here.
+//! It answers the handshake with its ports and the clock (the time now, and readings on the
+//! observation stream when the alarm goes off or the clock jumps), reports what each port sees
+//! upstream, and converges the networks area, with the DHCP area's ports forming the LAN bridge. Every area it doesn't converge
+//! yet is refused, saying so, so a core sees at once what is missing. Each area gets a module of
+//! its own as it is built, and its `apply_*` call here.
+//!
+//! An area is converged under one lock, so two calls never converge at once: each renders the
+//! whole desired state, converges, and reads the area back before it answers.
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
+use tokio::sync::Mutex;
 use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation,
-    RateLimits, Reachability,
+    RateLimits, Reachability, Time,
 };
 
-use crate::{clock::Clock, ports::Port};
+use crate::{
+    clock::Clock,
+    converge::{self, Converged},
+    observations::Observations,
+    ports::Port,
+    readback,
+    render::{self, Desired},
+    tools,
+    upstream::Obtained,
+};
 
 /// What the HAL tells the core it is.
 pub const PRODUCT: &str = "wrenway-debian-hal";
+
+/// How often the HAL looks at what each port sees upstream.
+pub const LOOK_UPSTREAM_EVERY: Duration = Duration::from_secs(1);
 
 /// The Debian HAL. It holds no business logic and keeps nothing between boots.
 pub struct DebianHal {
     ports: Vec<Port>,
     clock: Clock,
+    areas: Mutex<Areas>,
+    observations: Arc<Observations>,
+}
+
+/// What the core has handed this run, and what the HAL remembers of converging it.
+#[derive(Default)]
+struct Areas {
+    /// The networks area, once handed: nothing is converged before it.
+    networks: Option<Networks>,
+    /// The DHCP area, once handed: its ports form the LAN bridge. Until then the bridge keeps the
+    /// ports it has.
+    dhcp: Option<Dhcp>,
+    converged: Converged,
 }
 
 impl DebianHal {
     /// The HAL of a box with these ports. Making it changes nothing on the box: the HAL waits for
     /// the core.
     pub fn new(ports: Vec<Port>) -> Self {
-        DebianHal { ports, clock: Clock::default() }
+        DebianHal { ports, clock: Clock::default(), areas: Mutex::default(), observations: Arc::default() }
     }
 
     /// Its clock, which the program runs on the box's timer ([`Clock::run`]).
     pub fn clock(&self) -> &Clock {
         &self.clock
+    }
+
+    /// Looks at what each port sees upstream every [`LOOK_UPSTREAM_EVERY`], for as long as the HAL
+    /// runs, and reports each change. When the HAL first got each lease is kept in `kept` (a file
+    /// in its runtime directory) when there is one, so it survives the HAL's restarts.
+    pub async fn watch_upstream(&self, kept: Option<PathBuf>) {
+        let mut obtained: Obtained = kept
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let mut every = tokio::time::interval(LOOK_UPSTREAM_EVERY);
+        loop {
+            every.tick().await;
+            let links = match tools::networkd_links().await {
+                Ok(links) => links,
+                Err(e) => {
+                    // networkd isn't up yet, or is restarting: what the ports saw last stands.
+                    tracing::debug!("can't read networkd's links: {e}");
+                    continue;
+                }
+            };
+            let before = obtained.clone();
+            let upstreams = obtained.upstreams(&self.ports, &links, Time(jiff::Timestamp::now()));
+            if let Some(path) = kept.as_ref().filter(|_| obtained != before) {
+                let json = serde_json::to_string(&obtained).expect("JSON");
+                if let Err(e) = std::fs::write(path, json) {
+                    tracing::warn!("{}: {e}", path.display());
+                }
+            }
+            self.observations.upstreams(upstreams);
+        }
+    }
+
+    /// Converges the networks area, once it has been handed, to `areas`.
+    async fn converge_networks(&self, areas: &mut Areas) -> Result<(), HalError> {
+        let Some(networks) = areas.networks.clone() else { return Ok(()) };
+        let dhcp = match &areas.dhcp {
+            Some(dhcp) => dhcp.clone(),
+            None => Dhcp { ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, &self.ports) },
+        };
+        let desired = Desired { networks, dhcp };
+        let os = render::render(&desired, &self.ports).map_err(HalError::Failed)?;
+        converge::networks(&os, &mut areas.converged).await.map_err(|e| {
+            tracing::error!("{e}");
+            HalError::Failed(e)
+        })
     }
 }
 
@@ -57,14 +136,17 @@ impl Hal for DebianHal {
     }
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
-        // Only the clock is observed yet. Its readings are about their moment, so a new observer
-        // hears only those after it. The stream stays open until the HAL goes away.
+        // The clock's readings are about their moment, so a new observer hears only those after it.
+        // The stream stays open until the HAL goes away.
         let readings = BroadcastStream::new(self.clock.readings()).filter_map(|r| async { r.ok() });
-        Ok(readings.map(Observation::clock).boxed())
+        let known_then_live = self.observations.observe().await;
+        Ok(futures_util::stream::select(known_then_live, readings.map(Observation::clock)).boxed())
     }
 
-    async fn apply_networks(&self, _: Networks) -> Result<(), HalError> {
-        Err(not_yet("networks"))
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        let mut areas = self.areas.lock().await;
+        areas.networks = Some(desired);
+        self.converge_networks(&mut areas).await
     }
 
     async fn apply_reachability(&self, _: Reachability) -> Result<(), HalError> {
@@ -75,8 +157,12 @@ impl Hal for DebianHal {
         Err(not_yet("rate limits"))
     }
 
-    async fn apply_dhcp(&self, _: Dhcp) -> Result<(), HalError> {
-        Err(not_yet("DHCP"))
+    /// So far the DHCP area's ports only form the LAN bridge (with the networks area, once it is
+    /// handed); the DHCP server itself comes later.
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        let mut areas = self.areas.lock().await;
+        areas.dhcp = Some(desired);
+        self.converge_networks(&mut areas).await
     }
 
     async fn apply_internet_off(&self, _: InternetOff) -> Result<(), HalError> {
@@ -116,9 +202,12 @@ mod tests {
         let refused = hal.apply_reachability(Reachability::default()).await.unwrap_err();
 
         assert_eq!(refused, HalError::Failed("the Debian HAL doesn't converge the reachability area yet".into()));
-        assert!(hal.apply_networks(Networks::default()).await.is_err());
         assert!(hal.apply_rate_limits(RateLimits::default()).await.is_err());
-        assert!(hal.apply_dhcp(Dhcp::default()).await.is_err());
         assert!(hal.apply_internet_off(InternetOff::default()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_dhcp_areas_ports_wait_for_the_networks_area_and_change_nothing_before_it() {
+        assert_eq!(hal().apply_dhcp(Dhcp { ports: vec![1, 2] }).await, Ok(()));
     }
 }

@@ -1,0 +1,179 @@
+//! What `ip -j` lists: the routing rules (`ip -j -N rule show`), and each link with its bridge and
+//! its IPv4 addresses (`ip -j address show`). Only the compared fields are kept.
+
+use std::{collections::BTreeMap, net::Ipv4Addr};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::render::Rule;
+
+/// A routing rule as listed: the fields a rule of the HAL's has, and anything else it matches on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenRule {
+    pub priority: u32,
+    /// Its table by number; `None` for a rule with another action, such as `unreachable`.
+    pub table: Option<u32>,
+    pub suppress_prefixlength: Option<u8>,
+    /// What else it matches on or does (`oif`, `fwmark`, `from` a prefix, …), as listed.
+    pub more: BTreeMap<String, Value>,
+}
+
+impl SeenRule {
+    /// The rule, when it is one of the shape the HAL writes: from anywhere, to a table.
+    pub fn plain(&self) -> Option<Rule> {
+        let table = self.table.filter(|_| self.more.is_empty())?;
+        Some(Rule { priority: self.priority, table, suppress_prefixlength: self.suppress_prefixlength })
+    }
+
+    /// Whether it is one of the kernel's three, which nobody owns: `local`, `main` and `default`.
+    pub fn is_the_kernels(&self) -> bool {
+        matches!(self.plain(), Some(Rule { priority: 0, table: 255, suppress_prefixlength: None }))
+            || matches!(self.plain(), Some(Rule { priority: 32766, table: 254, suppress_prefixlength: None }))
+            || matches!(self.plain(), Some(Rule { priority: 32767, table: 253, suppress_prefixlength: None }))
+    }
+}
+
+impl std::fmt::Display for SeenRule {
+    /// As the HAL would write it, or as listed with whatever else it matches on.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.plain() {
+            Some(rule) => write!(f, "{rule}"),
+            None => {
+                let more = serde_json::to_string(&self.more).unwrap_or_default();
+                let table = self.table.map(|t| format!(" lookup {t}")).unwrap_or_default();
+                write!(f, "priority {}:{table} {more}", self.priority)
+            }
+        }
+    }
+}
+
+/// The rules in `ip -j -N rule show`'s output. With `-N` the table comes as a number, though in a
+/// string (`"table": "101"`).
+pub fn rules(json: &str) -> Result<Vec<SeenRule>, String> {
+    #[derive(Deserialize)]
+    struct Listed {
+        priority: u32,
+        table: Option<String>,
+        suppress_prefixlen: Option<u8>,
+        #[serde(flatten)]
+        more: BTreeMap<String, Value>,
+    }
+    let listed: Vec<Listed> = serde_json::from_str(json).map_err(|e| format!("ip rule's listing: {e}"))?;
+    listed
+        .into_iter()
+        .map(|l| {
+            let table = l.table.map(|t| t.parse().map_err(|_| format!("ip rule listed table {t:?}"))).transpose()?;
+            let mut more = l.more;
+            // From anywhere is no match at all, and who added it is no part of what it does.
+            if more.get("src").is_some_and(|s| s == "all") {
+                more.remove("src");
+            }
+            more.remove("protocol");
+            Ok(SeenRule { priority: l.priority, table, suppress_prefixlength: l.suppress_prefixlen, more })
+        })
+        .collect()
+}
+
+/// A link as `ip -j address show` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub name: String,
+    /// The bridge it is in, if any.
+    pub master: Option<String>,
+    /// Its IPv4 addresses, each with its prefix length.
+    pub ipv4: Vec<(Ipv4Addr, u8)>,
+}
+
+/// The links in `ip -j address show`'s output.
+pub fn links(json: &str) -> Result<Vec<Link>, String> {
+    #[derive(Deserialize)]
+    struct Listed {
+        ifname: String,
+        master: Option<String>,
+        #[serde(default)]
+        addr_info: Vec<Address>,
+    }
+    #[derive(Deserialize)]
+    struct Address {
+        family: String,
+        local: String,
+        prefixlen: u8,
+    }
+    let listed: Vec<Listed> = serde_json::from_str(json).map_err(|e| format!("ip address's listing: {e}"))?;
+    listed
+        .into_iter()
+        .map(|l| {
+            let ipv4 = l
+                .addr_info
+                .iter()
+                .filter(|a| a.family == "inet")
+                .map(|a| Ok((a.local.parse().map_err(|_| format!("ip listed address {:?}", a.local))?, a.prefixlen)))
+                .collect::<Result<_, String>>()?;
+            Ok(Link { name: l.ifname, master: l.master, ipv4 })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RULES: &str = include_str!("../../testdata/ip-rule.json");
+    const ADDRESSES: &str = include_str!("../../testdata/ip-addr.json");
+
+    #[test]
+    fn the_rules_read_with_their_tables_as_numbers_and_the_kernels_three_are_told_apart() {
+        let rules = rules(RULES).unwrap();
+
+        let plain: Vec<Option<Rule>> = rules.iter().map(SeenRule::plain).collect();
+        let rule = |priority, table, suppress_prefixlength| Some(Rule { priority, table, suppress_prefixlength });
+        assert_eq!(
+            plain,
+            [
+                rule(0, 255, None),
+                rule(1000, 254, Some(0)),
+                rule(1001, 101, None),
+                rule(32766, 254, None),
+                rule(32767, 253, None)
+            ]
+        );
+        let kernels: Vec<u32> = rules.iter().filter(|r| r.is_the_kernels()).map(|r| r.priority).collect();
+        assert_eq!(kernels, [0, 32766, 32767]);
+    }
+
+    #[test]
+    fn a_rule_that_matches_on_more_is_none_of_the_shape_the_hal_writes() {
+        let rules = rules(
+            r#"[{"priority":900,"src":"all","oif":"wp1","table":"101"},
+                {"priority":901,"src":"192.0.2.0","srclen":24,"table":"254","protocol":"4"},
+                {"priority":902,"src":"all","action":"unreachable"},
+                {"priority":903,"src":"all","table":"254","protocol":"4"}]"#,
+        )
+        .unwrap();
+
+        let plain: Vec<Option<Rule>> = rules.iter().map(SeenRule::plain).collect();
+        assert_eq!(plain, [None, None, None, Some(Rule { priority: 903, table: 254, suppress_prefixlength: None })]);
+    }
+
+    #[test]
+    fn each_link_reads_with_its_bridge_and_its_ipv4_addresses() {
+        let links = links(ADDRESSES).unwrap();
+
+        let link = |name: &str, master: Option<&str>, ipv4: &[(&str, u8)]| Link {
+            name: name.into(),
+            master: master.map(String::from),
+            ipv4: ipv4.iter().map(|(a, p)| (a.parse().unwrap(), *p)).collect(),
+        };
+        assert_eq!(
+            links,
+            [
+                link("lo", None, &[("127.0.0.1", 8)]),
+                link("wp1", None, &[("198.51.100.192", 24)]),
+                link("wp2", Some("lan"), &[]),
+                link("wp3", None, &[]),
+                link("lan", None, &[("192.168.37.1", 24)]),
+            ]
+        );
+    }
+}

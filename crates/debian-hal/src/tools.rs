@@ -1,0 +1,74 @@
+//! Running the OS's own tools (`ip`, `nft`, `networkctl`), and reading what they list. A thin
+//! edge: what the output means is the readback's (pure) business.
+
+use std::{collections::BTreeMap, process::Stdio};
+
+use tokio::io::AsyncWriteExt;
+
+use crate::{
+    readback::{Seen, ip, networkd},
+    render::networkd::DIRECTORY,
+};
+
+/// `program ARGS`, waited for: its output, or why it failed.
+pub async fn run<S: AsRef<str>>(program: &str, args: &[S]) -> Result<String, String> {
+    run_with_input(program, args, None).await
+}
+
+/// `program ARGS`, with `input` on its standard input when there is some.
+pub async fn run_with_input<S: AsRef<str>>(program: &str, args: &[S], input: Option<&str>) -> Result<String, String> {
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    let command = || format!("{program} {}", args.join(" "));
+    let mut child = tokio::process::Command::new(program)
+        .args(&args)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("can't run {}: {e}", command()))?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin.write_all(input.as_bytes()).await.map_err(|e| format!("{}: {e}", command()))?;
+    }
+    let out = child.wait_with_output().await.map_err(|e| format!("{}: {e}", command()))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("{} failed ({}): {}", command(), out.status, String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// networkd's description of its links, from `networkctl` (its `Describe` over D-Bus).
+pub async fn networkd_links() -> Result<Vec<networkd::Link>, String> {
+    networkd::links(&run("networkctl", &["--json=short", "status"]).await?)
+}
+
+/// Each file in networkd's runtime directory, by its name. A directory that isn't there holds none.
+pub fn networkd_files() -> Result<BTreeMap<String, String>, String> {
+    let entries = match std::fs::read_dir(DIRECTORY) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("{DIRECTORY}: {e}")),
+    };
+    let mut files = BTreeMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{DIRECTORY}: {e}"))?;
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        files.insert(name, text);
+    }
+    Ok(files)
+}
+
+/// What the tools list now, for the networks area's readback.
+pub async fn seen() -> Result<Seen, String> {
+    Ok(Seen {
+        rules: ip::rules(&run("ip", &["-j", "-N", "rule", "show"]).await?)?,
+        links: ip::links(&run("ip", &["-j", "address", "show"]).await?)?,
+        networkd: networkd_links().await?,
+        files: networkd_files()?,
+    })
+}

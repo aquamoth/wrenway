@@ -1,0 +1,282 @@
+//! The renderer (pure): the whole desired state of every area the HAL has been handed, and the
+//! facts it knows (its ports), in; the OS configuration out, as each tool takes it. It decides
+//! nothing the core hasn't: it only says how the box carries the desired state out.
+//!
+//! So far it renders the networks area (with the DHCP area's ports, which form the LAN bridge):
+//!
+//! - **networkd's files** ([`networkd`]): the LAN bridge holding the LAN address, each served port
+//!   in it, and a DHCP client on every other port, each lease in a routing table of its own;
+//! - **the routing rules** the HAL owns: the connected routes in `main` first, then the WAN's
+//!   table, so the WAN port's lease is the one default route;
+//! - **the nftables ruleset** ([`nftables`]): NAT out of the WAN port;
+//! - **the sysctls** the HAL relies on, each set, never assumed.
+//!
+//! Later areas add to [`Desired`], to [`Os`] and to the rendering of the tools they share.
+
+pub mod networkd;
+pub mod nftables;
+
+use std::{collections::BTreeSet, net::Ipv4Addr};
+
+use wrenway_hal::{Dhcp, Networks};
+
+use crate::ports::Port;
+
+/// The LAN bridge: the served ports form it, and it holds the LAN address.
+pub const BRIDGE: &str = "lan";
+
+/// The routing table of the lease on port N is `TABLES + N`: 101 for port 1.
+pub const TABLES: u32 = 100;
+
+/// The rule that looks up `main` first, without its default route, so the connected routes (the
+/// LAN subnet) win over the WAN's default route.
+pub const MAIN_FIRST: u32 = 1000;
+
+/// The one rule that picks the WAN: its lease's table, right after [`MAIN_FIRST`].
+pub const WAN_PICK: u32 = 1001;
+
+/// The `main` routing table.
+pub const MAIN: u32 = 254;
+
+/// The whole desired state the HAL has been handed, area by area.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Desired {
+    /// The networks area: the WAN port and the LAN subnet.
+    pub networks: Networks,
+    /// The DHCP area: its ports, which form the LAN bridge with the WAN left out. Empty until the
+    /// core hands it.
+    pub dhcp: Dhcp,
+}
+
+/// The OS configuration that carries the desired state out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Os {
+    /// networkd's files, each by its name in its directory, and the links they configure.
+    pub networkd: networkd::Files,
+    /// The LAN bridge: its address, and the interfaces in it.
+    pub bridge: Bridge,
+    /// The routing rules the HAL owns. Every other rule but the kernel's three is none of the HAL's.
+    pub rules: BTreeSet<Rule>,
+    /// The whole nftables ruleset, as `nft -f` takes it.
+    pub nftables: String,
+    /// The sysctls the HAL relies on.
+    pub sysctls: Vec<Sysctl>,
+}
+
+/// The LAN bridge as it should be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bridge {
+    /// The appliance's own address on the LAN, the only IPv4 address on the bridge.
+    pub address: Ipv4Addr,
+    /// The LAN subnet's prefix length.
+    pub prefix: u8,
+    /// The interfaces of the served ports that are plugged in now.
+    pub members: BTreeSet<String>,
+}
+
+/// A routing rule: from any source, at `priority`, look up `table`, ignoring routes whose prefix
+/// is no longer than `suppress_prefixlength` when it is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Rule {
+    pub priority: u32,
+    pub table: u32,
+    pub suppress_prefixlength: Option<u8>,
+}
+
+impl std::fmt::Display for Rule {
+    /// As `ip rule` would add it, after the priority: `priority 1001: lookup 101`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "priority {}: lookup {}", self.priority, self.table)?;
+        match self.suppress_prefixlength {
+            Some(length) => write!(f, " suppress_prefixlength {length}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A sysctl the HAL sets, by its path under `/proc/sys` (`net/ipv4/ip_forward`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sysctl {
+    pub path: String,
+    pub value: String,
+    /// What the HAL does when the kernel doesn't offer it here.
+    pub if_missing: IfMissing,
+}
+
+/// What the HAL does about a sysctl the kernel doesn't offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfMissing {
+    /// The HAL can't do without it: converging fails.
+    Fail,
+    /// The HAL does without it, saying so: the neighbour table's thresholds exist only in the
+    /// first network namespace, so a container has none.
+    Warn,
+    /// It is an interface's, and the interface isn't there now. One made later takes `default`'s.
+    Skip,
+}
+
+impl Sysctl {
+    fn set(path: impl Into<String>, value: impl Into<String>) -> Self {
+        Sysctl { path: path.into(), value: value.into(), if_missing: IfMissing::Fail }
+    }
+}
+
+/// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
+/// LAN address isn't an IPv4 address with a prefix length from 1 to 30.
+pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
+    let networks = &desired.networks;
+    let address: Ipv4Addr = networks
+        .lan_address
+        .parse()
+        .map_err(|_| format!("the LAN address {:?} isn't an IPv4 address", networks.lan_address))?;
+    if !(1..=30).contains(&networks.lan_prefix) {
+        return Err(format!("the LAN prefix length {} isn't from 1 to 30", networks.lan_prefix));
+    }
+    let wan = networks.wan.and_then(|wan| ports.iter().find(|p| p.number == wan));
+    let served = |port: &Port| Some(port.number) != networks.wan && desired.dhcp.ports.contains(&port.number);
+
+    let lan = networkd::Lan { address, prefix: networks.lan_prefix };
+    let networkd = networkd::files(&lan, ports, served);
+    let members = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
+
+    let mut rules = BTreeSet::from([Rule { priority: MAIN_FIRST, table: MAIN, suppress_prefixlength: Some(0) }]);
+    if let Some(wan) = networks.wan {
+        rules.insert(Rule { priority: WAN_PICK, table: TABLES + wan, suppress_prefixlength: None });
+    }
+
+    Ok(Os {
+        networkd,
+        bridge: Bridge { address, prefix: networks.lan_prefix, members },
+        rules,
+        nftables: nftables::ruleset(wan.and_then(|p| p.interface.as_deref())),
+        sysctls: sysctls(ports),
+    })
+}
+
+/// Forwarding on, reverse-path filtering off everywhere (a reply on a port that isn't the WAN
+/// would be dropped by it), IPv6 off, and room in the neighbour table for every device to stay.
+/// A new interface takes `default`'s values, and one that exists keeps its own, so each port and
+/// the bridge get theirs too.
+fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
+    let mut sysctls = vec![
+        Sysctl::set("net/ipv4/ip_forward", "1"),
+        Sysctl::set("net/ipv4/conf/all/rp_filter", "0"),
+        Sysctl::set("net/ipv4/conf/default/rp_filter", "0"),
+    ];
+    let interfaces = ports.iter().filter_map(|p| p.interface.as_deref()).chain([BRIDGE]);
+    sysctls.extend(
+        interfaces.map(|i| Sysctl {
+            if_missing: IfMissing::Skip,
+            ..Sysctl::set(format!("net/ipv4/conf/{i}/rp_filter"), "0")
+        }),
+    );
+    sysctls.extend([
+        Sysctl::set("net/ipv6/conf/all/disable_ipv6", "1"),
+        Sysctl::set("net/ipv6/conf/default/disable_ipv6", "1"),
+        Sysctl { if_missing: IfMissing::Warn, ..Sysctl::set("net/ipv4/neigh/default/gc_thresh1", "512") },
+    ]);
+    sysctls
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::ports::Nic;
+
+    /// The behaviour suite's box: three ports, all plugged in.
+    pub fn ports() -> Vec<Port> {
+        (1..=3)
+            .map(|n| Port { number: n, nic: Nic::Name(format!("wp{n}")), interface: Some(format!("wp{n}")) })
+            .collect()
+    }
+
+    pub fn desired(wan: Option<u32>, served: &[u32]) -> Desired {
+        Desired {
+            networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24 },
+            dhcp: Dhcp { ports: served.to_vec() },
+        }
+    }
+
+    #[test]
+    fn the_served_ports_but_the_wan_form_the_bridge_which_holds_the_lan_address() {
+        let os = render(&desired(Some(1), &[1, 2, 3]), &ports()).unwrap();
+
+        assert_eq!(
+            os.bridge,
+            Bridge {
+                address: "192.168.37.1".parse().unwrap(),
+                prefix: 24,
+                members: ["wp2".to_string(), "wp3".to_string()].into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_unplugged_served_port_is_in_no_bridge_until_it_has_an_interface() {
+        let mut ports = ports();
+        ports[2].interface = None;
+
+        let os = render(&desired(Some(1), &[2, 3]), &ports).unwrap();
+
+        assert_eq!(os.bridge.members, ["wp2".to_string()].into());
+    }
+
+    #[test]
+    fn main_comes_first_without_its_default_route_then_the_wans_table() {
+        let os = render(&desired(Some(3), &[1, 2]), &ports()).unwrap();
+
+        assert_eq!(
+            os.rules,
+            [
+                Rule { priority: 1000, table: 254, suppress_prefixlength: Some(0) },
+                Rule { priority: 1001, table: 103, suppress_prefixlength: None },
+            ]
+            .into()
+        );
+    }
+
+    #[test]
+    fn with_no_wan_no_table_is_picked() {
+        let os = render(&desired(None, &[1, 2, 3]), &ports()).unwrap();
+
+        assert_eq!(os.rules, [Rule { priority: 1000, table: 254, suppress_prefixlength: Some(0) }].into());
+    }
+
+    #[test]
+    fn forwarding_is_on_reverse_path_filtering_off_on_every_interface_and_ipv6_off() {
+        let os = render(&desired(Some(1), &[2]), &ports()).unwrap();
+
+        let set: Vec<String> = os.sysctls.iter().map(|s| format!("{}={}", s.path, s.value)).collect();
+        assert_eq!(
+            set,
+            [
+                "net/ipv4/ip_forward=1",
+                "net/ipv4/conf/all/rp_filter=0",
+                "net/ipv4/conf/default/rp_filter=0",
+                "net/ipv4/conf/wp1/rp_filter=0",
+                "net/ipv4/conf/wp2/rp_filter=0",
+                "net/ipv4/conf/wp3/rp_filter=0",
+                "net/ipv4/conf/lan/rp_filter=0",
+                "net/ipv6/conf/all/disable_ipv6=1",
+                "net/ipv6/conf/default/disable_ipv6=1",
+                "net/ipv4/neigh/default/gc_thresh1=512",
+            ]
+        );
+        let warn: Vec<&str> =
+            os.sysctls.iter().filter(|s| s.if_missing == IfMissing::Warn).map(|s| s.path.as_str()).collect();
+        assert_eq!(warn, ["net/ipv4/neigh/default/gc_thresh1"], "a container has no neighbour thresholds");
+        let skip = os.sysctls.iter().filter(|s| s.if_missing == IfMissing::Skip).count();
+        assert_eq!(skip, 4, "the ports' and the bridge's own, while they aren't there");
+    }
+
+    #[test]
+    fn a_lan_address_that_isnt_ipv4_or_a_prefix_out_of_range_is_refused() {
+        let mut bad = desired(None, &[]);
+        bad.networks.lan_address = String::new();
+        assert_eq!(render(&bad, &ports()), Err("the LAN address \"\" isn't an IPv4 address".into()));
+
+        let mut bad = desired(None, &[]);
+        bad.networks.lan_prefix = 31;
+        assert_eq!(render(&bad, &ports()), Err("the LAN prefix length 31 isn't from 1 to 30".into()));
+    }
+}

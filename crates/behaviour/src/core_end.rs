@@ -6,7 +6,7 @@
 
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -24,11 +24,18 @@ pub(crate) struct Record {
     started: Instant,
     pub calls: Mutex<Vec<Value>>,
     pub observations: Mutex<Vec<Value>>,
+    /// The observations as they came, for a test to wait for.
+    heard: Mutex<Vec<Observation>>,
 }
 
 impl Record {
     pub fn new() -> Arc<Self> {
-        Arc::new(Record { started: Instant::now(), calls: Mutex::default(), observations: Mutex::default() })
+        Arc::new(Record {
+            started: Instant::now(),
+            calls: Mutex::default(),
+            observations: Mutex::default(),
+            heard: Mutex::default(),
+        })
     }
 
     fn stamp(&self, mut entry: Value) -> Value {
@@ -52,6 +59,7 @@ impl Record {
     fn observed(&self, observation: &Observation) {
         let entry = self.stamp(json!({ "observation": observation }));
         self.observations.lock().unwrap().push(entry);
+        self.heard.lock().unwrap().push(observation.clone());
     }
 }
 
@@ -74,6 +82,31 @@ impl Core {
         // The observations are recorded as they come, until the HAL goes away.
         tokio::spawn(async move { while stream.next().await.is_some() {} });
         Ok(handshake)
+    }
+
+    /// How many observations the core has heard so far, over every connection.
+    pub fn heard_so_far(&self) -> usize {
+        self.record.heard.lock().unwrap().len()
+    }
+
+    /// The first observation after the first `since` that `matches`, waiting up to `within` for it.
+    pub async fn heard(
+        &self,
+        since: usize,
+        within: Duration,
+        matches: impl Fn(&Observation) -> bool,
+    ) -> Result<Observation, String> {
+        let deadline = Instant::now() + within;
+        loop {
+            let found = self.record.heard.lock().unwrap().iter().skip(since).find(|o| matches(o)).cloned();
+            match found {
+                Some(observation) => return Ok(observation),
+                None if Instant::now() > deadline => {
+                    return Err(format!("no such observation within {} s", within.as_secs_f64()));
+                }
+                None => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
     }
 
     fn recorded<T: serde::Serialize>(
