@@ -24,6 +24,7 @@ use tokio::{
 use wrenway_hal::varlink::Endpoint;
 
 use crate::{
+    certificates::{CHECK_HOST, certificates},
     core_end::{Core, Record},
     dns,
     podman::{exec, exec_blocking, podman},
@@ -36,7 +37,7 @@ pub const PORTS: [u32; 3] = [1, 2, 3];
 /// The fake internet behind the ISP: one address, which answers on port 7.
 pub const INTERNET: &str = "203.0.113.10";
 
-/// The ISP's router and DHCP server, on the ISP's side of the WAN port.
+/// The ISP's router and DHCP and DNS server, on the ISP's side of the WAN port.
 pub const ISP_ROUTER: &str = "198.51.100.1";
 
 /// The ISP's DNS servers. Its DHCP server names the first, until a test has it name another
@@ -47,6 +48,21 @@ pub const ISP_DNS: [&str; 2] = ["198.51.100.53", "198.51.100.54"];
 
 /// What each of [`ISP_DNS`] answers for every name under `example.com`.
 pub const EXAMPLE_AT: [&str; 2] = ["203.0.113.53", "203.0.113.54"];
+
+/// A modem whose internet is down: its router and DHCP and DNS server.
+pub const DEAD_MODEM: &str = "192.0.2.1";
+
+/// Where, inside the container, the fake internet keeps its certificates.
+const INTERNET_FILES: &str = "/var/tmp/wrenway-internet";
+
+/// The certificate the fake internet serves HTTPS with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Https {
+    /// Signed by the run's test CA, which the box's trust store holds.
+    Trusted,
+    /// Self-signed, so no trust store knows it: what a captive upstream serves.
+    Unknown,
+}
 
 /// Where, inside the container, the evidence of a failing test is gathered.
 const EVIDENCE: &str = "/var/tmp/wrenway-evidence";
@@ -229,37 +245,55 @@ impl Testbed {
     /// two-minute leases from `198.51.100.100` up, naming itself the router and the first of
     /// [`ISP_DNS`] the DNS server, and behind which lie those DNS servers and the fake internet:
     /// [`INTERNET`], whose port 7 answers each line with the line and where it came from (`hello
-    /// from 198.51.100.150`), so a test sees the address NAT gave it.
+    /// from 198.51.100.150`), so a test sees the address NAT gave it, and whose port 443 serves
+    /// HTTPS for [`CHECK_HOST`] with a certificate from the run's test CA ([`Https::Trusted`]).
+    /// Both DNS servers answer [`CHECK_HOST`] with [`INTERNET`]. The box's trust store holds the
+    /// test CA from now on.
+    ///
+    /// Like a real one, the ISP answers ARP only for its addresses on the cable (its router's and its
+    /// DNS servers'), never for [`INTERNET`]: a box that took the internet for on-link wouldn't
+    /// reach it.
     ///
     /// The DHCP server listens on whichever `eth0` the namespace has, so it serves a cable moved to
     /// another port too.
     pub async fn plug_isp(&self, port: u32) {
+        let certificates = certificates();
         let [first, second] = ISP_DNS;
         let dns = |n: usize| {
             format!(
                 "systemd-run --quiet --unit=wrenway-isp-dns{n} nsenter --net=/run/netns/isp \
                    dnsmasq --keep-in-foreground --user=root --pid-file= --listen-address={} \
                      --bind-interfaces --no-resolv --no-hosts --local-ttl=600 --address=/example.com/{} \
-                     --log-queries\n",
+                     --address=/{CHECK_HOST}/{INTERNET} --log-queries\n",
                 ISP_DNS[n], EXAMPLE_AT[n]
             )
         };
         self.run(&format!(
             "set -e\n\
+             mkdir -p {INTERNET_FILES}\n\
+             cat > /usr/local/share/ca-certificates/wrenway-behaviour-test-ca.crt <<'END'\n{}END\n\
+             update-ca-certificates > /dev/null\n\
+             cat > {INTERNET_FILES}/trusted.pem <<'END'\n{}END\n\
+             cat > {INTERNET_FILES}/unknown.pem <<'END'\n{}END\n\
              ip netns add isp\n\
              nsenter --net=/run/netns/isp sh -ec '\
                ip link set lo up\n\
                ip address add {INTERNET}/32 dev lo\n\
                ip address add {first}/32 dev lo\n\
-               ip address add {second}/32 dev lo'\n\
+               ip address add {second}/32 dev lo\n\
+               echo 1 > /proc/sys/net/ipv4/conf/all/arp_ignore'\n\
              systemd-run --quiet --unit=wrenway-internet nsenter --net=/run/netns/isp \
                socat TCP-LISTEN:7,bind={INTERNET},reuseaddr,fork \
                'SYSTEM:while read line; do echo \"$line from $SOCAT_PEERADDR\"; done'\n\
              {}{}",
+            certificates.ca,
+            certificates.trusted,
+            certificates.unknown,
             dns(0),
             dns(1)
         ))
         .await;
+        self.serve_https(Https::Trusted).await;
         self.isp_into(port).await;
         self.run(&isp_dhcp(first)).await;
     }
@@ -268,6 +302,54 @@ impl Testbed {
     /// servers does. A lease the box holds keeps the old one until the box asks again.
     pub async fn isp_names_dns(&self, dns: &str) {
         self.run(&format!("systemctl stop wrenway-isp-dhcp\n{}", isp_dhcp(dns))).await;
+    }
+
+    /// The fake internet serves HTTPS for [`CHECK_HOST`] on [`INTERNET`]'s port 443 with
+    /// `certificate` from now on, in place of what it served before.
+    pub async fn serve_https(&self, certificate: Https) {
+        let file = match certificate {
+            Https::Trusted => "trusted.pem",
+            Https::Unknown => "unknown.pem",
+        };
+        self.run(&format!(
+            "systemctl stop wrenway-https 2>/dev/null || true\n\
+             systemd-run --quiet --collect --unit=wrenway-https nsenter --net=/run/netns/isp \
+               socat OPENSSL-LISTEN:443,bind={INTERNET},reuseaddr,fork,cert={INTERNET_FILES}/{file},verify=0 \
+               EXEC:cat\n\
+             for i in $(seq 50); do \
+               nsenter --net=/run/netns/isp ss -Hltn 'sport = :443' | grep -q . && exit 0; sleep 0.1; \
+             done\n\
+             echo the fake internet never served HTTPS; exit 1\n"
+        ))
+        .await;
+    }
+
+    /// The fake internet stops serving HTTPS, as an internet that is down beyond a modem that still
+    /// hands out leases and answers DNS.
+    pub async fn stop_https(&self) {
+        self.run("systemctl stop wrenway-https").await;
+    }
+
+    /// Plugs a modem whose internet is down into `port`: a namespace, `modem`, whose DHCP server
+    /// ([`DEAD_MODEM`]) hands out leases from `192.0.2.100` up, naming itself the router and the DNS
+    /// server. Its DNS answers [`CHECK_HOST`] with [`INTERNET`], which nothing behind it reaches.
+    pub async fn plug_dead_modem(&self, port: u32) {
+        self.run(&format!(
+            "set -e\n\
+             ip netns add modem\n\
+             nsenter --net=/run/netns/unplugged ip link set cable{port} netns modem\n\
+             nsenter --net=/run/netns/modem sh -ec '\
+               ip link set lo up\n\
+               ip link set cable{port} name eth0\n\
+               ip address add {DEAD_MODEM}/24 dev eth0\n\
+               ip link set eth0 up'\n\
+             systemd-run --quiet --unit=wrenway-modem-dhcp nsenter --net=/run/netns/modem \
+               dnsmasq --keep-in-foreground --user=root --interface=eth0 \
+                 --no-resolv --no-hosts --address=/{CHECK_HOST}/{INTERNET} \
+                 --dhcp-range=192.0.2.100,192.0.2.199,2m --dhcp-option=option:router,{DEAD_MODEM} \
+                 --dhcp-option=option:dns-server,{DEAD_MODEM} --leasefile-ro --pid-file= --log-dhcp\n"
+        ))
+        .await;
     }
 
     /// Moves the ISP's cable to `port`, as an owner plugging the modem into another port does.
@@ -342,12 +424,15 @@ impl Testbed {
 
     /// The ISP's end of `port`'s cable, into the ISP's namespace.
     async fn isp_into(&self, port: u32) {
+        let [first, second] = ISP_DNS;
         self.run(&format!(
             "set -e\n\
              nsenter --net=/run/netns/unplugged ip link set cable{port} netns isp\n\
              nsenter --net=/run/netns/isp sh -ec '\
                ip link set cable{port} name eth0\n\
                ip address add {ISP_ROUTER}/24 dev eth0\n\
+               ip address add {first}/32 dev eth0\n\
+               ip address add {second}/32 dev eth0\n\
                ip link set eth0 up'\n"
         ))
         .await;

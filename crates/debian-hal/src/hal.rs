@@ -2,10 +2,11 @@
 //!
 //! It answers the handshake with its ports and the clock (the time now, and readings on the
 //! observation stream when the alarm goes off or the clock jumps), reports what each port sees
-//! upstream and each lease its DHCP server hands out, and converges the networks area and the DHCP
-//! area: the DHCP area's ports form the LAN bridge, which dnsmasq serves. Every area it doesn't
-//! converge yet is refused, saying so, so a core sees at once what is missing. Each area gets a
-//! module of its own as it is built, and its `apply_*` call here.
+//! upstream and whether the internet check passes over each lease, and each lease its DHCP server
+//! hands out, and converges the networks area and the DHCP area: the DHCP area's ports form the
+//! LAN bridge, which dnsmasq serves. Every area it doesn't converge yet is refused, saying so, so a
+//! core sees at once what is missing. Each area gets a module of its own as it is built, and its
+//! `apply_*` call here.
 //!
 //! The resolver, a standing rule, follows the networks area (Unbound listens on the LAN address)
 //! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
@@ -13,10 +14,20 @@
 //! An area is converged under one lock, so two calls never converge at once: each renders the
 //! whole desired state, converges, and reads the area back before it answers.
 
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    net::Ipv4Addr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
-use futures_util::{StreamExt, stream::BoxStream};
+use futures_util::{
+    StreamExt,
+    future::BoxFuture,
+    stream::{BoxStream, FuturesUnordered},
+};
 use tokio::sync::Mutex;
 use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
@@ -27,12 +38,13 @@ use wrenway_hal::{
 use crate::{
     clock::Clock,
     converge::{self, Converged},
+    internet::{self, Schedule},
     observations::Observations,
     ports::Port,
     readback,
     render::{self, Desired},
     tools,
-    upstream::{self, Obtained},
+    upstream::{self, Held, LeaseId, Obtained},
 };
 
 /// What the HAL tells the core it is.
@@ -74,18 +86,44 @@ impl DebianHal {
         &self.clock
     }
 
-    /// Looks at what each port sees upstream every [`LOOK_UPSTREAM_EVERY`], for as long as the HAL
-    /// runs, and reports each change. When the HAL first got each lease is kept in `kept` (a file
-    /// in its runtime directory) when there is one, so it survives the HAL's restarts.
+    /// Looks at what each port sees upstream every [`LOOK_UPSTREAM_EVERY`], and as each internet
+    /// check ends, for as long as the HAL runs, and reports each change. The internet check runs
+    /// over each lease when [`Schedule`] says. What the HAL knows of each lease is kept in `kept` (a
+    /// file in its runtime directory) when there is one, so it survives the HAL's restarts.
     pub async fn watch_upstream(&self, kept: Option<PathBuf>) {
         let mut obtained: Obtained = kept
             .as_ref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
+        let mut saved = obtained.clone();
+        let mut schedule = Schedule::default();
+        let mut checks: FuturesUnordered<BoxFuture<'static, (Held, Result<(), String>)>> = FuturesUnordered::new();
+        // Why each port's check failed last, while it fails.
+        let mut failing: BTreeMap<u32, String> = BTreeMap::new();
         let mut every = tokio::time::interval(LOOK_UPSTREAM_EVERY);
         loop {
-            every.tick().await;
+            tokio::select! {
+                _ = every.tick() => {}
+                Some((held, result)) = checks.next(), if !checks.is_empty() => {
+                    let lease = LeaseId::from(&held.lease);
+                    let passed = result.is_ok();
+                    schedule.ended(held.port, lease, passed, Instant::now());
+                    let changed = obtained.checked(held.port, lease, passed, Time(jiff::Timestamp::now()));
+                    // Each pass after a failure is logged, and each new reason for a failure.
+                    match &result {
+                        Ok(()) if changed => tracing::info!("port {}: the internet check passes", held.port),
+                        Err(e) if failing.get(&held.port) != Some(e) => {
+                            tracing::info!("port {}: the internet check fails: {e}", held.port);
+                        }
+                        _ => {}
+                    }
+                    match result {
+                        Ok(()) => failing.remove(&held.port),
+                        Err(e) => failing.insert(held.port, e),
+                    };
+                }
+            }
             let links = match tools::networkd_links().await {
                 Ok(links) => links,
                 Err(e) => {
@@ -94,9 +132,15 @@ impl DebianHal {
                     continue;
                 }
             };
-            let before = obtained.clone();
+            for held in schedule.due(&upstream::held(&self.ports, &links), Instant::now()) {
+                checks.push(Box::pin(async move {
+                    let result = internet::check(&held).await;
+                    (held, result)
+                }));
+            }
             let upstreams = obtained.upstreams(&self.ports, &links, Time(jiff::Timestamp::now()));
-            if let Some(path) = kept.as_ref().filter(|_| obtained != before) {
+            if let Some(path) = kept.as_ref().filter(|_| obtained != saved) {
+                saved = obtained.clone();
                 let json = serde_json::to_string(&obtained).expect("JSON");
                 if let Err(e) = std::fs::write(path, json) {
                     tracing::warn!("{}: {e}", path.display());

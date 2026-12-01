@@ -57,7 +57,11 @@ impl Observations {
                 tracing::info!(
                     "port {}: {}",
                     upstream.port,
-                    upstream.lease.as_ref().map_or("no lease".into(), |l| format!("a lease of {}", l.address))
+                    upstream.lease.as_ref().map_or("no lease".into(), |l| format!(
+                        "a lease of {}, {}",
+                        l.address,
+                        if l.internet { "with internet" } else { "no internet" }
+                    ))
                 );
                 let _ = self.live.send(Observation::upstream(upstream.clone()));
                 known.upstream.insert(upstream.port, upstream);

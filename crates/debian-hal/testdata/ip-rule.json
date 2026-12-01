@@ -16,6 +16,18 @@
     "table": "101"
   },
   {
+    "priority": 1101,
+    "src": "all",
+    "oif": "wp1",
+    "table": "101"
+  },
+  {
+    "priority": 1103,
+    "src": "all",
+    "oif": "wp3",
+    "table": "103"
+  },
+  {
     "priority": 32766,
     "src": "all",
     "table": "254"

@@ -20,17 +20,24 @@ pub struct SeenRule {
 }
 
 impl SeenRule {
-    /// The rule, when it is one of the shape the HAL writes: from anywhere, to a table.
+    /// The rule, when it is one of the shape the HAL writes: from anywhere, perhaps only for sockets
+    /// bound to one interface, to a table.
     pub fn plain(&self) -> Option<Rule> {
-        let table = self.table.filter(|_| self.more.is_empty())?;
-        Some(Rule { priority: self.priority, table, suppress_prefixlength: self.suppress_prefixlength })
+        let mut more = self.more.clone();
+        let oif = match more.remove("oif") {
+            None => None,
+            Some(Value::String(oif)) => Some(oif),
+            Some(_) => return None,
+        };
+        let table = self.table.filter(|_| more.is_empty())?;
+        Some(Rule { priority: self.priority, table, suppress_prefixlength: self.suppress_prefixlength, oif })
     }
 
     /// Whether it is one of the kernel's three, which nobody owns: `local`, `main` and `default`.
     pub fn is_the_kernels(&self) -> bool {
-        matches!(self.plain(), Some(Rule { priority: 0, table: 255, suppress_prefixlength: None }))
-            || matches!(self.plain(), Some(Rule { priority: 32766, table: 254, suppress_prefixlength: None }))
-            || matches!(self.plain(), Some(Rule { priority: 32767, table: 253, suppress_prefixlength: None }))
+        self.plain().is_some_and(|rule| {
+            [Rule::lookup(0, 255), Rule::lookup(32766, 254), Rule::lookup(32767, 253)].contains(&rule)
+        })
     }
 }
 
@@ -127,15 +134,17 @@ mod tests {
         let rules = rules(RULES).unwrap();
 
         let plain: Vec<Option<Rule>> = rules.iter().map(SeenRule::plain).collect();
-        let rule = |priority, table, suppress_prefixlength| Some(Rule { priority, table, suppress_prefixlength });
+        let rule = |priority, table| Some(Rule::lookup(priority, table));
         assert_eq!(
             plain,
             [
-                rule(0, 255, None),
-                rule(1000, 254, Some(0)),
-                rule(1001, 101, None),
-                rule(32766, 254, None),
-                rule(32767, 253, None)
+                rule(0, 255),
+                Some(Rule { suppress_prefixlength: Some(0), ..Rule::lookup(1000, 254) }),
+                rule(1001, 101),
+                Some(Rule { oif: Some("wp1".into()), ..Rule::lookup(1101, 101) }),
+                Some(Rule { oif: Some("wp3".into()), ..Rule::lookup(1103, 103) }),
+                rule(32766, 254),
+                rule(32767, 253)
             ]
         );
         let kernels: Vec<u32> = rules.iter().filter(|r| r.is_the_kernels()).map(|r| r.priority).collect();
@@ -145,7 +154,7 @@ mod tests {
     #[test]
     fn a_rule_that_matches_on_more_is_none_of_the_shape_the_hal_writes() {
         let rules = rules(
-            r#"[{"priority":900,"src":"all","oif":"wp1","table":"101"},
+            r#"[{"priority":900,"src":"all","oif":"wp1","iif":"wp2","table":"101"},
                 {"priority":901,"src":"192.0.2.0","srclen":24,"table":"254","protocol":"4"},
                 {"priority":902,"src":"all","action":"unreachable"},
                 {"priority":903,"src":"all","table":"254","protocol":"4"}]"#,
@@ -153,7 +162,7 @@ mod tests {
         .unwrap();
 
         let plain: Vec<Option<Rule>> = rules.iter().map(SeenRule::plain).collect();
-        assert_eq!(plain, [None, None, None, Some(Rule { priority: 903, table: 254, suppress_prefixlength: None })]);
+        assert_eq!(plain, [None, None, None, Some(Rule::lookup(903, 254))]);
     }
 
     #[test]

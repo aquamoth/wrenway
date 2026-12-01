@@ -57,7 +57,7 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
         }
     }
     for rule in &os.rules {
-        if !seen.rules.iter().any(|r| r.plain() == Some(*rule)) {
+        if !seen.rules.iter().any(|r| r.plain().as_ref() == Some(rule)) {
             differences.push(format!("rule {rule} is missing"));
         }
     }
@@ -204,8 +204,8 @@ mod tests {
     #[test]
     fn a_missing_wan_rule_and_a_rule_added_by_hand_are_differences() {
         let (mut os, seen) = recorded();
-        os.rules.remove(&Rule { priority: 1001, table: 101, suppress_prefixlength: None });
-        os.rules.insert(Rule { priority: 1001, table: 103, suppress_prefixlength: None });
+        os.rules.remove(&Rule::lookup(1001, 101));
+        os.rules.insert(Rule::lookup(1001, 103));
 
         let differences = networks(&os, &seen);
 

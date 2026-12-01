@@ -49,7 +49,6 @@ async fn the_wans_lease_is_reported_and_a_client_on_the_lan_reaches_the_internet
 
     assert!(lease.address.starts_with("198.51.100."), "{lease:?}");
     assert_eq!(lease.gateway.as_deref(), Some(ISP_ROUTER));
-    assert!(!lease.internet, "no internet check yet");
     assert_eq!(flow.exchange("hello").await, Ok(format!("hello from {}", lease.address)));
 }
 
@@ -108,5 +107,6 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
 
     assert_eq!(after_a_reapply, (Ok("again".into()), Ok(format!("again from {}", lease.address))));
     assert_eq!(after_a_restart, (Ok("still".into()), Ok(format!("still from {}", lease.address))));
-    assert_eq!(heard_again, lease, "the same lease, obtained when it was");
+    // Its internet may have been checked meanwhile; the lease is the same.
+    assert_eq!((heard_again.address, heard_again.obtained), (lease.address, lease.obtained), "obtained when it was");
 }

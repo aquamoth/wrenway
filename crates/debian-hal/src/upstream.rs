@@ -7,8 +7,8 @@
 //!
 //! The DNS servers the WAN lease named ([`wan_dns`]) are what the resolver forwards to.
 //!
-//! The internet check over each lease, and the probe on bridged ports, come later; until then a
-//! lease never reports internet.
+//! Over each lease the HAL runs the internet check ([`crate::internet`]); its result is folded in
+//! here too, with when it first passed over that lease. The probe on bridged ports comes later.
 
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
@@ -17,7 +17,43 @@ use wrenway_hal::{Time, Upstream, UpstreamLease};
 
 use crate::{ports::Port, readback::networkd};
 
-/// When the HAL first got the lease each port holds, or last held. It is kept for the HAL's run,
+/// Which lease a port holds: the same address from the same server is the same lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LeaseId {
+    pub address: Ipv4Addr,
+    pub server: Option<Ipv4Addr>,
+}
+
+impl From<&networkd::Lease> for LeaseId {
+    fn from(lease: &networkd::Lease) -> Self {
+        LeaseId { address: lease.address, server: lease.server }
+    }
+}
+
+/// A lease one port holds now, on its interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub port: u32,
+    pub interface: String,
+    pub lease: networkd::Lease,
+    /// The DNS servers the lease named, in its order.
+    pub dns: Vec<Ipv4Addr>,
+}
+
+/// The lease each of `ports` holds now, by networkd's `links`.
+pub fn held(ports: &[Port], links: &[networkd::Link]) -> Vec<Held> {
+    ports
+        .iter()
+        .filter_map(|port| {
+            let interface = port.interface.as_ref()?;
+            let link = links.iter().find(|l| &l.name == interface)?;
+            Some(Held { port: port.number, interface: interface.clone(), lease: link.lease?, dns: link.dns.clone() })
+        })
+        .collect()
+}
+
+/// What the HAL knows of the lease each port holds, or last held: when it first got it, whether
+/// the internet check passes over it now, and when it first passed. It is kept for the HAL's run,
 /// and in its runtime directory across its restarts, so a core that connects again hears the same
 /// times.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -28,40 +64,63 @@ struct First {
     address: Ipv4Addr,
     server: Option<Ipv4Addr>,
     obtained: Time,
+    #[serde(default)]
+    internet: bool,
+    #[serde(default)]
+    reached_internet: Option<Time>,
+}
+
+impl First {
+    fn new(lease: LeaseId, now: Time) -> Self {
+        First { address: lease.address, server: lease.server, obtained: now, internet: false, reached_internet: None }
+    }
+
+    fn id(&self) -> LeaseId {
+        LeaseId { address: self.address, server: self.server }
+    }
 }
 
 impl Obtained {
     /// What each of `ports` sees upstream now, by networkd's `links`, at `now`. A lease the HAL
-    /// hasn't seen on its port before was obtained `now`.
+    /// hasn't seen on its port before was obtained `now`, and has no internet until a check passes
+    /// over it. A port that holds no lease now has no internet when its lease comes back, until
+    /// the next check.
     pub fn upstreams(&mut self, ports: &[Port], links: &[networkd::Link], now: Time) -> Vec<Upstream> {
+        let held = held(ports, links);
         ports
             .iter()
             .map(|port| {
-                let lease = port
-                    .interface
-                    .as_ref()
-                    .and_then(|interface| links.iter().find(|l| &l.name == interface))
-                    .and_then(|link| link.lease);
-                let lease = lease.map(|lease| {
-                    let first = self.0.entry(port.number).or_insert(First {
-                        address: lease.address,
-                        server: lease.server,
-                        obtained: now,
-                    });
-                    if (first.address, first.server) != (lease.address, lease.server) {
-                        *first = First { address: lease.address, server: lease.server, obtained: now };
+                let Some(held) = held.iter().find(|h| h.port == port.number) else {
+                    if let Some(first) = self.0.get_mut(&port.number) {
+                        first.internet = false;
                     }
-                    UpstreamLease {
-                        address: lease.address.to_string(),
-                        gateway: lease.gateway.map(|g| g.to_string()),
-                        obtained: first.obtained,
-                        internet: false,
-                        reached_internet: None,
-                    }
-                });
-                Upstream { port: port.number, lease }
+                    return Upstream { port: port.number, lease: None };
+                };
+                let lease = &held.lease;
+                let first = self.0.entry(port.number).or_insert_with(|| First::new(lease.into(), now));
+                if first.id() != LeaseId::from(lease) {
+                    *first = First::new(lease.into(), now);
+                }
+                let lease = UpstreamLease {
+                    address: lease.address.to_string(),
+                    gateway: lease.gateway.map(|g| g.to_string()),
+                    obtained: first.obtained,
+                    internet: first.internet,
+                    reached_internet: first.reached_internet,
+                };
+                Upstream { port: port.number, lease: Some(lease) }
             })
             .collect()
+    }
+
+    /// The internet check over `lease` on `port` ended at `now`, and `passed` or not. A result for a
+    /// lease the port no longer holds is dropped. Says whether the port's internet changed.
+    pub fn checked(&mut self, port: u32, lease: LeaseId, passed: bool, now: Time) -> bool {
+        let Some(first) = self.0.get_mut(&port).filter(|f| f.id() == lease) else { return false };
+        if passed && first.reached_internet.is_none() {
+            first.reached_internet = Some(now);
+        }
+        std::mem::replace(&mut first.internet, passed) != passed
     }
 }
 
@@ -165,5 +224,74 @@ mod tests {
 
         assert_eq!(obtained.clone().upstreams(&unplugged, &recorded(), at(5))[0].lease, None);
         assert_eq!(kept, obtained);
+    }
+
+    fn wp1() -> LeaseId {
+        LeaseId { address: "198.51.100.192".parse().unwrap(), server: Some("198.51.100.1".parse().unwrap()) }
+    }
+
+    fn internet(upstreams: &[Upstream]) -> (bool, Option<Time>) {
+        let lease = upstreams[0].lease.as_ref().unwrap();
+        (lease.internet, lease.reached_internet)
+    }
+
+    #[test]
+    fn each_port_with_a_lease_is_held_on_its_interface_with_the_dns_servers_the_lease_named() {
+        let held = held(&ports(), &recorded());
+
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].port, held[0].interface.as_str()), (1, "wp1"));
+        assert_eq!(LeaseId::from(&held[0].lease), wp1());
+        assert_eq!(held[0].dns, ["198.51.100.1".parse::<Ipv4Addr>().unwrap()]);
+    }
+
+    #[test]
+    fn a_check_that_passes_brings_internet_and_when_it_first_passed_which_stays_while_it_fails() {
+        let mut obtained = Obtained::default();
+        obtained.upstreams(&ports(), &recorded(), at(0));
+
+        let passed = obtained.checked(1, wp1(), true, at(3));
+        let up = obtained.upstreams(&ports(), &recorded(), at(4));
+        let passed_again = obtained.checked(1, wp1(), true, at(33));
+        let failed = obtained.checked(1, wp1(), false, at(43));
+        let down = obtained.upstreams(&ports(), &recorded(), at(44));
+
+        assert_eq!((passed, passed_again, failed), (true, false, true), "whether the internet changed");
+        assert_eq!(internet(&up), (true, Some(at(3))));
+        assert_eq!(internet(&down), (false, Some(at(3))));
+    }
+
+    #[test]
+    fn a_result_for_a_lease_the_port_no_longer_holds_is_dropped_and_a_new_lease_starts_without_internet() {
+        let mut obtained = Obtained::default();
+        let links = recorded();
+        let mut readdressed = links.clone();
+        readdressed[1].lease.as_mut().unwrap().address = "198.51.100.150".parse().unwrap();
+        obtained.upstreams(&ports(), &links, at(0));
+        obtained.checked(1, wp1(), true, at(1));
+
+        let new_lease = obtained.upstreams(&ports(), &readdressed, at(10));
+        let late = obtained.checked(1, wp1(), true, at(11));
+
+        assert_eq!(internet(&new_lease), (false, None));
+        assert!(!late);
+        assert_eq!(internet(&obtained.upstreams(&ports(), &readdressed, at(12))), (false, None));
+    }
+
+    #[test]
+    fn a_lease_back_after_a_gap_keeps_when_it_first_reached_the_internet_but_waits_for_a_check() {
+        let mut obtained = Obtained::default();
+        let links = recorded();
+        let mut gone = links.clone();
+        gone[1].lease = None;
+        obtained.upstreams(&ports(), &links, at(0));
+        obtained.checked(1, wp1(), true, at(1));
+
+        obtained.upstreams(&ports(), &gone, at(10));
+        let back = obtained.upstreams(&ports(), &links, at(20));
+        let kept: Obtained = serde_json::from_str(&serde_json::to_string(&obtained).unwrap()).unwrap();
+
+        assert_eq!(internet(&back), (false, Some(at(1))));
+        assert_eq!(kept, obtained, "kept across the HAL's restarts");
     }
 }

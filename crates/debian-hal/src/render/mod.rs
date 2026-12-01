@@ -7,7 +7,8 @@
 //! - **networkd's files** ([`networkd`]): the LAN bridge holding the LAN address, each served port
 //!   in it, and a DHCP client on every other port, each lease in a routing table of its own;
 //! - **the routing rules** the HAL owns: the connected routes in `main` first, then the WAN's
-//!   table, so the WAN port's lease is the one default route;
+//!   table, so the WAN port's lease is the one default route; and for each port with a DHCP client,
+//!   its own table for sockets bound to it, which the internet check uses;
 //! - **the nftables ruleset** ([`nftables`]): NAT out of the WAN port;
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
@@ -44,6 +45,11 @@ pub const MAIN_FIRST: u32 = 1000;
 
 /// The one rule that picks the WAN: its lease's table, right after [`MAIN_FIRST`].
 pub const WAN_PICK: u32 = 1001;
+
+/// The rule for the box's own sockets bound to port N's interface is `BOUND + N`: it looks up that
+/// port's table, so the internet check over a port that isn't the WAN goes out through the port's
+/// own lease. Without it the kernel would take every address as on the port's link.
+pub const BOUND: u32 = 1100;
 
 /// The `main` routing table.
 pub const MAIN: u32 = 254;
@@ -87,18 +93,31 @@ pub struct Bridge {
 }
 
 /// A routing rule: from any source, at `priority`, look up `table`, ignoring routes whose prefix
-/// is no longer than `suppress_prefixlength` when it is set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// is no longer than `suppress_prefixlength` when it is set. With `oif`, it matches only the box's
+/// own sockets bound to that interface.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rule {
     pub priority: u32,
     pub table: u32,
     pub suppress_prefixlength: Option<u8>,
+    pub oif: Option<String>,
+}
+
+impl Rule {
+    /// From any source, at `priority`, look up `table`.
+    pub fn lookup(priority: u32, table: u32) -> Self {
+        Rule { priority, table, suppress_prefixlength: None, oif: None }
+    }
 }
 
 impl std::fmt::Display for Rule {
     /// As `ip rule` would add it, after the priority: `priority 1001: lookup 101`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "priority {}: lookup {}", self.priority, self.table)?;
+        write!(f, "priority {}: ", self.priority)?;
+        if let Some(oif) = &self.oif {
+            write!(f, "oif {oif} ")?;
+        }
+        write!(f, "lookup {}", self.table)?;
         match self.suppress_prefixlength {
             Some(length) => write!(f, " suppress_prefixlength {length}"),
             None => Ok(()),
@@ -151,9 +170,17 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let networkd = networkd::files(&lan, ports, served);
     let members = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
 
-    let mut rules = BTreeSet::from([Rule { priority: MAIN_FIRST, table: MAIN, suppress_prefixlength: Some(0) }]);
+    let mut rules = BTreeSet::from([Rule { suppress_prefixlength: Some(0), ..Rule::lookup(MAIN_FIRST, MAIN) }]);
     if let Some(wan) = networks.wan {
-        rules.insert(Rule { priority: WAN_PICK, table: TABLES + wan, suppress_prefixlength: None });
+        rules.insert(Rule::lookup(WAN_PICK, TABLES + wan));
+    }
+    for port in ports.iter().filter(|p| !served(p)) {
+        if let Some(interface) = &port.interface {
+            rules.insert(Rule {
+                oif: Some(interface.clone()),
+                ..Rule::lookup(BOUND + port.number, TABLES + port.number)
+            });
+        }
     }
 
     Ok(Os {
@@ -234,17 +261,21 @@ pub(crate) mod tests {
         assert_eq!(os.bridge.members, ["wp2".to_string()].into());
     }
 
+    fn rules(os: &Os) -> Vec<String> {
+        os.rules.iter().map(Rule::to_string).collect()
+    }
+
     #[test]
     fn main_comes_first_without_its_default_route_then_the_wans_table() {
         let os = render(&desired(Some(3), &[1, 2]), &ports()).unwrap();
 
         assert_eq!(
-            os.rules,
+            rules(&os),
             [
-                Rule { priority: 1000, table: 254, suppress_prefixlength: Some(0) },
-                Rule { priority: 1001, table: 103, suppress_prefixlength: None },
+                "priority 1000: lookup 254 suppress_prefixlength 0",
+                "priority 1001: lookup 103",
+                "priority 1103: oif wp3 lookup 103",
             ]
-            .into()
         );
     }
 
@@ -252,7 +283,34 @@ pub(crate) mod tests {
     fn with_no_wan_no_table_is_picked() {
         let os = render(&desired(None, &[1, 2, 3]), &ports()).unwrap();
 
-        assert_eq!(os.rules, [Rule { priority: 1000, table: 254, suppress_prefixlength: Some(0) }].into());
+        assert_eq!(rules(&os), ["priority 1000: lookup 254 suppress_prefixlength 0"]);
+    }
+
+    #[test]
+    fn sockets_bound_to_a_port_with_a_dhcp_client_look_up_its_own_table_wan_or_not() {
+        let mut ports = ports();
+        ports[1].interface = None;
+
+        let os = render(&desired(Some(1), &[3]), &ports).unwrap();
+
+        assert_eq!(
+            rules(&os),
+            [
+                "priority 1000: lookup 254 suppress_prefixlength 0",
+                "priority 1001: lookup 101",
+                "priority 1101: oif wp1 lookup 101",
+            ],
+            "port 2 is unplugged, and port 3 is served"
+        );
+        let none_served = render(&desired(None, &[]), &self::ports()).unwrap();
+        assert_eq!(
+            rules(&none_served)[1..],
+            [
+                "priority 1101: oif wp1 lookup 101",
+                "priority 1102: oif wp2 lookup 102",
+                "priority 1103: oif wp3 lookup 103"
+            ]
+        );
     }
 
     #[test]

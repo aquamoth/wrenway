@@ -26,9 +26,13 @@ tracing-subscriber.workspace = true
 [target.'cfg(unix)'.dependencies]
 sd-notify.workspace = true
 
-# The clock's timer: a timerfd with cancel-on-set; and the system bus, for dnsmasq's lease signals.
+# The clock's timer: a timerfd with cancel-on-set; the system bus, for dnsmasq's lease signals;
+# and the internet check's HTTPS, verified against the OS trust store.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["time"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-rustls.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]

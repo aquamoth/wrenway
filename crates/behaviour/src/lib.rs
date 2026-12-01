@@ -16,7 +16,9 @@
 //! - [`testbed`]: one container per test, its ports and namespaces, and the evidence it leaves.
 //! - [`core_end`]: the core's end of the socket, recording every call and observation.
 //! - `dns`: just enough DNS for a client to look a name up, over plain DNS or mDNS.
+//! - [`certificates`]: the fake internet's certificates, from a test CA each box trusts.
 
+pub mod certificates;
 pub mod core_end;
 pub mod preflight;
 pub mod testbed;
@@ -25,5 +27,6 @@ mod dns;
 mod image;
 mod podman;
 
+pub use certificates::CHECK_HOST;
 pub use core_end::Core;
-pub use testbed::{Client, EXAMPLE_AT, Flow, INTERNET, ISP_DNS, ISP_ROUTER, Testbed};
+pub use testbed::{Client, DEAD_MODEM, EXAMPLE_AT, Flow, Https, INTERNET, ISP_DNS, ISP_ROUTER, Testbed};

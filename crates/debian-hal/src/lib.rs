@@ -13,6 +13,7 @@
 //! - [`readback`]: each tool's listing parsed, and compared with what was rendered.
 //! - [`upstream`]: what each port sees upstream, folded into `upstream` observations.
 //! - [`leases`]: the leases the DHCP server hands out, from its lease file and its lease signals.
+//! - [`internet`]: when to run the internet check on each port, and the DNS it asks ([`internet::dns`]).
 //!
 //! Edges, kept thin:
 //!
@@ -20,6 +21,7 @@
 //! - [`tools`]: running `ip`, `nft`, `networkctl` and `systemctl`, and reading what they list.
 //! - `bus`: the system bus, where dnsmasq's lease signals come (Linux).
 //! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs.
+//! - [`internet::check`]: the internet check itself, over sockets bound to one port (Linux).
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
 //!   whatever the timer).
 //! - `timerfd`: the clock's timer on the box, a timerfd with cancel-on-set (Linux).
@@ -35,6 +37,7 @@ pub mod clock;
 pub mod converge;
 pub mod hal;
 pub mod interfaces;
+pub mod internet;
 pub mod leases;
 pub mod observations;
 pub mod ports;
