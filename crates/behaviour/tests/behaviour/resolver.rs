@@ -32,7 +32,7 @@ async fn the_box() -> (Testbed, Core, Client, UpstreamLease) {
 
 /// Waits until the box answers names under `example.com` from the ISP's DNS server `n`, asking
 /// for a new name each time, so no cache answers.
-async fn resolves_through(bed: &Testbed, client: &Client, n: usize) {
+pub(crate) async fn resolves_through(bed: &Testbed, client: &Client, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(15);
     for attempt in 0.. {
         let answer = bed.look_up(client, LAN, &format!("try{attempt}.wait.example.com")).await;

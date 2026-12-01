@@ -351,10 +351,11 @@ impl Hal for DebianHal {
         self.converge_resolver(&areas).await
     }
 
-    /// Converges the firewall: who reaches what, the pause and the black hole. It waits for the
-    /// networks area, changing nothing before it. A state the firewall can't carry is refused, and
-    /// the last one stands: an address that isn't one, or is in two groups. Captive groups are
-    /// taken, but nothing is redirected yet.
+    /// Converges the firewall: who reaches what, the pause, the black hole, and the captive groups'
+    /// redirects to the resolver's captive listener and the doorway. It waits for the networks area,
+    /// changing nothing before it. A state the firewall can't carry is refused, and the last one
+    /// stands: an address that isn't one, or is in two groups. Activate is one such call, and one
+    /// convergence: the rules are loaded again in one transaction, with no restart of anything.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         render::nftables::ruleset(None, &desired).map_err(HalError::Failed)?;
         render::black_hole::table(&Default::default(), &desired.black_hole).map_err(HalError::Failed)?;

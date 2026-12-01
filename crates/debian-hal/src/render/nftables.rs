@@ -15,6 +15,11 @@
 //!   - `forward` (policy drop): replies pass; a new connection from the LAN goes out of the WAN port
 //!     only for a group that has the internet. Nothing is opened from outside.
 //!   - `postrouting`: NAT out of the WAN port.
+//!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
+//!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
+//!     name with the appliance, and its plain HTTP to any address to the doorway ([`DOORWAY`]).
+//!     `input` lets both through for it. It keys on the connection's mark too, so an address in no
+//!     list is captive while the default group is.
 //! - **`bridge`**: what passes between the served ports, which the bridge forwards without the inet
 //!   table seeing it, and the pause.
 //!   - `prerouting`: the same marking, with the same `groups` map and group chains.
@@ -25,6 +30,10 @@
 //!   - `input` and `output`: a paused device (`@paused`) gets only ARP and DHCP from the box, and
 //!     reaches nobody, both ways, open connections included.
 //!
+//! **What a captive group sends that is dropped** is logged first, to the kernel's log and so the
+//! journal, at most [`LOG_RATE`] packets a second per rule, with a prefix naming the group (`wrenway
+//! setup dropped: `): in `input`, `forward` and each `to_<id>`. Nothing of it crosses the contract.
+//!
 //! Who is in which group, and who is paused, are set and map elements: the converger adds and
 //! deletes them, never flushing, so a pause or a move changes only them. The rules change only when
 //! a group's own rules, the default group or the WAN port do. Ports are matched by name, since a
@@ -33,15 +42,14 @@
 //! The black hole has a third table, `netdev` ([`super::black_hole`]), which drops a black-holed
 //! device's frames on the served ports before any of this sees them.
 //!
-//! Room is left for the areas still to come: internet off keys on the connection's mark too, and
-//! captive groups get their redirects in `inet`.
+//! Room is left for internet off, still to come: it keys on the connection's mark too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
-use super::BRIDGE;
+use super::{BRIDGE, unbound::CAPTIVE_PORT};
 
 /// The name of each of the HAL's tables.
 pub const TABLE: &str = "wrenway";
@@ -58,6 +66,17 @@ pub const DHCP_CLIENT: u16 = 68;
 
 /// The priority of the chains that mark each connection with its group: after connection tracking.
 const MARKING: i32 = -150;
+
+/// The priority of the chain that redirects a captive group: destination NAT's, after the marking.
+const REDIRECTING: i32 = -100;
+
+/// The doorway: plain HTTP on the core's served port, where a captive group's HTTP to any address
+/// lands.
+pub const DOORWAY: u16 = 80;
+
+/// How many dropped packets a second each log rule logs at most, after a burst of [`LOG_BURST`].
+const LOG_RATE: u32 = 10;
+const LOG_BURST: u32 = 20;
 
 /// A family of nftables tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -290,6 +309,27 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
             accept(),
         ]);
     }
+    // A captive group's DNS and plain HTTP, redirected to the captive listener and the doorway.
+    let captive = marks_of(&|g| g.captive);
+    let mut redirects = Vec::new();
+    if !captive.is_empty() {
+        let captive_only = |protocol: &str, port: u16| {
+            vec![from_the_lan(), is(payload(protocol, "dport"), json!(port)), is(ct("mark"), set(&captive))]
+        };
+        for (protocol, from, to) in [("udp", DNS, CAPTIVE_PORT), ("tcp", DNS, CAPTIVE_PORT), ("tcp", DOORWAY, DOORWAY)]
+        {
+            let mut redirect = captive_only(protocol, from);
+            redirect.push(json!({"redirect": {"port": to}}));
+            redirects.push(redirect);
+        }
+        for (protocol, port) in [("udp", CAPTIVE_PORT), ("tcp", CAPTIVE_PORT), ("tcp", DOORWAY)] {
+            let mut rule = captive_only(protocol, port);
+            rule.push(accept());
+            input.push(rule);
+        }
+    }
+    // What a captive group sends that is dropped, logged before the drop, naming the group.
+    let logged: Vec<Vec<Value>> = groups.iter().filter(|g| g.captive).map(|g| log_drop(&g.id)).collect();
     input.push(vec![
         is_not(meta("iifname"), json!(BRIDGE)),
         is(payload("udp", "sport"), json!(DHCP_SERVER)),
@@ -310,12 +350,17 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         }
         postrouting.push(vec![is(meta("oifname"), json!(wan)), json!({"masquerade": null})]);
     }
+    input.extend(logged.iter().cloned());
+    forward.extend(logged.iter().cloned());
     let mut inet_chains = vec![
         base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(Some(from_the_lan()))),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
+    if !redirects.is_empty() {
+        inet_chains.push(base("captive", hook("nat", "prerouting", REDIRECTING, "accept"), redirects));
+    }
     inet_chains.extend(group_chains.iter().cloned());
     let inet = Table {
         family: Family::Inet,
@@ -367,6 +412,7 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         if !reached_by.is_empty() {
             rules.push(vec![is(ct("mark"), set(&reached_by)), accept()]);
         }
+        rules.extend(logged.iter().cloned());
         rules.push(vec![drop()]);
         bridge_chains.push(Chain { name: to_chain(&group.id), hook: None, rules });
     }
@@ -459,6 +505,18 @@ fn ct_state_new() -> Value {
 /// A frame to a broadcast or multicast address.
 fn group_addressed() -> Value {
     is(json!({"&": [ether("daddr"), "01:00:00:00:00:00"]}), json!("01:00:00:00:00:00"))
+}
+
+/// Logs a packet of the group `id`'s that is about to be dropped, to the kernel's log (and so the
+/// journal), at most [`LOG_RATE`] a second, with a prefix naming the group. It decides nothing.
+fn log_drop(id: &str) -> Vec<Value> {
+    // The kernel takes a prefix of at most 127 bytes.
+    let name: String = id.chars().take(64).collect();
+    vec![
+        is(ct("mark"), json!(mark(id))),
+        json!({"limit": {"rate": LOG_RATE, "burst": LOG_BURST, "per": "second"}}),
+        json!({"log": {"prefix": format!("wrenway {name} dropped: "), "level": "info"}}),
+    ]
 }
 
 fn set_ct_mark(mark: u32) -> Value {
@@ -596,6 +654,86 @@ pub(crate) mod tests {
 
         assert_eq!(chain(inet, "forward").rules, [vec![replies(), accept()]]);
         assert!(chain(inet, "postrouting").rules.is_empty());
+    }
+
+    /// Before Activate, as the core hands it: the device driving setup in Home, and the setup group,
+    /// captive, with management, no internet and reaching nobody, which is the default group.
+    pub fn before_activate() -> Reachability {
+        let mut setup = group("setup", &["02:00:00:00:00:03"], &[], false, true);
+        setup.captive = true;
+        Reachability {
+            groups: vec![group("home", &["02:00:00:00:00:01"], &["home"], true, true), setup],
+            default_group: "setup".into(),
+            black_hole: vec![],
+            paused: vec![],
+        }
+    }
+
+    fn redirect(protocol: &str, from: u16, to: u16) -> Vec<Value> {
+        vec![
+            from_the_lan(),
+            is(payload(protocol, "dport"), json!(from)),
+            is(ct("mark"), json!(mark("setup"))),
+            json!({"redirect": {"port": to}}),
+        ]
+    }
+
+    fn logged(prefix: &str) -> Vec<Value> {
+        vec![
+            is(ct("mark"), json!(mark("setup"))),
+            json!({"limit": {"rate": 10, "burst": 20, "per": "second"}}),
+            json!({"log": {"prefix": prefix, "level": "info"}}),
+        ]
+    }
+
+    #[test]
+    fn a_captive_groups_dns_goes_to_the_captive_listener_and_its_plain_http_to_the_doorway() {
+        let ruleset = ruleset(Some("wp1"), &before_activate()).unwrap();
+        let inet = table(&ruleset, Family::Inet);
+
+        let captive = chain(inet, "captive");
+        assert_eq!(captive.hook, Some(hook("nat", "prerouting", -100, "accept")), "after the marking");
+        assert_eq!(captive.rules, [redirect("udp", 53, 5053), redirect("tcp", 53, 5053), redirect("tcp", 80, 80)]);
+        let input = &chain(inet, "input").rules;
+        for protocol in ["udp", "tcp"] {
+            let listener = vec![
+                from_the_lan(),
+                is(payload(protocol, "dport"), json!(5053)),
+                is(ct("mark"), json!(mark("setup"))),
+                accept(),
+            ];
+            assert!(input.contains(&listener), "{protocol} to the captive listener");
+        }
+        let doorway = vec![
+            from_the_lan(),
+            is(payload("tcp", "dport"), json!(80)),
+            is(ct("mark"), json!(mark("setup"))),
+            accept(),
+        ];
+        assert!(input.contains(&doorway), "the doorway, management or not");
+    }
+
+    #[test]
+    fn a_captive_groups_dropped_traffic_is_logged_rate_limited_naming_the_group() {
+        let ruleset = ruleset(Some("wp1"), &before_activate()).unwrap();
+        let (inet, bridge) = (table(&ruleset, Family::Inet), table(&ruleset, Family::Bridge));
+
+        let prefix = "wrenway setup dropped: ";
+        assert_eq!(chain(inet, "input").rules.last(), Some(&logged(prefix)), "then the policy drops it");
+        assert_eq!(chain(inet, "forward").rules.last(), Some(&logged(prefix)));
+        let to_home = &chain(bridge, "to_home").rules;
+        assert_eq!(to_home[to_home.len() - 2..], [logged(prefix), vec![drop()]]);
+        let to_setup = &chain(bridge, "to_setup").rules;
+        assert_eq!(to_setup[to_setup.len() - 2..], [logged(prefix), vec![drop()]]);
+    }
+
+    #[test]
+    fn with_no_captive_group_nothing_is_redirected_or_logged() {
+        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+
+        let rules = ruleset.tables.iter().flat_map(|t| &t.chains).flat_map(|c| &c.rules).flatten();
+        assert!(!rules.clone().any(|e| e.get("redirect").is_some() || e.get("log").is_some()));
+        assert!(!table(&ruleset, Family::Inet).chains.iter().any(|c| c.name == "captive"));
     }
 
     #[test]

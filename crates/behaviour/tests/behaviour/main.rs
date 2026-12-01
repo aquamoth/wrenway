@@ -5,6 +5,7 @@
 #![cfg(target_os = "linux")]
 
 mod black_hole;
+mod captive;
 mod clock;
 mod contract;
 mod dhcp;

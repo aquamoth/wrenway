@@ -5,9 +5,13 @@
 //! - **Iterator only:** Unbound forwards to the DNS servers the WAN lease named, and validates
 //!   nothing itself. With none named (no WAN, or no lease yet), it resolves from the root itself.
 //! - **A normal listener** on the LAN address, which every client on the LAN may ask, and one on the
-//!   loopback for the box's own lookups. Nothing listens on the WAN side. (The captive listener
-//!   and its view come with the reachability area.)
+//!   loopback for the box's own lookups. Nothing listens on the WAN side.
 //! - **`router.home.arpa`** is the appliance, at its LAN address.
+//! - **A captive listener** on the LAN address's port [`CAPTIVE_PORT`], whose view ([`VIEW`])
+//!   answers every name with the appliance at a TTL of 0, `router.home.arpa` included. The firewall
+//!   redirects a captive group's DNS there (`render::nftables`), so moving a device in or out of
+//!   a captive group never touches Unbound. It is always there, whether a group is captive or not,
+//!   so Activate doesn't restart Unbound.
 //! - **The forwarders** are written into the file too, so an Unbound that restarts by itself after
 //!   a crash comes back forwarding to them. The HAL changes them with `unbound-control forward`, so
 //!   the cache survives; it restarts Unbound only when the rest of the file changes, which is when
@@ -30,6 +34,12 @@ pub const NAME: &str = "router.home.arpa.";
 /// The zone the appliance's name is in. Every name in it is the HAL's: no other answers.
 pub const ZONE: &str = "home.arpa.";
 
+/// The port of the captive listener, on the LAN address: a captive group's DNS is redirected here.
+pub const CAPTIVE_PORT: u16 = 5053;
+
+/// The view of the captive listener.
+pub const VIEW: &str = "captive";
+
 /// The line the forwarders start at. Everything before it is the part a change of restarts Unbound.
 const FORWARDERS: &str = "forward-zone:";
 
@@ -42,6 +52,8 @@ pub struct Unbound {
     pub forwarders: BTreeSet<Ipv4Addr>,
     /// Its local data in [`ZONE`].
     pub local_data: BTreeSet<Record>,
+    /// The captive view's local data at the root and in [`ZONE`]: the appliance, for every name.
+    pub captive_data: BTreeSet<Record>,
 }
 
 /// A record Unbound answers from its local data: `router.home.arpa.` `A` `192.168.37.1`.
@@ -79,6 +91,19 @@ pub fn render(lan: Ipv4Addr, forwarders: &[Ipv4Addr]) -> Unbound {
          \t# The appliance's name.\n\
          \tlocal-zone: \"{ZONE}\" static\n\
          \tlocal-data: \"{appliance}\"\n\
+         \t# The captive listener, where the firewall redirects a captive group's DNS.\n\
+         \tinterface: {lan}@{CAPTIVE_PORT}\n\
+         \tinterface-action: {lan}@{CAPTIVE_PORT} allow\n\
+         \tinterface-view: {lan}@{CAPTIVE_PORT} {VIEW}\n\
+         \n\
+         # Every name is the appliance, at a TTL of 0, so nothing cached outlives Activate. The zone\n\
+         # of the appliance's name too: the view would answer it from its own built-in zone otherwise.\n\
+         view:\n\
+         \tname: \"{VIEW}\"\n\
+         \tlocal-zone: \".\" redirect\n\
+         \tlocal-data: \". 0 IN A {lan}\"\n\
+         \tlocal-zone: \"{ZONE}\" redirect\n\
+         \tlocal-data: \"{ZONE} 0 IN A {lan}\"\n\
          \n\
          remote-control:\n\
          \tcontrol-enable: yes\n\
@@ -91,7 +116,8 @@ pub fn render(lan: Ipv4Addr, forwarders: &[Ipv4Addr]) -> Unbound {
             let _ = writeln!(config, "\tforward-addr: {forwarder}");
         }
     }
-    Unbound { config, forwarders, local_data: [appliance].into() }
+    let captive = |name: &str| Record { name: name.into(), kind: "A".into(), data: lan.to_string() };
+    Unbound { config, forwarders, local_data: [appliance].into(), captive_data: [captive("."), captive(ZONE)].into() }
 }
 
 /// The part of a configuration file whose change restarts Unbound: all but the forwarders.
@@ -122,7 +148,11 @@ mod tests {
         let lines: Vec<&str> = unbound.config.lines().map(str::trim).collect();
         assert!(lines.contains(&"module-config: \"iterator\""), "{}", unbound.config);
         let interfaces: Vec<&&str> = lines.iter().filter(|l| l.starts_with("interface:")).collect();
-        assert_eq!(interfaces, [&"interface: 127.0.0.1", &"interface: 192.168.37.1"]);
+        assert_eq!(
+            interfaces,
+            [&"interface: 127.0.0.1", &"interface: 192.168.37.1", &"interface: 192.168.37.1@5053"],
+            "the captive listener too, on the LAN address"
+        );
         assert!(lines.contains(&"interface-action: 192.168.37.1 allow"));
         assert!(!lines.iter().any(|l| l.starts_with("access-control")), "it would override the listeners' policy");
         assert!(lines.contains(&"local-data: \"router.home.arpa. A 192.168.37.1\""));
@@ -131,6 +161,28 @@ mod tests {
             unbound.local_data,
             [Record { name: "router.home.arpa.".into(), kind: "A".into(), data: "192.168.37.1".into() }].into()
         );
+    }
+
+    #[test]
+    fn the_captive_listeners_view_answers_every_name_with_the_appliance_at_ttl_0() {
+        let unbound = render(lan(), &[isp(53)]);
+
+        let lines: Vec<&str> = unbound.config.lines().map(str::trim).collect();
+        assert!(lines.contains(&"interface-action: 192.168.37.1@5053 allow"));
+        assert!(lines.contains(&"interface-view: 192.168.37.1@5053 captive"));
+        let view = unbound.config.split("\nview:\n").nth(1).expect("a view").split("\n\n").next().unwrap();
+        assert_eq!(
+            view.lines().map(str::trim).collect::<Vec<_>>(),
+            [
+                "name: \"captive\"",
+                "local-zone: \".\" redirect",
+                "local-data: \". 0 IN A 192.168.37.1\"",
+                "local-zone: \"home.arpa.\" redirect",
+                "local-data: \"home.arpa. 0 IN A 192.168.37.1\"",
+            ]
+        );
+        let captive: Vec<String> = unbound.captive_data.iter().map(ToString::to_string).collect();
+        assert_eq!(captive, [". A 192.168.37.1", "home.arpa. A 192.168.37.1"]);
     }
 
     #[test]

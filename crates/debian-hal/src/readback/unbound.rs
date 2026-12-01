@@ -1,10 +1,10 @@
 //! The resolver as Unbound reports it over its control socket: where it forwards (`unbound-control
-//! forward`) and its local data (`unbound-control list_local_data`), compared with what the
-//! renderer says.
+//! forward`), its local data (`unbound-control list_local_data`) and its captive view's
+//! (`unbound-control view_list_local_data captive`), compared with what the renderer says.
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 
-use crate::render::unbound::{Record, Unbound, ZONE};
+use crate::render::unbound::{Record, Unbound, VIEW, ZONE};
 
 /// Where Unbound forwards every lookup, from `unbound-control forward`: its addresses on one line,
 /// or `off (using root hints)` (none: it resolves from the root itself).
@@ -26,7 +26,7 @@ pub fn local_data(text: &str) -> Result<Vec<Record>, String> {
         .map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
             match fields.as_slice() {
-                [name, _ttl, _class, kind, data @ ..] if !data.is_empty() => {
+                [name, ttl, _class, kind, data @ ..] if !data.is_empty() && ttl.parse::<u32>().is_ok() => {
                     Ok(Record { name: (*name).into(), kind: (*kind).into(), data: data.join(" ") })
                 }
                 _ => Err(format!("Unbound's local data has a line the HAL can't read: {line:?}")),
@@ -35,25 +35,43 @@ pub fn local_data(text: &str) -> Result<Vec<Record>, String> {
         .collect()
 }
 
-/// How Unbound differs from `unbound`, in the HAL's words; empty when it doesn't. Only the local
-/// data in [`ZONE`] is the HAL's; Unbound's own (`localhost.` and the like) is left alone.
-pub fn resolver(unbound: &Unbound, forwarders: &BTreeSet<Ipv4Addr>, local_data: &[Record]) -> Vec<String> {
+/// How Unbound differs from `unbound`, in the HAL's words; empty when it doesn't. `local_data` is
+/// its global local data, and `captive_data` its captive view's. Only the local data in [`ZONE`]
+/// (and in the captive view, at the root) is the HAL's; Unbound's own (`localhost.` and the like)
+/// is left alone.
+pub fn resolver(
+    unbound: &Unbound,
+    forwarders: &BTreeSet<Ipv4Addr>,
+    local_data: &[Record],
+    captive_data: &[Record],
+) -> Vec<String> {
     let mut differences = Vec::new();
     if forwarders != &unbound.forwarders {
         differences.push(format!("Unbound forwards to {}, not {}", servers(forwarders), servers(&unbound.forwarders)));
     }
-    let ours: BTreeSet<&Record> = local_data.iter().filter(|r| in_zone(&r.name)).collect();
-    for record in &ours {
-        if !unbound.local_data.contains(record) {
-            differences.push(format!("Unbound answers {record}, which isn't the HAL's"));
-        }
-    }
-    for record in &unbound.local_data {
-        if !ours.contains(record) {
-            differences.push(format!("Unbound doesn't answer {record}"));
-        }
-    }
+    compare("", &unbound.local_data, local_data.iter().filter(|r| in_zone(&r.name)), &mut differences);
+    let captive = captive_data.iter().filter(|r| r.name == "." || in_zone(&r.name));
+    compare(&format!(" in its {VIEW} view"), &unbound.captive_data, captive, &mut differences);
     differences
+}
+
+fn compare<'a>(
+    in_view: &str,
+    desired: &BTreeSet<Record>,
+    seen: impl Iterator<Item = &'a Record>,
+    differences: &mut Vec<String>,
+) {
+    let seen: BTreeSet<&Record> = seen.collect();
+    for record in &seen {
+        if !desired.contains(record) {
+            differences.push(format!("Unbound answers {record}{in_view}, which isn't the HAL's"));
+        }
+    }
+    for record in desired {
+        if !seen.contains(record) {
+            differences.push(format!("Unbound doesn't answer {record}{in_view}"));
+        }
+    }
 }
 
 fn in_zone(name: &str) -> bool {
@@ -73,6 +91,7 @@ mod tests {
     use crate::render::unbound::render;
 
     const LOCAL_DATA: &str = include_str!("../../testdata/unbound-list-local-data.txt");
+    const CAPTIVE_DATA: &str = include_str!("../../testdata/unbound-view-list-local-data-captive.txt");
 
     fn isp(last: u8) -> Ipv4Addr {
         Ipv4Addr::new(198, 51, 100, last)
@@ -80,6 +99,10 @@ mod tests {
 
     fn recorded() -> Unbound {
         render("192.168.37.1".parse().unwrap(), &[isp(53)])
+    }
+
+    fn captive() -> Vec<Record> {
+        local_data(CAPTIVE_DATA).unwrap()
     }
 
     #[test]
@@ -91,12 +114,13 @@ mod tests {
     }
 
     #[test]
-    fn the_local_data_as_recorded_reads_and_is_as_rendered() {
+    fn the_local_data_and_the_captive_views_as_recorded_read_and_are_as_rendered() {
         let records = local_data(LOCAL_DATA).unwrap();
 
         assert!(records.iter().any(|r| r.name == "localhost." && r.kind == "A" && r.data == "127.0.0.1"));
         assert!(records.iter().any(|r| r.kind == "SOA" && r.data.starts_with("localhost. nobody.invalid. 1")));
-        assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records), Vec::<String>::new());
+        assert!(captive().iter().any(|r| r.name == "." && r.data == "192.168.37.1"));
+        assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records, &captive()), Vec::<String>::new());
     }
 
     #[test]
@@ -105,7 +129,7 @@ mod tests {
         records.retain(|r| r.name != "router.home.arpa.");
         records.push(Record { name: "Printer.Home.Arpa.".into(), kind: "A".into(), data: "192.168.37.9".into() });
 
-        let differences = resolver(&recorded(), &BTreeSet::new(), &records);
+        let differences = resolver(&recorded(), &BTreeSet::new(), &records, &captive());
 
         assert_eq!(
             differences,
@@ -118,7 +142,25 @@ mod tests {
     }
 
     #[test]
+    fn a_captive_view_that_answers_otherwise_or_is_missing_differs() {
+        let records = local_data(LOCAL_DATA).unwrap();
+        let mut moved = captive();
+        moved.retain(|r| r.name != ".");
+        moved.push(Record { name: ".".into(), kind: "A".into(), data: "192.168.38.1".into() });
+
+        assert_eq!(
+            resolver(&recorded(), &[isp(53)].into(), &records, &moved),
+            [
+                "Unbound answers . A 192.168.38.1 in its captive view, which isn't the HAL's",
+                "Unbound doesn't answer . A 192.168.37.1 in its captive view",
+            ]
+        );
+        assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records, &[]).len(), 2, "no view");
+    }
+
+    #[test]
     fn a_line_without_its_fields_is_refused() {
         assert!(local_data("router.home.arpa.\t3600\tIN\n").is_err());
+        assert!(local_data("no view with name: captive\n").is_err(), "a view that isn't there");
     }
 }

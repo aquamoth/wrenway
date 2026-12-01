@@ -7,13 +7,14 @@
 //! - New forwarders reach a running Unbound through `unbound-control forward`, which keeps the
 //!   cache.
 //!
-//! Then it reads Unbound back over its control socket, and a difference fails the convergence.
+//! Then it reads Unbound back over its control socket (its forwarders, its local data and its
+//! captive view's), and a difference fails the convergence.
 
 use std::collections::BTreeSet;
 
 use crate::{
     readback,
-    render::unbound::{CONFIG, UNIT, Unbound, restarting_part},
+    render::unbound::{CONFIG, UNIT, Unbound, VIEW, restarting_part},
     tools,
 };
 
@@ -80,7 +81,8 @@ pub async fn converge(unbound: &Unbound) -> Result<(), String> {
 
     let forwarders = readback::unbound::forwarders(&control(&["forward"]).await?)?;
     let local_data = readback::unbound::local_data(&control(&["list_local_data"]).await?)?;
-    let differences = readback::unbound::resolver(unbound, &forwarders, &local_data);
+    let captive_data = readback::unbound::local_data(&control(&["view_list_local_data", VIEW]).await?)?;
+    let differences = readback::unbound::resolver(unbound, &forwarders, &local_data, &captive_data);
     if differences.is_empty() {
         Ok(())
     } else {

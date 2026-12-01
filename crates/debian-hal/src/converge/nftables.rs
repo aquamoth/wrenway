@@ -250,6 +250,24 @@ mod tests {
     }
 
     #[test]
+    fn activate_loads_the_rules_again_in_one_transaction_and_deletes_the_captive_chain_last() {
+        let (rendered, mut seen, _) = recorded();
+        let captive = ("inet".to_string(), "wrenway".to_string(), "captive".to_string());
+        seen.structure.chains.insert(captive.clone(), json!({"family": "inet", "table": "wrenway", "name": "captive"}));
+        let before = ruleset(Some("wp1"), &crate::render::nftables::tests::before_activate()).unwrap();
+        let loaded = Loaded { rendered: before.structure(), baseline: seen.structure.clone() };
+
+        let load = must_load(&rendered, Some(&loaded), &seen);
+        let commands = plan(&rendered, load, &seen);
+
+        assert!(load);
+        assert_eq!(
+            commands.last(),
+            Some(&json!({"delete": {"chain": {"family": "inet", "table": "wrenway", "name": "captive"}}}))
+        );
+    }
+
+    #[test]
     fn after_a_restart_the_rules_are_loaded_once_since_the_hal_remembers_none() {
         let (rendered, seen, _) = recorded();
 

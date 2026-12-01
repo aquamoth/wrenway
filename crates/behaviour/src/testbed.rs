@@ -154,7 +154,8 @@ impl Testbed {
             "mkdir -p {EVIDENCE}\n\
              systemd-run --quiet --unit=wrenway-pcap tcpdump -Z root -U -n -i any -w {EVIDENCE}/box.pcap\n"
         ));
-        // What a client's DHCP client does with a lease: it takes the address, and says which.
+        // What a client's DHCP client does with a lease: it takes the address, and the router it names
+        // as its default route, and says which address.
         script.push_str(&format!(
             "mkdir -p {TESTBED}\n\
              cat > {UDHCPC_SCRIPT} <<'EOF'\n\
@@ -163,6 +164,7 @@ impl Testbed {
                deconfig) ip address flush dev \"$interface\" ;;\n\
                bound|renew) ip address flush dev \"$interface\"\n\
                  ip address add \"$ip/$mask\" dev \"$interface\"\n\
+                 [ -z \"$router\" ] || ip route replace default via \"${{router%% *}}\" dev \"$interface\"\n\
                  echo \"leased $ip\" ;;\n\
              esac\n\
              EOF\n\
@@ -217,7 +219,7 @@ impl Testbed {
     }
 
     /// `client` asks for an address by DHCP (busybox's `udhcpc`), giving its name as its host name,
-    /// and takes the one it gets: that address, or `None` when no DHCP server answered within nine
+    /// and takes the one it gets, with the router it names: that address, or `None` when no DHCP server answered within nine
     /// seconds. (Before it offers an address for the first time, dnsmasq pings it and waits three
     /// seconds for an answer.) It doesn't release the lease.
     pub async fn ask_for_address(&self, client: &Client) -> Option<String> {
@@ -509,18 +511,28 @@ impl Testbed {
     /// Asks `server` (an address, on port 53) from `from` for `name`'s IPv4 addresses, over UDP,
     /// and waits a second for the answer: the addresses, or why there are none.
     pub async fn look_up(&self, from: &Client, server: &str, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        Ok(self.look_up_with_ttl(from, server, name).await?.into_iter().map(|(address, _)| address).collect())
+    }
+
+    /// As [`Self::look_up`], with each address's TTL in seconds.
+    pub async fn look_up_with_ttl(
+        &self,
+        from: &Client,
+        server: &str,
+        name: &str,
+    ) -> Result<Vec<(Ipv4Addr, u32)>, String> {
         self.ask(from, &format!("{server}:53"), name).await
     }
 
     /// Asks the LAN `from` is on over mDNS (`224.0.0.251`, port 5353) for `name`'s IPv4 addresses,
     /// and waits a second for an answer: the addresses, or why there are none.
     pub async fn look_up_mdns(&self, from: &Client, name: &str) -> Result<Vec<Ipv4Addr>, String> {
-        self.ask(from, "224.0.0.251:5353", name).await
+        Ok(self.ask(from, "224.0.0.251:5353", name).await?.into_iter().map(|(address, _)| address).collect())
     }
 
     /// Sends a query for `name` from `from`'s `eth0` to `to`, and reads the first answer, from
     /// whichever address it comes.
-    async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+    async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<(Ipv4Addr, u32)>, String> {
         static QUERIES: AtomicU32 = AtomicU32::new(1);
         let id = (QUERIES.fetch_add(1, Ordering::Relaxed) & 0xffff) as u16;
         let mut child = tokio::process::Command::new("podman")
@@ -541,7 +553,7 @@ impl Testbed {
             let why = String::from_utf8_lossy(&out.stderr);
             return Err(format!("no answer from {to} within 1 s {}", why.trim()).trim_end().into());
         }
-        dns::addresses(id, &out.stdout)
+        dns::records(id, &out.stdout)
     }
 
     /// The ISP's end of `port`'s cable, into the ISP's namespace.
@@ -703,6 +715,7 @@ impl Testbed {
              cp -r /run/systemd/network networkd 2>/dev/null || true\n\
              unbound-control -c /run/wrenway-hal/unbound.conf forward > unbound-forward.txt 2>&1\n\
              unbound-control -c /run/wrenway-hal/unbound.conf list_local_data > unbound-local-data.txt 2>&1\n\
+             unbound-control -c /run/wrenway-hal/unbound.conf view_list_local_data captive > unbound-captive.txt 2>&1\n\
              cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n\
              cp {FOREIGN_LEASES} . 2>/dev/null || true\n\
              cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n"
