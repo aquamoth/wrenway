@@ -7,6 +7,7 @@
 mod clock;
 mod contract;
 mod dhcp;
+mod guarded;
 mod internet_off;
 mod networks;
 mod observations;
@@ -51,8 +52,10 @@ impl HalServer {
     }
 
     /// Serves on a socket already listened on, such as one systemd handed over
-    /// ([`Listener::handed_over`]).
+    /// ([`Listener::handed_over`]). A call the HAL panics on fails, and the server goes on serving the
+    /// others.
     pub fn listen(hal: Arc<dyn Hal>, listener: Listener) -> Self {
+        let hal: Arc<dyn Hal> = Arc::new(guarded::Guarded(hal));
         let service = HalService {
             contract: contract::ContractInterface(hal.clone()),
             clock: clock::ClockInterface(hal.clone()),

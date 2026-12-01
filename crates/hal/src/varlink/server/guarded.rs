@@ -1,0 +1,72 @@
+//! The HAL behind the server, guarded: a call the HAL panics on fails, and the server goes on
+//! serving the others ([`crate::restart`]).
+
+use std::{future::Future, panic::AssertUnwindSafe, sync::Arc};
+
+use async_trait::async_trait;
+use futures_util::{FutureExt, StreamExt, stream::BoxStream};
+
+use crate::{
+    Alarm, ClockReading, Dhcp, Hal, HalError, Handshake, InternetOff, Networks, Observation, RateLimits, Reachability,
+};
+
+/// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
+/// when the HAL panics in it, which the core sees as the HAL going away: it connects again.
+pub(super) struct Guarded(pub(super) Arc<dyn Hal>);
+
+/// `call`, failing when the HAL panics in it. The panic hook has printed the panic already.
+async fn guarded<T>(name: &str, call: impl Future<Output = Result<T, HalError>>) -> Result<T, HalError> {
+    AssertUnwindSafe(call).catch_unwind().await.unwrap_or_else(|_| {
+        tracing::error!("the HAL panicked in {name}");
+        Err(HalError::Failed(format!("the HAL panicked in {name}")))
+    })
+}
+
+#[async_trait]
+impl Hal for Guarded {
+    async fn handshake(&self) -> Result<Handshake, HalError> {
+        guarded("the handshake", self.0.handshake()).await
+    }
+
+    async fn now(&self) -> Result<ClockReading, HalError> {
+        guarded("the clock", self.0.now()).await
+    }
+
+    async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
+        let stream = guarded("the observation stream", self.0.observe()).await?;
+        let until_a_panic = AssertUnwindSafe(stream)
+            .catch_unwind()
+            .take_while(|item| {
+                if item.is_err() {
+                    tracing::error!("the HAL panicked in the observation stream: ending it");
+                }
+                std::future::ready(item.is_ok())
+            })
+            .filter_map(|item| std::future::ready(item.ok()));
+        Ok(until_a_panic.boxed())
+    }
+
+    async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        guarded("the networks area", self.0.apply_networks(desired)).await
+    }
+
+    async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
+        guarded("the reachability area", self.0.apply_reachability(desired)).await
+    }
+
+    async fn apply_rate_limits(&self, desired: RateLimits) -> Result<(), HalError> {
+        guarded("the rate limits area", self.0.apply_rate_limits(desired)).await
+    }
+
+    async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        guarded("the DHCP area", self.0.apply_dhcp(desired)).await
+    }
+
+    async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
+        guarded("the internet off area", self.0.apply_internet_off(desired)).await
+    }
+
+    async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
+        guarded("the alarm", self.0.apply_alarm(desired)).await
+    }
+}

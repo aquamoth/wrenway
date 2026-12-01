@@ -8,7 +8,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Drift, GroupRateLimit, Hal, InternetOff,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Drift, GroupRateLimit, Hal, HalError, InternetOff,
     InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
@@ -548,4 +548,21 @@ async fn a_hal_answers_on_a_socket_systemd_handed_over_and_leaves_its_file_when_
     assert_eq!(handshake.contract_version, CONTRACT_VERSION);
     assert_eq!(served.endpoint(), &Endpoint::Unix(path.clone()));
     assert!(path.exists(), "the socket file is systemd's, so it stays");
+}
+
+#[tokio::test]
+async fn a_call_the_hal_panics_on_fails_and_the_hal_goes_on_serving() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let mut stream = client.observe().await.unwrap();
+    mock.set_panicking(true);
+
+    let panicked = client.apply_networks(Networks::default()).await;
+    mock.set_panicking(false);
+    mock.report(lease("02:00:00:00:00:01", None));
+
+    assert!(matches!(panicked, Err(HalError::Failed(_))), "{panicked:?}");
+    assert_eq!(client.handshake().await.unwrap().contract_version, CONTRACT_VERSION);
+    assert_eq!(stream.next().await, Some(lease("02:00:00:00:00:01", None)));
 }

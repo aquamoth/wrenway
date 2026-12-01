@@ -34,7 +34,10 @@ mod linux {
         systemd,
         timerfd::Timerfd,
     };
-    use wrenway_hal::varlink::{Endpoint, HalServer, Listener};
+    use wrenway_hal::{
+        restart::restarting,
+        varlink::{Endpoint, HalServer, Listener},
+    };
 
     /// The Debian HAL. On the box systemd starts it on the core's first connection to its socket.
     #[derive(Debug, Parser)]
@@ -97,18 +100,26 @@ mod linux {
         if let Err(e) = systemd::ready() {
             tracing::warn!("can't tell systemd the HAL is ready: {e}");
         }
+        // Each task but the server starts again when it panics; the server answers a call the HAL
+        // panics on with a failure. So a bug in one task stops neither the others nor the HAL.
+        let mut timer = Some(timer);
+        let mut internet_off_timer = Some(internet_off_timer);
         tokio::select! {
             r = server.run_until(stopped()) => r.map_err(|e| e.to_string()),
             () = systemd::keep_alive() => Ok(()),
-            r = hal.clock().run(timer) => r.map_err(|e| format!("the clock's timer failed: {e}")),
-            r = hal.keep_internet_off(internet_off_timer) => {
-                r.map_err(|e| format!("the internet off area's timer failed: {e}"))
-            }
-            () = hal.watch_upstream(kept) => Ok(()),
-            () = hal.follow_leases() => Ok(()),
-            () = hal.probe() => Ok(()),
-            () = hal.follow_presence() => Ok(()),
-            () = hal.watch_drift(every) => Ok(()),
+            r = restarting("the clock", || {
+                let timer = timer.take().map_or_else(Timerfd::new, Ok);
+                async { hal.clock().run(timer?).await }
+            }) => r.map_err(|e| format!("the clock's timer failed: {e}")),
+            r = restarting("the internet off area's timer", || {
+                let timer = internet_off_timer.take().map_or_else(Timerfd::new, Ok);
+                async { hal.keep_internet_off(timer?).await }
+            }) => r.map_err(|e| format!("the internet off area's timer failed: {e}")),
+            () = restarting("the upstream watch", || hal.watch_upstream(kept.clone())) => Ok(()),
+            () = restarting("the leases", || hal.follow_leases()) => Ok(()),
+            () = restarting("the probe", || hal.probe()) => Ok(()),
+            () = restarting("presence", || hal.follow_presence()) => Ok(()),
+            () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }
     }
 

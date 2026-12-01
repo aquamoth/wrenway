@@ -19,6 +19,7 @@
 pub mod areas;
 mod error;
 mod observation;
+pub mod restart;
 mod time;
 pub mod varlink;
 

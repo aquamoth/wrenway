@@ -21,7 +21,10 @@ use wrenway_core::{
     store::SqliteStore,
     web::{self, Listeners, certificate::Certificate},
 };
-use wrenway_hal::varlink::{Endpoint, VarlinkHal};
+use wrenway_hal::{
+    restart::restarting,
+    varlink::{Endpoint, VarlinkHal},
+};
 
 /// The core of a Wrenway appliance: the store, the REST API and the web server. It talks to the
 /// hardware only through the HAL's socket.
@@ -152,7 +155,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
     tracing::info!("HAL socket: {}", cli.hal);
     let hal = std::sync::Arc::new(VarlinkHal::new(cli.hal));
-    let link = hal_link::run(engine, hal, Duration::from_millis(500));
+    // The link starts again when it panics: a bug in it doesn't stop the core (the web server's
+    // requests each run in a task of their own already).
+    let link =
+        restarting("the link to the HAL", || hal_link::run(engine.clone(), hal.clone(), Duration::from_millis(500)));
 
     tokio::select! {
         // The web server serves until the core stops, so its end is a failure, even without an

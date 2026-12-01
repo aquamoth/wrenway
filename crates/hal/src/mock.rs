@@ -5,8 +5,9 @@
 //! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
 //! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
-//! [`MockHal::set_ports`] gives its box other ports, and [`MockHal::set_failing`] makes it fail
-//! every area it is handed.
+//! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_failing`] makes it fail
+//! every area it is handed, and [`MockHal::set_panicking`] makes it panic on each, as a HAL with a
+//! bug.
 
 use std::sync::{Arc, Mutex};
 
@@ -49,6 +50,8 @@ struct Inner {
     calls: Vec<Call>,
     /// Whether every `apply_*` call fails.
     failing: bool,
+    /// Whether every `apply_*` call panics.
+    panicking: bool,
     /// Everything reported so far: a new observer gets these first, as from a real HAL.
     reported: Vec<Observation>,
 }
@@ -64,6 +67,7 @@ impl MockHal {
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 calls: Vec::new(),
                 failing: false,
+                panicking: false,
                 reported: Vec::new(),
             }),
             live: broadcast::channel(64).0,
@@ -96,6 +100,11 @@ impl MockHal {
     /// Makes every `apply_*` call fail, as on a HAL whose OS tools said no.
     pub fn set_failing(&self, failing: bool) {
         self.lock().failing = failing;
+    }
+
+    /// Makes every `apply_*` call panic, as on a HAL with a bug.
+    pub fn set_panicking(&self, panicking: bool) {
+        self.lock().panicking = panicking;
     }
 
     /// Puts an observation on the stream of every current observer, and of every later one, unless
@@ -172,10 +181,14 @@ impl MockHal {
         })
     }
 
-    /// Records an `apply_*` call, which fails when the mock was told to fail.
+    /// Records an `apply_*` call, which fails (or panics) when the mock was told to.
     fn applied(&self, call: Call) -> Result<(), HalError> {
         let mut inner = self.lock();
         inner.calls.push(call);
+        if inner.panicking {
+            drop(inner);
+            panic!("the mock HAL was told to panic");
+        }
         if inner.failing {
             return Err(HalError::Failed("the mock HAL was told to fail".into()));
         }
