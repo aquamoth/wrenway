@@ -283,7 +283,9 @@ impl Testbed {
                ip link set cable{port} name eth0\n\
                ip link set eth0 address {hardware_address}\n\
                ip link set eth0 up\n\
-               ip link set lo up'\n"
+               ip link set lo up'\n\
+             {}",
+            until_forwarding(None, &format!("wp{port}"))
         ))
         .await;
         Client { name: name.into() }
@@ -302,7 +304,10 @@ impl Testbed {
                ip link add br0 type bridge\n\
                ip link set cable{port} master br0\n\
                ip link set cable{port} up\n\
-               ip link set br0 up'\n"
+               ip link set br0 up'\n\
+             {}{}",
+            until_forwarding(None, &format!("wp{port}")),
+            until_forwarding(Some(&name), &format!("cable{port}"))
         ))
         .await;
         Switch { name }
@@ -331,7 +336,9 @@ impl Testbed {
                ip address add {address} dev eth0\n\
                ip link set eth0 up\n\
                ip link set lo up\n\
-               ip route add default via {router}'\n"
+               ip route add default via {router}'\n\
+             {}",
+            until_forwarding(Some(switch), &format!("sw-{name}"))
         ))
         .await;
         Client { name: name.into() }
@@ -905,4 +912,17 @@ impl Flow {
             Ok(Ok(_)) => Ok(answer.trim_end().into()),
         }
     }
+}
+
+/// A shell line that waits, for up to two seconds, until `interface` (in the namespace `namespace`,
+/// or the box's own with `None`) forwards, when it is a bridge's port. A port whose carrier just
+/// came on forwards only once the kernel's link watch has seen the carrier, which may take up to a
+/// second; until then the bridge drops what it would send there, such as a client's first ARP.
+fn until_forwarding(namespace: Option<&str>, interface: &str) -> String {
+    let enter = namespace.map(|n| format!("nsenter --net=/run/netns/{n} ")).unwrap_or_default();
+    format!(
+        "for i in $(seq 100); do l=$({enter}bridge link show dev {interface}); \
+           case \"$l\" in *'state forwarding'*|'') break ;; esac; \
+           sleep 0.02; done\n"
+    )
 }

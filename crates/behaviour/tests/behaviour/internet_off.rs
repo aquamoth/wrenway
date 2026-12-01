@@ -41,9 +41,9 @@ async fn a_group_loses_the_internet_at_once_open_connections_included_and_keeps_
     let mut tablets_download = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
     let mut tablets_session = bed.connect(&tablet, &format!("{LAN}:443")).await;
     let mut phones_download = bed.connect(&phone, &format!("{INTERNET}:7")).await;
-    assert!(tablets_download.exchange("before").await.is_ok());
+    assert_eq!(tablets_download.exchange("before").await.map(drop), Ok(()));
     assert_eq!(tablets_session.exchange("before").await, Ok("before".into()));
-    assert!(phones_download.exchange("before").await.is_ok());
+    assert_eq!(phones_download.exchange("before").await.map(drop), Ok(()));
 
     let turning_off = Instant::now();
     core.apply_internet_off(home_off(None)).await.expect("the internet off area converges");
@@ -56,7 +56,7 @@ async fn a_group_loses_the_internet_at_once_open_connections_included_and_keeps_
         "an open connection to the internet is cut"
     );
     assert_eq!(tablets_session.exchange("off").await, Ok("off".into()), "an open session with the box isn't");
-    assert!(phones_download.exchange("off").await.is_ok(), "a visitor's internet stays");
+    assert_eq!(phones_download.exchange("off").await.map(drop), Ok(()), "a visitor's internet stays");
     expect(
         &bed,
         vec![
@@ -108,7 +108,7 @@ async fn a_time_that_has_passed_or_a_group_taken_out_turns_the_internet_on_at_on
     let mut new_download = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
 
     assert!(on_within < Duration::from_secs(1), "on within {on_within:?}");
-    assert!(new_download.exchange("on").await.is_ok(), "the tablet, taken out");
+    assert_eq!(new_download.exchange("on").await.map(drop), Ok(()), "the tablet, taken out");
 }
 
 #[tokio::test]
