@@ -28,7 +28,8 @@ const PRIVATE_KEY_FILE: &str = "private-key.pem";
 
 /// The names the certificate covers. Browsers reach the appliance as `router.local` (over mDNS),
 /// and its own DNS also answers `router.home.arpa`. `localhost` and the loopback addresses are
-/// for a browser or tool on the same computer, as in development.
+/// for a browser or tool on the same computer, as in development. No LAN address: the LAN subnet
+/// may move, and the certificate stays.
 const NAMES: [&str; 5] = ["router.local", "router.home.arpa", "localhost", "127.0.0.1", "::1"];
 
 #[derive(Debug, thiserror::Error)]
@@ -211,7 +212,9 @@ mod tests {
     }
 
     #[test]
-    fn the_certificate_covers_the_appliances_names_and_this_computer() {
+    fn the_certificate_covers_the_appliances_names_and_this_computer_and_no_lan_address() {
+        // Names only, so a new LAN subnet never brings a new certificate: the appliance's address on
+        // the LAN is in no certificate, and nothing here depends on the subnet.
         let der = made();
         let (_, parsed) = X509Certificate::from_der(&der).unwrap();
 

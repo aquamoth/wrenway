@@ -1,6 +1,6 @@
 //! `org.wrenway.simulator.Ports`: what is on the far end of each of the appliance's ports.
 
-use std::sync::Arc;
+use std::{net::Ipv4Addr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{Upstream, UpstreamLease};
@@ -19,10 +19,21 @@ pub struct Reported {
 impl PortsInterface {
     /// A cable to an upstream (a modem, or another router) is in this port, and its DHCP server
     /// gives the appliance a lease. `internet` (false when left out): whether the internet comes
-    /// through it.
-    async fn upstream(&self, port: u32, internet: Option<bool>) -> Result<Reported, PortsError> {
+    /// through it. `address` (the port's own documentation address when left out): the leased
+    /// IPv4 address, with the first address of its /24 as the gateway, such as one in the LAN
+    /// subnet, to see the core pick another before Activate.
+    async fn upstream(
+        &self,
+        port: u32,
+        internet: Option<bool>,
+        address: Option<String>,
+    ) -> Result<Reported, PortsError> {
         check_port(port)?;
-        Ok(self.reported(self.0.upstream(port, internet.unwrap_or(false))))
+        let address = match address {
+            Some(address) => Some(address.parse::<Ipv4Addr>().map_err(|_| PortsError::InvalidAddress { address })?),
+            None => None,
+        };
+        Ok(self.reported(self.0.upstream(port, internet.unwrap_or(false), address)))
     }
 
     /// The cable on this port is pulled.
@@ -48,7 +59,12 @@ impl PortsInterface {
 
 #[zlink::proxy("org.wrenway.simulator.Ports")]
 pub trait PortsProxy {
-    async fn upstream(&mut self, port: u32, internet: Option<bool>) -> zlink::Result<Result<Reported, PortsError>>;
+    async fn upstream(
+        &mut self,
+        port: u32,
+        internet: Option<bool>,
+        address: Option<String>,
+    ) -> zlink::Result<Result<Reported, PortsError>>;
     async fn unplug(&mut self, port: u32) -> zlink::Result<Result<Reported, PortsError>>;
     async fn internet(&mut self, port: u32, up: bool) -> zlink::Result<Result<Reported, PortsError>>;
 }
@@ -64,4 +80,6 @@ pub enum PortsError {
     InvalidPort { port: u32 },
     /// The port has no upstream, so there is no internet beyond it to come up or go down.
     NoUpstream { port: u32 },
+    /// The address to lease isn't an IPv4 address.
+    InvalidAddress { address: String },
 }

@@ -2,7 +2,7 @@
 // password, leaves the wizard for good, and from then on the core hands the simulator the
 // reachability the access groups say, with the WAN fixed where it was.
 import type { Page } from '@playwright/test'
-import { PASSWORD, expect, test, type Testbed } from './testbed'
+import { PASSWORD, expect, networksArea, test, type Testbed } from './testbed'
 
 /** Walks a fresh appliance's wizard to the Ready page with no internet, saving the suggested password or
  *  `password`, and leaving every device in Untrusted. */
@@ -144,14 +144,14 @@ test('devices placed on the Devices step are routed by their groups once Activat
 test('after Activate a lease on another port does not move the WAN, and that port gets no DHCP', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1')
-  await expect.poll(async () => (await areas(testbed)).networks).toEqual({ wan: 1 })
+  await expect.poll(async () => (await areas(testbed)).networks).toEqual(networksArea(1))
 
   await testbed.activate()
   await testbed.sim('upstream', '2', '--internet')
 
   // Port 2 is another router now, which the core has heard once DHCP leaves it out.
   await expect.poll(async () => (await areas(testbed)).dhcp).toEqual({ ports: [3, 4] })
-  expect((await areas(testbed)).networks).toEqual({ wan: 1 })
+  expect((await areas(testbed)).networks).toEqual(networksArea(1))
 })
 
 test('after a restart of the core the appliance is still activated, and the simulator is handed the same state', async ({ testbed }) => {
@@ -160,7 +160,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.activate()
   const activated = {
-    networks: { wan: 1 },
+    networks: networksArea(1),
     reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01'] })),
     rate_limits: throttled(['02:00:00:00:00:01']),
     dhcp: { ports: [2, 3, 4] },
@@ -184,7 +184,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   // Still activated: the new device is routed in Untrusted, and the WAN stays on port 1 with no
   // lease there (a core that wasn't activated would have no WAN, and serve DHCP on port 1).
   await expect.poll(() => areas(testbed)).toEqual({
-    networks: { wan: 1 },
+    networks: networksArea(1),
     reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] })),
     rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
     dhcp: { ports: [2, 3, 4] },

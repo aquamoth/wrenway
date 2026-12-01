@@ -2,7 +2,7 @@
 // hardware simulator reports on each port, and the page follows it live. The owner can set the WAN
 // by hand, and another router handing out addresses on a port is named.
 import type { Locator, Page } from '@playwright/test'
-import { expect, test } from './testbed'
+import { expect, networksArea, test } from './testbed'
 
 test('with no lease the check asks for the internet cable; a lease, then the internet, turn it green without a refresh', async ({ testbed }) => {
   await testbed.start()
@@ -135,13 +135,13 @@ test('the owner makes a port with no lease the WAN; a later lease elsewhere does
   await page.keyboard.press('Escape')
   await expect(wan).toContainText('Port 4 · No internet cable')
   await expect(page.getByText('Plug the internet cable into port 4')).toBeVisible()
-  await expect.poll(async () => JSON.parse(await testbed.sim('show')).networks).toEqual({ wan: 4 })
+  await expect.poll(async () => JSON.parse(await testbed.sim('show')).networks).toEqual(networksArea(4))
 
   // A lease that reaches the internet on another port doesn't take the WAN back.
   await testbed.sim('upstream', '3', '--internet')
   await expect(otherRouter(page, 3)).toBeVisible()
   await expect(wan).toContainText('Port 4 · No internet cable')
-  expect(JSON.parse(await testbed.sim('show')).networks).toEqual({ wan: 4 })
+  expect(JSON.parse(await testbed.sim('show')).networks).toEqual(networksArea(4))
 
   // Nor does a restart of the core, which would pick port 2 by itself.
   await testbed.restartCore()

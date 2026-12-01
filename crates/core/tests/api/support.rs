@@ -88,7 +88,7 @@ impl TestCore {
 
     async fn with_store(store: SqliteStore) -> Self {
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let scanner = Scanner::snmp(SCAN_RANGE.parse().unwrap(), snmp_port.local_addr().unwrap().port());
+        let scanner = Scanner::snmp(Some(SCAN_RANGE.parse().unwrap()), snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_scanner(store, scanner);
         let mock = MockHal::new();
         let link = tokio::spawn({

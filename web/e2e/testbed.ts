@@ -10,7 +10,7 @@ import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { chromium, devices, test as base, type Browser, type Page } from '@playwright/test'
+import { chromium, devices, expect, test as base, type Browser, type Page } from '@playwright/test'
 import { canConnect, freePorts, freeUdpPort, until } from './ports'
 
 export const repo = path.resolve(import.meta.dirname, '../..')
@@ -249,8 +249,8 @@ export class Testbed {
    * Something with a fixed address that answers SNMP from `ipAddress` on the computer's loopback, as
    * a `kind` of `model` named `name`, with the hardware address `hardwareAddress`, does
    * (`wrenway-sim snmp`). It never asks for an address, so only a scan finds it, but the core hears it
-   * online until `testbed.sim('leave', hardwareAddress)` unplugs it. The core's scan reads
-   * `127.0.3.0/24`, its default: `await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21',
+   * online until `testbed.sim('leave', hardwareAddress)` unplugs it. The testbed's core scans
+   * `127.0.3.0/24` (`--scan-range`) instead of the LAN subnet: `await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21',
    * 'hall-switch', 'Example GS-8')`.
    */
   async answering(kind: 'switch' | 'access-point' | 'printer', ipAddress: string, hardwareAddress: string, name: string, model: string) {
@@ -322,7 +322,8 @@ export class Testbed {
   private spawnCore() {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
-    const scan = ['--snmp-port', String(this.snmpPort)]
+    // The simulator's switches answer on the loopback, not in the LAN subnet the core picked.
+    const scan = ['--snmp-port', String(this.snmpPort), '--scan-range', '127.0.3.0/24']
     return this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
   }
 
@@ -364,4 +365,12 @@ export const test = base.extend<{ testbed: Testbed; transport: Transport }>({
   },
 })
 
-export { expect } from '@playwright/test'
+export { expect }
+
+/**
+ * The networks area as the core hands it to the simulator: the WAN port (`null` for none), and the
+ * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address.
+ */
+export function networksArea(wan: number | null) {
+  return { wan, lan_address: expect.stringMatching(/^192\.168\.\d{1,3}\.1$/), lan_prefix: 24 }
+}

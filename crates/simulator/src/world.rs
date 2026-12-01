@@ -211,14 +211,25 @@ impl World {
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,
     /// with the internet coming through it or not. Port N gets the documentation address
-    /// 198.51.100.(100 + N), with 198.51.100.1 as its gateway. A port that has a lease already keeps
-    /// it, with the internet as said here.
-    pub fn upstream(&self, port: u32, internet: bool) -> Upstream {
+    /// 198.51.100.(100 + N), with 198.51.100.1 as its gateway, unless `address` names one, whose
+    /// /24's first address is then the gateway. A port that has a lease already keeps it, with the
+    /// internet as said here; one at another address than `address` is a new lease.
+    pub fn upstream(&self, port: u32, internet: bool, address: Option<Ipv4Addr>) -> Upstream {
         let mut inner = self.lock();
         let now = inner.now();
+        let (address, gateway) = match address {
+            Some(address) => {
+                let [a, b, c, _] = address.octets();
+                (address.to_string(), format!("{a}.{b}.{c}.1"))
+            }
+            None => (format!("198.51.100.{}", 100 + port), "198.51.100.1".to_string()),
+        };
+        if inner.upstreams.get(&port).is_some_and(|lease| lease.address != address) {
+            inner.upstreams.remove(&port);
+        }
         let lease = inner.upstreams.entry(port).or_insert_with(|| UpstreamLease {
-            address: format!("198.51.100.{}", 100 + port),
-            gateway: Some("198.51.100.1".into()),
+            address,
+            gateway: Some(gateway),
             obtained: Time(now),
             internet: false,
             reached_internet: None,

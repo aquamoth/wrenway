@@ -254,10 +254,10 @@ async fn no_hal_on_the_socket_is_unreachable() {
 }
 
 #[tokio::test]
-async fn the_hal_gets_the_whole_networks_area() {
+async fn the_hal_gets_the_whole_networks_area_the_wan_and_the_lan() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
-    let desired = Networks { wan: Some(2) };
+    let desired = Networks { wan: Some(2), lan_address: "192.168.37.1".into(), lan_prefix: 24 };
 
     served.client().apply_networks(desired.clone()).await.unwrap();
 
@@ -407,13 +407,13 @@ async fn the_handshake_and_a_call_cross_either_transport() {
         let client = served.client();
 
         let handshake = client.handshake().await.unwrap();
-        client.apply_networks(Networks { wan: Some(2) }).await.unwrap();
+        client.apply_networks(Networks { wan: Some(2), ..Networks::default() }).await.unwrap();
 
         assert_eq!(handshake.contract_version, CONTRACT_VERSION, "{transport:?}");
         assert_eq!(handshake.ports, vec![1, 2, 3, 4], "{transport:?}");
         assert_eq!(
             mock.calls(),
-            vec![Call::Handshake, Call::ApplyNetworks(Networks { wan: Some(2) })],
+            vec![Call::Handshake, Call::ApplyNetworks(Networks { wan: Some(2), ..Networks::default() })],
             "{transport:?}"
         );
     }
@@ -524,11 +524,11 @@ async fn a_call_after_one_that_ran_out_of_time_gets_its_own_answer() {
 
     // A call dropped after the HAL got it and before its answer is read, as one that ran out of
     // time is. Its first poll sends it; should the answer already be there to read, try again.
-    let apply = Call::ApplyNetworks(Networks { wan: Some(2) });
+    let apply = Call::ApplyNetworks(Networks { wan: Some(2), ..Networks::default() });
     let mut dropped_unanswered = false;
     for _ in 0..10 {
         mock.clear_calls();
-        let mut call = std::pin::pin!(client.apply_networks(Networks { wan: Some(2) }));
+        let mut call = std::pin::pin!(client.apply_networks(Networks { wan: Some(2), ..Networks::default() }));
         if futures_util::poll!(call.as_mut()).is_pending() {
             eventually("the HAL to answer the call", || mock.calls().contains(&apply)).await;
             dropped_unanswered = true;

@@ -17,8 +17,9 @@
 //! Its hardware address is the first real one in its interface table. LLDP, which says outright
 //! whether a neighbour is a bridge or a Wi-Fi access point, is layer 2 and waits for real hardware.
 //!
-//! The range is an option of the core for now (`--scan-range`), since the core has no networks of
-//! its own yet; it will be the networks the core decides once it has them.
+//! The range is the LAN subnet the appliance picked, so it follows the subnet when it moves. A
+//! scanner may be given a range of its own instead (the core's `--scan-range`), for development,
+//! where the hardware simulator's switches and access points answer on the computer's loopback.
 
 use std::{fmt, net::Ipv4Addr, str::FromStr, sync::Arc, time::Duration};
 
@@ -28,7 +29,7 @@ use wrenway_snmp::{
     mib::{BRIDGES, IF_PHYS_ADDRESS, IF_TYPE, SYS_DESCR, SYS_NAME, SYS_SERVICES, WIFI},
 };
 
-use crate::state::InfrastructureKind;
+use crate::state::{InfrastructureKind, LanSubnet};
 
 /// How many addresses are read at once.
 const AT_ONCE: usize = 64;
@@ -83,6 +84,13 @@ impl FromStr for Range {
             return Err(format!("{text} isn't a network: its host part isn't zero"));
         }
         Ok(Range { network: address, prefix })
+    }
+}
+
+impl From<LanSubnet> for Range {
+    /// The LAN subnet as a range to sweep; one wider than [`Range::WIDEST`] only up to that.
+    fn from(lan: LanSubnet) -> Self {
+        Range { network: lan.network, prefix: lan.prefix.max(Range::WIDEST) }
     }
 }
 
@@ -221,16 +229,18 @@ async fn interfaces(client: &Client) -> Vec<Interface> {
     rows
 }
 
-/// A scan's range, and how it reads each address.
+/// How a scan reads each address, and the range it reads when it has one of its own.
 #[derive(Clone)]
 pub struct Scanner {
-    pub range: Range,
+    /// The range it reads instead of the LAN subnet; `None` to read the LAN subnet, as on the
+    /// appliance.
+    pub range: Option<Range>,
     pub reader: Arc<dyn Reader>,
 }
 
 impl Scanner {
-    /// The scan over SNMP on `port`.
-    pub fn snmp(range: Range, port: u16) -> Scanner {
+    /// The scan over SNMP on `port`, of `range` when given, and of the LAN subnet otherwise.
+    pub fn snmp(range: Option<Range>, port: u16) -> Scanner {
         Scanner { range, reader: Arc::new(Snmp { port, wait: Snmp::WAIT }) }
     }
 
@@ -240,11 +250,11 @@ impl Scanner {
         self.reader.read(address).await.and_then(|reading| classify(address, &reading))
     }
 
-    /// Every address of the range read, [`AT_ONCE`] at a time, each as soon as it is done: what was
+    /// Every address of `range` read, [`AT_ONCE`] at a time, each as soon as it is done: what was
     /// found there, or `None`. There are as many as the range has hosts.
-    pub fn sweep(&self) -> impl Stream<Item = Option<Found>> + Send + use<> {
+    pub fn sweep(&self, range: Range) -> impl Stream<Item = Option<Found>> + Send + use<> {
         let reader = self.reader.clone();
-        stream::iter(self.range.hosts())
+        stream::iter(range.hosts())
             .map(move |address| {
                 let reader = reader.clone();
                 async move { reader.read(address).await.and_then(|reading| classify(address, &reading)) }
@@ -270,6 +280,15 @@ mod tests {
         assert_eq!(range.to_string(), "192.0.2.0/29");
         assert_eq!("192.0.2.7/32".parse::<Range>().unwrap().hosts().count(), 1);
         assert_eq!("127.0.3.0/24".parse::<Range>().unwrap().len(), 254);
+    }
+
+    #[test]
+    fn the_lan_subnet_is_a_range_of_its_own_hosts() {
+        let range = Range::from(LanSubnet::slash_24(192, 168, 37));
+
+        assert_eq!(range.to_string(), "192.168.37.0/24");
+        assert_eq!(range.hosts().next(), Some(Ipv4Addr::new(192, 168, 37, 1)));
+        assert_eq!(range.len(), 254);
     }
 
     #[test]
@@ -418,9 +437,9 @@ mod tests {
     async fn the_sweep_reads_every_address_of_the_range_and_finds_what_answers() {
         // Its own block of the loopback, so tests running at once don't meet.
         let port = switch_at(Ipv4Addr::new(127, 0, 4, 2)).await;
-        let scanner = Scanner::snmp("127.0.4.0/29".parse().unwrap(), port);
+        let scanner = Scanner::snmp(None, port);
 
-        let swept: Vec<Option<Found>> = scanner.sweep().collect().await;
+        let swept: Vec<Option<Found>> = scanner.sweep("127.0.4.0/29".parse().unwrap()).collect().await;
 
         assert_eq!(swept.len(), 6, "one for each host of the range");
         let found: Vec<_> = swept.into_iter().flatten().collect();

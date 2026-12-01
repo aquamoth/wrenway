@@ -13,6 +13,7 @@ mod accounts;
 mod devices;
 mod groups;
 mod infrastructure;
+mod lan;
 mod schedules;
 mod setup;
 mod wans;
@@ -24,6 +25,7 @@ pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
 pub use infrastructure::{
     InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch,
 };
+pub use lan::LanSubnet;
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
@@ -89,6 +91,12 @@ pub struct State {
     /// here it stays, so the wizard's Wi-Fi step stays too.
     #[serde(default)]
     pub wifi: Option<WifiSpec>,
+    /// The LAN subnet, once the appliance has picked it (see [`crate::lan_pick`]): it picks one when
+    /// a HAL first connects, and again before Activate when an upstream lease lands in it. It is
+    /// intent the appliance sets for itself, kept here so it survives a restart, and from Activate
+    /// on every revision holds it, fixed.
+    #[serde(default)]
+    pub lan: Option<LanSubnet>,
 }
 
 impl State {

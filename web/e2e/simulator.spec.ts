@@ -1,5 +1,5 @@
 // The hardware simulator's command line against the real core, without the web UI.
-import { expect, test } from './testbed'
+import { expect, networksArea, test } from './testbed'
 
 test('a device reported from the command line is in Untrusted, and the simulator shows it in the captive setup group', async ({ testbed }) => {
   await testbed.start()
@@ -13,7 +13,7 @@ test('a device reported from the command line is in Untrusted, and the simulator
   // Before Activate the access groups are there with their rules, but nobody is routed: every device is in the
   // setup group, which is captive, reaches the management and nothing else, and is the default group.
   await expect.poll(async () => JSON.parse(await testbed.sim('show'))).toEqual({
-    networks: { wan: null },
+    networks: networksArea(null),
     reachability: {
       groups: [
         { id: 'home', devices: [], reaches: ['home'], internet: true, management: true, captive: false },
@@ -37,17 +37,37 @@ test('a device reported from the command line is in Untrusted, and the simulator
 test('the core hands the simulator a networks state that names the WAN port', async ({ testbed }) => {
   await testbed.start()
   const networks = async () => JSON.parse(await testbed.sim('show')).networks
-  await expect.poll(networks).toEqual({ wan: null })
+  await expect.poll(networks).toEqual(networksArea(null))
 
   const reported = JSON.parse(await testbed.sim('upstream', '2'))
   expect(reported).toEqual({
     port: 2,
     lease: { address: '198.51.100.102', gateway: '198.51.100.1', obtained: expect.any(String), internet: false },
   })
-  await expect.poll(networks).toEqual({ wan: 2 })
+  await expect.poll(networks).toEqual(networksArea(2))
 
   expect(JSON.parse(await testbed.sim('unplug', '2'))).toEqual({ port: 2 })
-  await expect.poll(networks).toEqual({ wan: null })
+  await expect.poll(networks).toEqual(networksArea(null))
+})
+
+test('before Activate an upstream lease in the LAN subnet makes the core pick another, which the simulator is handed', async ({ testbed }) => {
+  await testbed.start()
+  const networks = async () => JSON.parse(await testbed.sim('show')).networks
+  await expect.poll(networks).toEqual(networksArea(null))
+  const appliance: string = (await networks()).lan_address
+  const inTheLan = appliance.replace(/\.1$/, '.20')
+
+  const reported = JSON.parse(await testbed.sim('upstream', '2', '--address', inTheLan))
+
+  expect(reported.lease).toMatchObject({ address: inTheLan, gateway: appliance })
+  await expect.poll(async () => (await networks()).lan_address).not.toEqual(appliance)
+  expect(await networks()).toEqual(networksArea(2))
+})
+
+test('the simulator refuses an upstream address that is not an IPv4 address', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('upstream', '2', '--address', 'example.com')).rejects.toThrow(/InvalidAddress/)
 })
 
 test('the simulator refuses a cable in a port its box does not have', async ({ testbed }) => {

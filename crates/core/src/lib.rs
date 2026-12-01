@@ -14,6 +14,7 @@
 //! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
 //!   what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
+//! - [`lan_pick`] and [`wan_pick`]: which subnet the LAN is on, and which port is the WAN (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
 //! - [`api`]: the REST API under `/api/v1`, its live updates and its OpenAPI document, and who may
 //!   call it (sessions and the anti-forgery header).
@@ -26,6 +27,7 @@ pub mod credentials;
 pub mod derive;
 pub mod engine;
 pub mod hal_link;
+pub mod lan_pick;
 pub mod observations;
 pub mod refusal;
 pub mod resources;

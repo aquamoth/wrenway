@@ -98,8 +98,12 @@ _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 A switch or access point the appliance doesn't configure: the owner set it up by hand, the appliance checked that it can read it, and the owner trusted it. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 _Avoid_: unmanaged, unsupported
 
+**LAN subnet**:
+The network on the appliance's LAN side, which its DHCP server hands out addresses from; the appliance takes its first address. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one; from Activate on it stays.
+_Avoid_: LAN range, local network (as a name for it)
+
 **Scan**:
-Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN's addresses. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
+Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN subnet. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
 _Avoid_: search, network discovery (as a feature name)
 
 **Attachment point**:

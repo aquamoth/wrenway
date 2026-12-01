@@ -85,6 +85,11 @@ enum Command {
         /// The internet comes through it at once.
         #[arg(long)]
         internet: bool,
+        /// The leased address, with the first of its /24 as the gateway: one in the LAN subnet
+        /// (`show` has it in `networks`) makes the core pick another before Activate. Left out,
+        /// port N gets 198.51.100.(100 + N).
+        #[arg(long, value_name = "IP_ADDRESS")]
+        address: Option<String>,
     },
     /// The cable on a port is pulled: its upstream and its lease are gone.
     Unplug {
@@ -228,9 +233,9 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
             Ok(())
         }
-        Command::Upstream { port, internet } => {
+        Command::Upstream { port, internet, address } => {
             let mut conn = control::connect(&cli.control).await?;
-            print_upstream(conn.upstream(port, Some(internet)).await)
+            print_upstream(conn.upstream(port, Some(internet), address).await)
         }
         Command::Unplug { port } => {
             let mut conn = control::connect(&cli.control).await?;

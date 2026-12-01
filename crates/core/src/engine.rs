@@ -50,6 +50,7 @@ use std::{
 use futures_util::StreamExt;
 
 use jiff::Zoned;
+use ring::rand::{SecureRandom, SystemRandom};
 use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, ClockReading, Drift, Hal, HalError, Observation};
 
@@ -57,6 +58,7 @@ use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
     credentials,
     derive::{self, Desired},
+    lan_pick,
     observations::{Checks, Online, PortLeases, Ports, SeenDevice, SeenInfrastructure},
     refusal::Refusal,
     resources::{
@@ -65,7 +67,7 @@ use crate::{
         RevisionId, RevisionStatus, ScanResult, Schedule, Setup, Wan, WanId, Wifi,
     },
     rules::{self, Verdict},
-    scan::{Found, Scanner},
+    scan::{Found, Range, Scanner},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
@@ -660,7 +662,8 @@ impl Engine {
     pub async fn scan(self: &Arc<Self>, by: Option<Author>) -> Result<Job, Error> {
         let fresh = read_clock(&*self.connection.lock().await).await;
         let at = fresh.or_else(|| self.now()).ok_or_else(|| no_hal("it can't scan"))?.timestamp();
-        let total = self.scanner.as_ref().map_or(0, |s| s.range.len());
+        let range = self.scan_range()?;
+        let total = range.map_or(0, |r| r.len());
         let job = {
             let mut jobs = self.held_jobs();
             let running =
@@ -690,15 +693,27 @@ impl Engine {
             job
         };
         self.announce(Changed::Job(job.clone()));
-        tokio::spawn(self.clone().run_scan(job.id.clone(), at));
+        tokio::spawn(self.clone().run_scan(job.id.clone(), at, range));
         Ok(job)
     }
 
-    /// Runs the scan of job `id`, started `at`, to its end.
-    async fn run_scan(self: Arc<Self>, id: JobId, at: jiff::Timestamp) {
-        let mut sweep = match &self.scanner {
-            Some(scanner) => scanner.sweep().boxed(),
-            None => futures_util::stream::empty().boxed(),
+    /// The addresses a scan reads: the scanner's own range when it was given one (as in
+    /// development, where the hardware simulator's switches answer on the computer's loopback), and
+    /// otherwise the LAN subnet, so the scan follows it when it moves. `None` for a core that scans
+    /// nothing, or before the subnet is picked.
+    fn scan_range(&self) -> Result<Option<Range>, Error> {
+        let Some(scanner) = &self.scanner else { return Ok(None) };
+        Ok(match scanner.range {
+            Some(range) => Some(range),
+            None => self.store().state()?.lan.map(Range::from),
+        })
+    }
+
+    /// Runs the scan of job `id`, started `at`, over `range`, to its end.
+    async fn run_scan(self: Arc<Self>, id: JobId, at: jiff::Timestamp, range: Option<Range>) {
+        let mut sweep = match (&self.scanner, range) {
+            (Some(scanner), Some(range)) => scanner.sweep(range).boxed(),
+            _ => futures_util::stream::empty().boxed(),
         };
         let mut result = ScanResult::default();
         let mut failed = None;
@@ -1374,6 +1389,8 @@ impl Engine {
         ports.sort_unstable();
         ports.dedup();
         let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, leases: PortLeases::new() }))?;
+        // At first start the LAN subnet is picked here, before the HAL is handed anything.
+        self.pick_lan()?;
         changed.extend(self.change_online(Online::clear)?);
         let reading = read_clock(&conn).await;
         if let Some(reading) = &reading {
@@ -1475,6 +1492,7 @@ impl Engine {
                 }
             })?);
         }
+        let mut settled = Ok(());
         if let Some(upstream) = observation.upstream {
             changed.extend(self.change_ports(|known| {
                 let leases = &mut known.get_or_insert_with(Ports::default).leases;
@@ -1483,8 +1501,10 @@ impl Engine {
                     None => leases.remove(&upstream.port),
                 };
             })?);
+            // Before Activate, a lease that landed in the LAN subnet moves it.
+            settled = self.pick_lan();
         }
-        let handed = match self.desired() {
+        let handed = match settled.and_then(|()| self.desired()) {
             Ok(desired) => hand_over(&mut conn, desired).await.map_err(Error::from),
             Err(e) => Err(e),
         };
@@ -1536,6 +1556,29 @@ impl Engine {
             .filter(|item| before.contains(&item.hardware_address) != online.contains(&item.hardware_address))
             .map(|item| Changed::Infrastructure(derive::infrastructure_item(&state, item, &checks, &online)));
         Ok(devices.chain(items).collect())
+    }
+
+    /// Runs the LAN subnet pick ([`lan_pick::pick`]) on what the ports see upstream now, and saves
+    /// the subnet when it is new: at first start, and before Activate when an upstream lease landed
+    /// in it. It is saved as the state, not as a revision: from Activate on it only stays. The HAL
+    /// gets it with the networks area, and the scan reads it.
+    fn pick_lan(&self) -> Result<(), Error> {
+        let mut store = self.store();
+        let mut state = store.state()?;
+        let leases = self.ports().as_ref().map(|p| p.leases.clone()).unwrap_or_default();
+        let lan = lan_pick::pick(state.lan, &leases, state.activated, random());
+        if state.lan == Some(lan) {
+            return Ok(());
+        }
+        match state.lan {
+            Some(before) => {
+                tracing::warn!("an upstream lease is in the LAN subnet {before}, so the LAN moves to {lan}")
+            }
+            None => tracing::info!("the LAN subnet is {lan}"),
+        }
+        state.lan = Some(lan);
+        store.save_state(&state)?;
+        Ok(())
     }
 
     fn desired(&self) -> Result<Desired, Error> {
@@ -1820,6 +1863,13 @@ pub(crate) fn not_pending(id: Option<RevisionId>) -> Refusal {
     Refusal::not_found("not_pending", message)
 }
 
+/// A random number from the OS, for the LAN subnet pick.
+fn random() -> u32 {
+    let mut bytes = [0; 4];
+    SystemRandom::new().fill(&mut bytes).expect("the OS gives random bytes");
+    u32::from_ne_bytes(bytes)
+}
+
 fn no_account(id: &AccountId) -> Refusal {
     Refusal::not_found("no_such_account", format!("There is no account {id}."))
 }
@@ -1827,8 +1877,8 @@ fn no_account(id: &AccountId) -> Refusal {
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{
-        AccessGroup, ClockReading, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Lease, Networks, Presence,
-        RateLimits, Reachability, Time, Upstream, UpstreamLease,
+        AccessGroup, ClockReading, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Lease, Presence, RateLimits,
+        Reachability, Time, Upstream, UpstreamLease,
         mock::{Call, MockHal},
     };
 
@@ -1912,12 +1962,13 @@ mod tests {
     async fn a_hal_that_connects_is_handed_every_area() {
         let (engine, first) = connected_engine().await;
         let every_port = Dhcp { ports: BOX.to_vec() };
+        let networks = first.networks().expect("the HAL was handed the networks");
         assert_eq!(
             first.calls(),
             vec![
                 Call::Now,
                 Call::ApplyAlarm(Alarm::default()),
-                Call::ApplyNetworks(Networks::default()),
+                Call::ApplyNetworks(networks.clone()),
                 Call::ApplyReachability(in_setup(&[])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
@@ -1935,7 +1986,7 @@ mod tests {
             vec![
                 Call::Now,
                 Call::ApplyAlarm(Alarm::default()),
-                Call::ApplyNetworks(Networks::default()),
+                Call::ApplyNetworks(networks.clone()),
                 Call::ApplyReachability(in_setup(&["02:00:00:00:00:01"])),
                 Call::ApplyRateLimits(throttled(&[])),
                 Call::ApplyInternetOff(InternetOff::default()),
@@ -3251,8 +3302,101 @@ mod tests {
 
         let areas = |mock: &MockHal| (mock.networks(), mock.reachability(), mock.dhcp());
         assert_eq!(areas(&second), areas(&first));
-        assert_eq!(second.networks(), Some(Networks { wan: Some(1) }), "the WAN, before any port reports");
+        assert_eq!(wan_port(&second), Some(1), "the WAN, before any port reports");
         assert_eq!(engine.revisions().unwrap().len(), 1);
+    }
+
+    // ---- the LAN subnet ----
+
+    /// The LAN subnet the HAL was last handed, with the networks area.
+    fn lan(mock: &MockHal) -> state::LanSubnet {
+        let networks = mock.networks().expect("the HAL was handed the networks");
+        let address: std::net::Ipv4Addr = networks.lan_address.parse().expect("an IPv4 address");
+        let mask = u32::MAX << (32 - u32::from(networks.lan_prefix));
+        state::LanSubnet { network: (u32::from(address) & mask).into(), prefix: networks.lan_prefix }
+    }
+
+    /// Port `port` got a lease from upstream at host 20 of `lan`, with host 1 as its gateway: the
+    /// network upstream is the LAN's own.
+    fn upstream_in(port: u32, lan: state::LanSubnet) -> Observation {
+        let [a, b, c, _] = lan.network.octets();
+        Observation::upstream(Upstream {
+            port,
+            lease: Some(UpstreamLease {
+                address: format!("{a}.{b}.{c}.20"),
+                gateway: Some(format!("{a}.{b}.{c}.1")),
+                obtained: at(0),
+                internet: true,
+                reached_internet: Some(at(0)),
+            }),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_first_hal_is_handed_a_random_192_168_x_0_24_with_the_appliance_on_its_first_address() {
+        let (engine, mock) = connected_engine().await;
+
+        let lan = lan(&mock);
+        let [a, b, c, d] = lan.network.octets();
+        assert_eq!(([a, b, d], lan.prefix), ([192, 168, 0], 24));
+        assert!(!lan_pick::SKIPPED.contains(&c), "{lan} is a range home routers ship with");
+        assert_eq!(mock.networks().unwrap().lan_address, format!("192.168.{c}.1"));
+        assert_eq!(engine.store().state().unwrap().lan, Some(lan), "it is in the store");
+    }
+
+    #[tokio::test]
+    async fn before_activate_an_upstream_lease_in_the_lan_subnet_makes_the_appliance_pick_another_and_hand_it_over() {
+        let (engine, mock) = connected_engine().await;
+        let first = lan(&mock);
+
+        engine.observed(upstream_in(2, first)).await.unwrap();
+
+        let second = lan(&mock);
+        let [a, b, c, _] = first.network.octets();
+        assert!(!second.contains(std::net::Ipv4Addr::new(a, b, c, 20)), "{second} has the upstream lease in it");
+        assert_eq!(engine.store().state().unwrap().lan, Some(second), "the new subnet is in the store");
+        assert_eq!(wan_port(&mock), Some(2), "the lease upstream is the WAN's, as before");
+    }
+
+    #[tokio::test]
+    async fn an_upstream_lease_elsewhere_leaves_the_lan_subnet_as_it_is() {
+        let (engine, mock) = connected_engine().await;
+        let first = lan(&mock);
+
+        engine.observed(upstream(2, 0, Some(0), true)).await.unwrap();
+
+        assert_eq!(lan(&mock), first);
+    }
+
+    #[tokio::test]
+    async fn after_activate_the_lan_subnet_stays_when_an_upstream_lease_lands_in_it() {
+        let (engine, mock) = engine_with_password().await;
+        engine.activate(root_on_the_web()).await.unwrap();
+        let fixed = lan(&mock);
+
+        engine.observed(upstream_in(2, fixed)).await.unwrap();
+
+        assert_eq!(lan(&mock), fixed);
+        assert_eq!(engine.store().state().unwrap().lan, Some(fixed));
+    }
+
+    #[tokio::test]
+    async fn the_lan_subnet_survives_a_restart_of_the_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let first = MockHal::new();
+        {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.connected(first.clone(), BOX.to_vec()).await.unwrap();
+            // A clash moves it first, so the subnet that survives is the second one picked.
+            engine.observed(upstream_in(2, lan(&first))).await.unwrap();
+        }
+
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let second = MockHal::new();
+        engine.connected(second.clone(), BOX.to_vec()).await.unwrap();
+
+        assert_eq!(lan(&second), lan(&first));
     }
 
     #[tokio::test]
@@ -4701,12 +4845,48 @@ mod tests {
     /// An engine connected to the mock HAL, whose scan reads `192.0.2.16/28` (14 addresses) from
     /// `answers`.
     async fn scanning(answers: Vec<(std::net::Ipv4Addr, crate::scan::Reading)>) -> (Arc<Engine>, Arc<MockHal>) {
-        let scanner =
-            Scanner { range: "192.0.2.16/28".parse().unwrap(), reader: Arc::new(Table(answers.into_iter().collect())) };
+        let scanner = Scanner {
+            range: Some("192.0.2.16/28".parse().unwrap()),
+            reader: Arc::new(Table(answers.into_iter().collect())),
+        };
         let engine = Engine::with_scanner(SqliteStore::open_in_memory().unwrap(), scanner);
         let mock = MockHal::new();
         engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
         (engine, mock)
+    }
+
+    /// A reading that answers at host `n` of whatever network is read.
+    struct AtHost(u8, crate::scan::Reading);
+
+    #[async_trait::async_trait]
+    impl crate::scan::Reader for AtHost {
+        async fn read(&self, address: std::net::Ipv4Addr) -> Option<crate::scan::Reading> {
+            (address.octets()[3] == self.0).then(|| self.1.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scan_with_no_range_of_its_own_reads_the_lan_subnet_and_follows_it_when_it_moves() {
+        let (_, switch) = answering(21, 2, false, "hall-switch");
+        let scanner = Scanner { range: None, reader: Arc::new(AtHost(21, switch)) };
+        let engine = Engine::with_scanner(SqliteStore::open_in_memory().unwrap(), scanner);
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+        let first = lan(&mock);
+
+        let job = engine.scan(root()).await.unwrap();
+        assert_eq!(job.status.progress.total, 254, "every host of the /24");
+        ended(&engine, &job.id).await;
+        let found_at = || engine.infrastructure().unwrap()[0].status.ip_address.clone();
+        let [a, b, c, _] = first.network.octets();
+        assert_eq!(found_at(), format!("{a}.{b}.{c}.21"));
+
+        engine.observed(upstream_in(2, first)).await.unwrap();
+        let job = engine.scan(root()).await.unwrap();
+        ended(&engine, &job.id).await;
+
+        let [a, b, c, _] = lan(&mock).network.octets();
+        assert_eq!(found_at(), format!("{a}.{b}.{c}.21"), "found again in the new subnet");
     }
 
     /// Job `id` once it has ended.
