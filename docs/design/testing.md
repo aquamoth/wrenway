@@ -171,7 +171,7 @@ The owner ran the alpha on its box ([#105](https://github.com/aquamoth/wrenway/i
 - **The debug profile's serial console** restarts every 10 seconds on a box with no serial port (`serial-getty@ttyS0`).
 - **The screen shows boot text and kernel audit lines** ([#107](https://github.com/aquamoth/wrenway/issues/107)), and **first boot stalls** while `/var` grows on the stick ([#108](https://github.com/aquamoth/wrenway/issues/108)).
 - **The box's Thunderbolt controller** (`8086:15da`) logs correctable PCIe errors. Harmless.
-- **A device that joins after Activate** lands in Untrusted: internet, but no web UI, so it can't open `router.local` until it is moved to a group with management access.
+- **A device is its hardware address.** The laptop's USB adapter, moved to a phone, made the phone the laptop to the box: in Home, with internet. Its browser couldn't open the router, likely because Chrome on Android doesn't reliably resolve `.local` names; `router.home.arpa` from the box's own resolver is the way there. Back on the laptop, the adapter works as before.
 - **Safari and Chrome on Android** wait until the box has Wi-Fi: a phone on a USB Ethernet adapter was too awkward.
 
 ## Measurements handed to the Debian HAL
