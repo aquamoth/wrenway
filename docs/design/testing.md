@@ -159,6 +159,21 @@ The owner tried the alpha by hand ([#104](https://github.com/aquamoth/wrenway/is
 - **Checked again on later builds** (`3e579bb`, `83b1b14`): the grayed-out choices on the owner's own device; the doorway after Activate; the "can't reach the router" banner when the core crashes, and, with a heartbeat on the live socket, when the client's cable is pulled during setup (within about 5 seconds, then "Connected again"); the masked password.
 - **Left for the next run:** buttons stayed clickable while the router couldn't be reached, and a Scan pressed then went through by itself about 30 seconds later. A fix disables actions while the router can't be reached, gives each request a time limit and shows a pending state. And `lab reset` left the client on its lease from the old box, whose subnet a fresh box doesn't keep: a fix bounces the client's link.
 
+## The alpha on its box
+
+The owner ran the alpha on its box ([#105](https://github.com/aquamoth/wrenway/issues/105)) from a USB stick, as "Running it on the box from a USB stick" in [`development.md`](../development.md) shows: the debug image built from `e445630`, on a NUC-class box with trixie's 6.12. Port 2 was a monitor's USB dock Ethernet, and the owner's Windows 11 laptop was behind it on a USB adapter. Still to do: HTB's CPU cost, and the USB NIC soak test on the adapter the alpha ships with.
+
+- **First boot to Activate works on the real box**, from Edge on Windows 11. The built-in port took its lease from the home network and became the WAN; the LAN got its own subnet; the laptop got its lease, and after Activate it had internet through the box.
+- **Port 2 was the wrong device at first.** With the monitor's USB on the box, its dock's Ethernet was a USB NIC like any other, and the general rule numbered it port 2. The real USB NIC appeared minutes later, after the HAL had numbered its ports, so it was never made a port and served nothing. Open: a model table for the alpha's box that names port 2 by its USB path, and whether a NIC behind a hub or dock should count, and whether a NIC that appears later should become a port.
+- **Windows didn't offer to sign in.** It showed only "no internet", since the doorway answered its probe with a page and not a redirect. Fixed in `d1e9d47` (a 302 to `http://router.local/` for every other host); to try on the next stick.
+- **A cable pull** on port 2 drops only the carrier: nothing to repair, and nothing logged.
+- **A replug of the device** (the monitor's USB, with the dock's NIC) on 6.12: the HAL saw the port go and come back 14 seconds later, and traffic was back 5 seconds after that. But the port's netdev chain kept its rules and lost its device (`type filter hook ingress priority -500`, no `device`), and the kernel didn't attach it again when the name came back. The HAL reported the drift as not put back. Only the black hole lives in that chain, so a black-holed device on port 2 would get through after a replug. A fix deletes the chain and adds it again.
+- **The debug profile's serial console** restarts every 10 seconds on a box with no serial port (`serial-getty@ttyS0`).
+- **The screen shows boot text and kernel audit lines** ([#107](https://github.com/aquamoth/wrenway/issues/107)), and **first boot stalls** while `/var` grows on the stick ([#108](https://github.com/aquamoth/wrenway/issues/108)).
+- **The box's Thunderbolt controller** (`8086:15da`) logs correctable PCIe errors. Harmless.
+- **A device that joins after Activate** lands in Untrusted: internet, but no web UI, so it can't open `router.local` until it is moved to a group with management access.
+- **Safari and Chrome on Android** wait until the box has Wi-Fi: a phone on a USB Ethernet adapter was too awkward.
+
 ## Measurements handed to the Debian HAL
 
 These come from the research and belong to the Debian HAL's follow-up. They are run in the behaviour suite's containers where the host's kernel will do, and otherwise in the hands-on lab or on the alpha's box:
