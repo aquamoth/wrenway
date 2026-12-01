@@ -155,8 +155,8 @@ The decisions the first build doesn't need, gathered into one map:
   - passkeys as a later MFA step, which need a name the device trusts;
   - a short-lived QR code on a signed-in device that signs in another device;
   - session length and the list of signed-in devices per account.
-- **Configuration as code:** exporting and importing the appliance's whole state as a file.
-- **Backup and restore:** manual and probably automatic backups; statistics copied off the device regularly; restore onto a clean install, for disaster recovery and for moving to new hardware.
+- **Configuration as code:** exporting and importing the appliance's settings as a file people read and edit (the encrypted backup is something else).
+- **Backup and restore:** manual and probably automatic backups (the manual download and restore, encrypted with the admin password, comes first, with the install stick: [Map: the install stick: try live, install, and keep the configuration](https://github.com/aquamoth/wrenway/issues/116)); statistics copied off the device regularly; restore onto a clean install, for disaster recovery and for moving to new hardware.
 - **The rest of the appliance image:**
   - per-hardware images and install media: the USB stick the alpha runs from becomes an installer onto the internal disk. Open: whether the install media fit a 512 MB or 1 GB stick, with only the boot partition and a `/usr` shrunk to its content on the stick (systemd-repart's `Minimize=`), and slot B and `/var` made at their full sizes on the internal disk at install (`systemd-repart --copy-from`). The alpha's image holds about 520 MB of data, 142 MB of it the kernel image, mostly an untrimmed initrd. The slots' sizes must be settled before boxes get A/B updates, since they are fixed on a box's disk from then on;
   - an A/B update spike in QEMU, and writing new builds into slot B with `systemd-sysupdate`;
