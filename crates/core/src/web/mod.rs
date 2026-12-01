@@ -40,7 +40,7 @@ pub async fn serve(
     certificate: Certificate,
     ui: PathBuf,
 ) -> std::io::Result<()> {
-    let doorway = doorway::router(https.local_addr()?.port());
+    let doorway = doorway::router(engine.clone(), https.local_addr()?.port());
     let app = api::router(engine).merge(ui::router(&ui));
 
     // Tokio waits for connections without blocking a thread, so it needs the listeners in

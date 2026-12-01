@@ -962,6 +962,11 @@ impl Engine {
         Ok(self.store().state()?.password_saved())
     }
 
+    /// Whether the appliance is activated: first boot is over.
+    pub fn activated(&self) -> Result<bool, Error> {
+        Ok(self.store().state()?.activated)
+    }
+
     /// The account signed in by the session with this token, if it is one.
     pub fn session_account(&self, token: &str) -> Result<Option<AccountId>, Error> {
         Ok(self.store().session_account(&credentials::token_hash(token))?)

@@ -17,6 +17,7 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use tokio_tungstenite::WebSocketStream;
 use wrenway_core::{
     engine::Engine,
+    state::State,
     store::{SqliteStore, Store},
     web::{self, Listeners, certificate::Certificate},
 };
@@ -52,6 +53,16 @@ impl TestWeb {
             hostname: Some("tablet".into()),
         };
         store.record_lease(&lease, "2030-01-01T00:00:00Z".parse().unwrap()).unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let mut web = Self::start_with(store_dir.path(), store).await;
+        web._dirs.push(store_dir);
+        web
+    }
+
+    /// A web server whose appliance is activated: first boot is over.
+    pub async fn activated() -> Self {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        store.save_state(&State { activated: true, ..State::default() }).unwrap();
         let store_dir = tempfile::tempdir().unwrap();
         let mut web = Self::start_with(store_dir.path(), store).await;
         web._dirs.push(store_dir);

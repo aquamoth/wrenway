@@ -1,5 +1,6 @@
-//! The doorway: every plain-HTTP request lands on one page, which warns about the certificate
-//! warning to come and then moves the browser on to `https://router.local`.
+//! The doorway: every plain-HTTP request lands on one page, which moves the browser on to
+//! `https://router.local`. Before Activate it is the way into setup and warns about the
+//! certificate warning to come; from Activate on it is the way in to manage the router.
 
 use reqwest::header::{CACHE_CONTROL, CONTENT_TYPE, HOST, LOCATION};
 
@@ -44,6 +45,23 @@ async fn the_doorway_warns_about_the_certificate_and_waits_before_it_moves_on_to
     assert!(!page.contains("http-equiv=\"refresh\""), "it doesn't move on by itself");
     let continue_to = format!("href=\"https://router.local:{}/\"", web.https.port());
     assert!(page.contains(&continue_to), "Continue goes to the appliance over HTTPS: {page}");
+}
+
+#[tokio::test]
+async fn once_activated_the_doorway_opens_the_router_and_warns_only_in_case() {
+    let web = TestWeb::activated().await;
+
+    let response = web.http_client().get(web.http_url("/")).header(HOST, "router.local").send().await.unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+    let page = response.text().await.unwrap();
+    assert!(page.contains("<h1>Open your router</h1>"), "{page}");
+    assert!(page.contains("If your browser warns about the router's certificate, accept it to continue."), "{page}");
+    assert!(!page.contains("Set up your router"), "{page}");
+    assert!(!page.contains(WARNING), "no first visit assumed: {page}");
+    let open = format!("<a href=\"https://router.local:{}/\">Open</a>", web.https.port());
+    assert!(page.contains(&open), "Open goes to the appliance over HTTPS: {page}");
 }
 
 #[tokio::test]

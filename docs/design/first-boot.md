@@ -15,7 +15,7 @@ The prototype had a bar of world controls for testing every scenario in seconds.
 
 ## The journey
 
-1. **Doorway** (plain HTTP, from the captive portal): warns that the next page needs a certificate warning accepted, then moves to `https://router.local`. Arriving on HTTPS directly skips it.
+1. **Doorway** (plain HTTP, from the captive portal): "Set up your router" warns that the next page needs a certificate warning accepted, then Continue moves to `https://router.local`. Arriving on HTTPS directly skips it. From Activate on, the doorway is the way in to manage the router (someone who types `http://router.local`): "Open your router", with "If your browser warns about the router's certificate, accept it to continue." and Open, to `https://router.local`. It changes at Activate, not at the password, because setup runs until Activate and another device may still take it over with a browser that has never seen the certificate.
 2. **Check**: internet first, then firmware.
    - No cable: ask for the internet cable in a free port. Cable but no internet: say so. Deeper analysis (PPPoE and the like) waits for a later release.
    - The WAN row names the link it uses, such as "Port 2". Its address and upstream gateway show only when the owner asks for them: tapping the row opens its bottom sheet, which also draws the box's ports, where a tap sets the WAN port by hand (see The WAN). The owner is never asked which port to use.

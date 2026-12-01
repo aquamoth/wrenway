@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#f1f5f9" />
     <link rel="icon" href="data:," />
-    <title>Set up your router</title>
+    <title>{{title}}</title>
     <!-- The look of the web UI (Tailwind's slate and blue), written out: this page has no stylesheet to load. -->
     <style>
       * { box-sizing: border-box; }
@@ -53,8 +53,8 @@
   </head>
   <body>
     <div class="icon" aria-hidden="true">📦</div>
-    <h1>Set up your router</h1>
-    <p>On the next page your browser warns that the router's certificate isn't trusted. Accept it to continue.</p>
-    <a href="{{continue}}">Continue</a>
+    <h1>{{title}}</h1>
+    <p>{{note}}</p>
+    <a href="{{continue}}">{{action}}</a>
   </body>
 </html>
