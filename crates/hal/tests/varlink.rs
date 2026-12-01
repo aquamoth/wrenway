@@ -81,13 +81,16 @@ async fn eventually<F: Fn() -> bool>(what: &str, f: F) {
 }
 
 #[tokio::test]
-async fn the_handshake_tells_the_contract_version_and_the_product() {
-    let served = Served::start(MockHal::new());
+async fn the_handshake_tells_the_contract_version_the_product_and_the_box() {
+    let mock = MockHal::new();
+    mock.set_box_id("fedcba9876543210fedcba9876543210");
+    let served = Served::start(mock);
 
     let handshake = served.client().handshake().await.unwrap();
 
     assert_eq!(handshake.contract_version, CONTRACT_VERSION);
     assert_eq!(handshake.product, "mock HAL");
+    assert_eq!(handshake.box_id, "fedcba9876543210fedcba9876543210");
 }
 
 #[tokio::test]

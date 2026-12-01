@@ -735,9 +735,12 @@ export interface paths {
         put?: never;
         /**
          * Restore a configuration file: everything in it replaces everything the router keeps, its
-         *     certificate included, and History becomes the file's. It is no revision; the journal logs it.
-         *     Once answered, the core starts again on it, without a reboot, so every client loses the router for
-         *     a moment, and signs in again with the password the file was downloaded with. Before the admin
+         *     certificate included, and History becomes the file's. Once answered, the core starts again on it,
+         *     without a reboot, so every client loses the router for a moment, and signs in again with the
+         *     password the file was downloaded with. Then the restore is a risky change: History gets "Restored a
+         *     configuration", pending in the confirm window, and unless a client confirms it within 90 seconds
+         *     the router goes back to what it had before the restore, files and all. A file made on another box
+         *     is refused with 409 `another_box` until it is sent again with `another_box`. Before the admin
          *     password is saved anyone may restore, with the file's password; once it is, the caller is signed
          *     in and sends the admin password, and the file's own password too, only when the admin password
          *     doesn't open the file.
@@ -1775,6 +1778,11 @@ export interface components {
         /** @description A configuration file to restore, and the password that opens it, as a form. */
         Restore: {
             /**
+             * @description `true` to restore a file made on another box all the same, once a restore said so (409
+             *     `another_box`).
+             */
+            another_box?: boolean | null;
+            /**
              * Format: binary
              * @description The configuration file, as downloaded.
              */
@@ -1790,6 +1798,11 @@ export interface components {
         };
         /** @description A configuration file to restore without signing in, and its password, as a form. */
         RestoreAlone: {
+            /**
+             * @description `true` to restore a file made on another box all the same, once a restore said so (409
+             *     `another_box`).
+             */
+            another_box?: boolean | null;
             /**
              * Format: binary
              * @description The configuration file, as downloaded.
@@ -3575,6 +3588,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description The file was made on another box (`another_box`), as `POST /system/restore` says */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`) */
             422: {
                 headers: {
@@ -3644,6 +3666,15 @@ export interface operations {
             };
             /** @description That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`) */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

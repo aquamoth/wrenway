@@ -22,6 +22,9 @@ use crate::{
     RateLimits, Reachability,
 };
 
+/// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
+pub const MOCK_BOX: &str = "0123456789abcdef0123456789abcdef";
+
 /// One call the core made, as the mock recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
@@ -50,6 +53,8 @@ struct Inner {
     contract_version: u32,
     /// The ports of the box, as the handshake names them.
     ports: Vec<u32>,
+    /// Which box it is, as the handshake names it.
+    box_id: String,
     now: jiff::Timestamp,
     /// How long ago the box booted, as its clock readings say.
     since_boot: jiff::SignedDuration,
@@ -70,6 +75,7 @@ impl MockHal {
             inner: Mutex::new(Inner {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
+                box_id: MOCK_BOX.into(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
                 since_boot: jiff::SignedDuration::from_hours(1),
                 calls: Vec::new(),
@@ -83,6 +89,11 @@ impl MockHal {
 
     pub fn set_contract_version(&self, version: u32) {
         self.lock().contract_version = version;
+    }
+
+    /// Which box it is, as the handshake names it from now on: another box.
+    pub fn set_box_id(&self, box_id: &str) {
+        self.lock().box_id = box_id.into();
     }
 
     /// The ports of the box, as the handshake names them from now on.
@@ -222,6 +233,7 @@ impl Hal for MockHal {
             contract_version: inner.contract_version,
             product: "mock HAL".into(),
             ports: inner.ports.clone(),
+            box_id: inner.box_id.clone(),
         })
     }
 

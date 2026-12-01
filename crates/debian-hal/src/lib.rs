@@ -9,6 +9,7 @@
 //! Pure parts, unit-tested on Rust values and recorded tool output:
 //!
 //! - [`ports`]: the port table: which interface is which port.
+//! - [`box_id`]: which box this is, derived from its machine ID, for the handshake.
 //! - [`render`]: the renderer: the desired state of every area in, the OS configuration out.
 //! - [`readback`]: each tool's listing parsed, and compared with what was rendered.
 //! - [`upstream`]: what each port sees upstream, folded into `upstream` observations.
@@ -50,6 +51,7 @@
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
+pub mod box_id;
 #[cfg(target_os = "linux")]
 pub mod bus;
 pub mod clock;

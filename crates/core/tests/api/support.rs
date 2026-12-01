@@ -62,17 +62,23 @@ impl TestCore {
     /// A fresh appliance: a core connected to a fresh mock HAL, with an in-memory store, serving
     /// on a free port.
     pub async fn start() -> Self {
-        Self::with_store(SqliteStore::open_in_memory().unwrap(), None).await
+        Self::with_store(SqliteStore::open_in_memory().unwrap(), None, false, wrenway_hal::mock::MOCK_BOX).await
     }
 
     /// A core whose store is the file at `db`, with its certificate next to it, as the program keeps
     /// them, and whose factory reset and restore begin there. Start another on the same file to restart
     /// it: it puts a restored configuration in place first, as the program does.
     pub async fn start_on(db: &Path) -> Self {
+        Self::start_on_box(db, wrenway_hal::mock::MOCK_BOX).await
+    }
+
+    /// [`TestCore::start_on`], on the box whose HAL names it `box_id`: another box than every other
+    /// test core's.
+    pub async fn start_on_box(db: &Path, box_id: &str) -> Self {
         let files = Files::beside(db);
-        snapshot::put_in_place(&files).unwrap();
+        let restored = snapshot::put_in_place(&files).unwrap() == snapshot::Placed::Restored;
         Certificate::load_or_create(db.parent().unwrap()).unwrap();
-        Self::with_store(SqliteStore::open(db).unwrap(), Some(files)).await
+        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), restored, box_id).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -94,14 +100,18 @@ impl TestCore {
         core
     }
 
-    async fn with_store(store: SqliteStore, files: Option<Files>) -> Self {
+    async fn with_store(store: SqliteStore, files: Option<Files>, restored: bool, box_id: &str) -> Self {
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let scanner = Scanner::snmp(Some(SCAN_RANGE.parse().unwrap()), snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_scanner(store, scanner);
         if let Some(files) = files {
             engine.erases(files);
         }
+        if restored {
+            engine.started_on_a_restore();
+        }
         let mock = MockHal::new();
+        mock.set_box_id(box_id);
         let link = tokio::spawn({
             let (engine, mock) = (engine.clone(), mock.clone());
             async move {
@@ -326,10 +336,25 @@ impl Client {
     /// Restores `file` at `path` (`/api/v1/system/restore` or `/api/v1/system/recovery/restore`), as
     /// a form with its passwords.
     pub async fn restore(&self, path: &str, file: &[u8], password: &str, file_password: Option<&str>) -> (u16, Value) {
+        self.restore_from_another_box(path, file, password, file_password, false).await
+    }
+
+    /// [`Client::restore`], saying whether to restore a file made on another box all the same.
+    pub async fn restore_from_another_box(
+        &self,
+        path: &str,
+        file: &[u8],
+        password: &str,
+        file_password: Option<&str>,
+        another_box: bool,
+    ) -> (u16, Value) {
         let file = reqwest::multipart::Part::bytes(file.to_vec()).file_name("wrenway-configuration.age");
         let mut form = reqwest::multipart::Form::new().part("file", file).text("password", password.to_owned());
         if let Some(file_password) = file_password {
             form = form.text("file_password", file_password.to_owned());
+        }
+        if another_box {
+            form = form.text("another_box", "true");
         }
         answer(self.write(Method::POST, path).multipart(form).send().await.unwrap()).await
     }

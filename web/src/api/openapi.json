@@ -1612,6 +1612,16 @@
               }
             }
           },
+          "409": {
+            "description": "The file was made on another box (`another_box`), as `POST /system/restore` says",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`)",
             "content": {
@@ -1664,7 +1674,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Restore a configuration file: everything in it replaces everything the router keeps, its\ncertificate included, and History becomes the file's. It is no revision; the journal logs it.\nOnce answered, the core starts again on it, without a reboot, so every client loses the router for\na moment, and signs in again with the password the file was downloaded with. Before the admin\npassword is saved anyone may restore, with the file's password; once it is, the caller is signed\nin and sends the admin password, and the file's own password too, only when the admin password\ndoesn't open the file.",
+        "summary": "Restore a configuration file: everything in it replaces everything the router keeps, its\ncertificate included, and History becomes the file's. Once answered, the core starts again on it,\nwithout a reboot, so every client loses the router for a moment, and signs in again with the\npassword the file was downloaded with. Then the restore is a risky change: History gets \"Restored a\nconfiguration\", pending in the confirm window, and unless a client confirms it within 90 seconds\nthe router goes back to what it had before the restore, files and all. A file made on another box\nis refused with 409 `another_box` until it is sent again with `another_box`. Before the admin\npassword is saved anyone may restore, with the file's password; once it is, the caller is signed\nin and sends the admin password, and the file's own password too, only when the admin password\ndoesn't open the file.",
         "operationId": "restore",
         "requestBody": {
           "content": {
@@ -1682,6 +1692,16 @@
           },
           "401": {
             "description": "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same",
             "content": {
               "application/json": {
                 "schema": {
@@ -4280,6 +4300,13 @@
           "password"
         ],
         "properties": {
+          "another_box": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` to restore a file made on another box all the same, once a restore said so (409\n`another_box`)."
+          },
           "file": {
             "type": "string",
             "format": "binary",
@@ -4307,6 +4334,13 @@
           "password"
         ],
         "properties": {
+          "another_box": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` to restore a file made on another box all the same, once a restore said so (409\n`another_box`)."
+          },
           "file": {
             "type": "string",
             "format": "binary",

@@ -30,7 +30,7 @@ use wrenway_core::{
     factory_reset::{self, Files},
     hal_link,
     scan::{Range, Scanner},
-    snapshot,
+    snapshot::{self, Placed},
     store::SqliteStore,
     web::{self, Listeners, certificate::Certificate},
 };
@@ -131,16 +131,20 @@ fn main() -> ExitCode {
         return finish_factory_reset(&files, hal);
     }
     // A restore that was asked for, or cut off by a power cut while its files were put in place.
-    match snapshot::put_in_place(&files) {
-        Ok(true) => tracing::warn!("a restored configuration is in place"),
-        Ok(false) => {}
+    let placed = match snapshot::put_in_place(&files) {
+        Ok(placed) => placed,
         Err(e) => {
             tracing::error!("the restored configuration couldn't be put in place: {e}");
             return ExitCode::from(1);
         }
+    };
+    match placed {
+        Placed::Restored => tracing::warn!("a restored configuration is in place, pending until it is confirmed"),
+        Placed::Reverted => tracing::warn!("the restore that nobody confirmed is reverted"),
+        Placed::Nothing => {}
     }
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
-    let stopped = runtime.block_on(run(cli, files.clone()));
+    let stopped = runtime.block_on(run(cli, files.clone(), placed == Placed::Restored));
     // Everything the core ran stops with its runtime: the store closes, and every port and
     // connection with it.
     runtime.shutdown_timeout(Duration::from_secs(5));
@@ -194,11 +198,14 @@ fn finish_factory_reset(files: &Files, hal: Endpoint) -> ExitCode {
     }
 }
 
-async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
+async fn run(cli: Cli, files: Files, restored: bool) -> anyhow::Result<Stop> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_scanner(store, Scanner::snmp(cli.scan_range, cli.snmp_port));
     engine.erases(files);
+    if restored {
+        engine.started_on_a_restore();
+    }
     match cli.scan_range {
         Some(range) => tracing::info!("scan: SNMP on port {} of {range}", cli.snmp_port),
         None => tracing::info!("scan: SNMP on port {} of the LAN subnet", cli.snmp_port),

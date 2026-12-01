@@ -185,6 +185,9 @@ pub struct Restore {
     password: String,
     /// The password the file was downloaded with, only when the admin password doesn't open it.
     file_password: Option<String>,
+    /// `true` to restore a file made on another box all the same, once a restore said so (409
+    /// `another_box`).
+    another_box: Option<bool>,
 }
 
 /// A configuration file to restore without signing in, and its password, as a form.
@@ -197,6 +200,9 @@ pub struct RestoreAlone {
     /// The password the file was downloaded with.
     #[schema(example = "otter-maple-canyon-ember-417")]
     password: String,
+    /// `true` to restore a file made on another box all the same, once a restore said so (409
+    /// `another_box`).
+    another_box: Option<bool>,
 }
 
 /// The fields of a restore's form: the file, and the passwords.
@@ -204,18 +210,20 @@ struct Form {
     file: Vec<u8>,
     password: String,
     file_password: Option<String>,
+    another_box: bool,
 }
 
 impl Form {
     async fn read(multipart: Result<Multipart, MultipartRejection>) -> Result<Form, Rejection> {
         let invalid = |message: String| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message);
         let mut multipart = multipart.map_err(|e| invalid(e.body_text()))?;
-        let (mut file, mut password, mut file_password) = (None, None, None);
+        let (mut file, mut password, mut file_password, mut another_box) = (None, None, None, false);
         while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
             match field.name() {
                 Some("file") => file = Some(field.bytes().await.map_err(|e| invalid(e.body_text()))?.to_vec()),
                 Some("password") => password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
                 Some("file_password") => file_password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
+                Some("another_box") => another_box = field.text().await.map_err(|e| invalid(e.body_text()))? == "true",
                 Some(other) => return Err(invalid(format!("There is no field {other:?} in a restore."))),
                 None => return Err(invalid("A field of a restore has no name.".into())),
             }
@@ -223,14 +231,17 @@ impl Form {
         let file = file.ok_or_else(|| invalid("A restore needs its file, in the field `file`.".into()))?;
         let password =
             password.ok_or_else(|| invalid("A restore needs a password, in the field `password`.".into()))?;
-        Ok(Form { file, password, file_password: file_password.filter(|p| !p.is_empty()) })
+        Ok(Form { file, password, file_password: file_password.filter(|p| !p.is_empty()), another_box })
     }
 }
 
 /// Restore a configuration file: everything in it replaces everything the router keeps, its
-/// certificate included, and History becomes the file's. It is no revision; the journal logs it.
-/// Once answered, the core starts again on it, without a reboot, so every client loses the router for
-/// a moment, and signs in again with the password the file was downloaded with. Before the admin
+/// certificate included, and History becomes the file's. Once answered, the core starts again on it,
+/// without a reboot, so every client loses the router for a moment, and signs in again with the
+/// password the file was downloaded with. Then the restore is a risky change: History gets "Restored a
+/// configuration", pending in the confirm window, and unless a client confirms it within 90 seconds
+/// the router goes back to what it had before the restore, files and all. A file made on another box
+/// is refused with 409 `another_box` until it is sent again with `another_box`. Before the admin
 /// password is saved anyone may restore, with the file's password; once it is, the caller is signed
 /// in and sends the admin password, and the file's own password too, only when the admin password
 /// doesn't open the file.
@@ -242,6 +253,7 @@ impl Form {
     responses(
         (status = 202, description = "The core starts again on the restored configuration"),
         (status = 401, description = "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
+        (status = 409, description = "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same", body = ApiError),
         (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); or it was made by a newer version of Wrenway (`too_new`)", body = ApiError)
     )
 )]
@@ -250,7 +262,7 @@ async fn restore(
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<StatusCode, Rejection> {
     let form = Form::read(multipart).await?;
-    engine.restore(form.file, &form.password, form.file_password.as_deref()).await?;
+    engine.restore(form.file, &form.password, form.file_password.as_deref(), form.another_box).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -266,6 +278,7 @@ async fn restore(
     responses(
         (status = 202, description = "The core starts again on the restored configuration"),
         (status = 401, description = "That isn't the file's password (`wrong_password`)", body = ApiError),
+        (status = 409, description = "The file was made on another box (`another_box`), as `POST /system/restore` says", body = ApiError),
         (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`)", body = ApiError)
     )
 )]
@@ -275,6 +288,6 @@ async fn restore_alone(
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<StatusCode, Rejection> {
     let form = Form::read(multipart).await?;
-    engine.restore_alone(caller.device.as_ref(), form.file, &form.password).await?;
+    engine.restore_alone(caller.device.as_ref(), form.file, &form.password, form.another_box).await?;
     Ok(StatusCode::ACCEPTED)
 }

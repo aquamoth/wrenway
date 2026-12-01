@@ -367,7 +367,7 @@ fn file_of_another_router(password: &str) -> (Vec<u8>, String) {
         certificate: read("certificate.pem"),
         private_key: read("private-key.pem"),
     };
-    (configuration::export(&snapshot, password), snapshot.certificate)
+    (configuration::export(&snapshot, None, password), snapshot.certificate)
 }
 
 #[tokio::test]

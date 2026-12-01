@@ -56,7 +56,8 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, Observation};
 
 use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
-    configuration, credentials,
+    configuration::{self, Origin},
+    credentials,
     derive::{self, Desired},
     factory_reset, lan_pick,
     observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
@@ -70,7 +71,7 @@ use crate::{
     },
     rules::{self, Verdict},
     scan::{Found, Range, Scanner},
-    snapshot::Snapshot,
+    snapshot::{self, Snapshot},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
@@ -161,6 +162,21 @@ pub struct Engine {
     restore: tokio::sync::watch::Sender<bool>,
     /// How many files are encrypted or opened at once: one (see [`Engine::with_scrypt`]).
     scrypt: tokio::sync::Semaphore,
+    /// The box the connected HAL named in its handshake, which a configuration file records.
+    on_box: Mutex<Option<Origin>>,
+    /// Where a restore stands in this run of the core.
+    restoring: Mutex<Restoring>,
+}
+
+/// Where a restore stands in this run of the core.
+#[derive(Debug, Default)]
+struct Restoring {
+    /// The core started on a configuration just restored: the first HAL to connect opens its
+    /// confirm window.
+    started_on: bool,
+    /// The open confirm window is the restore's: unless it is confirmed, the core goes back to what
+    /// it had before the restore, files and all, not to a revision.
+    window: bool,
 }
 
 /// The jobs the engine keeps: the newest, at most [`MOST_JOBS`], oldest first.
@@ -233,6 +249,8 @@ impl Engine {
             factory_reset: tokio::sync::watch::channel(false).0,
             restore: tokio::sync::watch::channel(false).0,
             scrypt: tokio::sync::Semaphore::new(1),
+            on_box: Mutex::new(None),
+            restoring: Mutex::new(Restoring::default()),
         })
     }
 
@@ -1129,9 +1147,10 @@ impl Engine {
     }
 
     /// The configuration file, encrypted with `password`, once it is the admin password: the whole
-    /// store, the certificate and its key ([`crate::configuration`]), with its file name, which says
-    /// the day by the HAL's clock in the appliance's time zone. A wrong password is refused, as at
-    /// sign-in, and so is any before the admin password is saved. It changes nothing.
+    /// store, the certificate and its key ([`crate::configuration`]), and the box it is made on, with
+    /// its file name, which says the day by the HAL's clock in the appliance's time zone. A wrong
+    /// password is refused, as at sign-in, and so is any before the admin password is saved. It
+    /// changes nothing.
     pub async fn configuration(&self, password: &str) -> Result<(String, Vec<u8>), Error> {
         let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
         let Some(hash) = hash else {
@@ -1145,25 +1164,44 @@ impl Engine {
         let snapshot = Snapshot::of(files, image)
             .map_err(|e| StoreError::new(format!("the certificate couldn't be read for the configuration: {e}")))?;
         let day = self.clock().as_ref().map(|reading| reading.now.date());
+        let from = self.this_box();
         let password = password.to_owned();
-        let file = self.with_scrypt(move || configuration::export(&snapshot, &password)).await;
+        let file = self.with_scrypt(move || configuration::export(&snapshot, from.as_ref(), &password)).await;
         tracing::info!("the configuration was downloaded");
         Ok((configuration::file_name(day), file))
+    }
+
+    /// The box the connected HAL named in its handshake ([`crate::hal_link`] says so as it connects).
+    pub fn is_on_box(&self, from: Origin) {
+        *self.on_box.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(from);
+    }
+
+    fn this_box(&self) -> Option<Origin> {
+        self.on_box.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     /// Restores the configuration file `file`: from now on its snapshot is put in place at the core's
     /// next start, even after a power cut ([`crate::snapshot`]), and the core stops serving to start
     /// again on it ([`Engine::restore_asked`]). Everything the file holds replaces what the core has:
-    /// the state, History, the sessions, everything observed, the certificate. It is no revision.
+    /// the state, History, the sessions, everything observed, the certificate. Once it has started
+    /// again on it, the restore is a risky change: it stays pending in the confirm window, and unless a
+    /// client confirms it in time, the core goes back to what it had before.
     ///
     /// Before the admin password is saved, anyone may restore, as anyone may take setup over:
     /// `password` is the file's. Once it is saved, the caller is signed in and `password` must be the
     /// admin password (refused as at sign-in otherwise), which opens the file too, unless the file was
     /// downloaded with another: then `file_password` opens it, and while there is none the restore is
-    /// refused with 422 `file_password_needed`.
-    pub async fn restore(&self, file: Vec<u8>, password: &str, file_password: Option<&str>) -> Result<(), Error> {
+    /// refused with 422 `file_password_needed`. A file made on another box is refused with 409
+    /// `another_box`, before anything changes, unless `another_box` says to go on.
+    pub async fn restore(
+        &self,
+        file: Vec<u8>,
+        password: &str,
+        file_password: Option<&str>,
+        another_box: bool,
+    ) -> Result<(), Error> {
         let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
-        let snapshot = match hash {
+        let imported = match hash {
             None => self.import(file, password).await?,
             Some(hash) => {
                 if !self.password_matches(password, &hash).await {
@@ -1184,11 +1222,12 @@ impl Engine {
                         )
                         .into());
                     }
-                    (snapshot, _) => snapshot?,
+                    (imported, _) => imported?,
                 }
             }
         };
-        self.begin_restore(&snapshot, "")
+        self.check_box(&imported, another_box)?;
+        self.begin_restore(&imported.snapshot, "")
     }
 
     /// Restores the configuration file `file` without signing in, with the password it was downloaded
@@ -1196,7 +1235,13 @@ impl Engine {
     /// the way back for an owner who forgot the router's password and has a file whose password they
     /// know. Otherwise as [`Engine::restore`]. Refused (422 `not_alone`) while the recovery isn't open
     /// to `caller`.
-    pub async fn restore_alone(&self, caller: Option<&DeviceId>, file: Vec<u8>, password: &str) -> Result<(), Error> {
+    pub async fn restore_alone(
+        &self,
+        caller: Option<&DeviceId>,
+        file: Vec<u8>,
+        password: &str,
+        another_box: bool,
+    ) -> Result<(), Error> {
         if !self.recovery_open(caller).await? {
             return Err(Refusal::invalid(
                 "not_alone",
@@ -1206,12 +1251,31 @@ impl Engine {
             )
             .into());
         }
-        let snapshot = self.import(file, password).await?;
-        self.begin_restore(&snapshot, ", without the router's password, from the one device alone with the box")
+        let imported = self.import(file, password).await?;
+        self.check_box(&imported, another_box)?;
+        self.begin_restore(
+            &imported.snapshot,
+            ", without the router's password, from the one device alone with the box",
+        )
+    }
+
+    /// Refuses a file made on another box than this one (409 `another_box`), unless the owner said to
+    /// go on: its ports and devices may not match. A file that names no box, or a HAL that named none,
+    /// can't be told apart, and goes on.
+    fn check_box(&self, imported: &configuration::Imported, another_box: bool) -> Result<(), Error> {
+        let (Some(from), Some(here)) = (&imported.from, self.this_box()) else { return Ok(()) };
+        if another_box || from.id.is_empty() || here.id.is_empty() || from.id == here.id {
+            return Ok(());
+        }
+        Err(Refusal::conflict(
+            "another_box",
+            "This configuration comes from another box: ports and devices may not match.",
+        )
+        .into())
     }
 
     /// What the configuration file `file` holds, opened with `password`, or why it can't be restored.
-    async fn import(&self, file: Vec<u8>, password: &str) -> Result<Snapshot, Error> {
+    async fn import(&self, file: Vec<u8>, password: &str) -> Result<configuration::Imported, Error> {
         let password = password.to_owned();
         let imported = self.with_scrypt(move || configuration::import(&file, &password)).await;
         imported.map_err(|refused| {
@@ -1252,14 +1316,77 @@ impl Engine {
         Ok(())
     }
 
-    /// Resolves once a restore was asked for ([`Engine::restore`]): the core then stops, and starts
-    /// again on what was restored.
+    /// Says that the core started on a configuration just restored ([`crate::snapshot::put_in_place`]):
+    /// the first HAL to connect opens its confirm window.
+    pub fn started_on_a_restore(&self) {
+        self.restoring.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).started_on = true;
+    }
+
+    fn restoring(&self) -> MutexGuard<'_, Restoring> {
+        self.restoring.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether a restore made before this start is still unconfirmed: the core restarted (a power cut,
+    /// a crash) before anyone confirmed it, so it goes back to what it had before, as any change
+    /// pending at a start is reverted.
+    fn restore_unconfirmed_at_start(&self) -> bool {
+        !self.restoring().started_on && self.files.get().is_some_and(snapshot::pending)
+    }
+
+    /// Opens the confirm window of the restore the core just started on, `now` by the HAL's clock: a
+    /// revision of the restored state as it is, by the root account, pending for [`CONFIRM_WITHIN`].
+    /// A configuration from before Activate opens none: then every device reaches the setup anyway,
+    /// so nobody can be cut off, and the restore is kept at once.
+    fn open_restore_window(&self, now: jiff::Timestamp) -> Result<Vec<Changed>, Error> {
+        let mut store = self.store();
+        let state = store.state()?;
+        if !state.activated {
+            drop(store);
+            self.keep_restore();
+            return Ok(vec![]);
+        }
+        let made = RevisionStatus {
+            made_at: now,
+            made_by: Some(Author { account: AccountId::root(), via: Via::Web }),
+            summary: "Restored a configuration".into(),
+        };
+        let revision = store.save_revision(&state, &made, WindowAfter::Pending { deadline: now + CONFIRM_WITHIN })?;
+        self.restoring().window = true;
+        tracing::warn!("the restored configuration is pending until it is confirmed");
+        Ok(vec![Changed::Revision(revision), Changed::ConfirmWindow(confirm_window_in(&**store, self.now().as_ref())?)])
+    }
+
+    /// The restore is confirmed (or there is nothing to confirm): what the core had before it goes.
+    fn keep_restore(&self) {
+        self.restoring().window = false;
+        if let Some(files) = self.files.get()
+            && let Err(e) = snapshot::keep(files)
+        {
+            tracing::error!("what the router had before the restore couldn't be removed: {e}");
+        }
+    }
+
+    /// The restore wasn't confirmed: the core stops, and starts again on what it had before it
+    /// ([`crate::snapshot::revert`]), as a box that restarts. `why` is for the journal.
+    fn revert_restore(&self, why: &str) {
+        self.restoring().window = false;
+        if let Some(files) = self.files.get()
+            && let Err(e) = snapshot::revert(files)
+        {
+            tracing::error!("the restore couldn't be reverted: {e}");
+            return;
+        }
+        tracing::warn!("the restored configuration is reverted, {why}: the core starts again on what it had before");
+        self.restore.send_replace(true);
+    }
+
+    /// Resolves once a restore was asked for ([`Engine::restore`]), or reverted: the core then stops,
+    /// and starts again on what was restored, or on what it had before.
     pub async fn restore_asked(&self) {
         let mut asked = self.restore.subscribe();
         let _ = asked.wait_for(|asked| *asked).await;
     }
 
-    /// Signs in to an account with its password: a new session, whose token it answers with.
     /// `device` is the device the request comes from, when the core can tell: the session is
     /// started on it, and ends should another device take setup over from it.
     pub async fn sign_in(&self, id: &AccountId, password: &str, device: Option<&DeviceId>) -> Result<String, Error> {
@@ -1581,6 +1708,10 @@ impl Engine {
         }
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
+        if self.restoring().window {
+            tracing::info!("the restored configuration is confirmed");
+            self.keep_restore();
+        }
         // The alarm no longer needs to wake the core for the deadline.
         hand_over_saved(&mut conn, self.desired()?).await;
         Ok(())
@@ -1628,6 +1759,11 @@ impl Engine {
     /// Gives what clients must hear: the revert, the window gone, and every item it changed. The
     /// caller hands the HAL what follows.
     fn revert(&self, at: jiff::Timestamp, why: Unconfirmed) -> Result<Vec<Changed>, Error> {
+        // A restore's window goes back to what the core had before the restore, files and all.
+        if self.restoring().window {
+            self.revert_restore("since nobody confirmed it in time");
+            return Ok(vec![]);
+        }
         let (before, after, revision) = {
             let mut store = self.store();
             let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };
@@ -1728,8 +1864,22 @@ impl Engine {
         match (conn.connected_since_start, reading.map(|r| r.now.timestamp())) {
             (true, Some(now)) => changed.extend(self.check_window(now)?),
             (true, None) => {}
-            (false, Some(now)) => changed.extend(self.revert(now, Unconfirmed::Restart)?),
-            (false, None) if self.store().window()?.is_some() => {
+            (false, Some(_)) if self.restore_unconfirmed_at_start() => {
+                // The core starts again on what it had before. Meanwhile the HAL is handed what it
+                // has had since the restore anyway.
+                self.revert_restore("since the appliance restarted before it was confirmed");
+            }
+            (false, Some(now)) => {
+                changed.extend(self.revert(now, Unconfirmed::Restart)?);
+                if self.restoring().started_on {
+                    changed.extend(self.open_restore_window(now)?);
+                }
+            }
+            (false, None)
+                if self.store().window()?.is_some()
+                    || self.restoring().started_on
+                    || self.restore_unconfirmed_at_start() =>
+            {
                 self.announce_all(changed);
                 conn.hal = None;
                 return Err(HalError::Failed(

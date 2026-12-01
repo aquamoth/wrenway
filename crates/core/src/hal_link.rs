@@ -6,7 +6,10 @@ use std::{sync::Arc, time::Duration};
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{CONTRACT_VERSION, Hal, HalError, Observation};
 
-use crate::engine::{Engine, Error};
+use crate::{
+    configuration::Origin,
+    engine::{Engine, Error},
+};
 
 /// Why the core won't work with a HAL. The core stops: a person has to install a matching HAL.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -59,6 +62,11 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
         }));
     }
     let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
+    engine.is_on_box(Origin {
+        id: handshake.box_id.clone(),
+        product: handshake.product.clone(),
+        ports: handshake.ports.clone(),
+    });
     engine.connected(hal, handshake.ports.clone()).await.map_err(ConnectError::Failed)?;
     tracing::info!("connected to the HAL ({}, contract version {})", handshake.product, handshake.contract_version);
     Ok(observations)

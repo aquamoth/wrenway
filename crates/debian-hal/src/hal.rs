@@ -77,6 +77,8 @@ pub const LOOK_UPSTREAM_EVERY: Duration = Duration::from_secs(1);
 pub struct DebianHal {
     /// The port table, fixed for the run.
     table: PortTable,
+    /// Which box this is, as the handshake names it ([`crate::box_id`]); empty when nobody can tell.
+    box_id: String,
     /// Where the HAL finds the interfaces on the box now: normally `/sys`.
     sysfs: PathBuf,
     /// The ports as the HAL last found them, each with the name its interface last had.
@@ -131,6 +133,7 @@ impl DebianHal {
         let ports = table.resolve(&interfaces::found(&sysfs).unwrap_or_default());
         DebianHal {
             table,
+            box_id: String::new(),
             sysfs,
             ports: std::sync::Mutex::new(ports),
             clock: Clock::default(),
@@ -143,6 +146,11 @@ impl DebianHal {
             ssh: false,
             internet_off_handed: Notify::new(),
         }
+    }
+
+    /// The same HAL, naming the box `box_id` in its handshake.
+    pub fn on_box(self, box_id: String) -> Self {
+        DebianHal { box_id, ..self }
     }
 
     /// The same HAL, letting the LAN bridge reach sshd too: the debug profile's, whose HAL is
@@ -705,7 +713,12 @@ fn failed(e: String) -> HalError {
 #[async_trait]
 impl Hal for DebianHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
-        Ok(Handshake { contract_version: CONTRACT_VERSION, product: PRODUCT.into(), ports: self.table.numbers() })
+        Ok(Handshake {
+            contract_version: CONTRACT_VERSION,
+            product: PRODUCT.into(),
+            ports: self.table.numbers(),
+            box_id: self.box_id.clone(),
+        })
     }
 
     async fn now(&self) -> Result<ClockReading, HalError> {
@@ -819,7 +832,12 @@ mod tests {
 
         assert_eq!(
             handshake,
-            Handshake { contract_version: CONTRACT_VERSION, product: PRODUCT.into(), ports: vec![1, 2] }
+            Handshake {
+                contract_version: CONTRACT_VERSION,
+                product: PRODUCT.into(),
+                ports: vec![1, 2],
+                box_id: String::new()
+            }
         );
     }
 

@@ -5,7 +5,7 @@ use wrenway_behaviour::{Testbed, everyone_at_home};
 use wrenway_hal::{CONTRACT_VERSION, Dhcp, Hal, Networks};
 
 #[tokio::test]
-async fn the_handshake_names_this_contract_and_the_ports_1_to_3() {
+async fn the_handshake_names_this_contract_the_ports_1_to_3_and_the_box() {
     let bed = Testbed::start().await;
     let core = bed.core();
 
@@ -13,6 +13,7 @@ async fn the_handshake_names_this_contract_and_the_ports_1_to_3() {
 
     assert_eq!(handshake.contract_version, CONTRACT_VERSION);
     assert_eq!(handshake.ports, [1, 2, 3]);
+    assert_eq!(handshake.box_id.len(), 32, "an id of 128 bits, from the container's machine ID or its NIC");
 }
 
 #[tokio::test]

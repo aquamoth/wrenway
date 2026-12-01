@@ -31,10 +31,10 @@ mod linux {
 
     use clap::Parser;
     use wrenway_debian_hal::{
-        drift,
+        box_id, drift,
         hal::DebianHal,
         interfaces,
-        ports::{Port, PortTable},
+        ports::{Nic, Port, PortTable},
         systemd,
         timerfd::Timerfd,
     };
@@ -94,6 +94,10 @@ mod linux {
         let runtime = std::env::var_os("RUNTIME_DIRECTORY").map(PathBuf::from);
         let ports = runtime.as_ref().map(|dir| dir.join("ports.conf"));
         let hal = DebianHal::new(table(&cli.ports, ports.as_deref())?, interfaces::SYSFS);
+        let hal = {
+            let box_id = this_box(&hal.ports());
+            hal.on_box(box_id)
+        };
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&hal.ports()));
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
@@ -152,6 +156,23 @@ mod linux {
             }
             Err(e) => Err(format!("{}: {e}", table.display())),
         }
+    }
+
+    /// Which box this is ([`box_id`]): from its machine ID, which the image takes from the firmware's
+    /// UUID, or else from the hardware address of its first built-in NIC; empty when neither tells.
+    fn this_box(ports: &[Port]) -> String {
+        let machine = std::fs::read_to_string("/etc/machine-id").ok().and_then(|text| box_id::from_machine_id(&text));
+        let nic = || {
+            ports.iter().filter(|p| matches!(p.nic, Nic::Pci(_))).find_map(|p| {
+                let interface = p.interface.as_deref()?;
+                let path = Path::new(interfaces::SYSFS).join("class/net").join(interface).join("address");
+                box_id::from_hardware_address(&std::fs::read_to_string(path).ok()?)
+            })
+        };
+        machine.or_else(nic).unwrap_or_else(|| {
+            tracing::warn!("neither a machine ID nor a built-in NIC tells which box this is");
+            String::new()
+        })
     }
 
     fn describe(ports: &[Port]) -> String {

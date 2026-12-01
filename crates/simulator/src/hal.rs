@@ -15,6 +15,8 @@ use crate::world::{self, Power, World};
 pub struct SimHal {
     pub world: Arc<World>,
     pub contract_version: u32,
+    /// Which box it is, as its handshake names it.
+    pub box_id: String,
 }
 
 #[async_trait]
@@ -25,6 +27,7 @@ impl Hal for SimHal {
             contract_version: self.contract_version,
             product: "wrenway-simulator".into(),
             ports: world::PORTS.collect(),
+            box_id: self.box_id.clone(),
         })
     }
 

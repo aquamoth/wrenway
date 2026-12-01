@@ -66,7 +66,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 12;
+pub const CONTRACT_VERSION: u32 = 13;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -83,6 +83,11 @@ pub struct Handshake {
     // WAN.
     #[serde(default)]
     pub ports: Vec<u32>,
+    // Which box this is, the same on every boot and every install on it, and on no other box: an id
+    // of the HAL's own, derived from the box's firmware (its machine ID), never the firmware's id
+    // itself. A configuration file records it, so a restore can tell a file from another box.
+    #[serde(default)]
+    pub box_id: String,
 }
 
 /// The HAL, as the core sees it and as every HAL implements it.

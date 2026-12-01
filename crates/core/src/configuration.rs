@@ -46,6 +46,29 @@ struct Manifest {
     wrenway: String,
     /// The store's schema version: how many migrations it has had.
     schema: usize,
+    /// The box it was made on, when its HAL said.
+    #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
+    from: Option<Origin>,
+}
+
+/// The box a file was made on, as its HAL named it in its handshake: a restore onto another box warns
+/// first, since the ports and the devices may not match. Only the id tells boxes apart; the product
+/// and the ports are for the warning's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The box's id, of the HAL's own: the same on every boot and install, and on no other box.
+    pub id: String,
+    /// What its HAL is, such as `wrenway-debian-hal`.
+    pub product: String,
+    /// Its Ethernet ports, by the numbers printed on it.
+    pub ports: Vec<u32>,
+}
+
+/// What a configuration file holds, read back: the snapshot to restore, and the box it was made on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    pub snapshot: Snapshot,
+    pub from: Option<Origin>,
 }
 
 /// Why a file can't be restored.
@@ -59,10 +82,14 @@ pub enum Refused {
     TooNew,
 }
 
-/// The configuration file of `snapshot`, encrypted with `password`.
-pub fn export(snapshot: &Snapshot, password: &str) -> Vec<u8> {
-    let manifest =
-        Manifest { format: FORMAT, wrenway: env!("CARGO_PKG_VERSION").into(), schema: schema(&snapshot.store) };
+/// The configuration file of `snapshot`, made on the box `from`, encrypted with `password`.
+pub fn export(snapshot: &Snapshot, from: Option<&Origin>, password: &str) -> Vec<u8> {
+    let manifest = Manifest {
+        format: FORMAT,
+        wrenway: env!("CARGO_PKG_VERSION").into(),
+        schema: schema(&snapshot.store),
+        from: from.cloned(),
+    };
     let mut tar = tar::Builder::new(Vec::new());
     let manifest = serde_json::to_vec_pretty(&manifest).expect("a manifest is JSON");
     for (name, bytes) in [
@@ -92,7 +119,7 @@ pub fn export(snapshot: &Snapshot, password: &str) -> Vec<u8> {
 }
 
 /// What the configuration file `file` holds, opened with `password`.
-pub fn import(file: &[u8], password: &str) -> Result<Snapshot, Refused> {
+pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
     let decryptor = age::Decryptor::new_buffered(file).map_err(|_| Refused::NotAConfiguration)?;
     if !decryptor.is_scrypt() {
         return Err(Refused::NotAConfiguration);
@@ -137,7 +164,7 @@ pub fn import(file: &[u8], password: &str) -> Result<Snapshot, Refused> {
         return Err(Refused::TooNew);
     }
     certificate::check_pair(&certificate, &private_key).map_err(|_| Refused::NotAConfiguration)?;
-    Ok(Snapshot { store, certificate, private_key })
+    Ok(Imported { snapshot: Snapshot { store, certificate, private_key }, from: manifest.from })
 }
 
 /// What every SQLite database file starts with.
@@ -177,6 +204,15 @@ mod tests {
         }
     }
 
+    /// The box the files are made on.
+    fn box_a() -> Origin {
+        Origin {
+            id: "5133a5f1b7e04c9e8d6f2a0c3b4e5d61".into(),
+            product: "wrenway-simulator".into(),
+            ports: vec![1, 2, 3, 4],
+        }
+    }
+
     /// The same store image, but saying it has had `schema` migrations.
     fn with_schema(mut store: Vec<u8>, schema: u32) -> Vec<u8> {
         store[60..64].copy_from_slice(&schema.to_be_bytes());
@@ -187,21 +223,21 @@ mod tests {
     fn a_file_gives_back_the_same_store_certificate_and_key() {
         let snapshot = snapshot();
 
-        let file = export(&snapshot, PASSWORD);
+        let file = export(&snapshot, Some(&box_a()), PASSWORD);
 
-        assert_eq!(import(&file, PASSWORD), Ok(snapshot));
+        assert_eq!(import(&file, PASSWORD), Ok(Imported { snapshot, from: Some(box_a()) }));
     }
 
     #[test]
     fn a_wrong_password_is_refused() {
-        let file = export(&snapshot(), PASSWORD);
+        let file = export(&snapshot(), None, PASSWORD);
 
         assert_eq!(import(&file, "not-the-password"), Err(Refused::WrongPassword));
     }
 
     #[test]
     fn a_file_with_a_byte_changed_is_refused() {
-        let mut file = export(&snapshot(), PASSWORD);
+        let mut file = export(&snapshot(), None, PASSWORD);
         let last = file.len() - 20;
         file[last] ^= 1;
 
@@ -212,7 +248,7 @@ mod tests {
     fn a_file_that_isnt_one_is_refused() {
         assert_eq!(import(b"SQLite format 3\0 and more", PASSWORD), Err(Refused::NotAConfiguration));
         assert_eq!(import(b"", PASSWORD), Err(Refused::NotAConfiguration));
-        let mut cut = export(&snapshot(), PASSWORD);
+        let mut cut = export(&snapshot(), None, PASSWORD);
         cut.truncate(cut.len() / 2);
         assert_eq!(import(&cut, PASSWORD), Err(Refused::NotAConfiguration), "a download cut short");
     }
@@ -224,21 +260,21 @@ mod tests {
             Snapshot { store: with_schema(snapshot.store.clone(), SCHEMA_VERSION as u32 + 1), ..snapshot.clone() };
         let older = Snapshot { store: with_schema(snapshot.store.clone(), 3), ..snapshot };
 
-        assert_eq!(import(&export(&newer, PASSWORD), PASSWORD), Err(Refused::TooNew));
-        assert_eq!(import(&export(&older, PASSWORD), PASSWORD), Ok(older));
+        assert_eq!(import(&export(&newer, Some(&box_a()), PASSWORD), PASSWORD), Err(Refused::TooNew));
+        assert_eq!(import(&export(&older, None, PASSWORD), PASSWORD).map(|i| i.snapshot), Ok(older));
     }
 
     #[test]
     fn a_certificate_whose_key_isnt_its_own_is_refused() {
         let snapshot = Snapshot { private_key: self::snapshot().private_key, ..snapshot() };
 
-        assert_eq!(import(&export(&snapshot, PASSWORD), PASSWORD), Err(Refused::NotAConfiguration));
+        assert_eq!(import(&export(&snapshot, Some(&box_a()), PASSWORD), PASSWORD), Err(Refused::NotAConfiguration));
     }
 
     #[test]
     fn the_file_opens_with_age_alone_as_the_age_command_opens_it_and_holds_a_tar_with_a_manifest() {
         let snapshot = snapshot();
-        let file = export(&snapshot, PASSWORD);
+        let file = export(&snapshot, Some(&box_a()), PASSWORD);
 
         let identity = age::scrypt::Identity::new(SecretString::from(PASSWORD.to_owned()));
         let tar = age::decrypt(&identity, &file).unwrap();
@@ -257,7 +293,12 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_slice(&entries[0].1).unwrap();
         assert_eq!(
             manifest,
-            serde_json::json!({ "format": 1, "wrenway": env!("CARGO_PKG_VERSION"), "schema": SCHEMA_VERSION })
+            serde_json::json!({
+                "format": 1,
+                "wrenway": env!("CARGO_PKG_VERSION"),
+                "schema": SCHEMA_VERSION,
+                "box": { "id": "5133a5f1b7e04c9e8d6f2a0c3b4e5d61", "product": "wrenway-simulator", "ports": [1, 2, 3, 4] }
+            })
         );
         assert_eq!(entries[1].1, snapshot.store);
     }

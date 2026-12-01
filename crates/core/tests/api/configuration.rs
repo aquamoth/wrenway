@@ -1,18 +1,22 @@
 //! The configuration file: downloading it with the admin password, and restoring one, before the
 //! admin password is saved, signed in, and from the recovery. A restore writes its snapshot next to
-//! the store, and a core started again on that store has it in place.
+//! the store, and a core started again on that store has it in place, pending in the confirm window:
+//! confirmed it stays, and otherwise the core goes back to what it had before.
 
 use std::path::Path;
 
 use jiff::SignedDuration;
 use serde_json::{Value, json};
-use wrenway_core::{configuration, snapshot::Snapshot};
+use wrenway_core::configuration;
 use wrenway_hal::{Heard, HeardAddress, Observation, mock::Call};
 
 use crate::support::{PASSWORD, TestCore, eventually};
 
 const RESTORE: &str = "/api/v1/system/restore";
 const RESTORE_ALONE: &str = "/api/v1/system/recovery/restore";
+
+/// Another box than the test cores': its HAL names it so.
+const ANOTHER_BOX: &str = "fedcba9876543210fedcba9876543210";
 
 /// An activated core whose store, and certificate, are in a directory of its own.
 async fn activated_on(dir: &Path) -> TestCore {
@@ -23,10 +27,16 @@ async fn activated_on(dir: &Path) -> TestCore {
     core
 }
 
-/// The configuration file of a core that activated with `password`, with a device named `name`.
+/// The configuration file of another router on the same box (a box can be set up afresh), activated
+/// with `password`, with a device named `name`.
 async fn file_of_another_router(password: &str, name: &str) -> Vec<u8> {
+    file_made_on(wrenway_hal::mock::MOCK_BOX, password, name).await
+}
+
+/// The configuration file of a router on the box `box_id`, as [`file_of_another_router`].
+async fn file_made_on(box_id: &str, password: &str, name: &str) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
-    let mut core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    let mut core = TestCore::start_on_box(&dir.path().join("store.sqlite"), box_id).await;
     core.client.save_password(password).await;
     core.post("/api/v1/setup/activate", json!({})).await;
     let device = core.report_lease("02:00:00:00:00:09", name).await;
@@ -40,8 +50,21 @@ fn under_way(dir: &Path) -> bool {
     dir.join("snapshot").join("complete").exists()
 }
 
+fn reverted(dir: &Path) -> bool {
+    dir.join("before-restore").join("revert").exists()
+}
+
 fn names(devices: &Value) -> Vec<&str> {
     devices["items"].as_array().unwrap().iter().map(|d| d["spec"]["name"].as_str().unwrap()).collect()
+}
+
+/// The core started again on the same store, as its unit starts it on exit code 4, signed in with
+/// `password`.
+async fn started_again(core: TestCore, dir: &Path, password: &str) -> TestCore {
+    drop(core);
+    let mut core = TestCore::start_on(&dir.join("store.sqlite")).await;
+    assert_eq!(core.client.sign_in(password).await.0, 204);
+    core
 }
 
 #[tokio::test]
@@ -58,9 +81,15 @@ async fn the_download_takes_the_admin_password_and_answers_the_file_named_for_th
     assert_eq!(status, 200);
     // The mock HAL's clock stands at 2030-01-01 in UTC, the appliance's time zone here.
     assert_eq!(disposition.as_deref(), Some("attachment; filename=\"wrenway-configuration-2030-01-01.age\""));
-    let snapshot = configuration::import(&file, PASSWORD).unwrap();
-    assert_eq!(snapshot.certificate, std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap());
-    assert_eq!(snapshot.private_key, std::fs::read_to_string(dir.path().join("private-key.pem")).unwrap());
+    let imported = configuration::import(&file, PASSWORD).unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(imported.snapshot.certificate, read("certificate.pem"));
+    assert_eq!(imported.snapshot.private_key, read("private-key.pem"));
+    let from = imported.from.unwrap();
+    assert_eq!(
+        (from.id.as_str(), from.product.as_str(), from.ports),
+        (wrenway_hal::mock::MOCK_BOX, "mock HAL", vec![1, 2, 3, 4])
+    );
     assert!(!under_way(dir.path()), "a download changes nothing");
 }
 
@@ -73,16 +102,13 @@ async fn the_download_needs_a_session_and_the_admin_password_to_exist() {
 
     let core = activated_on(tempfile::tempdir().unwrap().path()).await;
     let (status, refused, _) = core.anonymous().download(PASSWORD).await;
-    assert_eq!(
-        (status, serde_json::from_slice::<Value>(&refused).unwrap()["code"].clone()),
-        (401, json!("not_signed_in"))
-    );
+    let code = serde_json::from_slice::<Value>(&refused).unwrap()["code"].clone();
+    assert_eq!((status, code), (401, json!("not_signed_in")));
 }
 
 #[tokio::test]
-async fn a_restore_brings_back_the_store_history_and_certificate_once_the_core_starts_again_on_them() {
+async fn a_restore_brings_back_the_store_history_and_certificate_pending_until_it_is_confirmed() {
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("store.sqlite");
     let core = activated_on(dir.path()).await;
     let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
     let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
@@ -98,20 +124,67 @@ async fn a_restore_brings_back_the_store_history_and_certificate_once_the_core_s
 
     assert_eq!(answer, (202, Value::Null));
     assert!(under_way(dir.path()), "the restore is under way, across a power cut too");
-    // The core starts again, as its unit starts it on exit code 4.
-    let session = core.client.session.clone();
-    drop(core);
-    let mut core = TestCore::start_on(&db).await;
-    core.client.session = session;
+    let core = started_again(core, dir.path(), PASSWORD).await;
     assert!(!under_way(dir.path()));
     assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
-    assert_eq!(core.get("/api/v1/setup").await.0, 200, "the sessions came back with it");
-    core.client.session = None;
-    assert_eq!(core.client.sign_in(PASSWORD).await.0, 204);
     let (_, devices) = core.get("/api/v1/devices").await;
     assert_eq!(names(&devices), ["tablet"]);
     assert_eq!(devices["items"][0]["spec"]["group"], "home");
-    assert_eq!(core.get("/api/v1/revisions").await.1, history, "History is the file's: a restore is no revision");
+    let (_, now) = core.get("/api/v1/revisions").await;
+    assert_eq!(now["items"][0]["status"]["summary"], "Restored a configuration");
+    assert_eq!(now["items"].as_array().unwrap()[1..], history["items"].as_array().unwrap()[..], "the file's History");
+    let (status, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(status, 200, "the restore is pending in the confirm window");
+    assert!(dir.path().join("before-restore").exists(), "what the router had is kept meanwhile");
+
+    let confirmed = core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+
+    assert_eq!(confirmed.0, 204);
+    assert!(!dir.path().join("before-restore").exists(), "confirmed, what the router had is gone");
+    let core = started_again(core, dir.path(), PASSWORD).await;
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["tablet"], "and it stays restored");
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_restore_nobody_confirms_in_time_goes_back_to_what_the_router_had_files_and_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = activated_on(dir.path()).await;
+    let certificate = std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap();
+    core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let file = file_of_another_router(PASSWORD, "laptop").await;
+    assert_eq!(core.client.restore(RESTORE, &file, PASSWORD, None).await.0, 202);
+    let core = started_again(core, dir.path(), PASSWORD).await;
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"]);
+    let (_, window) = core.get("/api/v1/changesets/pending").await;
+
+    core.mock.jump_to(window["status"]["deadline"].as_str().unwrap().parse().unwrap());
+
+    eventually("the restore to be reverted", || reverted(dir.path())).await;
+    let core = started_again(core, dir.path(), PASSWORD).await;
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["tablet"]);
+    assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
+    assert!(!dir.path().join("before-restore").exists());
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_core_that_starts_again_before_the_restore_is_confirmed_goes_back_to_what_it_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = activated_on(dir.path()).await;
+    core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let file = file_of_another_router(PASSWORD, "laptop").await;
+    assert_eq!(core.client.restore(RESTORE, &file, PASSWORD, None).await.0, 202);
+    let core = started_again(core, dir.path(), PASSWORD).await;
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 200);
+
+    // A power cut, say: nobody confirmed it.
+    drop(core);
+    let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+
+    eventually("the restore to be reverted", || reverted(dir.path())).await;
+    let core = started_again(core, dir.path(), PASSWORD).await;
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["tablet"]);
 }
 
 #[tokio::test]
@@ -133,44 +206,64 @@ async fn signed_in_a_restore_takes_the_admin_password_and_the_files_own_only_whe
     let answer = core.client.restore(RESTORE, &file, PASSWORD, Some(other)).await;
 
     assert_eq!(answer, (202, Value::Null));
-    drop(core);
-    let mut core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
-    core.client.session = None;
-    assert_eq!(core.client.sign_in(other).await.0, 204, "the admin password is the file's now");
-    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"]);
+    let core = started_again(core, dir.path(), other).await;
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"], "the admin password is the file's now");
 }
 
 #[tokio::test]
-async fn before_the_admin_password_anyone_restores_with_the_files_password() {
+async fn a_file_from_another_box_is_refused_until_the_owner_says_to_go_on() {
     let dir = tempfile::tempdir().unwrap();
     let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    let same = file_of_another_router(PASSWORD, "laptop").await;
+    let other = file_made_on(ANOTHER_BOX, PASSWORD, "laptop").await;
+
+    let (status, refused) = core.client.restore(RESTORE, &other, PASSWORD, None).await;
+
+    assert_eq!((status, refused["code"].as_str()), (409, Some("another_box")));
+    assert_eq!(refused["message"], "This configuration comes from another box: ports and devices may not match.");
+    assert!(!under_way(dir.path()), "nothing changed");
+    assert_eq!(core.client.restore(RESTORE, &same, PASSWORD, None).await.0, 202, "a file from this box goes on");
+    let answer = core.client.restore_from_another_box(RESTORE, &other, PASSWORD, None, true).await;
+    assert_eq!(answer, (202, Value::Null));
+}
+
+#[tokio::test]
+async fn before_the_admin_password_anyone_restores_with_the_files_password_and_a_revert_goes_back_to_first_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    let certificate = std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap();
     let file = file_of_another_router(PASSWORD, "laptop").await;
 
     let wrong = core.client.restore(RESTORE, &file, "not-the-password", None).await;
     assert_eq!((wrong.0, wrong.1["code"].as_str()), (401, Some("wrong_password")));
     let not_one = core.client.restore(RESTORE, b"a photo of the cat", PASSWORD, None).await;
     assert_eq!((not_one.0, not_one.1["code"].as_str()), (422, Some("not_a_configuration")));
-    let missing = core.client.restore(RESTORE, &file, "", None).await;
-    assert_eq!(missing.0, 401, "an empty password opens nothing");
+    let empty = core.client.restore(RESTORE, &file, "", None).await;
+    assert_eq!(empty.0, 401, "an empty password opens nothing");
 
     let answer = core.client.restore(RESTORE, &file, PASSWORD, None).await;
 
     assert_eq!(answer, (202, Value::Null));
-    drop(core);
-    let mut core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
-    assert_eq!(core.client.sign_in(PASSWORD).await.0, 204);
+    let core = started_again(core, dir.path(), PASSWORD).await;
     assert_eq!(core.get("/api/v1/setup").await.1["status"]["activated"], true);
+    let (_, window) = core.get("/api/v1/changesets/pending").await;
+    core.mock.jump_to(window["status"]["deadline"].as_str().unwrap().parse().unwrap());
+    eventually("the restore to be reverted", || reverted(dir.path())).await;
+    drop(core);
+    let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    assert_eq!(core.get("/api/v1/setup").await.1["status"]["activated"], false, "first boot again");
+    assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
 }
 
 #[tokio::test]
 async fn a_file_made_by_a_newer_wrenway_is_refused() {
     let core = TestCore::start_on(&tempfile::tempdir().unwrap().path().join("store.sqlite")).await;
     let file = file_of_another_router(PASSWORD, "laptop").await;
-    let mut snapshot: Snapshot = configuration::import(&file, PASSWORD).unwrap();
-    snapshot.store[60..64].copy_from_slice(&(wrenway_core::store::SCHEMA_VERSION as u32 + 1).to_be_bytes());
+    let mut imported = configuration::import(&file, PASSWORD).unwrap();
+    imported.snapshot.store[60..64].copy_from_slice(&(wrenway_core::store::SCHEMA_VERSION as u32 + 1).to_be_bytes());
+    let newer = configuration::export(&imported.snapshot, imported.from.as_ref(), PASSWORD);
 
-    let (status, refused) =
-        core.client.restore(RESTORE, &configuration::export(&snapshot, PASSWORD), PASSWORD, None).await;
+    let (status, refused) = core.client.restore(RESTORE, &newer, PASSWORD, None).await;
 
     assert_eq!((status, refused["code"].as_str()), (422, Some("too_new")));
     assert_eq!(refused["message"], "This file was made by a newer version of Wrenway: update this router first.");

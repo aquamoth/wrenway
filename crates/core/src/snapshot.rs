@@ -22,6 +22,16 @@ pub const DIR: &str = "snapshot";
 /// The file in [`DIR`] that says the snapshot is whole: written last, deleted last.
 pub const MARKER: &str = "complete";
 
+/// The directory next to the store where what the core had before a restore is kept, until the restore
+/// is confirmed or reverted.
+pub const BEFORE: &str = "before-restore";
+
+/// The file in [`BEFORE`] that says it holds every file the core had before the restore.
+const KEPT: &str = "kept";
+
+/// The file in [`BEFORE`] that says the restore is reverted: at the next start, what it holds goes back.
+const REVERT: &str = "revert";
+
 /// What a snapshot holds: what the configuration file holds, and what a restore puts in place.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -74,34 +84,114 @@ impl Snapshot {
     }
 }
 
-/// Puts the snapshot next to the store in place, if there is a whole one: its store, certificate and
-/// key over the core's own, then the marker is deleted, and the directory. Called as the core
-/// starts, before it opens its store. Answers whether a snapshot was put in place. A snapshot without
-/// its marker is thrown away, and the core starts as it was.
-pub fn put_in_place(files: &Files) -> io::Result<bool> {
-    let dir = snapshot_dir(files);
-    if !dir.join(MARKER).exists() {
-        match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => return Ok(false),
+/// What [`put_in_place`] did as the core started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    /// Nothing: the core starts on its own files.
+    Nothing,
+    /// A restored snapshot is in place, and what the core had before is kept in [`BEFORE`] until the
+    /// restore is confirmed ([`keep`]) or reverted ([`revert`]).
+    Restored,
+    /// A restore that wasn't confirmed was reverted: what the core had before it is back in place.
+    Reverted,
+}
+
+/// Puts what waits next to the store in place, as the core starts, before it opens its store:
+///
+/// - a restore that wasn't confirmed ([`revert`]): what the core had before the restore goes back in
+///   place of the restored files;
+/// - a whole snapshot: its store, certificate and key go in place of the core's own, which are kept in
+///   [`BEFORE`] until the restore is confirmed. When a restore is pending already, what was before
+///   that one is kept instead: the restored files it replaces were never confirmed.
+///
+/// Each step is a rename, and a marker says how far it got, so a power cut anywhere is finished at
+/// the next start. A snapshot without its marker is thrown away, and the core starts as it was.
+pub fn put_in_place(files: &Files) -> io::Result<Placed> {
+    let (dir, before) = (snapshot_dir(files), files.dir().join(BEFORE));
+    let names = [store_name(files)].into_iter().chain(certificate::FILES.map(String::from));
+    if before.join(REVERT).exists() {
+        remove_dir(&dir)?;
+        sidecars_away(files)?;
+        for name in names {
+            move_if_there(&before.join(&name), &files.dir().join(&name))?;
         }
+        files.sync_dir()?;
+        remove_dir(&before)?;
+        files.sync_dir()?;
+        return Ok(Placed::Reverted);
+    }
+    if !dir.join(MARKER).exists() {
+        remove_dir(&dir)?;
+        return Ok(Placed::Nothing);
     }
     // A journal of the old store would be played back into the new one: it goes first.
-    for name in sqlite_sidecars(files) {
-        remove(&files.dir().join(name))?;
-    }
-    for name in [store_name(files)].into_iter().chain(certificate::FILES.map(String::from)) {
-        let from = dir.join(&name);
-        if from.exists() {
-            std::fs::rename(&from, files.dir().join(&name))?;
+    sidecars_away(files)?;
+    if !before.join(KEPT).exists() {
+        std::fs::create_dir_all(&before)?;
+        // Each of the core's files that the snapshot still holds one for is the core's own: kept.
+        for name in names.clone() {
+            if dir.join(&name).exists() {
+                move_if_there(&files.dir().join(&name), &before.join(&name))?;
+            }
         }
+        sync(&before)?;
+        std::fs::File::create(before.join(KEPT))?.sync_all()?;
+        sync(&before)?;
+    }
+    for name in names {
+        move_if_there(&dir.join(&name), &files.dir().join(&name))?;
     }
     files.sync_dir()?;
     remove(&dir.join(MARKER))?;
     sync(&dir)?;
-    std::fs::remove_dir_all(&dir)?;
+    remove_dir(&dir)?;
     files.sync_dir()?;
-    Ok(true)
+    Ok(Placed::Restored)
+}
+
+/// Whether a restore is pending: it is in place, and what the core had before it is kept, until it
+/// is confirmed or reverted.
+pub fn pending(files: &Files) -> bool {
+    let before = files.dir().join(BEFORE);
+    before.join(KEPT).exists() && !before.join(REVERT).exists()
+}
+
+/// The restore is confirmed: what the core had before it is erased.
+pub fn keep(files: &Files) -> io::Result<()> {
+    remove_dir(&files.dir().join(BEFORE))?;
+    files.sync_dir()
+}
+
+/// The restore isn't confirmed: at its next start the core puts back what it had before it
+/// ([`put_in_place`]). Nothing pending, nothing to do.
+pub fn revert(files: &Files) -> io::Result<()> {
+    let before = files.dir().join(BEFORE);
+    if !before.join(KEPT).exists() {
+        return Ok(());
+    }
+    std::fs::File::create(before.join(REVERT))?.sync_all()?;
+    sync(&before)
+}
+
+fn sidecars_away(files: &Files) -> io::Result<()> {
+    for name in sqlite_sidecars(files) {
+        remove(&files.dir().join(name))?;
+    }
+    Ok(())
+}
+
+fn move_if_there(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+    match std::fs::rename(from, to) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn remove_dir(dir: &std::path::Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Whether a whole snapshot waits to be put in place.
@@ -146,6 +236,7 @@ mod tests {
 
     const CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----\nof the snapshot\n-----END CERTIFICATE-----\n";
     const KEY: &str = "-----BEGIN PRIVATE KEY-----\nof the snapshot\n-----END PRIVATE KEY-----\n";
+    const NAMES: [&str; 3] = ["store.sqlite", "certificate.pem", "private-key.pem"];
 
     /// A store's directory with the core's own store, a journal beside it, its certificate and key.
     fn place() -> (tempfile::TempDir, Files) {
@@ -172,34 +263,77 @@ mod tests {
         names
     }
 
+    /// Whether the core's files are the snapshot's.
+    fn restored(dir: &tempfile::TempDir) -> bool {
+        read(dir, "store.sqlite").as_deref() == Some("the snapshot's store")
+            && read(dir, "certificate.pem").as_deref() == Some(CERTIFICATE)
+            && read(dir, "private-key.pem").as_deref() == Some(KEY)
+    }
+
+    /// Whether the core's files are its own, as before the restore.
+    fn its_own(dir: &tempfile::TempDir) -> bool {
+        NAMES.iter().all(|name| read(dir, name).as_deref() == Some("the core's own"))
+    }
+
     #[test]
-    fn a_written_snapshot_is_put_in_place_of_the_cores_own_files_and_its_directory_goes() {
+    fn a_written_snapshot_is_put_in_place_and_what_the_core_had_is_kept_until_the_restore_is_confirmed() {
         let (dir, files) = place();
         snapshot().write(&files).unwrap();
 
         let waiting_before = waiting(&files);
-        assert!(put_in_place(&files).unwrap());
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Restored);
 
         assert!(waiting_before);
         assert!(!waiting(&files));
-        assert_eq!(read(&dir, "store.sqlite").as_deref(), Some("the snapshot's store"));
-        assert_eq!(read(&dir, "certificate.pem").as_deref(), Some(CERTIFICATE));
-        assert_eq!(read(&dir, "private-key.pem").as_deref(), Some(KEY));
-        assert_eq!(
-            left(&dir),
-            ["certificate.pem", "private-key.pem", "store.sqlite"],
-            "the old store's journal is gone"
-        );
+        assert!(restored(&dir));
+        assert!(pending(&files));
+        assert_eq!(read(&dir, "before-restore/store.sqlite").as_deref(), Some("the core's own"));
+        keep(&files).unwrap();
+        assert!(!pending(&files));
+        assert_eq!(left(&dir), ["certificate.pem", "private-key.pem", "store.sqlite"], "the old journal is gone too");
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing, "and stays so at the next start");
+    }
+
+    #[test]
+    fn a_restore_that_isnt_confirmed_puts_back_what_the_core_had_at_the_next_start() {
+        let (dir, files) = place();
+        snapshot().write(&files).unwrap();
+        put_in_place(&files).unwrap();
+
+        revert(&files).unwrap();
+
+        assert!(!pending(&files), "reverted, it is no longer pending");
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Reverted);
+        assert!(its_own(&dir));
+        assert_eq!(left(&dir), ["certificate.pem", "private-key.pem", "store.sqlite"]);
+    }
+
+    #[test]
+    fn a_restore_made_while_another_is_pending_goes_back_to_what_was_before_both() {
+        let (dir, files) = place();
+        snapshot().write(&files).unwrap();
+        put_in_place(&files).unwrap();
+        let second = Snapshot { store: b"the second store".to_vec(), ..snapshot() };
+        second.write(&files).unwrap();
+
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Restored);
+        assert_eq!(read(&dir, "store.sqlite").as_deref(), Some("the second store"));
+        revert(&files).unwrap();
+        put_in_place(&files).unwrap();
+        assert!(its_own(&dir));
     }
 
     #[test]
     fn with_no_snapshot_nothing_changes() {
         let (dir, files) = place();
 
-        assert!(!put_in_place(&files).unwrap());
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing);
 
-        assert_eq!(read(&dir, "store.sqlite").as_deref(), Some("the core's own"));
+        assert!(its_own(&dir));
         assert_eq!(left(&dir).len(), 4);
+        assert!(!pending(&files));
+        revert(&files).unwrap();
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing, "nothing pending, nothing to revert");
     }
 
     #[test]
@@ -208,28 +342,38 @@ mod tests {
         snapshot().write(&files).unwrap();
         std::fs::remove_file(dir.path().join(DIR).join(MARKER)).unwrap();
 
-        assert!(!put_in_place(&files).unwrap());
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing);
 
-        assert_eq!(read(&dir, "store.sqlite").as_deref(), Some("the core's own"));
+        assert!(its_own(&dir));
         assert!(!dir.path().join(DIR).exists());
     }
 
     #[test]
     fn a_power_cut_at_each_step_of_putting_it_in_place_is_finished_at_the_next_start() {
-        // After each file moved, the power goes: the marker is still there.
-        for moved in 0..=3 {
+        // The power goes after `kept` of the core's files were moved aside, then after `moved` of the
+        // snapshot's were moved in (once all three are kept, as the marker says).
+        for (kept, moved) in [(0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3)] {
             let (dir, files) = place();
             snapshot().write(&files).unwrap();
-            for name in ["store.sqlite", "certificate.pem", "private-key.pem"].into_iter().take(moved) {
+            let before = dir.path().join(BEFORE);
+            std::fs::create_dir_all(&before).unwrap();
+            for name in NAMES.into_iter().take(kept) {
+                std::fs::rename(dir.path().join(name), before.join(name)).unwrap();
+            }
+            if kept == 3 {
+                std::fs::write(before.join(KEPT), "").unwrap();
+            }
+            for name in NAMES.into_iter().take(moved) {
                 std::fs::rename(dir.path().join(DIR).join(name), dir.path().join(name)).unwrap();
             }
 
-            assert!(put_in_place(&files).unwrap(), "after {moved} moved");
+            assert_eq!(put_in_place(&files).unwrap(), Placed::Restored, "{kept} kept, {moved} moved");
 
-            assert_eq!(read(&dir, "store.sqlite").as_deref(), Some("the snapshot's store"), "after {moved} moved");
-            assert_eq!(read(&dir, "certificate.pem").as_deref(), Some(CERTIFICATE), "after {moved} moved");
-            assert_eq!(read(&dir, "private-key.pem").as_deref(), Some(KEY), "after {moved} moved");
+            assert!(restored(&dir), "{kept} kept, {moved} moved");
             assert!(!dir.path().join(DIR).exists());
+            revert(&files).unwrap();
+            put_in_place(&files).unwrap();
+            assert!(its_own(&dir), "{kept} kept, {moved} moved: what it had is kept whole");
         }
     }
 
