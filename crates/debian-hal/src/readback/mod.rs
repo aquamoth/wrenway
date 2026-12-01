@@ -15,12 +15,16 @@
 //! - **networkd's files** ([`files::settings`]): exactly the HAL's, as networkd would read them;
 //!
 //! the DHCP area ([`dhcp`]): dnsmasq's configuration file is the HAL's, which also holds its
-//! locked shape (a `dhcp-script` added by hand is a difference), and its unit is active; and the
-//! resolver, a standing rule ([`unbound::resolver`]): where Unbound forwards, and its local data.
+//! locked shape (a `dhcp-script` added by hand is a difference), and its unit is active; the
+//! resolver, a standing rule ([`unbound::resolver`]): where Unbound forwards, and its local data;
+//! and the nftables ruleset ([`nftables`]), which the networks and reachability areas share: exactly
+//! the HAL's tables, its rules as nft listed them right after it loaded them, and its set elements
+//! as the core handed them.
 
 pub mod files;
 pub mod ip;
 pub mod networkd;
+pub mod nftables;
 pub mod unbound;
 
 use std::collections::BTreeMap;

@@ -1,51 +1,637 @@
-//! The nftables ruleset. The HAL owns all of it, so it is loaded whole, in one transaction that
-//! starts with `flush ruleset`: whatever was there before, the image's closed ruleset included, is
-//! replaced at once, and connection tracking (with each connection's NAT) lives through it.
+//! The nftables ruleset (pure): the reachability area and the WAN port in, the HAL's tables out, as
+//! `nft -j` takes them. The HAL owns the whole ruleset: any other table is removed.
 //!
-//! So far it holds NAT: what leaves through the WAN port takes the WAN lease's address. Forwarding
-//! itself is the kernel's (`net.ipv4.ip_forward`). Ports are matched by name, since a replugged USB
-//! NIC is a new interface.
+//! **Two tables, both named `wrenway`:**
+//!
+//! - **`inet`**: what reaches the box and what is routed through it.
+//!   - `prerouting`: the first packet of each connection from the LAN is sent by its hardware
+//!     address (`ether saddr vmap @groups`) to its group's chain, `group_<id>`, which marks the
+//!     connection with the group's [`mark`] (`ct mark`). An address in no group gets the default
+//!     group's. Every later check keys on the connection's mark, so replies, and a device that moved
+//!     to another group since, keep the group the connection was opened in.
+//!   - `input` (policy drop): the box's own traffic and the replies to it pass. From the LAN bridge,
+//!     DNS, DHCP, mDNS and ping always pass, and management ([`MANAGEMENT`]) only for a group that
+//!     has it. From any other port nothing passes but the replies to the DHCP client there.
+//!   - `forward` (policy drop): replies pass; a new connection from the LAN goes out of the WAN port
+//!     only for a group that has the internet. Nothing is opened from outside.
+//!   - `postrouting`: NAT out of the WAN port.
+//! - **`bridge`**: what passes between the served ports, which the bridge forwards without the inet
+//!   table seeing it, and the pause.
+//!   - `prerouting`: the same marking, with the same `groups` map and group chains.
+//!   - `forward` (policy drop): a new connection to a device is sent by the device's hardware
+//!     address (`ether daddr vmap @destinations`) to `to_<id>`, which lets it through when the
+//!     connection's mark is a group that reaches `<id>`. Replies and ARP pass. Broadcast and
+//!     multicast pass only within a group that reaches itself.
+//!   - `input` and `output`: a paused device (`@paused`) gets only ARP and DHCP from the box, and
+//!     reaches nobody, both ways, open connections included.
+//!
+//! Who is in which group, and who is paused, are set and map elements: the converger adds and
+//! deletes them, never flushing, so a pause or a move changes only them. The rules change only when
+//! a group's own rules, the default group or the WAN port do. Ports are matched by name, since a
+//! replugged USB NIC is a new interface.
+//!
+//! Room is left for the areas still to come: internet off keys on the connection's mark too, the
+//! black hole gets a `netdev` table of its own, and captive groups get their redirects in `inet`.
 
-/// The first line of the ruleset: whatever was loaded before goes, in the same transaction.
-pub const FLUSH: &str = "flush ruleset\n";
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The HAL's one inet table.
+use serde_json::{Value, json};
+use wrenway_hal::Reachability;
+
+use super::BRIDGE;
+
+/// The name of each of the HAL's tables.
 pub const TABLE: &str = "wrenway";
 
-/// The ruleset, with NAT out of `wan` (the WAN port's interface now) when there is one.
-pub fn ruleset(wan: Option<&str>) -> String {
-    let masquerade = wan.map(|wan| format!("\t\toifname \"{wan}\" masquerade\n")).unwrap_or_default();
-    format!(
-        "{FLUSH}\
-         table inet {TABLE} {{\n\
-         \tchain postrouting {{\n\
-         \t\ttype nat hook postrouting priority srcnat; policy accept;\n\
-         {masquerade}\
-         \t}}\n\
-         }}\n"
-    )
+/// The core's served ports, management: its web UI and REST API, over HTTP and HTTPS.
+pub const MANAGEMENT: [u16; 2] = [80, 443];
+
+/// The appliance's DNS, DHCP server and mDNS ports, which every device on the LAN that isn't
+/// paused reaches, and nothing on the WAN side does.
+pub const DNS: u16 = 53;
+pub const DHCP_SERVER: u16 = 67;
+pub const MDNS: u16 = 5353;
+pub const DHCP_CLIENT: u16 = 68;
+
+/// The priority of the chains that mark each connection with its group: after connection tracking.
+const MARKING: i32 = -150;
+
+/// A family of nftables tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Family {
+    Inet,
+    Bridge,
+}
+
+impl Family {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Family::Inet => "inet",
+            Family::Bridge => "bridge",
+        }
+    }
+}
+
+/// The HAL's whole ruleset: its tables, with their elements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ruleset {
+    pub tables: Vec<Table>,
+}
+
+/// One of the HAL's tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    pub family: Family,
+    pub sets: Vec<Set>,
+    pub chains: Vec<Chain>,
+}
+
+/// A chain: a base chain hooked into the kernel, or one jumped to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    pub name: String,
+    pub hook: Option<Hook>,
+    /// Each rule's expressions, as `nft -j` takes them.
+    pub rules: Vec<Vec<Value>>,
+}
+
+/// Where a base chain hooks in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hook {
+    /// `filter` or `nat`.
+    pub kind: &'static str,
+    pub hook: &'static str,
+    pub priority: i32,
+    /// `accept` or `drop`.
+    pub policy: &'static str,
+}
+
+/// A named set of hardware addresses, or a map from them to a chain to jump to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Set {
+    pub name: String,
+    pub map: bool,
+    pub elements: BTreeSet<Element>,
+}
+
+/// One element: a hardware address (lowercase), and in a map the chain it jumps to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Element {
+    pub address: String,
+    pub jump: Option<String>,
+}
+
+impl Element {
+    /// The element as `nft -j` writes it in `elem`.
+    pub fn to_json(&self) -> Value {
+        match &self.jump {
+            Some(chain) => json!([self.address, {"jump": {"target": chain}}]),
+            None => json!(self.address),
+        }
+    }
+}
+
+impl std::fmt::Display for Element {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.jump {
+            Some(chain) => write!(f, "{} : jump {chain}", self.address),
+            None => write!(f, "{}", self.address),
+        }
+    }
+}
+
+/// Where a set lives: its family, table and name.
+pub type SetKey = (Family, String, String);
+
+impl Ruleset {
+    /// The commands that make the tables, their sets (without elements), chains and rules, in that
+    /// order, as `nft -j` takes them.
+    pub fn structure(&self) -> Vec<Value> {
+        let mut commands = Vec::new();
+        for table in &self.tables {
+            commands.push(json!({"add": {"table": table.id()}}));
+        }
+        for table in &self.tables {
+            for set in &table.sets {
+                commands.push(json!({"add": set.declaration(table.family)}));
+            }
+            for chain in &table.chains {
+                commands.push(json!({"add": {"chain": chain.declaration(table.family)}}));
+            }
+        }
+        for table in &self.tables {
+            for chain in &table.chains {
+                for expr in &chain.rules {
+                    let rule =
+                        json!({"family": table.family.as_str(), "table": TABLE, "chain": chain.name, "expr": expr});
+                    commands.push(json!({"add": {"rule": rule}}));
+                }
+            }
+        }
+        commands
+    }
+
+    /// The elements of each set.
+    pub fn elements(&self) -> BTreeMap<SetKey, &BTreeSet<Element>> {
+        self.tables
+            .iter()
+            .flat_map(|t| t.sets.iter().map(move |s| ((t.family, TABLE.to_string(), s.name.clone()), &s.elements)))
+            .collect()
+    }
+}
+
+impl Table {
+    /// The table as `nft -j` names it.
+    pub fn id(&self) -> Value {
+        json!({"family": self.family.as_str(), "name": TABLE})
+    }
+}
+
+impl Set {
+    /// `{"set": …}` or `{"map": …}`, without its elements.
+    pub fn declaration(&self, family: Family) -> Value {
+        let mut set = json!({"family": family.as_str(), "table": TABLE, "name": self.name, "type": "ether_addr"});
+        if self.map {
+            set["map"] = json!("verdict");
+            json!({"map": set})
+        } else {
+            json!({"set": set})
+        }
+    }
+}
+
+impl Chain {
+    fn declaration(&self, family: Family) -> Value {
+        let mut chain = json!({"family": family.as_str(), "table": TABLE, "name": self.name});
+        if let Some(hook) = self.hook {
+            chain["type"] = json!(hook.kind);
+            chain["hook"] = json!(hook.hook);
+            chain["prio"] = json!(hook.priority);
+            chain["policy"] = json!(hook.policy);
+        }
+        chain
+    }
+}
+
+/// The mark of the group `id` on the connections its devices open: a hash of its id, so it is the
+/// same in every run and after a restart, and never 0 (no group).
+pub fn mark(id: &str) -> u32 {
+    // FNV-1a, 32 bits.
+    let hash = id.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    hash.max(1)
+}
+
+/// The ruleset for `reachability`, with NAT and the internet out of `wan` (the WAN port's interface
+/// now) when there is one. Refuses a hardware address that isn't one, or is in two groups, and two
+/// groups whose marks are the same.
+pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset, String> {
+    let groups = &reachability.groups;
+    let mut marks: BTreeMap<u32, &str> = BTreeMap::new();
+    for group in groups {
+        if let Some(other) = marks.insert(mark(&group.id), &group.id) {
+            return Err(format!("the groups {other:?} and {:?} would share a mark", group.id));
+        }
+    }
+    let mut members: BTreeMap<String, &str> = BTreeMap::new();
+    for group in groups {
+        for device in &group.devices {
+            let address = hardware_address(device)?;
+            if let Some(other) = members.insert(address.clone(), &group.id) {
+                return Err(format!("{address} is in both {other:?} and {:?}", group.id));
+            }
+        }
+    }
+    let paused = reachability.paused.iter().map(|a| hardware_address(a)).collect::<Result<BTreeSet<_>, _>>()?;
+    let default = groups.iter().find(|g| g.id == reachability.default_group);
+    let marks_of = |which: &dyn Fn(&wrenway_hal::AccessGroup) -> bool| -> Vec<u32> {
+        let mut marks: Vec<u32> = groups.iter().filter(|g| which(g)).map(|g| mark(&g.id)).collect();
+        marks.sort();
+        marks
+    };
+    let elements = |chain: &dyn Fn(&str) -> String| -> BTreeSet<Element> {
+        members.iter().map(|(address, id)| Element { address: address.clone(), jump: Some(chain(id)) }).collect()
+    };
+    let group_chains: Vec<Chain> = groups
+        .iter()
+        .map(|g| Chain { name: group_chain(&g.id), hook: None, rules: vec![vec![set_ct_mark(mark(&g.id)), accept()]] })
+        .collect();
+    let marking = |lan: Option<Value>| {
+        let mut rules = vec![[lan.clone(), Some(ct_state_new()), Some(vmap(ether("saddr"), "groups"))]];
+        if let Some(default) = default {
+            rules.push([lan, Some(ct_state_new()), Some(jump(&group_chain(&default.id)))]);
+        }
+        rules.into_iter().map(|rule| rule.into_iter().flatten().collect()).collect()
+    };
+
+    // inet: what reaches the box, and what is routed through it.
+    let mut input = vec![
+        vec![is(meta("iif"), json!("lo")), accept()],
+        vec![replies(), accept()],
+        vec![from_the_lan(), is(payload("udp", "dport"), set(&[DNS, DHCP_SERVER, MDNS])), accept()],
+        vec![from_the_lan(), is(payload("tcp", "dport"), json!(DNS)), accept()],
+        vec![from_the_lan(), is(payload("icmp", "type"), json!("echo-request")), accept()],
+    ];
+    let management = marks_of(&|g| g.management);
+    if !management.is_empty() {
+        input.push(vec![
+            from_the_lan(),
+            is(payload("tcp", "dport"), set(&MANAGEMENT)),
+            is(ct("mark"), set(&management)),
+            accept(),
+        ]);
+    }
+    input.push(vec![
+        is_not(meta("iifname"), json!(BRIDGE)),
+        is(payload("udp", "sport"), json!(DHCP_SERVER)),
+        is(payload("udp", "dport"), json!(DHCP_CLIENT)),
+        accept(),
+    ]);
+    let mut forward = vec![vec![replies(), accept()]];
+    let internet = marks_of(&|g| g.internet);
+    let mut postrouting = Vec::new();
+    if let Some(wan) = wan {
+        if !internet.is_empty() {
+            forward.push(vec![
+                from_the_lan(),
+                is(meta("oifname"), json!(wan)),
+                is(ct("mark"), set(&internet)),
+                accept(),
+            ]);
+        }
+        postrouting.push(vec![is(meta("oifname"), json!(wan)), json!({"masquerade": null})]);
+    }
+    let mut inet_chains = vec![
+        base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(Some(from_the_lan()))),
+        base("input", hook("filter", "input", 0, "drop"), input),
+        base("forward", hook("filter", "forward", 0, "drop"), forward),
+        base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
+    ];
+    inet_chains.extend(group_chains.iter().cloned());
+    let inet = Table {
+        family: Family::Inet,
+        sets: vec![Set { name: "groups".into(), map: true, elements: elements(&group_chain) }],
+        chains: inet_chains,
+    };
+
+    // bridge: between the served ports, and the pause.
+    let paused_in = |direction: &str, dhcp: Value| {
+        vec![
+            vec![is(ether(direction), json!("@paused")), is(ether("type"), json!("arp")), accept()],
+            vec![is(ether(direction), json!("@paused")), dhcp, accept()],
+            vec![is(ether(direction), json!("@paused")), drop()],
+        ]
+    };
+    let mut between = vec![
+        vec![is(ether("saddr"), json!("@paused")), drop()],
+        vec![is(ether("daddr"), json!("@paused")), drop()],
+        vec![is(ether("type"), json!("arp")), accept()],
+        vec![replies(), accept()],
+    ];
+    let within_itself = marks_of(&|g| g.reaches.contains(&g.id));
+    if !within_itself.is_empty() {
+        between.push(vec![group_addressed(), is(ct("mark"), set(&within_itself)), accept()]);
+    }
+    between.push(vec![group_addressed(), drop()]);
+    between.push(vec![vmap(ether("daddr"), "destinations")]);
+    if let Some(default) = default {
+        between.push(vec![jump(&to_chain(&default.id))]);
+    }
+    let mut bridge_chains = vec![
+        base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(None)),
+        base(
+            "input",
+            hook("filter", "input", 0, "accept"),
+            paused_in("saddr", is(payload("udp", "dport"), json!(DHCP_SERVER))),
+        ),
+        base("forward", hook("filter", "forward", 0, "drop"), between),
+        base(
+            "output",
+            hook("filter", "output", 0, "accept"),
+            paused_in("daddr", is(payload("udp", "sport"), json!(DHCP_SERVER))),
+        ),
+    ];
+    bridge_chains.extend(group_chains);
+    for group in groups {
+        let reached_by = marks_of(&|g| g.reaches.contains(&group.id));
+        let mut rules = Vec::new();
+        if !reached_by.is_empty() {
+            rules.push(vec![is(ct("mark"), set(&reached_by)), accept()]);
+        }
+        rules.push(vec![drop()]);
+        bridge_chains.push(Chain { name: to_chain(&group.id), hook: None, rules });
+    }
+    let bridge = Table {
+        family: Family::Bridge,
+        sets: vec![
+            Set { name: "groups".into(), map: true, elements: elements(&group_chain) },
+            Set { name: "destinations".into(), map: true, elements: elements(&to_chain) },
+            Set {
+                name: "paused".into(),
+                map: false,
+                elements: paused.into_iter().map(|address| Element { address, jump: None }).collect(),
+            },
+        ],
+        chains: bridge_chains,
+    };
+
+    Ok(Ruleset { tables: vec![inet, bridge] })
+}
+
+/// The chain that marks a connection opened by a device of the group `id`.
+pub fn group_chain(id: &str) -> String {
+    format!("group_{id}")
+}
+
+/// The chain that says which groups may open connections to a device of the group `id`.
+pub fn to_chain(id: &str) -> String {
+    format!("to_{id}")
+}
+
+/// A hardware address, lowercase as nft lists it; refused unless it is six hexadecimal octets.
+fn hardware_address(address: &str) -> Result<String, String> {
+    let octets: Vec<&str> = address.split(':').collect();
+    let valid = octets.len() == 6 && octets.iter().all(|o| o.len() == 2 && o.chars().all(|c| c.is_ascii_hexdigit()));
+    if valid { Ok(address.to_ascii_lowercase()) } else { Err(format!("{address:?} isn't a hardware address")) }
+}
+
+fn base(name: &str, hook: Hook, rules: Vec<Vec<Value>>) -> Chain {
+    Chain { name: name.into(), hook: Some(hook), rules }
+}
+
+fn hook(kind: &'static str, hook: &'static str, priority: i32, policy: &'static str) -> Hook {
+    Hook { kind, hook, priority, policy }
+}
+
+fn meta(key: &str) -> Value {
+    json!({"meta": {"key": key}})
+}
+
+fn payload(protocol: &str, field: &str) -> Value {
+    json!({"payload": {"protocol": protocol, "field": field}})
+}
+
+fn ether(field: &str) -> Value {
+    payload("ether", field)
+}
+
+fn ct(key: &str) -> Value {
+    json!({"ct": {"key": key}})
+}
+
+fn is(left: Value, right: Value) -> Value {
+    json!({"match": {"op": "==", "left": left, "right": right}})
+}
+
+fn is_not(left: Value, right: Value) -> Value {
+    json!({"match": {"op": "!=", "left": left, "right": right}})
+}
+
+/// One value, or an anonymous set of several.
+fn set<T: Into<Value> + Copy>(values: &[T]) -> Value {
+    match values {
+        [one] => (*one).into(),
+        many => json!({"set": many.iter().map(|v| (*v).into()).collect::<Vec<Value>>()}),
+    }
+}
+
+fn from_the_lan() -> Value {
+    is(meta("iifname"), json!(BRIDGE))
+}
+
+fn replies() -> Value {
+    json!({"match": {"op": "in", "left": ct("state"), "right": ["established", "related"]}})
+}
+
+fn ct_state_new() -> Value {
+    json!({"match": {"op": "in", "left": ct("state"), "right": "new"}})
+}
+
+/// A frame to a broadcast or multicast address.
+fn group_addressed() -> Value {
+    is(json!({"&": [ether("daddr"), "01:00:00:00:00:00"]}), json!("01:00:00:00:00:00"))
+}
+
+fn set_ct_mark(mark: u32) -> Value {
+    json!({"mangle": {"key": ct("mark"), "value": mark}})
+}
+
+fn vmap(key: Value, map: &str) -> Value {
+    json!({"vmap": {"key": key, "data": format!("@{map}")}})
+}
+
+fn jump(chain: &str) -> Value {
+    json!({"jump": {"target": chain}})
+}
+
+fn accept() -> Value {
+    json!({"accept": null})
+}
+
+fn drop() -> Value {
+    json!({"drop": null})
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use wrenway_hal::AccessGroup;
+
     use super::*;
 
+    pub fn group(id: &str, devices: &[&str], reaches: &[&str], internet: bool, management: bool) -> AccessGroup {
+        AccessGroup {
+            id: id.into(),
+            devices: devices.iter().map(|d| d.to_string()).collect(),
+            reaches: reaches.iter().map(|r| r.to_string()).collect(),
+            internet,
+            management,
+            captive: false,
+        }
+    }
+
+    /// Home reaches itself and the IoT group, the internet and management; IoT reaches nothing, and
+    /// is the default group.
+    pub fn reachability() -> Reachability {
+        Reachability {
+            groups: vec![
+                group("home", &["02:00:00:00:00:01", "02:00:00:00:00:02"], &["home", "iot"], true, true),
+                group("iot", &["02:00:00:00:00:03"], &[], false, false),
+            ],
+            default_group: "iot".into(),
+            black_hole: vec![],
+            paused: vec!["02:00:00:00:00:02".into()],
+        }
+    }
+
+    fn table(ruleset: &Ruleset, family: Family) -> &Table {
+        ruleset.tables.iter().find(|t| t.family == family).unwrap()
+    }
+
+    fn chain<'a>(table: &'a Table, name: &str) -> &'a Chain {
+        table.chains.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no chain {name}"))
+    }
+
+    fn elements(table: &Table, set: &str) -> Vec<String> {
+        table.sets.iter().find(|s| s.name == set).unwrap().elements.iter().map(ToString::to_string).collect()
+    }
+
     #[test]
-    fn what_leaves_through_the_wan_port_is_masqueraded_as_its_lease() {
+    fn a_groups_mark_is_its_ids_and_never_0() {
+        assert_eq!(mark("home"), mark("home"));
+        assert_ne!(mark("home"), mark("iot"));
+        assert_ne!(mark(""), 0);
+    }
+
+    #[test]
+    fn each_device_jumps_to_its_groups_chain_which_marks_the_connection() {
+        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+
+        for family in [Family::Inet, Family::Bridge] {
+            let table = table(&ruleset, family);
+            assert_eq!(
+                elements(table, "groups"),
+                [
+                    "02:00:00:00:00:01 : jump group_home",
+                    "02:00:00:00:00:02 : jump group_home",
+                    "02:00:00:00:00:03 : jump group_iot"
+                ]
+            );
+            assert_eq!(chain(table, "group_home").rules, [vec![set_ct_mark(mark("home")), accept()]]);
+        }
+        let bridge = table(&ruleset, Family::Bridge);
+        assert_eq!(elements(bridge, "destinations")[2], "02:00:00:00:00:03 : jump to_iot");
+        assert_eq!(elements(bridge, "paused"), ["02:00:00:00:00:02"]);
+    }
+
+    #[test]
+    fn an_address_in_no_group_gets_the_default_groups_mark() {
+        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+
+        let marking = &chain(table(&ruleset, Family::Inet), "prerouting").rules;
+        assert_eq!(marking.len(), 2);
+        assert_eq!(marking[1].last(), Some(&jump("group_iot")));
+        let between = &chain(table(&ruleset, Family::Bridge), "forward").rules;
+        assert_eq!(between.last(), Some(&vec![jump("to_iot")]));
+    }
+
+    #[test]
+    fn a_group_is_reached_by_the_marks_of_the_groups_that_reach_it_and_by_nothing_else() {
+        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let bridge = table(&ruleset, Family::Bridge);
+
+        assert_eq!(chain(bridge, "to_iot").rules, [vec![is(ct("mark"), json!(mark("home"))), accept()], vec![drop()]]);
+        assert_eq!(chain(bridge, "to_home").rules[0][0], is(ct("mark"), json!(mark("home"))));
+    }
+
+    #[test]
+    fn management_and_the_internet_are_for_the_marks_of_the_groups_that_have_them() {
+        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let inet = table(&ruleset, Family::Inet);
+
+        let management = &chain(inet, "input").rules[5];
+        assert_eq!(management[1], is(payload("tcp", "dport"), json!({"set": [80, 443]})));
+        assert_eq!(management[2], is(ct("mark"), json!(mark("home"))));
+        let internet = &chain(inet, "forward").rules[1];
+        assert_eq!(internet[1], is(meta("oifname"), json!("wp1")));
+        assert_eq!(internet[2], is(ct("mark"), json!(mark("home"))));
         assert_eq!(
-            ruleset(Some("wp1")),
-            "flush ruleset\n\
-             table inet wrenway {\n\
-             \tchain postrouting {\n\
-             \t\ttype nat hook postrouting priority srcnat; policy accept;\n\
-             \t\toifname \"wp1\" masquerade\n\
-             \t}\n\
-             }\n"
+            chain(inet, "postrouting").rules,
+            [vec![is(meta("oifname"), json!("wp1")), json!({"masquerade": null})]]
         );
     }
 
     #[test]
-    fn with_no_wan_nothing_is_masqueraded() {
-        assert!(!ruleset(None).contains("masquerade"));
+    fn with_no_wan_nothing_is_routed_or_masqueraded() {
+        let ruleset = ruleset(None, &reachability()).unwrap();
+        let inet = table(&ruleset, Family::Inet);
+
+        assert_eq!(chain(inet, "forward").rules, [vec![replies(), accept()]]);
+        assert!(chain(inet, "postrouting").rules.is_empty());
+    }
+
+    #[test]
+    fn before_the_core_names_any_group_only_dns_dhcp_mdns_and_ping_reach_the_box() {
+        let ruleset = ruleset(Some("wp1"), &Reachability::default()).unwrap();
+        let inet = table(&ruleset, Family::Inet);
+
+        assert_eq!(chain(inet, "prerouting").rules.len(), 1, "no default group");
+        assert!(!chain(inet, "input").rules.iter().flatten().any(|e| e.to_string().contains("443")));
+        assert_eq!(chain(inet, "forward").rules.len(), 1, "replies only");
+    }
+
+    #[test]
+    fn an_address_that_isnt_one_or_is_in_two_groups_is_refused() {
+        let mut twice = reachability();
+        twice.groups[1].devices.push("02:00:00:00:00:01".into());
+        let mut bad = reachability();
+        bad.paused.push("router".into());
+
+        assert_eq!(ruleset(None, &twice), Err("02:00:00:00:00:01 is in both \"home\" and \"iot\"".into()));
+        assert_eq!(ruleset(None, &bad), Err("\"router\" isn't a hardware address".into()));
+    }
+
+    #[test]
+    fn addresses_are_lowercased_as_nft_lists_them() {
+        let mut upper = reachability();
+        upper.paused = vec!["02:00:00:00:00:AB".into()];
+
+        let ruleset = ruleset(None, &upper).unwrap();
+
+        assert_eq!(elements(table(&ruleset, Family::Bridge), "paused"), ["02:00:00:00:00:ab"]);
+    }
+
+    #[test]
+    fn the_structure_adds_tables_then_sets_and_chains_then_rules_and_no_elements() {
+        let structure = ruleset(Some("wp1"), &reachability()).unwrap().structure();
+
+        let kinds: Vec<&str> =
+            structure.iter().map(|c| c["add"].as_object().unwrap().keys().next().unwrap().as_str()).collect();
+        let first_rule = kinds.iter().position(|k| *k == "rule").unwrap();
+        assert_eq!(&kinds[..2], ["table", "table"]);
+        assert!(kinds[first_rule..].iter().all(|k| *k == "rule"));
+        assert!(!structure.iter().any(|c| c.to_string().contains("elem")));
+        assert_eq!(
+            structure[2],
+            json!({"add": {"map": {"family": "inet", "table": "wrenway", "name": "groups", "type": "ether_addr", "map": "verdict"}}})
+        );
     }
 }

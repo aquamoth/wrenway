@@ -3,9 +3,9 @@
 //! Each test starts a [`Testbed`]: a container of the HAL's platform (`debian:trixie`, with systemd
 //! as PID 1, the shipped image's packages and files, and no outside network), with the HAL running
 //! in it under its own units. The container's network namespace is the box; each port is a veth,
-//! `wp1` to `wp3`, whose far end is plugged into a namespace of its own: a client or the ISP,
-//! and later a switch or a foreign router. A test never writes `ip` commands: the testbed names each
-//! piece once, here.
+//! `wp1` to `wp3`, whose far end is plugged into a namespace of its own: a client, an unmanaged
+//! switch with clients behind it, or the ISP, and later a foreign router. A test never writes `ip`
+//! commands: the testbed names each piece once, here.
 //!
 //! The suite plays the core with [`Core`], over the HAL's socket, through the contract only. It
 //! never reads the HAL's OS state to pass a check: it checks real traffic and what the HAL observes.
@@ -29,4 +29,23 @@ mod podman;
 
 pub use certificates::CHECK_HOST;
 pub use core_end::Core;
-pub use testbed::{Client, DEAD_MODEM, EXAMPLE_AT, Flow, Https, INTERNET, ISP_DNS, ISP_ROUTER, Testbed};
+pub use testbed::{Client, DEAD_MODEM, EXAMPLE_AT, Flow, Https, INTERNET, ISP_DNS, ISP_ROUTER, Probe, Switch, Testbed};
+
+/// A reachability area with one group, Home, which every device is in by default: it reaches
+/// itself, the appliance's management and the internet. For tests of other areas, which need the
+/// firewall open as the core would hand it.
+pub fn everyone_at_home() -> wrenway_hal::Reachability {
+    wrenway_hal::Reachability {
+        groups: vec![wrenway_hal::AccessGroup {
+            id: "home".into(),
+            devices: vec![],
+            reaches: vec!["home".into()],
+            internet: true,
+            management: true,
+            captive: false,
+        }],
+        default_group: "home".into(),
+        black_hole: vec![],
+        paused: vec![],
+    }
+}

@@ -7,13 +7,14 @@
 //! - [`rules`]: adds the HAL's missing rules first, then deletes every rule that isn't the HAL's
 //!   (the kernel's three stay), so moving the WAN leaves no moment without one.
 //! - [`sysctl`]: writes only the values that differ.
-//! - nftables: the ruleset is loaded whole, and only when it differs from the one the HAL loaded
-//!   last in this run.
+//! - [`nftables`]: one `nft -j` transaction: set elements added and deleted, never flushed, and the
+//!   rules loaded again only when they change.
 //! - [`unbound`]: the resolver's file and unit, and its forwarders through `unbound-control`, then
 //!   its readback.
 //!
-//! [`networks`] runs them in order, then reads the area back until it matches, within the core's
-//! time limit for the call.
+//! [`networks`] runs the first three in order, then reads the area back until it matches, within
+//! the core's time limit for the call. [`firewall`] converges the ruleset, which the networks and
+//! reachability areas share, and reads it back.
 //!
 //! - [`dnsmasq`]: the DHCP area's server. Its file is written only when it differs, and its unit
 //!   started when it isn't running, or restarted when its file changed (only the LAN subnet changes
@@ -21,6 +22,7 @@
 
 pub mod dnsmasq;
 pub mod networkd;
+pub mod nftables;
 pub mod rules;
 pub mod sysctl;
 pub mod unbound;
@@ -29,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     readback,
-    render::{Os, nftables::FLUSH},
+    render::{Os, nftables::Ruleset},
     tools,
 };
 
@@ -39,34 +41,23 @@ pub const SETTLE_WITHIN: Duration = Duration::from_secs(8);
 /// What the HAL remembers of its own convergences in this run.
 #[derive(Debug, Default)]
 pub struct Converged {
-    /// The nftables ruleset it loaded last.
-    nftables: Option<String>,
+    /// The nftables rules it loaded last, and nft's listing of them then.
+    firewall: Option<nftables::Loaded>,
 }
 
 /// Converges the networks area to `os`, then reads it back until it matches. Fails, saying how
-/// the box still differs, when it doesn't within [`SETTLE_WITHIN`].
-pub async fn networks(os: &Os, converged: &mut Converged) -> Result<(), String> {
+/// the box still differs, when it doesn't within [`SETTLE_WITHIN`]. The firewall is [`firewall`]'s.
+pub async fn networks(os: &Os) -> Result<(), String> {
     let started = Instant::now();
     sysctl::converge(&os.sysctls)?;
     networkd::converge(&os.networkd).await?;
     rules::converge(&os.rules).await?;
-    nftables(&os.nftables, converged).await?;
     settled(os, started + SETTLE_WITHIN).await
 }
 
-/// Loads `ruleset` unless it is the one the HAL loaded last. After a restart the HAL remembers none,
-/// so it loads it unless nft lists the same ruleset now.
-async fn nftables(ruleset: &str, converged: &mut Converged) -> Result<(), String> {
-    let loaded = match &converged.nftables {
-        Some(last) => last == ruleset,
-        None => tools::run("nft", &["list", "ruleset"]).await?.trim() == ruleset.trim_start_matches(FLUSH).trim(),
-    };
-    if !loaded {
-        tracing::info!("loading the nftables ruleset");
-        tools::run_with_input("nft", &["-f", "-"], Some(ruleset)).await?;
-    }
-    converged.nftables = Some(ruleset.into());
-    Ok(())
+/// Converges the nftables ruleset to `ruleset`, then reads it back.
+pub async fn firewall(ruleset: &Ruleset, converged: &mut Converged) -> Result<(), String> {
+    nftables::converge(ruleset, &mut converged.firewall).await
 }
 
 /// Reads the networks area back until it matches `os`, or `deadline` passes. A link networkd left

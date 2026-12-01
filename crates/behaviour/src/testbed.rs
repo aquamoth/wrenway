@@ -133,7 +133,9 @@ impl Testbed {
         let test = std::thread::current().name().unwrap_or("unnamed").to_string();
         let bed = Testbed { container, test, record: Record::new(), isp: Mutex::default(), _turn: turn };
         bed.booted().await;
-        let mut script = String::from("set -e\nip netns add unplugged\n");
+        // The box sends every ICMP error it makes, unthrottled: a probe the box refuses (a UDP
+        // "port unreachable") is then always seen as refused, never as silence.
+        let mut script = String::from("set -e\necho 0 > /proc/sys/net/ipv4/icmp_ratelimit\nip netns add unplugged\n");
         for n in PORTS {
             script.push_str(&format!("ip link add wp{n} type veth peer name cable{n} netns unplugged\n"));
         }
@@ -239,6 +241,60 @@ impl Testbed {
         ))
         .await;
         Client { name: name.into() }
+    }
+
+    /// Plugs an unmanaged switch into `port`: a namespace of its own (`switchN`) holding a plain
+    /// bridge, which clients are plugged into ([`Testbed::plug_client_into`]). Clients behind the
+    /// same switch reach each other without the box, as they would at home.
+    pub async fn plug_switch(&self, port: u32) -> Switch {
+        let name = format!("switch{port}");
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/unplugged ip link set cable{port} netns {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link add br0 type bridge\n\
+               ip link set cable{port} master br0\n\
+               ip link set cable{port} up\n\
+               ip link set br0 up'\n"
+        ))
+        .await;
+        Switch { name }
+    }
+
+    /// Plugs a client into `switch`, as [`Testbed::plug_client`] plugs one into a port. `name` has
+    /// at most 12 characters.
+    pub async fn plug_client_into(
+        &self,
+        switch: &Switch,
+        name: &str,
+        hardware_address: &str,
+        address: &str,
+        router: &str,
+    ) -> Client {
+        let switch = &switch.name;
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/{switch} sh -ec '\
+               ip link add sw-{name} type veth peer name eth0 netns {name}\n\
+               ip link set sw-{name} master br0\n\
+               ip link set sw-{name} up'\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set eth0 address {hardware_address}\n\
+               ip address add {address} dev eth0\n\
+               ip link set eth0 up\n\
+               ip link set lo up\n\
+               ip route add default via {router}'\n"
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// Routes `prefix` (`192.168.37.0/24`) from the ISP through `via`, the WAN lease's address, as
+    /// someone upstream trying to reach the LAN would.
+    pub async fn route_from_isp(&self, prefix: &str, via: &str) {
+        self.run(&format!("nsenter --net=/run/netns/isp ip route add {prefix} via {via}")).await;
     }
 
     /// Plugs the ISP into `port`: a namespace, `isp`, whose DHCP server ([`ISP_ROUTER`]) hands out
@@ -439,16 +495,48 @@ impl Testbed {
         *self.isp.lock().unwrap() = Some(port);
     }
 
-    /// The core's stand-in on the box: port 80 at `ip_address`, answering each line with the
-    /// same line. On the appliance the core serves there.
-    pub async fn serve_as_core(&self, ip_address: &str) {
-        self.run(&format!(
-            "systemd-run --quiet --unit=wrenway-core-stand-in \
-               socat TCP-LISTEN:80,bind={ip_address},reuseaddr,fork EXEC:cat\n\
-             for i in $(seq 50); do ss -Hltn 'sport = :80' | grep -q . && exit 0; sleep 0.1; done\n\
-             echo the stand-in for the core never listened; exit 1\n"
-        ))
+    /// The core's stand-in on the box: ports 80 and 443 on every address, as systemd binds them for
+    /// the core, each answering each line with the same line.
+    pub async fn serve_as_core(&self) {
+        self.run(
+            "set -e\n\
+             for port in 80 443; do\n\
+               systemd-run --quiet --unit=wrenway-core-stand-in-$port \
+                 socat TCP-LISTEN:$port,reuseaddr,fork EXEC:cat\n\
+             done\n\
+             for i in $(seq 50); do\n\
+               [ $(ss -Hltn '( sport = :80 or sport = :443 )' | wc -l) = 2 ] && exit 0; sleep 0.1\n\
+             done\n\
+             echo the stand-in for the core never listened; exit 1\n",
+        )
         .await;
+    }
+
+    /// Whether each probe is answered within a second, all of them at once: whether its client
+    /// reaches what it probes. A refusal is an answer (a TCP reset, or an ICMP "port unreachable"),
+    /// since only something that let the probe through can refuse it; silence is not.
+    pub async fn answered(&self, probes: &[(&Client, Probe)]) -> Vec<bool> {
+        let mut script = String::from(
+            "d=$(mktemp -d)\n\
+             tcp() { nsenter --net=/run/netns/$1 timeout 3 socat -u /dev/null TCP:$2,connect-timeout=1 > $3.out 2>&1 \
+               && echo yes > $3 || { grep -q refused $3.out && echo yes > $3 || echo no > $3; }; }\n\
+             udp() { printf \"$3\" | nsenter --net=/run/netns/$1 timeout 3 socat -t 1 - UDP:$2 > $4.out 2> $4.err; \
+               if [ -s $4.out ] || grep -q refused $4.err; then echo yes > $4; else echo no > $4; fi; }\n",
+        );
+        for (i, (client, probe)) in probes.iter().enumerate() {
+            let client = &client.name;
+            script.push_str(&match probe {
+                Probe::Tcp(to) => format!("tcp {client} {to} $d/{i} &\n"),
+                Probe::Dns(server) => format!("udp {client} {server}:53 '{DNS_QUERY}' $d/{i} &\n"),
+                Probe::Udp(to) => format!("udp {client} {to} x $d/{i} &\n"),
+            });
+        }
+        script
+            .push_str(&format!("wait\nfor i in $(seq 0 {}); do cat $d/$i; done\nrm -r $d\n", probes.len() as i64 - 1));
+        let out = self.run(&script).await;
+        let answers: Vec<bool> = out.lines().map(|l| l == "yes").collect();
+        assert_eq!(answers.len(), probes.len(), "every probe answers: {out}");
+        answers
     }
 
     /// Opens a TCP connection from `client` to `to` (`192.0.2.1:80`), and keeps it open until
@@ -562,11 +650,32 @@ fn isp_dhcp(dns: &str) -> String {
     )
 }
 
-/// A client: a device of its own, plugged into a port.
+/// A client: a device of its own, plugged into a port or a switch.
 #[derive(Debug, Clone)]
 pub struct Client {
     name: String,
 }
+
+/// An unmanaged switch, plugged into a port.
+#[derive(Debug, Clone)]
+pub struct Switch {
+    name: String,
+}
+
+/// What a client probes, in [`Testbed::answered`].
+#[derive(Debug, Clone)]
+pub enum Probe {
+    /// A TCP connection to an address and port (`192.0.2.1:443`).
+    Tcp(String),
+    /// A DNS query over UDP, for `router.home.arpa`, to a server's address.
+    Dns(String),
+    /// One UDP datagram to an address and port (`192.0.2.1:67`).
+    Udp(String),
+}
+
+/// A DNS query for `router.home.arpa` (A, IN, recursion desired), as `printf` takes it in octal.
+const DNS_QUERY: &str = "\\022\\064\\001\\000\\000\\001\\000\\000\\000\\000\\000\\000\
+                         \\006router\\004home\\004arpa\\000\\000\\001\\000\\001";
 
 /// A TCP connection from a client, open until it is dropped.
 pub struct Flow {

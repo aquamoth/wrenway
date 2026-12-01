@@ -3,10 +3,10 @@
 //! It answers the handshake with its ports and the clock (the time now, and readings on the
 //! observation stream when the alarm goes off or the clock jumps), reports what each port sees
 //! upstream and whether the internet check passes over each lease, and each lease its DHCP server
-//! hands out, and converges the networks area and the DHCP area: the DHCP area's ports form the
-//! LAN bridge, which dnsmasq serves. Every area it doesn't converge yet is refused, saying so, so a
-//! core sees at once what is missing. Each area gets a module of its own as it is built, and its
-//! `apply_*` call here.
+//! hands out, and converges the networks area and the DHCP area (the DHCP area's ports form the LAN
+//! bridge, which dnsmasq serves) and the reachability area, in the firewall it shares with the
+//! networks area. Every area it doesn't converge yet is refused, saying so, so a core sees at once
+//! what is missing. Each area gets a module of its own as it is built, and its `apply_*` call here.
 //!
 //! The resolver, a standing rule, follows the networks area (Unbound listens on the LAN address)
 //! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
@@ -42,7 +42,7 @@ use crate::{
     observations::Observations,
     ports::Port,
     readback,
-    render::{self, Desired},
+    render::{self, Desired, Os},
     tools,
     upstream::{self, Held, LeaseId, Obtained},
 };
@@ -71,6 +71,9 @@ struct Areas {
     dhcp: Option<Dhcp>,
     /// The DNS servers the WAN lease named when the HAL last looked: the resolver forwards to them.
     forwarders: Vec<Ipv4Addr>,
+    /// The reachability area, once handed: the firewall is converged once it and the networks area
+    /// have been. Until then it stays as it is, closed at boot or as the HAL left it before a restart.
+    reachability: Option<Reachability>,
     converged: Converged,
 }
 
@@ -185,27 +188,48 @@ impl DebianHal {
         })
     }
 
-    /// Converges what has been handed in `areas`: the networks area, once it has been handed, then
-    /// the DHCP server on the LAN bridge, once the DHCP area has been handed too. Before that the
-    /// HAL leaves the DHCP server as it is, so a HAL restart changes nothing.
+    /// Converges what has been handed in `areas`: the networks area, once it has been handed; then
+    /// the DHCP server on the LAN bridge, once the DHCP area has been handed too; and the firewall,
+    /// once the reachability area has been handed too, since NAT and the internet go out of the WAN.
+    /// Before that the HAL leaves the DHCP server and the firewall as they are, so a HAL restart
+    /// changes nothing.
     async fn converge(&self, areas: &mut Areas) -> Result<(), HalError> {
-        let Some(networks) = areas.networks.clone() else { return Ok(()) };
+        let Some(os) = self.render(areas)? else { return Ok(()) };
+        converge::networks(&os).await.map_err(failed)?;
+        if areas.dhcp.is_some() {
+            converge::dnsmasq::converge(&os).await.map_err(failed)?;
+        }
+        match &os.firewall {
+            Some(firewall) => converge::firewall(firewall, &mut areas.converged).await.map_err(failed),
+            None => Ok(()),
+        }
+    }
+
+    /// Converges the firewall to `areas`, once the networks and reachability areas have both been
+    /// handed. Until then the HAL leaves it as it is.
+    async fn converge_firewall(&self, areas: &mut Areas) -> Result<(), HalError> {
+        match self.render(areas)?.and_then(|os| os.firewall) {
+            Some(firewall) => converge::firewall(&firewall, &mut areas.converged).await.map_err(failed),
+            None => Ok(()),
+        }
+    }
+
+    /// The OS configuration for `areas`, once the networks area has been handed.
+    fn render(&self, areas: &Areas) -> Result<Option<Os>, HalError> {
+        let Some(networks) = areas.networks.clone() else { return Ok(None) };
         let dhcp = match &areas.dhcp {
             Some(dhcp) => dhcp.clone(),
             None => Dhcp { ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, &self.ports) },
         };
-        let desired = Desired { networks, dhcp };
-        let os = render::render(&desired, &self.ports).map_err(HalError::Failed)?;
-        let failed = |e: String| {
-            tracing::error!("{e}");
-            HalError::Failed(e)
-        };
-        converge::networks(&os, &mut areas.converged).await.map_err(failed)?;
-        if areas.dhcp.is_some() {
-            converge::dnsmasq::converge(&os).await.map_err(failed)?;
-        }
-        Ok(())
+        let desired = Desired { networks, dhcp, reachability: areas.reachability.clone() };
+        render::render(&desired, &self.ports).map(Some).map_err(HalError::Failed)
     }
+}
+
+/// A convergence that failed, logged.
+fn failed(e: String) -> HalError {
+    tracing::error!("{e}");
+    HalError::Failed(e)
 }
 
 /// An area this HAL doesn't converge yet.
@@ -247,8 +271,19 @@ impl Hal for DebianHal {
         self.converge_resolver(&areas).await
     }
 
-    async fn apply_reachability(&self, _: Reachability) -> Result<(), HalError> {
-        Err(not_yet("reachability"))
+    /// Converges the firewall: who reaches what, and the pause. It waits for the networks area,
+    /// changing nothing before it. A state the firewall can't carry is refused, and the last one
+    /// stands: an address that isn't one, or is in two groups. The black hole comes later, so a
+    /// black-holed device is refused too rather than let through; captive groups are taken, but
+    /// nothing is redirected yet.
+    async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
+        if !desired.black_hole.is_empty() {
+            return Err(HalError::Failed("the Debian HAL doesn't black-hole devices yet".into()));
+        }
+        render::nftables::ruleset(None, &desired).map_err(HalError::Failed)?;
+        let mut areas = self.areas.lock().await;
+        areas.reachability = Some(desired);
+        self.converge_firewall(&mut areas).await
     }
 
     async fn apply_rate_limits(&self, _: RateLimits) -> Result<(), HalError> {
@@ -297,15 +332,37 @@ mod tests {
     async fn an_area_it_doesnt_converge_yet_is_refused_saying_so() {
         let hal = hal();
 
-        let refused = hal.apply_reachability(Reachability::default()).await.unwrap_err();
+        let refused = hal.apply_rate_limits(RateLimits::default()).await.unwrap_err();
 
-        assert_eq!(refused, HalError::Failed("the Debian HAL doesn't converge the reachability area yet".into()));
-        assert!(hal.apply_rate_limits(RateLimits::default()).await.is_err());
+        assert_eq!(refused, HalError::Failed("the Debian HAL doesn't converge the rate limits area yet".into()));
         assert!(hal.apply_internet_off(InternetOff::default()).await.is_err());
     }
 
     #[tokio::test]
     async fn the_dhcp_areas_ports_wait_for_the_networks_area_and_change_nothing_before_it() {
         assert_eq!(hal().apply_dhcp(Dhcp { ports: vec![1, 2] }).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_reachability_area_waits_for_the_networks_area_and_changes_nothing_before_it() {
+        assert_eq!(hal().apply_reachability(crate::render::nftables::tests::reachability()).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_black_holed_device_or_an_address_that_isnt_one_is_refused() {
+        let hal = hal();
+        let mut black_holed = crate::render::nftables::tests::reachability();
+        black_holed.black_hole = vec!["02:00:00:00:00:09".into()];
+        let mut bad = crate::render::nftables::tests::reachability();
+        bad.paused = vec!["tablet".into()];
+
+        assert_eq!(
+            hal.apply_reachability(black_holed).await,
+            Err(HalError::Failed("the Debian HAL doesn't black-hole devices yet".into()))
+        );
+        assert_eq!(
+            hal.apply_reachability(bad).await,
+            Err(HalError::Failed("\"tablet\" isn't a hardware address".into()))
+        );
     }
 }

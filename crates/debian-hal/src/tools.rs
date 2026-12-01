@@ -1,12 +1,12 @@
-//! Running the OS's own tools (`ip`, `nft`, `networkctl`, `systemctl`), and reading what they list.
-//! A thin edge: what the output means is the readback's (pure) business.
+//! Running the OS's own tools (`ip`, `nft -j`, `networkctl`, `systemctl`), and reading what they
+//! list. A thin edge: what the output means is the readback's (pure) business.
 
 use std::{collections::BTreeMap, process::Stdio};
 
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    readback::{Seen, ip, networkd},
+    readback::{Seen, ip, networkd, nftables},
     render::networkd::DIRECTORY,
 };
 
@@ -71,4 +71,14 @@ pub async fn seen() -> Result<Seen, String> {
         networkd: networkd_links().await?,
         files: networkd_files()?,
     })
+}
+
+/// The nftables ruleset as listed now (`nft -j list ruleset`).
+pub async fn nft_listing() -> Result<nftables::Listing, String> {
+    nftables::listing(&run("nft", &["-j", "list", "ruleset"]).await?)
+}
+
+/// Carries out `commands` (`{"nftables": […]}`) in one transaction (`nft -j -f -`).
+pub async fn nft_apply(commands: &serde_json::Value) -> Result<(), String> {
+    run_with_input("nft", &["-j", "-f", "-"], Some(&commands.to_string())).await.map(drop)
 }

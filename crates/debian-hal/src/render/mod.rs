@@ -2,14 +2,16 @@
 //! facts it knows (its ports), in; the OS configuration out, as each tool takes it. It decides
 //! nothing the core hasn't: it only says how the box carries the desired state out.
 //!
-//! So far it renders the networks area (with the DHCP area's ports, which form the LAN bridge):
+//! So far it renders the networks area (with the DHCP area's ports, which form the LAN bridge) and
+//! the reachability area:
 //!
 //! - **networkd's files** ([`networkd`]): the LAN bridge holding the LAN address, each served port
 //!   in it, and a DHCP client on every other port, each lease in a routing table of its own;
 //! - **the routing rules** the HAL owns: the connected routes in `main` first, then the WAN's
 //!   table, so the WAN port's lease is the one default route; and for each port with a DHCP client,
 //!   its own table for sockets bound to it, which the internet check uses;
-//! - **the nftables ruleset** ([`nftables`]): NAT out of the WAN port;
+//! - **the nftables ruleset** ([`nftables`]): who reaches what, the pause, and NAT out of the WAN
+//!   port, once the reachability area has been handed;
 //! - **the sysctls** the HAL relies on, each set, never assumed;
 //!
 //! and the DHCP area's server:
@@ -29,7 +31,7 @@ pub mod unbound;
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 
-use wrenway_hal::{Dhcp, Networks};
+use wrenway_hal::{Dhcp, Networks, Reachability};
 
 use crate::ports::Port;
 
@@ -62,6 +64,9 @@ pub struct Desired {
     /// The DHCP area: its ports, which form the LAN bridge with the WAN left out. Empty until the
     /// core hands it.
     pub dhcp: Dhcp,
+    /// The reachability area, once the core has handed it in this run. Until then the HAL leaves the
+    /// firewall as it is: closed at boot, or as the HAL last converged it before a restart.
+    pub reachability: Option<Reachability>,
 }
 
 /// The OS configuration that carries the desired state out.
@@ -73,8 +78,8 @@ pub struct Os {
     pub bridge: Bridge,
     /// The routing rules the HAL owns. Every other rule but the kernel's three is none of the HAL's.
     pub rules: BTreeSet<Rule>,
-    /// The whole nftables ruleset, as `nft -f` takes it.
-    pub nftables: String,
+    /// The HAL's whole nftables ruleset, once the reachability area has been handed.
+    pub firewall: Option<nftables::Ruleset>,
     /// The sysctls the HAL relies on.
     pub sysctls: Vec<Sysctl>,
     /// dnsmasq's configuration file: the DHCP server on the LAN bridge.
@@ -187,7 +192,11 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         networkd,
         bridge: Bridge { address, prefix: networks.lan_prefix, members },
         rules,
-        nftables: nftables::ruleset(wan.and_then(|p| p.interface.as_deref())),
+        firewall: desired
+            .reachability
+            .as_ref()
+            .map(|reachability| nftables::ruleset(wan.and_then(|p| p.interface.as_deref()), reachability))
+            .transpose()?,
         dnsmasq: dnsmasq::config(address, networks.lan_prefix),
         sysctls: sysctls(ports),
     })
@@ -234,6 +243,7 @@ pub(crate) mod tests {
         Desired {
             networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24 },
             dhcp: Dhcp { ports: served.to_vec() },
+            reachability: None,
         }
     }
 

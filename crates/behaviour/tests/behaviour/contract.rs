@@ -1,7 +1,7 @@
 //! Contract and restarts: the HAL answers the handshake with its ports, and systemd restarts it
 //! without anything on the box changing.
 
-use wrenway_behaviour::Testbed;
+use wrenway_behaviour::{Testbed, everyone_at_home};
 use wrenway_hal::{CONTRACT_VERSION, Dhcp, Hal, Networks};
 
 #[tokio::test]
@@ -35,8 +35,9 @@ async fn the_hal_changes_nothing_when_it_starts_so_an_open_connection_lives_thro
     let core = bed.core();
     core.connect().await.expect("the HAL starts on the core's first connection");
     core.apply_networks(Networks { wan: None, lan_address: "192.0.2.1".into(), lan_prefix: 24 }).await.unwrap();
+    core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2] }).await.unwrap();
-    bed.serve_as_core("192.0.2.1").await;
+    bed.serve_as_core().await;
     let tablet = bed.plug_client(2, "tablet", "02:00:00:00:00:01", "192.0.2.10/24", "192.0.2.1").await;
     let mut open = bed.connect(&tablet, "192.0.2.1:80").await;
     assert_eq!(open.exchange("before its restarts").await, Ok("before its restarts".into()));

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use wrenway_behaviour::{Core, INTERNET, ISP_ROUTER, Testbed};
+use wrenway_behaviour::{Core, INTERNET, ISP_ROUTER, Testbed, everyone_at_home};
 use wrenway_hal::{Dhcp, Hal, Networks, UpstreamLease};
 
 /// The LAN the core picked: the appliance's own address on it.
@@ -43,6 +43,7 @@ async fn the_wans_lease_is_reported_and_a_client_on_the_lan_reaches_the_internet
     core.connect().await.unwrap();
 
     core.apply_networks(networks(Some(1))).await.expect("the networks area converges");
+    core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.expect("the bridge follows the DHCP area");
     let lease = lease_on(&core, 1, 0).await;
     let mut flow = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
@@ -60,6 +61,7 @@ async fn setting_the_wan_by_hand_moves_nat_and_the_default_route_without_a_reboo
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
+    core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2] }).await.unwrap();
     let first = lease_on(&core, 1, 0).await;
     let mut before = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
@@ -85,15 +87,17 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
+    core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
     let lease = lease_on(&core, 1, 0).await;
-    bed.serve_as_core(LAN).await;
+    bed.serve_as_core().await;
     let mut to_the_box = bed.connect(&tablet, &format!("{LAN}:80")).await;
     let mut to_the_internet = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
     assert_eq!(to_the_box.exchange("first").await, Ok("first".into()));
     assert_eq!(to_the_internet.exchange("first").await, Ok(format!("first from {}", lease.address)));
 
     core.apply_networks(networks(Some(1))).await.unwrap();
+    core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
     let after_a_reapply = (to_the_box.exchange("again").await, to_the_internet.exchange("again").await);
     // After a restart the HAL remembers nothing, and the core hands every area over again.
@@ -101,6 +105,7 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
     bed.restart_hal().await;
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
+    core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
     let after_a_restart = (to_the_box.exchange("still").await, to_the_internet.exchange("still").await);
     let heard_again = lease_on(&core, 1, restarted).await;
