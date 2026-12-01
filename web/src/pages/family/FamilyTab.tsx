@@ -10,7 +10,7 @@ import { Schedules } from './Schedules'
 export function FamilyTab() {
   return (
     <div>
-      <h1 className="mt-6 text-2xl font-bold">Family Wi-Fi</h1>
+      <h1 className="mt-6 text-2xl font-bold">Family</h1>
       <Groups />
       <Schedules />
     </div>

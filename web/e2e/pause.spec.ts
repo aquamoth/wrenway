@@ -18,7 +18,7 @@ async function onTab(testbed: Testbed, tab: string, heading: string): Promise<Pa
   return page
 }
 
-const onFamily = (testbed: Testbed) => onTab(testbed, 'Family', 'Family Wi-Fi')
+const onFamily = (testbed: Testbed) => onTab(testbed, 'Family', 'Family')
 
 /** A group's card on the Family tab: the button that opens its sheet, named after the group. Its pause button ("⏸ Pause") is not it. */
 const card = (page: Page, name: string | RegExp) =>

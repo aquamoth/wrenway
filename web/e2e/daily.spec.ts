@@ -16,7 +16,7 @@ test('after Activate the web UI opens on the Home tab of the four, and each tab 
   await expect(names).toHaveText(['Home', 'Family', 'Network', 'Devices'].map((t) => new RegExp(t)))
   await expect(tabs(page).getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
 
-  for (const [tab, heading] of [['Family', 'Family Wi-Fi'], ['Network', 'Network'], ['Devices', 'Devices'], ['Home', 'Home']]) {
+  for (const [tab, heading] of [['Family', 'Family'], ['Network', 'Network'], ['Devices', 'Devices'], ['Home', 'Home']]) {
     await tabs(page).getByRole('button', { name: tab }).click()
     await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible()
     await expect(tabs(page).getByRole('button', { name: tab })).toHaveAttribute('aria-current', 'page')
@@ -32,7 +32,7 @@ test('a reload stays on the tab it was on', async ({ testbed }) => {
   await tabs(page).getByRole('button', { name: 'Family' }).click()
   await page.reload()
 
-  await expect(page.getByRole('heading', { name: 'Family Wi-Fi', level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Family', level: 1 })).toBeVisible()
 })
 
 test('the Home tab counts the devices and who is online, and names the untrusted ones, all live', async ({ testbed }) => {

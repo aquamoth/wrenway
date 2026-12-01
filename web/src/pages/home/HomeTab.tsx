@@ -17,7 +17,7 @@ export function HomeTab({ go }: TabProps) {
       {devices && <DevicesCard devices={devices} go={go} />}
       {devices && <UntrustedCard devices={devices} />}
       <div className="mt-6 grid grid-cols-2 gap-3">
-        <Tile icon="👪" label="Family Wi-Fi" onClick={() => go('family')} />
+        <Tile icon="👪" label="Family" onClick={() => go('family')} />
         <HistoryTile />
       </div>
     </div>

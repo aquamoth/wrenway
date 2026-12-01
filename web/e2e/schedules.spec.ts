@@ -13,7 +13,7 @@ import { expect, test, type Testbed } from './testbed'
 async function onFamily(testbed: Testbed): Promise<Page> {
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/#family')
-  await expect(page.getByRole('heading', { name: 'Family Wi-Fi', level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Family', level: 1 })).toBeVisible()
   return page
 }
 

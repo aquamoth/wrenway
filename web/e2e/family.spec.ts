@@ -9,7 +9,7 @@ async function onFamily(testbed: Testbed): Promise<Page> {
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Family' }).click()
-  await expect(page.getByRole('heading', { name: 'Family Wi-Fi', level: 1 })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Family', level: 1 })).toBeVisible()
   return page
 }
 

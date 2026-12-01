@@ -49,7 +49,7 @@ test('on the tablet, pausing or moving the tablet and pausing Home are grayed ou
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
 
-  await onTab(page, 'Family', 'Family Wi-Fi')
+  await onTab(page, 'Family', 'Family')
   const pauseHome = page.getByRole('main').getByRole('button', { name: 'Pause Home' })
   await expect(pauseHome).toBeDisabled()
   await expect(pauseHome).toHaveAttribute(
