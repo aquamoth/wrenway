@@ -11,8 +11,8 @@ use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use tokio::sync::{Notify, broadcast};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, InternetOff, Lease, Networks, Observation, Presence, RateLimits, Reachability, Time,
-    Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, Drift, InternetOff, Lease, Networks, Observation, Presence, RateLimits, Reachability,
+    Time, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -346,6 +346,17 @@ impl World {
 
     pub fn areas(&self) -> Areas {
         self.lock().areas.clone()
+    }
+
+    /// The simulated HAL found drift in `area`, as a real one does when it reads an area back and
+    /// the OS no longer matches, and repaired it or not: the cores observing now hear it, stamped
+    /// with the simulated clock. Nothing in the world changes, and a core that observes later
+    /// doesn't hear it.
+    pub fn drift(&self, area: String, detail: String, repaired: bool) -> Drift {
+        let inner = self.lock();
+        let drift = Drift { area, detail, seen: Time(inner.now()), repaired };
+        let _ = self.live.send(Observation::drift(drift.clone()));
+        drift
     }
 
     /// Sends what a port sees upstream to every observing core. Called under the lock, so that a

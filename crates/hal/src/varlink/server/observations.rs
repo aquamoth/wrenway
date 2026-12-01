@@ -3,11 +3,11 @@ use std::sync::Arc;
 use futures_util::{Stream, StreamExt};
 use zlink::Reply;
 
-use crate::{ClockReading, Hal, HalError, Lease, Observation, Presence, Upstream, UpstreamLease};
+use crate::{ClockReading, Drift, Hal, HalError, Lease, Observation, Presence, Upstream, UpstreamLease};
 
 pub(super) struct ObservationsInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, Upstream, UpstreamLease, Presence, ClockReading])]
+#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, Upstream, UpstreamLease, Presence, ClockReading, Drift])]
 impl ObservationsInterface {
     /// The observation stream: first what the HAL knows now, then each new thing as it happens.
     /// Call it with `more`; it ends only when the HAL goes away.

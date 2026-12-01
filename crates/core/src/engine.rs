@@ -51,7 +51,7 @@ use futures_util::StreamExt;
 
 use jiff::Zoned;
 use tokio::sync::broadcast;
-use wrenway_hal::{Alarm, ClockReading, Hal, HalError, Observation};
+use wrenway_hal::{Alarm, ClockReading, Drift, Hal, HalError, Observation};
 
 use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
@@ -1421,8 +1421,12 @@ impl Engine {
     /// Something the HAL saw. A device's lease is stamped with the HAL's clock as it arrives; what a
     /// port sees upstream carries the HAL's own times; a device coming or going changes only whether
     /// it is online. A reading of the HAL's clock (its alarm went off, or its clock jumped) is the
-    /// time from now on: whatever depends on the time is worked out again from it.
-    pub async fn observed(&self, observation: Observation) -> Result<(), Error> {
+    /// time from now on: whatever depends on the time is worked out again from it. A drift is only
+    /// logged.
+    pub async fn observed(&self, mut observation: Observation) -> Result<(), Error> {
+        if let Some(drift) = observation.drift.take() {
+            log_drift(&drift);
+        }
         if observation == Observation::default() {
             return Ok(());
         }
@@ -1597,6 +1601,18 @@ impl Engine {
     fn checks_and_online(&self) -> (Checks, Online) {
         let checks = self.checks().clone();
         (checks, self.online().clone())
+    }
+}
+
+/// Logs what the HAL found changed behind its back: a warning when it put the area back, an error
+/// when it couldn't. The core keeps nothing of it and shows it to nobody. The time is the HAL's,
+/// since the core's log has none of its own.
+fn log_drift(drift: &Drift) {
+    let Drift { area, detail, seen, repaired } = drift;
+    if *repaired {
+        tracing::warn!("the HAL found drift in {area} at {} and repaired it: {detail}", seen.0);
+    } else {
+        tracing::error!("the HAL found drift in {area} at {} and couldn't repair it: {detail}", seen.0);
     }
 }
 
@@ -2126,6 +2142,83 @@ mod tests {
         engine.observed(presence("02:00:00:00:00:09", false)).await.unwrap();
 
         assert!(live.try_recv().is_err(), "nothing was announced");
+    }
+
+    /// What the core logs while `f` runs, one line per event, without colours or times:
+    /// `WARN wrenway_core::engine: …`. The engine's tests run on one thread, so the log of this
+    /// thread is the engine's.
+    async fn logged<F: Future>(f: F) -> (F::Output, String) {
+        #[derive(Clone, Default)]
+        struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let output = {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            f.await
+        };
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        (output, text)
+    }
+
+    fn drift(area: &str, repaired: bool) -> Observation {
+        Observation::drift(Drift {
+            area: area.into(),
+            detail: "a rule was added to the inet table by nft (pid 4242)".into(),
+            seen: Time("2030-01-01T10:00:00Z".parse().unwrap()),
+            repaired,
+        })
+    }
+
+    #[tokio::test]
+    async fn drift_the_hal_repaired_is_logged_as_a_warning_and_nothing_else_happens() {
+        let (engine, mock) = connected_engine().await;
+        engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+        let state = engine.store().state().unwrap();
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+
+        let (handled, log) = logged(engine.observed(drift("reachability", true))).await;
+
+        handled.unwrap();
+        let line = log.lines().find(|l| l.contains("drift")).expect("the drift is logged");
+        assert!(line.trim_start().starts_with("WARN"), "{line}");
+        assert!(line.contains("reachability"), "{line}");
+        assert!(line.contains("a rule was added to the inet table by nft (pid 4242)"), "{line}");
+        assert!(line.contains("2030-01-01T10:00:00Z"), "{line}");
+        assert_eq!(engine.store().state().unwrap(), state, "nothing is stored");
+        assert!(live.try_recv().is_err(), "nothing is announced");
+        assert_eq!(mock.calls(), vec![], "the HAL is asked nothing and handed nothing");
+    }
+
+    #[tokio::test]
+    async fn drift_the_hal_could_not_repair_is_logged_as_an_error() {
+        let (engine, mock) = connected_engine().await;
+        mock.clear_calls();
+        let mut live = engine.subscribe();
+
+        let (handled, log) = logged(engine.observed(drift("standing", false))).await;
+
+        handled.unwrap();
+        let line = log.lines().find(|l| l.contains("drift")).expect("the drift is logged");
+        assert!(line.trim_start().starts_with("ERROR"), "{line}");
+        assert!(line.contains("standing"), "{line}");
+        assert!(live.try_recv().is_err(), "nothing is announced");
+        assert_eq!(mock.calls(), vec![], "the HAL is asked nothing and handed nothing");
     }
 
     #[tokio::test]

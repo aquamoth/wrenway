@@ -163,6 +163,11 @@ export class Testbed {
     return stdout
   }
 
+  /** What the running core has logged so far: its stderr and stdout, without colours or times. */
+  coreLog(): string {
+    return fs.readFileSync(path.join(this.out, `core-${this.coreStarts}.log`), 'utf8')
+  }
+
   /** The certificate the core made on its first start, as PEM text, read from its directory. */
   certificate(): string {
     return fs.readFileSync(path.join(this.out, 'certificate.pem'), 'utf8')

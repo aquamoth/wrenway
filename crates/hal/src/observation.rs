@@ -24,6 +24,11 @@ pub struct Observation {
     // observing later doesn't hear it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<ClockReading>,
+    // The HAL read an area back, found it was no longer what the core handed it, and converged it
+    // back, or failed to. It is about its moment, so a core that starts observing later doesn't
+    // hear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<Drift>,
 }
 
 impl Observation {
@@ -42,6 +47,34 @@ impl Observation {
     pub fn clock(reading: ClockReading) -> Self {
         Observation { clock: Some(reading), ..Observation::default() }
     }
+
+    pub fn drift(drift: Drift) -> Self {
+        Observation { drift: Some(drift), ..Observation::default() }
+    }
+
+    /// Whether it is about its moment only (a clock reading, a drift), so that a core that starts
+    /// observing later doesn't hear it. Every other kind tells what is so now, and a new observer
+    /// hears it first.
+    pub fn is_momentary(&self) -> bool {
+        self.clock.is_some() || self.drift.is_some()
+    }
+}
+
+/// What the HAL found when it read an area back and the OS no longer matched what the core handed
+/// it: someone or something changed it behind the HAL's back. The HAL converges the area back and
+/// sends one drift per area per readback that found a difference. The core only logs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Drift {
+    // The area, by its hook's name (`networks`, `reachability`, `internet_off`, `rate_limits`,
+    // `dhcp`), or `standing` for the standing rules the HAL keeps on its own.
+    pub area: String,
+    // What differed, in the HAL's words, for the log: with the process behind the change when the
+    // HAL knows it.
+    pub detail: String,
+    // When the HAL found it, by its clock.
+    pub seen: Time,
+    // Whether the HAL put the area back as the core handed it.
+    pub repaired: bool,
 }
 
 /// Whether a hardware address is on the network now, as the HAL sees it (on Linux, its neighbour

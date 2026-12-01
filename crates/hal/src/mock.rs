@@ -3,7 +3,7 @@
 //!
 //! A test drives it: [`MockHal::set_time`] and [`MockHal::set_zone`] set its clock quietly,
 //! [`MockHal::jump_to`] moves its clock and says so, as a HAL does when its clock jumps or reaches
-//! the alarm, [`MockHal::report`] puts an observation on its stream,
+//! the alarm, [`MockHal::report`] puts an observation (a drift, say) on its stream,
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
 //! [`MockHal::set_ports`] gives its box other ports, and [`MockHal::set_failing`] makes it fail
 //! every area it is handed.
@@ -107,10 +107,13 @@ impl MockHal {
         self.lock().failing = failing;
     }
 
-    /// Puts an observation on the stream of every current observer, and of every later one.
+    /// Puts an observation on the stream of every current observer, and of every later one, unless
+    /// it is about its moment only (a drift, say), which only the current observers hear.
     pub fn report(&self, observation: Observation) {
         let mut inner = self.lock();
-        inner.reported.push(observation.clone());
+        if !observation.is_momentary() {
+            inner.reported.push(observation.clone());
+        }
         // Sent under the lock, so that a new observer sees each observation exactly once.
         let _ = self.live.send(observation);
     }

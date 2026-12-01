@@ -132,6 +132,10 @@ _Avoid_: callback, endpoint, extension point
 The hardware access layer: the part of the core that reaches the box's own hardware through its operating system, behind one interface that is the same on every platform. It runs as a process of its own and is the only privileged part of the appliance, and it holds no business logic: the core decides, and the HAL carries that out as simply as it can. Each platform has its own HAL, which drives the packages that platform already has and installs plugins' OS components when the core tells it to. Switches and access points are not reached through it.
 _Avoid_: hardware abstraction layer, platform adapter, driver, backend
 
+**Drift**:
+A difference the HAL finds when it reads an area of the box back and it no longer matches what the core handed it, such as a firewall rule edited by hand. The HAL puts the area back and tells the core, which only logs it.
+_Avoid_: tampering, config drift
+
 **Store**:
 The core's database of the appliance's state, such as revisions, plugins' settings, the wizard's place, observations and statistics. It is the only source of truth: the HAL keeps nothing between boots.
 _Avoid_: database, config

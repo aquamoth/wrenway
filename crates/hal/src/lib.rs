@@ -29,7 +29,7 @@ pub use areas::{
     AccessGroup, Alarm, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Networks, RateLimits, Reachability,
 };
 pub use error::HalError;
-pub use observation::{Lease, Observation, Presence, Upstream, UpstreamLease};
+pub use observation::{Drift, Lease, Observation, Presence, Upstream, UpstreamLease};
 pub use time::{ClockReading, Time};
 
 use async_trait::async_trait;

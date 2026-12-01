@@ -66,7 +66,7 @@ An update's health check counts a boot as good only once the core has converged,
 ## Revisions, confirm and drift
 
 - **The confirm window lives in the core.** A risky change is applied to the HAL at once and stays pending for 90 seconds. Every change made while the window is open joins it, whoever makes it, and each one restarts the 90 seconds. They are confirmed or reverted together, all or none, and a warning banner shows on every client meanwhile.
-- **Drift on the box:** the HAL reads the real state back, compares it parsed (never as text), converges it back and reports it on the observation stream.
+- **Drift on the box:** the HAL reads the real state back, compares it parsed (never as text), converges it back and reports it on the observation stream: one `drift` observation per area per readback that found a difference, with the `area` (a hook's name, or `standing` for the standing rules), the HAL's `detail` for the log, when it was `seen`, and whether it was `repaired`. A drift is about its moment, so a core that subscribes later doesn't hear it. The core only logs it, a warning when repaired and an error when not; it keeps nothing of it and shows the owner nothing.
 - **Drift on switches and access points** isn't the HAL's: an adoption plugin reverts a hand edit on an adopted one and tells the owner, and a reported one only gets the owner told.
 
 ## Plugin settings

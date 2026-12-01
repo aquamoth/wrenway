@@ -90,6 +90,28 @@ test('a switch that answers SNMP is on the network until it leaves, and answers 
   expect(await answering()).toHaveLength(1)
 })
 
+test('drift sent from the command line is logged by the core, a warning when repaired and an error when not', async ({ testbed }) => {
+  await testbed.start()
+
+  const repaired = JSON.parse(await testbed.sim('drift', 'reachability', 'a rule was added to the inet table by nft (pid 4242)'))
+  expect(repaired).toEqual({
+    area: 'reachability',
+    detail: 'a rule was added to the inet table by nft (pid 4242)',
+    seen: expect.any(String),
+    repaired: true,
+  })
+  await expect.poll(() => testbed.coreLog()).toMatch(/WARN .*drift in reachability .*repaired it: a rule was added to the inet table by nft \(pid 4242\)/)
+
+  expect(JSON.parse(await testbed.sim('drift', 'standing', 'the resolver stopped', '--unrepaired'))).toMatchObject({ repaired: false })
+  await expect.poll(() => testbed.coreLog()).toMatch(/ERROR .*drift in standing .*couldn't repair it: the resolver stopped/)
+})
+
+test('the simulator refuses drift in an area the contract does not have', async ({ testbed }) => {
+  await testbed.start()
+
+  await expect(testbed.sim('drift', 'firewall', 'something changed')).rejects.toThrow(/InvalidArea/)
+})
+
 test('the core refuses a HAL of another contract version, and stops with exit code 3', async ({ testbed }) => {
   await testbed.startSimulator(['--contract-version', '999'])
 

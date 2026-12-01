@@ -8,8 +8,8 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, GroupRateLimit, Hal, InternetOff, InternetOffGroup,
-    Lease, Networks, Observation, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Drift, GroupRateLimit, Hal, InternetOff,
+    InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -300,6 +300,48 @@ async fn a_device_coming_and_going_crosses_the_socket() {
 
     assert_eq!(stream.next().await, Some(presence(true)));
     assert_eq!(stream.next().await, Some(presence(false)));
+}
+
+fn drift(area: &str, repaired: bool) -> Observation {
+    Observation::drift(Drift {
+        area: area.into(),
+        detail: "a rule was added to the inet table by nft (pid 4242)".into(),
+        seen: Time("2030-01-01T10:00:00Z".parse().unwrap()),
+        repaired,
+    })
+}
+
+#[tokio::test]
+async fn drift_the_hal_found_crosses_the_socket_and_only_to_those_listening_then() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let mut stream = served.client().observe().await.unwrap();
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+
+    mock.report(drift("reachability", true));
+    mock.report(drift("standing", false));
+
+    assert_eq!(stream.next().await, Some(drift("reachability", true)));
+    assert_eq!(stream.next().await, Some(drift("standing", false)));
+    // Drift is about its moment: a core that starts observing later doesn't hear it.
+    let mut later = served.client().observe().await.unwrap();
+    mock.report(lease("02:00:00:00:00:01", None));
+    assert_eq!(later.next().await, Some(lease("02:00:00:00:00:01", None)));
+}
+
+#[test]
+fn drift_reads_as_its_kind_on_the_wire() {
+    assert_eq!(
+        serde_json::to_value(drift("dhcp", false)).unwrap(),
+        serde_json::json!({
+            "drift": {
+                "area": "dhcp",
+                "detail": "a rule was added to the inet table by nft (pid 4242)",
+                "seen": "2030-01-01T10:00:00Z",
+                "repaired": false,
+            }
+        })
+    );
 }
 
 #[tokio::test]

@@ -117,6 +117,18 @@ enum Command {
     /// Print, as JSON, the desired state the core last handed each area (null: not yet), and what
     /// answers SNMP (`snmp`).
     Show,
+    /// The HAL found an area changed behind its back, and put it back: the core hears the drift at
+    /// once and logs it. Nothing else changes. It prints the drift as JSON.
+    Drift {
+        /// The area, by its hook's name (networks, reachability, internet_off, rate_limits, dhcp),
+        /// or standing for the HAL's standing rules.
+        area: String,
+        /// What changed, in the HAL's words, for the core's log.
+        detail: String,
+        /// The HAL couldn't put it back.
+        #[arg(long)]
+        unrepaired: bool,
+    },
     /// The box's clock. With TIME it jumps there and runs on; with --zone the box tells the time in
     /// that zone from now on. Either way the core hears it at once. It prints the clock as JSON.
     Clock {
@@ -235,6 +247,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut printed = serde_json::to_value(&shown.areas).expect("JSON");
             printed["snmp"] = serde_json::to_value(&shown.snmp).expect("JSON");
             println!("{}", serde_json::to_string_pretty(&printed).expect("JSON"));
+            Ok(())
+        }
+        Command::Drift { area, detail, unrepaired } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let reported = conn
+                .drift(&area, &detail, Some(!unrepaired))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&reported.drift).expect("JSON"));
             Ok(())
         }
         Command::Clock { time, zone } => {
