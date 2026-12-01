@@ -27,11 +27,13 @@ function Revisions() {
   const openSheet = useOpenSheet()
   if (!revisions) return null
   const newestFirst = [...revisions].sort((a, b) => Number(b.id) - Number(a.id))
+  // The newest has the longest number: every row's number column is as wide as it.
+  const digits = newestFirst[0]?.id.length ?? 1
   return (
     <ol className="mt-4 divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 shadow-sm">
       {newestFirst.map((r, n) => (
         // The newest is where the appliance is now: there is nothing to roll back to.
-        <RevisionRow key={r.id} revision={r} onOpen={n === 0 ? undefined : () => openSheet((sheet) => <RevisionSheet id={r.id} {...sheet} />)} />
+        <RevisionRow key={r.id} revision={r} digits={digits} onOpen={n === 0 ? undefined : () => openSheet((sheet) => <RevisionSheet id={r.id} {...sheet} />)} />
       ))}
     </ol>
   )

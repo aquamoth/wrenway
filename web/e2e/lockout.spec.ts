@@ -120,13 +120,13 @@ test('on the tablet, a rollback that moves the tablet back to Untrusted is made,
   await page.goto('/')
   await page.getByRole('main').getByRole('button', { name: 'History' }).click()
   const rows = page.getByRole('dialog', { name: 'History' }).getByRole('listitem')
-  await expect(rows).toHaveText([/^Moved device "tablet" to Home/, /^Activated/])
+  await expect(rows).toHaveText([/^Revision 2 Moved device "tablet" to Home/, /^Revision 1 Activated/])
 
   await rows.last().getByRole('button').click()
   await page.getByRole('dialog', { name: 'Revision 1' }).getByRole('button', { name: 'Roll back to revision 1' }).click()
 
   // A setup that worked once: the appliance makes it, and the page confirms it once it reconnects.
-  await expect(rows).toHaveText([/^Rolled back to revision 1/, /^Moved device "tablet" to Home/, /^Activated/])
+  await expect(rows).toHaveText([/^Revision 3 Rolled back to revision 1/, /^Revision 2 Moved device "tablet" to Home/, /^Revision 1 Activated/])
   await expect(refusal(page, 'moving it')).toHaveCount(0)
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).rate_limits.groups[0].devices).toEqual([TABLET])
 })

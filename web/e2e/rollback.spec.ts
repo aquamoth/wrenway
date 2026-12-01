@@ -89,7 +89,7 @@ test('rolling back from History hands the simulator that revision in every area,
   await testbed.request('PATCH', '/api/v1/groups/home', { spec: { name: 'Family' } })
   const page = await onHome(testbed)
   const rows = await openHistory(page)
-  await expect(rows).toHaveText([/^Renamed access group "Home" to "Family"/, /^Moved device "tablet" to Home/, /^Activated/])
+  await expect(rows).toHaveText([/^Revision 3 Renamed access group "Home" to "Family"/, /^Revision 2 Moved device "tablet" to Home/, /^Revision 1 Activated/])
   await expect(rows.first().getByRole('button'), 'the newest is where the appliance is now').toHaveCount(0)
 
   await rows.last().getByRole('button').click()
@@ -97,7 +97,7 @@ test('rolling back from History hands the simulator that revision in every area,
   await sheet.getByRole('button', { name: 'Roll back to revision 1' }).click()
   await expect(sheet).toBeHidden()
 
-  await expect(rows.first()).toHaveText(/^Rolled back to revision 1.* · root, web UI$/)
+  await expect(rows.first()).toHaveText(/^Revision 4 Rolled back to revision 1.* · root, web UI$/)
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('untrusted')
   expect(await throttled(testbed)).toEqual([TABLET])
   // Confirmed with no tap: the window is gone, and the banner says so in its place; a tap dismisses it.
@@ -111,7 +111,7 @@ test('rolling back from History hands the simulator that revision in every area,
   // simulator's reports in order, so once it lists the laptop it has handled the clock's too.)
   await testbed.sim('clock', '2030-01-07T12:10:00Z')
   await testbed.device('02:00:00:00:00:02', 'laptop')
-  await expect(rows.first()).toHaveText(/^Rolled back to revision 1/)
+  await expect(rows.first()).toHaveText(/^Revision 4 Rolled back to revision 1/)
   expect(await groupOf(testbed, TABLET)).toBe('untrusted')
 })
 
@@ -183,7 +183,7 @@ test('while a change is pending every signed-in page shows the banner without mo
     await expect(p.getByRole('alert')).toBeHidden()
     await expect(p.getByRole('status')).toHaveText('↩️ Reverted: Rolled back to revision 1')
     const rows = await openHistory(p)
-    await expect(rows.first()).toHaveText(/^Reverted revision 3: nobody confirmed it.* · the appliance$/)
+    await expect(rows.first()).toHaveText(/^Revision 4 Reverted revision 3: nobody confirmed it.* · the appliance$/)
   }
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
   expect(await throttled(testbed)).toEqual([])
@@ -202,7 +202,7 @@ test('a change pending when the core stops is reverted when it starts', async ({
   await page.reload()
 
   const rows = await openHistory(page)
-  await expect(rows.first()).toHaveText(/^Reverted revision 3: the appliance restarted before it was confirmed/)
+  await expect(rows.first()).toHaveText(/^Revision 4 Reverted revision 3: the appliance restarted before it was confirmed/)
   await expect(page.getByRole('alert')).toBeHidden()
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
 })
@@ -343,7 +343,7 @@ test('a change made on a page while one is pending joins it: every page\'s banne
   await expect(other.getByRole('alert')).toBeHidden()
   await expect(page.getByRole('alert')).toBeHidden()
   const rows = await openHistory(other)
-  await expect(rows.first()).toHaveText(/^Reverted revisions 3 and 4: nobody confirmed them.* · the appliance$/)
+  await expect(rows.first()).toHaveText(/^Revision 5 Reverted revisions 3 and 4: nobody confirmed them.* · the appliance$/)
   expect(await device(testbed, tablet)).toEqual(['tablet', 'home'])
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
 })

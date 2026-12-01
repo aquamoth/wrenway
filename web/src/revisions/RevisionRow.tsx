@@ -1,4 +1,10 @@
-// One revision in the history: what changed, and under it, in its status line, when and who.
+// One revision in the history: its number in the first column, then what changed, and under it, in
+// its status line, when and who.
+//
+// The number is the revision's id, the one every other place names it by: a summary such as "Rolled
+// back to revision 9" or "Reverted revision 12: …", its sheet's Roll back to revision 9, the API. It
+// is muted and right-aligned in a column as wide as the longest number in the list, so the numbers
+// line up and every summary starts at the same place. Screen readers hear "Revision 9" first.
 //
 // A revision that can be rolled back to is a button with a chevron, opening its own sheet, which
 // holds Roll back (docs/design/interaction.md: a row that can be acted on opens a bottom sheet). The
@@ -21,14 +27,21 @@ export function madeWhenBy(revision: Revision): string {
   return `${WHEN.format(new Date(made_at))} · ${made_by ? `${made_by.account}, ${VIA[made_by.via]}` : 'the appliance'}`
 }
 
-export function RevisionRow({ revision, onOpen }: { revision: Revision; onOpen?: () => void }) {
+/** `digits` is how many the longest number in the list has: the number column is that wide. */
+export function RevisionRow({ revision, digits, onOpen }: { revision: Revision; digits: number; onOpen?: () => void }) {
   const content = (
-    <span className="min-w-0 flex-1">
-      <span className="block font-medium break-words">{revision.status.summary}</span>
-      <span className="block text-xs text-slate-500">{madeWhenBy(revision)}</span>
+    <span className="flex min-w-0 flex-1 items-baseline gap-3">
+      <span className="shrink-0 text-right text-sm text-slate-400 tabular-nums" style={{ width: `${digits}ch` }}>
+        <span className="sr-only">Revision </span>
+        {revision.id}
+      </span>{' '}
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium break-words">{revision.status.summary}</span>
+        <span className="block text-xs text-slate-500">{madeWhenBy(revision)}</span>
+      </span>
     </span>
   )
-  if (!onOpen) return <li className="py-2.5">{content}</li>
+  if (!onOpen) return <li className="flex py-2.5">{content}</li>
   return (
     <li>
       <button type="button" onClick={onOpen} className="flex w-full items-center gap-3 py-2.5 text-left active:bg-slate-50">
