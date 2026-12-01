@@ -667,12 +667,14 @@ impl Testbed {
     }
 
     /// Opens a TCP connection from `client` to `to` (`192.0.2.1:80`), and keeps it open until
-    /// the flow is dropped.
+    /// the flow is dropped. It returns once the client is about to connect: starting `podman exec`
+    /// can take seconds on a busy computer, and that wait is the testbed's, so it never counts
+    /// against the time [`Flow::exchange`] gives the box.
     pub async fn connect(&self, client: &Client, to: &str) -> Flow {
+        let name = &client.name;
         let mut child = tokio::process::Command::new("podman")
-            .args(["exec", "--interactive", &self.container])
-            .args(["nsenter", &format!("--net=/run/netns/{}", client.name)])
-            .args(["socat", "-", &format!("TCP:{to},connect-timeout=1")])
+            .args(["exec", "--interactive", &self.container, "sh", "-c"])
+            .arg(format!("echo {CONNECTING}; exec nsenter --net=/run/netns/{name} socat - TCP:{to},connect-timeout=1"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -680,7 +682,12 @@ impl Testbed {
             .spawn()
             .expect("podman");
         let input = child.stdin.take().expect("piped");
-        let output = BufReader::new(child.stdout.take().expect("piped"));
+        let mut output = BufReader::new(child.stdout.take().expect("piped"));
+        let mut started = String::new();
+        match tokio::time::timeout(Duration::from_secs(30), output.read_line(&mut started)).await {
+            Ok(Ok(_)) if started.trim() == CONNECTING => {}
+            other => panic!("{name}'s connection to {to} didn't start: {other:?}, {started:?}"),
+        }
         Flow { _child: child, input, output }
     }
 
@@ -913,6 +920,9 @@ pub enum Probe {
 const DNS_QUERY: &str = "\\022\\064\\001\\000\\000\\001\\000\\000\\000\\000\\000\\000\
                          \\006router\\004home\\004arpa\\000\\000\\001\\000\\001";
 
+/// What the shell of [`Testbed::connect`] says before its client connects.
+const CONNECTING: &str = "connecting";
+
 /// A TCP connection from a client, open until it is dropped.
 pub struct Flow {
     _child: tokio::process::Child,
@@ -921,8 +931,8 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// Sends `line` and gives the line that comes back within 2 s (starting `podman exec` takes a
-    /// fraction of that), or why none did.
+    /// Sends `line` and gives the line that comes back within 2 s (the client connects in that time
+    /// on a flow's first exchange), or why none did.
     pub async fn exchange(&mut self, line: &str) -> Result<String, String> {
         self.input.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| format!("can't send: {e}"))?;
         self.input.flush().await.map_err(|e| format!("can't send: {e}"))?;

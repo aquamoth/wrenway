@@ -170,6 +170,11 @@ async fn a_paused_device_reaches_nothing_dns_included_and_is_back_within_a_secon
     the_box(&bed, &core, household(&both, &[], &[], &[])).await;
     let tablet = bed.plug_client(2, "tablet", tablet_address, &format!("{}/24", at(10)), LAN).await;
     let laptop = bed.plug_client(3, "laptop", laptop_address, &format!("{}/24", at(11)), LAN).await;
+    // The two know each other's hardware address, as devices that talked before would. Otherwise
+    // what each asked over ARP during the pause, unanswered, is still being retried at the resume,
+    // a second apart, and that wait would count against the second the resume has.
+    bed.pin_neighbour(&tablet, &at(11), laptop_address).await;
+    bed.pin_neighbour(&laptop, &at(10), tablet_address).await;
     let mut tablets_download = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
     let mut laptops_download = bed.connect(&laptop, &format!("{INTERNET}:7")).await;
     assert!(tablets_download.exchange("before").await.is_ok());
