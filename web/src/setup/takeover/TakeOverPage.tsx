@@ -7,7 +7,8 @@
 //
 // Before the password exists anyone may take over. Once it exists a signed-in browser takes over
 // with a tap; one that was signed out by a takeover (`signIn`) types the password first, in a real
-// `current-password` field with a hidden `root` username, so a password manager fills it in. The
+// `current-password` field with a hidden username, so a password manager fills it in; a refusal says
+// why over the screen, and a wrong password also outlines the field red, as on the sign-in page. The
 // prototype's "Leave it there" is left out: there is nowhere to leave to.
 import { useState, type FormEvent } from 'react'
 import { signIn as signInWith } from '../../api/account'
@@ -45,10 +46,9 @@ export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
     setBusy(true)
     try {
       if (signIn) {
-        const { refusal } = await write(signInWith(password), IN_PLACE)
-        // A request that didn't get through says so over the screen: the password may be right.
-        if (refusal && isUnreachable(refusal)) return
-        if (refusal) return setWrong(true)
+        const { refusal } = await write(signInWith(password))
+        if (refusal?.code === 'wrong_password') setWrong(true)
+        if (refusal) return
       }
       // A refusal here is the app's to show: it asks where setup is again.
       const { data, refusal } = await write(api.POST('/api/v1/setup/takeover'), IN_PLACE)

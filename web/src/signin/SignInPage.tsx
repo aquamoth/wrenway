@@ -1,7 +1,9 @@
 // The sign-in page, for a browser with no session once the admin password exists: it takes the
-// password, and nothing else. A real `current-password` field with a hidden `root` username, so a
-// password manager fills in the right thing. A wrong password outlines the field red: the state
-// is in the control.
+// password, and nothing else. A real `current-password` field with a hidden username (the account,
+// api/account.ts), so a password manager fills in the right thing. A refusal shows its words over the
+// screen, as every refusal does ("Incorrect admin password.", docs/design/first-boot.md); a wrong
+// password also outlines the field red: the state is in the control. Any other refusal leaves the
+// field as it is: the password may be right.
 //
 // The recovery (docs/design/first-boot.md: Regaining access): while this device is alone with the
 // router, soon after it started (signin/recovery.ts), the same page offers both ways back in, and the
@@ -21,8 +23,7 @@
 // router refuses it once the recovery is closed.
 import { useState, type FormEvent } from 'react'
 import { signIn } from '../api/account'
-import { isUnreachable } from '../api/client'
-import { IN_PLACE, write } from '../api/write'
+import { write } from '../api/write'
 import { ActionBar } from '../ui/ActionBar'
 import { AccountName, PasswordField } from '../ui/PasswordField'
 import { FactoryResetPage } from './FactoryResetPage'
@@ -46,10 +47,9 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
     if (!password || busy) return
     setBusy(true)
     try {
-      const { refusal } = await write(signIn(password), IN_PLACE)
+      const { refusal } = await write(signIn(password))
       if (!refusal) onSignedIn()
-      // A request that didn't get through says so over the screen: the password may be right.
-      else if (!isUnreachable(refusal)) setWrong(true)
+      else if (refusal.code === 'wrong_password') setWrong(true)
     } finally {
       setBusy(false)
     }
