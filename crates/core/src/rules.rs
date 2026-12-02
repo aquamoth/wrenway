@@ -148,7 +148,12 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         _ => None,
     };
     warnings.extend(wan.map(|message| warning("wan", &message)));
-    for (group, changed) in derive::groups(before, None).into_iter().zip(derive::groups(after, None)) {
+    let groups_before = derive::groups(before, None);
+    // Each group as it was, by its id: a group made or deleted with the change has nothing to compare.
+    let pairs = derive::groups(after, None).into_iter().filter_map(|changed| {
+        groups_before.iter().find(|group| group.id == changed.id).map(|group| (group.clone(), changed))
+    });
+    for (group, changed) in pairs {
         let item = format!("access group \"{}\"", group.spec.name);
         match (group.spec.management, changed.spec.management) {
             (true, false) => warnings.push(warning(

@@ -139,7 +139,7 @@ impl Operation {
             Operation::UpdateDevice { id, spec: patch } => {
                 let seen = context.seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_device(id))?;
                 let current = derive::device_spec(state, seen);
-                let spec = patch.apply_to(&current, &GroupId::built_in())?;
+                let spec = patch.apply_to(&current, &state.group_ids())?;
                 // A name given to a device still on its default spec is saved, even when it is the
                 // name it shows, so that it stays when the device's hostname changes.
                 let named = patch.name.is_some() && !state.devices.contains_key(id);
@@ -176,14 +176,14 @@ impl Operation {
                 }
             }
             Operation::CreateSchedule { spec } => {
-                let spec = spec.checked(&GroupId::built_in())?;
+                let spec = spec.checked(&state.group_ids())?;
                 let summary = format!("Created schedule \"{}\"", spec.name);
                 after.schedules.insert(ScheduleId::next(state.schedules.keys()), spec);
                 summary
             }
             Operation::UpdateSchedule { id, spec: patch } => {
                 let current = state.schedules.get(id).ok_or_else(|| no_schedule(id))?;
-                let spec = patch.apply_to(current, &GroupId::built_in())?;
+                let spec = patch.apply_to(current, &state.group_ids())?;
                 if spec == *current {
                     return Ok(None);
                 }
@@ -214,7 +214,7 @@ impl Operation {
                     context.infrastructure.iter().find(|seen| seen.id == *id).ok_or_else(|| no_infrastructure(id))?;
                 let current = derive::infrastructure_spec(state, seen);
                 let checked = context.checks.and_then(|checks| checks.get(id)).copied().unwrap_or(false);
-                let spec = patch.apply_to(&current, &GroupId::built_in(), checked)?;
+                let spec = patch.apply_to(&current, &state.group_ids(), checked)?;
                 // A name given to one still on its default spec is saved, as a device's is, so that it
                 // stays when it names itself otherwise.
                 let named = patch.name.is_some() && !state.infrastructure.contains_key(id);
@@ -268,9 +268,9 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// API lists them: devices, access groups, WANs, schedules, switches and access points, the Wi-Fi.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks } = *context;
-    let devices = changed(derive::devices(before, seen, online), derive::devices(after, seen, online));
-    let groups = changed(derive::groups(before, now), derive::groups(after, now));
-    let wans = changed(derive::wans(before, ports), derive::wans(after, ports));
+    let devices = changed(derive::devices(before, seen, online), derive::devices(after, seen, online), |d| &d.id);
+    let groups = changed(derive::groups(before, now), derive::groups(after, now), |g| &g.id);
+    let wans = changed(derive::wans(before, ports), derive::wans(after, ports), |w| &w.id);
     let mut diff: Vec<Difference> = devices
         .map(|(before, after)| Difference::Devices { id: after.id.clone(), before, after })
         .chain(groups.map(|(before, after)| Difference::Groups { id: after.id.clone(), before, after }))
@@ -288,6 +288,7 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let infrastructure = changed(
         derive::infrastructure(before, infrastructure, &checks, online),
         derive::infrastructure(after, infrastructure, &checks, online),
+        |item| &item.id,
     );
     diff.extend(infrastructure.map(|(before, after)| Difference::Infrastructure {
         id: after.id.clone(),
@@ -301,11 +302,18 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     diff
 }
 
-/// The items that differ, before and after, of two lists of the same items in the same order (every
-/// device the appliance has seen, the built-in access groups, the WAN, every switch and access point
-/// a scan found): they never come or go with a change people make.
-fn changed<T: PartialEq>(before: Vec<T>, after: Vec<T>) -> impl Iterator<Item = (T, T)> {
-    before.into_iter().zip(after).filter(|(before, after)| before != after)
+/// Each item of `after` that differs from the item with its id (`id`) in `before`, with that one.
+/// Items are paired by id, never by their place in the lists, so an item that came or went with the
+/// change (which has nothing to compare with) shifts no other.
+fn changed<T: PartialEq, K: PartialEq>(
+    mut before: Vec<T>,
+    after: Vec<T>,
+    id: impl Fn(&T) -> &K,
+) -> impl Iterator<Item = (T, T)> {
+    after.into_iter().filter_map(move |after| {
+        let was = before.swap_remove(before.iter().position(|item| id(item) == id(&after))?);
+        (was != after).then_some((was, after))
+    })
 }
 
 /// Refused, with 409 `changed_since_preview`, when anything `operations` touch is not as people set
@@ -428,4 +436,20 @@ pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
 
 pub(crate) fn no_wifi() -> Refusal {
     Refusal::not_found("no_wifi", "There is no Wi-Fi to set up yet: it comes once an access point is trusted.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_are_compared_by_id_so_one_that_came_or_went_shifts_no_other() {
+        let before = vec![("home", 1), ("visitors", 1), ("garage", 1)];
+        // The first one went, and the last one changed.
+        let after = vec![("visitors", 1), ("garage", 2), ("attic", 1)];
+
+        let pairs: Vec<_> = changed(before, after, |(id, _)| id).collect();
+
+        assert_eq!(pairs, [(("garage", 1), ("garage", 2))]);
+    }
 }
