@@ -1,8 +1,9 @@
 // Install on this box at phone width (docs/design/first-boot.md: Install on this box): while the router
-// runs live from the USB stick, the Settings tab offers it in its danger zone, says the current setup
-// is kept, names the disk, and takes the admin password. The page then follows the install to "Remove
-// the USB stick to finish"; once the stick is out (`wrenway-sim stick out`) the box restarts from its
-// disk, no longer live, and the page goes back to the daily view, with everything as it was.
+// runs live from the USB stick, the Settings tab offers it in its danger zone. Its sheet says the
+// current setup is kept, names the disk, and takes the admin password. The page then follows the
+// install to "Remove the USB stick to finish"; once the stick is out (`wrenway-sim stick out`) the box
+// restarts from its disk, no longer live, and the page goes back to the daily view, with everything as
+// it was.
 import type { Page } from '@playwright/test'
 import { expect, PASSWORD, test, type Testbed } from './testbed'
 
@@ -33,12 +34,17 @@ test('install on this box names the disk, keeps the setup, and the box restarts 
   const zone = page.getByRole('region', { name: 'Danger zone' })
   await expect(zone).toContainText('Installing on this box erases Example NVMe 500 GB and installs Wrenway on it. Your current setup is kept')
 
+  await screenshot(page, 'settings-live-top')
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await screenshot(page, 'settings-live-bottom')
   await zone.getByRole('button', { name: 'Install on this box' }).click()
-  await expect(zone.getByText('Erases Example NVMe 500 GB and installs Wrenway on it.', { exact: true })).toHaveAttribute('title', /\/dev\/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial SIM0001/)
-  const erase = page.getByRole('button', { name: /^Erase and install/ })
+  const sheet = page.getByRole('dialog', { name: 'Install on this box' })
+  await expect(sheet).toContainText('Your current setup is kept')
+  await expect(sheet.getByText('Erases Example NVMe 500 GB and installs Wrenway on it.', { exact: true })).toHaveAttribute('title', /\/dev\/nvme0n1 · pci-0000:01:00.0-nvme-1 · serial SIM0001/)
+  const erase = sheet.getByRole('button', { name: /^Erase and install/ })
   await expect(erase).toHaveText('Erase and install · needs the password')
   await expect(erase).toBeDisabled()
-  const field = zone.getByLabel('Admin password')
+  const field = sheet.getByLabel('Admin password')
   await field.fill('not-the-password')
   await erase.click()
   await expect(field, 'a wrong password outlines the field red').toHaveAttribute('aria-invalid', 'true')
@@ -69,11 +75,12 @@ test('two identical disks are told apart by their slot, and the install needs on
   const zone = page.getByRole('region', { name: 'Danger zone' })
 
   await zone.getByRole('button', { name: 'Install on this box' }).click()
-  const erase = page.getByRole('button', { name: /^Erase and install/ })
+  const sheet = page.getByRole('dialog', { name: 'Install on this box' })
+  const erase = sheet.getByRole('button', { name: /^Erase and install/ })
   await expect(erase).toHaveText('Erase and install · choose a disk')
-  await expect(zone.getByRole('radio')).toHaveCount(2)
-  await zone.getByRole('radio', { name: 'Example SATA 1 TB, second slot' }).check()
-  await zone.getByLabel('Admin password').fill(PASSWORD)
+  await expect(sheet.getByRole('radio')).toHaveCount(2)
+  await sheet.getByRole('radio', { name: 'Example SATA 1 TB, second slot' }).check()
+  await sheet.getByLabel('Admin password').fill(PASSWORD)
   await screenshot(page, 'install-two-disks')
   await erase.click()
 
@@ -90,7 +97,8 @@ test('a router not running from the stick offers no install, and neither a resto
   await expect(page.getByRole('button', { name: 'Install on this box' })).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Danger zone' })).not.toContainText('for this session only')
   await page.getByRole('button', { name: 'Restart', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Restart now', exact: true })).toBeVisible()
+  const restart = page.getByRole('dialog', { name: 'Restart' })
+  await expect(restart.getByRole('button', { name: 'Restart now', exact: true })).toBeVisible()
 })
 
 test('on the stick, a restore is for this session only, and Restart says the session is lost', async ({ testbed }) => {
@@ -102,5 +110,6 @@ test('on the stick, a restore is for this session only, and Restart says the ses
     'as a new entry in History, for this session only. It reverts unless a page reaches the router afterwards.',
   )
   await page.getByRole('button', { name: 'Restart', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Restart now · the session is lost' })).toBeVisible()
+  const restart = page.getByRole('dialog', { name: 'Restart' })
+  await expect(restart.getByRole('button', { name: 'Restart now · the session is lost' })).toBeVisible()
 })

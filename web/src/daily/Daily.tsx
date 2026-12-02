@@ -1,7 +1,6 @@
 // The daily view: what an activated appliance opens on, grown from variant A of
 // prototype/daily-phone-ui. Five tabs, Home, Family, Network, Devices and Settings, in a tab bar at
-// the bottom of a phone's screen, and the bottom sheets any tab opens (sheets.tsx). A tab with
-// buttons of its own (Settings) puts them in an action bar pinned above the tab bar (tab.tsx).
+// the bottom of a phone's screen, and the bottom sheets any tab opens (sheets.tsx).
 //
 // While a confirm window is open, or the page has lost the appliance, the banner lies over the top of
 // every tab and sheet (confirm/; the app shows it, App.tsx).
@@ -17,7 +16,7 @@ import { SettingsTab } from '../pages/settings/SettingsTab'
 import { ConfirmWhenReached } from '../confirm/confirm'
 import { cx } from '../ui/cx'
 import { SheetHost } from './sheets'
-import { TabActionSlot, type TabId, type TabProps } from './tab'
+import type { TabId, TabProps } from './tab'
 
 const TABS: { id: TabId; label: string; icon: string; Page: ComponentType<TabProps> }[] = [
   { id: 'home', label: 'Home', icon: '🏠', Page: HomeTab },
@@ -32,7 +31,6 @@ const tabInAddress = () => TABS.find((t) => `#${t.id}` === location.hash) ?? TAB
 
 export function Daily() {
   const [current, setCurrent] = useState(tabInAddress)
-  const [bar, setBar] = useState<HTMLElement | null>(null)
   const go = (id: TabId) => {
     const tab = TABS.find((t) => t.id === id) ?? TABS[0]
     history.replaceState(null, '', `#${tab.id}`)
@@ -43,15 +41,12 @@ export function Daily() {
   return (
     <SheetHost>
       <ConfirmWhenReached />
-      {/* The bars stick to the bottom of the screen, but keep their room: nothing ends up under them. */}
+      {/* The tab bar sticks to the bottom of the screen, but keeps its room: nothing ends up under it. */}
       <div className="flex min-h-dvh flex-col">
         <main className="pt-safe mx-auto w-full max-w-3xl flex-1 px-4 pb-6">
-          <TabActionSlot.Provider value={bar}>
-            <Page go={go} />
-          </TabActionSlot.Provider>
+          <Page go={go} />
         </main>
         <div className="sticky bottom-0 z-30">
-          <div ref={setBar} className="bg-slate-100/95 px-4 py-3 backdrop-blur empty:hidden" />
           <nav aria-label="Tabs" className="pb-safe grid grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur">
             {TABS.map((t) => (
               <button

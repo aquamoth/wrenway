@@ -1,5 +1,5 @@
 // The disk an install erases (docs/design/first-boot.md: Install on this box), wherever it is offered:
-// the Router's danger zone and the stick's first page. One disk is named in a sentence, "Erases
+// the Settings tab's install sheet and the stick's first page. One disk is named in a sentence, "Erases
 // <disk> and installs Wrenway on it.", and needs no choice; several are a list to pick one from. Each
 // is named as printed on it, two alike told apart by their slot. Its technical line (device path, bus
 // position, serial) is its tooltip on hover, and shows under its name on a long press, for a

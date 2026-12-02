@@ -2,192 +2,70 @@
 // restores or returns to first boot here (docs/design/first-boot.md: Factory reset, and The
 // configuration file). The Network tab's Router row shows it too.
 //
-// - **Download configuration** and **Restart** are in the action bar, pinned above the tab bar,
-//   outside the danger zone. Each confirms in place (docs/design/interaction.md: Confirm in place).
-//   Download asks for the admin password, since the file is encrypted with it, and the bar turns into
-//   Download and Cancel; the browser then saves the file, and the page is as it was. Restart's bar
-//   turns into Cancel and "Restart now", and is as it was once the router has answered; while the box
-//   is down, the banner says the page can't reach the router, and "Connected again" once it is back,
-//   with everything kept, the session too.
-// - **The danger zone**, a card outlined red, says what restoring and a factory reset replace or
-//   erase before anything is tapped, and holds both buttons. Each confirms in place too:
-//   - **Restore a configuration**: the card asks for the file and the admin password (and the file's
-//     own password only when the admin password doesn't open it), and the bar turns into "Restore"
-//     (blue: it erases nothing) and Cancel. Once the router accepts it, the file's configuration is a
-//     new entry in History, pending as a rollback is: the page signs in again and reloads, and the
-//     reloaded page confirms it (system/useRestore.tsx). History, the sessions and the certificate
-//     stay.
-//   - **Factory reset**: the card asks for the admin password, and the bar turns into a red "Erase
-//     and shut down" and Cancel. Once the appliance accepts it, the page shows only that the router is
-//     erasing everything and shutting down (system/ShutDownPage.tsx).
-//   - **Install on this box**, first, only while the router runs live from the USB stick and a disk
-//     can take it: the card names the disk (or lists them, to pick one; a long press or hover shows its
-//     technical line), says the current setup is kept, and asks for the admin password, and the bar
-//     turns into a red "Erase and install" and Cancel. Once the router accepts it, the page follows
-//     the install to "Remove the USB stick to finish" (system/InstallPage.tsx).
-//   A wrong password outlines its field red and says so over the screen ("Incorrect admin password.").
+// One page that scrolls as a whole, with no action bar of its own (#128):
 //
-// On the stick, Restart's confirm button says the session is lost: nothing is kept in memory. And a
-// restore there is for this session only, as the danger zone says.
+// - **The everyday rows** first: Download configuration and Restart.
+// - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
+//   reset erase or replace before anything is tapped, with a red row for each: Install on this box
+//   (only while the router runs live from the USB stick and a disk can take it), Restore a
+//   configuration and Factory reset.
+//
+// Each row opens its action's bottom sheet, which asks for what it needs and does it
+// (SettingsSheets.tsx).
+//
+// On the stick, nothing is kept across a restart or a power-off: Restart says the session is lost,
+// and a restore there is for this session only, as the danger zone says.
 //
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
-import { useId, useState, type FormEvent } from 'react'
-import { api, isUnreachable } from '../../api/client'
-import { TabActions } from '../../daily/tab'
-import { download } from '../../system/configuration'
-import { DiskChoice } from '../../system/DiskChoice'
-import { install, setInstalling, useSystem } from '../../system/install'
-import { shutDown } from '../../system/shutDown'
-import { useRestore } from '../../system/useRestore'
-import type { Action } from '../../ui/ActionBar'
-import { PasswordField } from '../../ui/PasswordField'
-import { refuse, refuseUnreachable } from '../../ui/Refusal'
+import { useId, type ReactNode } from 'react'
+import { useOpenSheet } from '../../daily/sheets'
+import { useSystem } from '../../system/install'
+import { cx } from '../../ui/cx'
+import { DownloadSheet, FactoryResetSheet, ICON, InstallSheet, RestartSheet, RestoreSheet } from './SettingsSheets'
 
-/** What the page asks to be confirmed, if anything. */
-type Confirming = 'download' | 'restart' | 'restore' | 'factory-reset' | 'install' | null
-
-/**
- * Asks the appliance to restart. Its answer may be lost as the box goes down, which is no refusal: the
- * banner then says the page can't reach the router, until it is back.
- */
-async function restart() {
-  const { error } = await api.POST('/api/v1/system/restart')
-  if (error && !isUnreachable(error)) refuse(error.message)
+/** A row that opens an action's sheet: its icon, its name, and a chevron; red in the danger zone. */
+function ActionRow({ icon, label, danger = false, onOpen }: { icon: string; label: string; danger?: boolean; onOpen: () => void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.currentTarget.blur()
+          onOpen()
+        }}
+        className={cx('flex min-h-14 w-full items-center gap-3 py-2 text-left', danger ? 'font-semibold text-red-600 active:bg-red-50' : 'font-medium active:bg-slate-50')}
+      >
+        <span className="w-8 text-center text-2xl" aria-hidden="true">{icon}</span>
+        <span className="min-w-0 flex-1">{label}</span>
+        <span className={cx('text-xl', danger ? 'text-red-300' : 'text-slate-300')} aria-hidden="true">›</span>
+      </button>
+    </li>
+  )
 }
 
-/** A red text button in the danger zone. */
-function DangerButton({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.currentTarget.blur()
-        onClick()
-      }}
-      className="min-h-11 w-full rounded-xl font-semibold text-red-600 active:bg-red-50"
-    >
-      {label}
-    </button>
-  )
+function Rows({ children, danger = false }: { children: ReactNode; danger?: boolean }) {
+  return <ul className={cx('divide-y', danger ? 'mt-3 divide-red-100' : 'divide-slate-100 rounded-2xl bg-white px-3 py-1 shadow-sm')}>{children}</ul>
 }
 
 export function SettingsTab() {
-  const [confirming, setConfirming] = useState<Confirming>(null)
-  const [password, setPassword] = useState('')
-  const [wrong, setWrong] = useState(false)
-  const [busy, setBusy] = useState(false)
   const heading = useId()
+  const openSheet = useOpenSheet()
   const system = useSystem()
   const live = system?.live ?? false
   const disks = system?.disks ?? []
-  const [chosen, setChosen] = useState<string | null>(null)
-  // One disk needs no choice.
-  const disk = disks.length === 1 ? disks[0] : disks.find((d) => d.id === chosen)
-
-  const cancel: Action = {
-    label: 'Cancel',
-    local: true,
-    onClick: () => {
-      setConfirming(null)
-      setPassword('')
-      setWrong(false)
-      setChosen(null)
-    },
-  }
-
-  /** Sends what the password confirms, outlining the field red when the password is wrong. */
-  const withPassword = (send: () => Promise<{ code: string; message: string } | undefined>) => async (event: FormEvent) => {
-    event.preventDefault()
-    if (!password || busy) return
-    setBusy(true)
-    try {
-      const error = await send()
-      if (!error) return
-      // A request that didn't get through says so over the screen: the password may be right.
-      if (refuseUnreachable(error)) return
-      if (error.code === 'wrong_password') setWrong(true)
-      refuse(error.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const erase = withPassword(async () => {
-    const { response, error } = await api.POST('/api/v1/system/factory-reset', { body: { password } })
-    if (response.ok) shutDown()
-    return response.ok ? undefined : (error ?? { code: 'unknown', message: 'The router refused.' })
-  })
-
-  const save = withPassword(async () => {
-    const error = await download(password)
-    if (!error) {
-      setConfirming(null)
-      setPassword('')
-    }
-    return error
-  })
-
-  const erasing = withPassword(async () => {
-    if (!disk) return undefined
-    const { data, error } = await install(disk.id, password)
-    if (data) setInstalling({ job: data.id, disk: disk.name })
-    return data ? undefined : (error ?? { code: 'unknown', message: 'The router refused.' })
-  })
-
-  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: 'Admin password', action: 'Restore' })
-
-  const needs = (label: string) => (password ? label : `${label} · needs the password`)
-  let actions: Action[]
-  if (confirming === 'restart') {
-    const restartNow = async () => {
-      await restart()
-      setConfirming(null)
-    }
-    actions = [cancel, { label: live ? 'Restart now · the session is lost' : 'Restart now', primary: true, onClick: restartNow }]
-  } else if (confirming === 'install') {
-    const label = !disk ? 'Erase and install · choose a disk' : needs('Erase and install')
-    actions = [{ label, primary: true, tone: 'danger', disabled: !disk || !password, pending: busy, form: 'install' }, cancel]
-  }
-  else if (confirming === 'download') actions = [{ label: needs('Download'), primary: true, disabled: !password, pending: busy, form: 'download' }, cancel]
-  else if (confirming === 'factory-reset') {
-    actions = [{ label: needs('Erase and shut down'), primary: true, tone: 'danger', disabled: !password, pending: busy, form: 'factory-reset' }, cancel]
-  } else if (confirming === 'restore') {
-    actions = [{ label: restore.label, primary: true, disabled: !restore.ready, pending: restore.pending, form: 'restore' }, cancel]
-  } else {
-    actions = [
-      { label: 'Download configuration', local: true, onClick: () => setConfirming('download') },
-      { label: 'Restart', local: true, onClick: () => setConfirming('restart') },
-    ]
-  }
-
-  const passwordField = (
-    <PasswordField
-      label="Admin password"
-      placeholder="Admin password"
-      value={password}
-      onChange={(value) => {
-        setPassword(value)
-        setWrong(false)
-      }}
-      autoComplete="current-password"
-      invalid={wrong}
-    />
-  )
+  const installable = live && disks.length > 0
 
   return (
     <div>
-      <h1 className="mt-6 text-2xl font-bold">Settings</h1>
-      {confirming === 'download' && (
-        <form id="download" onSubmit={save} aria-label="Download configuration" className="mt-6 rounded-2xl bg-white p-4 shadow-sm">
-          <p className="mb-3 text-slate-700">The file holds everything the router keeps, and it is locked with the admin password: you need it to restore the file.</p>
-          <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
-          {passwordField}
-        </form>
-      )}
-      <section aria-labelledby={heading} className="mt-6 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">
+      <h1 className="mt-6 mb-3 text-2xl font-bold">Settings</h1>
+      <Rows>
+        <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
+        <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
+      </Rows>
+      <section aria-labelledby={heading} className="mt-8 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">
         <h2 id={heading} className="text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>
-        {live && disks.length > 0 && (
+        {installable && (
           <p className="mt-2 text-slate-700">
             Installing on this box erases {disks.length === 1 ? disks[0].name : 'the disk you choose'} and installs Wrenway on it. Your current setup is kept: the router starts from its disk as it is now.
           </p>
@@ -198,28 +76,12 @@ export function SettingsTab() {
         <p className="mt-2 text-slate-700">
           A factory reset erases the router's configuration, accounts, sessions, agent grants, certificate, logs and statistics. Only its installed version stays. Then it shuts down, ready to hand on, and starts at first boot when it is turned on again.
         </p>
-        {confirming === 'factory-reset' ? (
-          <form id="factory-reset" onSubmit={erase} className="mt-4">
-            <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
-            {passwordField}
-          </form>
-        ) : confirming === 'install' ? (
-          <form id="install" onSubmit={erasing} aria-label="Install on this box" className="mt-4 flex flex-col gap-3">
-            <DiskChoice disks={disks} chosen={chosen} onChoose={setChosen} />
-            <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
-            {passwordField}
-          </form>
-        ) : confirming === 'restore' ? (
-          <div className="mt-4">{restore.fields}</div>
-        ) : (
-          <div className="mt-3">
-            {live && disks.length > 0 && <DangerButton label="Install on this box" onClick={() => setConfirming('install')} />}
-            <DangerButton label="Restore a configuration" onClick={() => setConfirming('restore')} />
-            <DangerButton label="Factory reset" onClick={() => setConfirming('factory-reset')} />
-          </div>
-        )}
+        <Rows danger>
+          {installable && <ActionRow danger icon={ICON.install} label="Install on this box" onOpen={() => openSheet((sheet) => <InstallSheet disks={disks} {...sheet} />)} />}
+          <ActionRow danger icon={ICON.restore} label="Restore a configuration" onOpen={() => openSheet((sheet) => <RestoreSheet live={live} {...sheet} />)} />
+          <ActionRow danger icon={ICON.factoryReset} label="Factory reset" onOpen={() => openSheet((sheet) => <FactoryResetSheet {...sheet} />)} />
+        </Rows>
       </section>
-      <TabActions actions={actions} />
     </div>
   )
 }
