@@ -49,7 +49,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **Job:** presents the REST API to agents.
 - **Boundaries:** a part of the core and a client of the REST API, with every operation the API has and nothing more. The appliance is its own OAuth authorization server, so an agent links with no API key.
 - **Contracts:** [`design/ai-link.md`](design/ai-link.md) for how agents link; [`design/rest-api.md`](design/rest-api.md) for what they call.
-- **Open:** map 2.
+- **Open:** map 2, which is deferred: it may not be built at all.
 
 ### HAL
 
@@ -88,7 +88,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **Job:** lets the owner's own Claude Code or Codex, on their own computer, manage the appliance through the MCP server. It is an optional accelerator; the web UI is the product.
 - **Boundaries:** one copied command, no admin rights and no API key. Trust is pinned per CLI, never in the OS store. Approval is one tap on the router's consent page. The router addresses itself by name, never by IP. The offer appears only on a computer with internet.
 - **Contracts:** [`design/ai-link.md`](design/ai-link.md). The starting point is `prototypes/ai-link-stub` on branch `prototype/ai-link`.
-- **Open:** map 2.
+- **Open:** map 2, which is deferred: it may not be built at all.
 
 ### Testing
 
@@ -99,7 +99,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 
 ## The follow-up maps
 
-In order. Each is charted with `/wayfinder` when work on it starts, and starts from this page and the documents it links. None reopens a decision that spans parts. Map 3 needs nothing from maps 1 and 2 and may run alongside them, and map 2 waits for it: the alpha is the first build on real hardware.
+In order. Each is charted with `/wayfinder` when work on it starts, and starts from this page and the documents it links. None reopens a decision that spans parts. Map 3 needs nothing from maps 1 and 2 and may run alongside them, and map 2 waits for it: the alpha is the first build on real hardware. Map 2 is deferred, so the next map after the alpha is map 4.
 
 ### 1. The first build
 
@@ -124,7 +124,7 @@ Open on this map:
 
 ### 2. The MCP server and the agent working the setup
 
-Unblocked by the alpha: the first build running on real hardware, on the Debian HAL (map 3), not only on the hardware simulator.
+**Deferred** (the owner, 2026-12-02): AI support is out of focus. This map waits until after a beta release, which isn't on the roadmap yet, and it may not be built at all: the web UI is the product. What is known so far stays here for when it returns. It would need the alpha (the first build on real hardware, on the Debian HAL of map 3), which exists now.
 
 - How the MCP server presents the API to agents: tool grain, and how preview, confirm and the revision list become tools.
 - The AI link built from [`design/ai-link.md`](design/ai-link.md), and the offer back on the admin password page.
@@ -136,7 +136,7 @@ Unblocked by the alpha: the first build running on real hardware, on the Debian 
 
 The real HAL for a two-NIC x86 box on Debian 13, with the behaviour suite in Debian 13 containers and a hands-on lab where the unchanged image is tried by hand with real internet. Scripted VM tests wait for map 4 ([Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72)). It starts from [`design/hal.md`](design/hal.md), [`design/testing.md`](design/testing.md) (including the measurements handed to the Debian HAL) and the stub on `prototype/hal-hooks`.
 
-Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. **Done:** the alpha was built and ran on its box from a USB stick (PRD closed; follow-ups #64 and #106 to #111), which unblocks map 2. What the map left out:
+Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. **Done:** the alpha was built and ran on its box from a USB stick (PRD closed; follow-ups #64 and #106 to #111), which would unblock map 2, were it not deferred. What the map left out:
 
 - the systemd confinement of an OS component in its own network namespace, which comes with the plugin installer (map 5);
 - a hardware watchdog with a health check into the core, which returns with a later HAL;
