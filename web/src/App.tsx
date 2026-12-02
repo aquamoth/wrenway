@@ -11,7 +11,8 @@
 // of setup, it shows that at once. Once the appliance accepted a factory reset from this page, the page
 // shows only that the router is erasing everything and shutting down (system/ShutDownPage.tsx).
 // Once it accepted an install from this page, the page follows only the install, under the banner,
-// until it is over (system/InstallPage.tsx), even signed out meanwhile, and then asks afresh.
+// until it is over (system/InstallPage.tsx), even signed out meanwhile: it then loads afresh, onto the
+// router back from its disk.
 //
 // On first boot and in the daily view the page follows the appliance live, and the banner at the top
 // (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. The sign-in page
@@ -70,13 +71,6 @@ function Gated() {
 
   useEffect(() => onSignedOut(() => setGate({ kind: 'sign-in' })), [])
 
-  // Once the install is over the page asks afresh: the router back from its disk may be elsewhere in
-  // setup than the page last heard, past the welcome that offered the install.
-  const installed = useCallback(() => {
-    setGate({ kind: 'asking' })
-    void ask()
-  }, [ask])
-
   // Nothing until the appliance has answered, so the page never shows the wrong thing first.
   if (gate.kind === 'asking') return null
   // An install this page started goes on to its end whatever else is said meanwhile: the router back
@@ -84,7 +78,7 @@ function Gated() {
   if (installing) {
     return (
       <Followed>
-        <InstallPage installing={installing} onOver={installed} />
+        <InstallPage installing={installing} />
       </Followed>
     )
   }

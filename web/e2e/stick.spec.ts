@@ -126,7 +126,10 @@ test('an install that brings a saved configuration comes back from the disk as t
   await expect(page.getByRole('heading', { name: 'Remove the USB stick to finish', level: 1 })).toBeVisible()
   await expect(page.getByText('Wrenway is installed on Example NVMe 500 GB, with your saved configuration.')).toBeVisible()
   await screenshot(page, 'stick-install-brought-remove-stick')
+  testbed.holdCore()
   await testbed.sim('stick', 'out')
+  await expect(page.getByRole('heading', { name: 'Restarting…', level: 1 })).toBeVisible()
+  testbed.releaseCore()
 
   // The page signs in with the file's password and reloads onto the saved router, from its disk.
   await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible({ timeout: 30_000 })

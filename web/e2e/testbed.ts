@@ -67,6 +67,8 @@ export class Testbed {
   private simulator?: ChildProcess
   private core?: ChildProcess
   private coreStarts = 0
+  /** While held (`holdCore`), a core that stopped to start again waits here for `releaseCore`. */
+  private held?: { start?: () => void }
   private simulatorStarts = 0
   private browser?: Browser
   /** Every browser started, each trusting the certificates the core had by then (`phone`). */
@@ -196,6 +198,21 @@ export class Testbed {
   async restartCore() {
     await this.stopCore()
     await this.startCore()
+  }
+
+  /**
+   * Holds the core's next start once it stopped to start again (exit code 4), as a box that takes a
+   * while to come back from its disk: it starts at `releaseCore`, so a test sees what a page shows
+   * meanwhile.
+   */
+  holdCore() {
+    this.held = {}
+  }
+
+  releaseCore() {
+    const start = this.held?.start
+    this.held = undefined
+    start?.()
   }
 
   /** Runs a simulator subcommand, as `wrenway-sim <args>`, and gives its output. Throws when it fails. */
@@ -440,7 +457,10 @@ export class Testbed {
     const scan = ['--snmp-port', String(this.snmpPort), '--scan-range', '127.0.3.0/24']
     const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
     core.once('exit', (code) => {
-      if (code === 4 && this.core === core) this.core = this.spawnCore()
+      if (code !== 4 || this.core !== core) return
+      const start = () => void (this.core = this.spawnCore())
+      if (this.held) this.held.start = start
+      else start()
     })
     return core
   }

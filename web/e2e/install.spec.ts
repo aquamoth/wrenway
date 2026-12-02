@@ -2,8 +2,8 @@
 // runs live from the USB stick, the Settings tab offers it in its danger zone. Its sheet says the
 // current setup is kept, names the disk, and takes the admin password. The page then follows the
 // install to "Remove the USB stick to finish"; once the stick is out (`wrenway-sim stick out`) the box
-// restarts from its disk, no longer live, and the page goes back to the daily view, with everything as
-// it was.
+// restarts from its disk, no longer live: the page says "Restarting…" until it answers, then loads
+// afresh onto the daily view's Home tab, with everything as it was.
 import type { Page } from '@playwright/test'
 import { expect, PASSWORD, test, type Testbed } from './testbed'
 
@@ -27,7 +27,7 @@ async function liveBox(testbed: Testbed, disks: [string, string][]) {
   await testbed.activate()
 }
 
-test('install on this box names the disk, keeps the setup, and the box restarts from its disk once the stick is out', async ({ testbed }) => {
+test('install on this box names the disk, keeps the setup, and the box restarts from its disk once the stick is out, onto Home', async ({ testbed }) => {
   await liveBox(testbed, [['Example NVMe', '500GB']])
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
   const page = await settingsTab(testbed)
@@ -56,16 +56,28 @@ test('install on this box names the disk, keeps the setup, and the box restarts 
   await expect(page.getByRole('heading', { name: 'Remove the USB stick to finish', level: 1 })).toBeVisible()
   await expect(page.getByText('Wrenway is installed on Example NVMe 500 GB, with your setup.')).toBeVisible()
   await screenshot(page, 'install-remove-stick')
+  // The box takes a while to come back from its disk: the page says it restarts meanwhile.
+  await page.evaluate(() => void ((window as { before?: boolean }).before = true))
+  testbed.holdCore()
   await testbed.sim('stick', 'out')
+  await expect(page.getByRole('heading', { name: 'Restarting…', level: 1 })).toBeVisible()
+  await expect(page.getByText('The router is starting from Example NVMe 500 GB. This page goes on by itself once it answers.')).toBeVisible()
+  await expect(page.getByText('Pull the USB stick out of the router.', { exact: false }), 'in place of the stick').toHaveCount(0)
+  testbed.releaseCore()
 
-  // The box restarts from its disk: the page is back on the daily view, the router no longer live.
-  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
+  // Back from its disk, the page loads afresh by itself, onto the daily view's Home tab, the router
+  // no longer live.
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#home')
+  expect(await page.evaluate(() => (window as { before?: boolean }).before), 'a new page, not the one before').toBeUndefined()
   const shown = JSON.parse(await testbed.sim('show'))
   expect([shown.live, shown.installed_on, shown.reboots]).toEqual([false, 'nvme0n1', 1])
   const system = (await testbed.get('/api/v1/system')).body as { status: { live: boolean; disks: unknown[] } }
   expect([system.status.live, system.status.disks]).toEqual([false, []])
   const devices = (await testbed.get('/api/v1/devices')).body as { items: { spec: { name: string } }[] }
   expect(devices.items.map((d) => d.spec.name), 'the setup is kept').toEqual(['tablet'])
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Settings' }).click()
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Install on this box' }), 'installed, it is offered no more').toHaveCount(0)
 })
 
@@ -85,7 +97,12 @@ test('two identical disks are told apart by their slot, and the install needs on
   await erase.click()
 
   await expect(page.getByRole('heading', { name: 'Remove the USB stick to finish', level: 1 })).toBeVisible()
+  testbed.holdCore()
   await testbed.sim('stick', 'out')
+  await expect(page.getByRole('heading', { name: 'Restarting…', level: 1 })).toBeVisible()
+  await screenshot(page, 'install-restarting')
+  testbed.releaseCore()
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).installed_on).toBe('nvme1n1')
 })
 
