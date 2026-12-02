@@ -31,7 +31,7 @@ A phone, computer, TV or other thing of the household's that uses the network, a
 _Avoid_: client, host, station, endpoint
 
 **Access group**:
-A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group.
+A named set of devices that share the same network rules: which other groups they may reach, whether they may reach the appliance's management, internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN.
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
@@ -103,8 +103,16 @@ A switch or access point the appliance doesn't configure: the owner set it up by
 _Avoid_: unmanaged, unsupported
 
 **LAN subnet**:
-The network on the appliance's LAN side, which its DHCP server hands out addresses from; the appliance takes its first address. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one; from Activate on it stays.
+The appliance's own network on its LAN side, untagged, which its DHCP server hands out addresses from to the infrastructure, to every device before Activate, and to the recovery group; the appliance takes its first address. From Activate on every other access group has a group subnet instead. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one; from Activate on it stays.
 _Avoid_: LAN range, local network (as a name for it)
+
+**Group subnet**:
+The subnet of one access group, which the DHCP server hands its devices addresses from by their hardware address, from Activate on. So traffic between groups passes the appliance for every device that keeps the address it was given. The appliance picks it as it picks the LAN subnet, apart from the LAN subnet and every other group's, and takes its first address; the owner sees it on request and may change it. A device moved to another group gets a new address.
+_Avoid_: group network, zone
+
+**Group VLAN**:
+The VLAN that carries one access group's devices behind a reported or adopted switch or access point, with an ID the appliance picks and shows, which the owner may change to fit a switch set up by hand. The box's port to such a switch or access point carries every group VLAN tagged; no other port carries any, since devices plugged in elsewhere never tag their traffic.
+_Avoid_: group network, VLAN 1 (that is the LAN subnet, untagged)
 
 **LAN bridge**:
 The served ports joined into one network on the box, holding the appliance's address in the LAN subnet. A port is served when the appliance's DHCP server hands out addresses on it: every port but the WAN, those where another router does and, until Activate, those the appliance hasn't yet listened on long enough to tell (see "The WAN" in `docs/design/first-boot.md`). Every other port takes a lease from upstream, each in a routing table of its own, and only the WAN's carries the box's traffic out.
