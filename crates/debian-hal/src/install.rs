@@ -33,6 +33,7 @@ pub const UNIT: &str = "wrenway-install.service";
 pub const REQUEST: &str = "/run/wrenway-hal/install.json";
 
 /// Where the install program works: the staging tree for `/var`, and where it mounts the new ESP.
+/// Its unit makes it, and takes it away when it stops (`RuntimeDirectory=`).
 pub const WORK: &str = "/run/wrenway-install";
 
 /// The staging tree for the new `/var`, which the `/var` definition copies its files from.

@@ -10,7 +10,7 @@
 #   comes from the disk /usr came from, never from another disk that has one too.
 # - Live: it has none, as the install stick has none by construction (or the disk can't be found).
 #   /var is then a RAM drive (tmpfs) capped at half the memory, the journal stays in memory
-#   (Storage=volatile, at most 64 MB, the oldest lines going first), and the disk /usr came from is
+#   (journal.storage=volatile; at most 64 MB, the oldest lines going first), and the disk /usr came from is
 #   made read-only, so nothing is ever written to the stick: not the EFI system partition either,
 #   which a read-write mount would mark as in use, nor the boot loader's random seed on it
 #   (systemd-boot-random-seed.service is masked). /boot, the stick's EFI system partition, is
@@ -22,12 +22,26 @@
 #
 # Not the kernel's "removable" flag: USB disks and card readers report it unreliably, and the lab's
 # stick is virtual.
+#
+# It writes only units and drop-ins, in its own directories, as systemd.generator(7) asks; journald
+# learns where to keep the journal from a credential its drop-in sets. One thing it does besides:
+# making the stick read-only, which must happen before any unit runs (a file system check, a mount,
+# the random seed), and only a generator runs before every unit. No syslog yet: what goes wrong is
+# logged to the kernel's log (/dev/kmsg), which the journal takes in.
+#
+# Not `set -e`: whatever fails, the box must still get a /var, so each step that may fail is checked
+# where it is, and var.mount is always written.
 set -u
 
 # The generator's own directories: for units of normal priority, and for those that override even
 # /etc (a mask).
 normal=$1
 early=$2
+
+# Logs a warning to the kernel's log.
+warn() {
+    echo "<4>wrenway-var-generator: $*" > /dev/kmsg 2>/dev/null || true
+}
 
 # The device /usr is mounted from, as major:minor (dm-verity's), in sysfs.
 device=/sys/dev/block/$(stat -c '%Hd:%Ld' /usr 2>/dev/null)
@@ -38,6 +52,7 @@ for slave in "$device"/slaves/*; do
 done
 disk=
 [ -e "$device/partition" ] && disk=$(cd -P "$device/.." 2>/dev/null && pwd -P)
+[ -n "$disk" ] || warn "the disk /usr came from can't be found: the box runs live, nothing made read-only"
 
 var=
 if [ -n "$disk" ]; then
@@ -51,6 +66,17 @@ if [ -n "$disk" ]; then
 fi
 
 mkdir -p "$normal/local-fs.target.requires"
+# Where journald keeps the journal: on /var, or in memory on a box that runs live. A credential
+# journald reads (systemd-journald.service(8)), which a drop-in for its unit sets; the image's own
+# journald.conf.d/wrenway.conf caps it in memory.
+journal() {
+    mkdir -p "$normal/systemd-journald.service.d"
+    cat > "$normal/systemd-journald.service.d/wrenway-storage.conf" <<EOF
+# Made by wrenway-var-generator: $2.
+[Service]
+SetCredential=journal.storage:$1
+EOF
+}
 if [ -n "$var" ]; then
     cat > "$normal/var.mount" <<EOF
 # Made by wrenway-var-generator: the box is installed, and /var is the partition of the disk /usr
@@ -64,6 +90,7 @@ What=/dev/$var
 Where=/var
 Type=ext4
 EOF
+    journal persistent "the box is installed, and the journal is kept on /var"
 else
     cat > "$normal/var.mount" <<EOF
 # Made by wrenway-var-generator: the box runs live, from the install stick, and /var is in memory.
@@ -77,19 +104,12 @@ Where=/var
 Type=tmpfs
 Options=mode=0755,size=50%
 EOF
-    # The journal in memory too, with a cap. Its name is the image's own drop-in's, which keeps the
-    # journal on /var, so this one takes its place (journald.conf(5)).
-    mkdir -p /run/systemd/journald.conf.d
-    cat > /run/systemd/journald.conf.d/wrenway.conf <<EOF
-# Made by wrenway-var-generator: the box runs live, so the journal stays in memory, capped.
-[Journal]
-Storage=volatile
-RuntimeMaxUse=64M
-EOF
+    journal volatile "the box runs live, and the journal stays in memory"
     # Nothing is written to the stick. The kernel refuses every write to it from now on, its
     # partitions' too; a file system mounted from it is mounted read-only.
     if [ -n "$disk" ]; then
-        blockdev --setro "/dev/$(sed -n 's/^DEVNAME=//p' "$disk/uevent")" 2>/dev/null
+        stick=/dev/$(sed -n 's/^DEVNAME=//p' "$disk/uevent")
+        blockdev --setro "$stick" 2>/dev/null || warn "can't make $stick read-only: it may be written to"
     fi
     # So the boot loader's random seed isn't refreshed on the stick either: it would fail.
     mkdir -p "$early"

@@ -112,7 +112,9 @@ mod linux {
     /// Copies the carried snapshot into the staging tree for the new `/var`, with the owners and
     /// modes of each directory on the way to it, as the core's dynamic user has them.
     fn stage(carry: &str) -> Result<(), String> {
-        let _ = std::fs::remove_dir_all(install::WORK);
+        // The unit makes its working directory afresh (RuntimeDirectory=); a staging tree left in it
+        // goes all the same.
+        let _ = std::fs::remove_dir_all(install::STAGING);
         std::fs::create_dir_all(install::STAGING).map_err(|e| format!("{}: {e}", install::STAGING))?;
         let carry = std::fs::canonicalize(carry).map_err(|e| format!("{carry}: {e}"))?;
         let staged = install::staged(&carry).ok_or_else(|| format!("{} isn't on /var", carry.display()))?;
