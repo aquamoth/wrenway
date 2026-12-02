@@ -1,5 +1,5 @@
-//! The drift loop's decisions (pure): when the HAL reads which areas back on its own, which area a
-//! difference belongs to, and what it reports.
+//! The drift loop's decisions (pure): what the HAL converges and reads back, one part per tool
+//! ([`Part`]), when it reads which back on its own, and what it reports.
 //!
 //! The HAL reads back every area the core has handed it in this run every [`READ_BACK_EVERY`],
 //! which catches anything: a hand edit with any tool, a file edited but not loaded yet, a daemon
@@ -25,8 +25,6 @@ use std::{
 };
 
 use wrenway_hal::{Drift, Time};
-
-use crate::render::{internet_off, rate_limits};
 
 /// How often the HAL reads back every area the core has handed it.
 pub const READ_BACK_EVERY: Duration = Duration::from_secs(30);
@@ -78,14 +76,37 @@ impl fmt::Display for Area {
     }
 }
 
-/// The area a difference in the firewall belongs to, by the set or map it is about (`set`): the
-/// internet off area's set, the rate limits' maps, or else the reachability area, whose rules the
-/// firewall is.
-pub fn firewall_area(set: Option<&str>) -> Area {
-    match set {
-        Some(internet_off::NAME) => Area::InternetOff,
-        Some(rate_limits::UP_MAP | rate_limits::DOWN_MAP) => Area::RateLimits,
-        _ => Area::Reachability,
+/// What the HAL converges and reads back, one part per tool, each converged and read back on its
+/// own. A difference in the firewall belongs to the area that rendered its set (each rendered set
+/// names its [`Area`]), and one in its rules, chains or tables to the reachability area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// The routing rules, the bridge, networkd's links and files: the networks area.
+    Networks,
+    /// dnsmasq's file and unit: the DHCP area.
+    Dhcp,
+    /// The nftables ruleset, which the reachability, internet off and rate limits areas share.
+    Firewall,
+    /// The HTBs: the rate limits area.
+    Shaping,
+    /// Unbound's file, unit, forwarders and local data: a standing rule.
+    Resolver,
+}
+
+impl Part {
+    /// Every part, in the order the HAL converges them: the networks first, which the others are
+    /// on, and the resolver last, once the HAL knows the WAN lease's DNS servers.
+    pub const ALL: [Part; 5] = [Part::Networks, Part::Dhcp, Part::Firewall, Part::Shaping, Part::Resolver];
+
+    /// What it is, for the log.
+    pub fn what(self) -> &'static str {
+        match self {
+            Part::Networks => "the networks area",
+            Part::Dhcp => "the DHCP server",
+            Part::Firewall => "the firewall",
+            Part::Shaping => "the rate limits",
+            Part::Resolver => "the resolver",
+        }
     }
 }
 
@@ -112,6 +133,17 @@ impl Scope {
     /// A new link's.
     pub const NEW_LINK: Scope = Scope { networks: true, firewall: true, shaping: true, ..Scope::NOTHING };
     const NOTHING: Scope = Scope { networks: false, dhcp: false, resolver: false, firewall: false, shaping: false };
+
+    /// Whether it reads `part` back.
+    pub fn covers(self, part: Part) -> bool {
+        match part {
+            Part::Networks => self.networks,
+            Part::Dhcp => self.dhcp,
+            Part::Firewall => self.firewall,
+            Part::Shaping => self.shaping,
+            Part::Resolver => self.resolver,
+        }
+    }
 
     fn and(self, other: Scope) -> Scope {
         Scope {
@@ -421,11 +453,12 @@ mod tests {
     }
 
     #[test]
-    fn a_firewall_difference_belongs_to_the_area_of_its_set() {
-        assert_eq!(firewall_area(Some("internet_off")), Area::InternetOff);
-        assert_eq!(firewall_area(Some("throttled_up")), Area::RateLimits);
-        assert_eq!(firewall_area(Some("paused")), Area::Reachability);
-        assert_eq!(firewall_area(None), Area::Reachability, "a rule, a chain or a table");
+    fn a_scope_covers_the_parts_it_reads_back() {
+        let covered = |scope: Scope| Part::ALL.into_iter().filter(|p| scope.covers(*p)).collect::<Vec<_>>();
+
+        assert_eq!(covered(Scope::ALL), Part::ALL);
+        assert_eq!(covered(Scope::FIREWALL), [Part::Firewall]);
+        assert_eq!(covered(Scope::NEW_LINK), [Part::Networks, Part::Firewall, Part::Shaping]);
     }
 
     #[test]

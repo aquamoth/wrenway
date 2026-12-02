@@ -141,6 +141,35 @@ test('a schedule is changed in place from its sheet, and Delete asks again befor
   await expect.poll(() => internetOff(testbed)).toEqual([])
 })
 
+test('quick taps on a schedule’s days and groups all count, though the router hasn’t answered the first yet', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  const { status } = await testbed.request('POST', '/api/v1/schedules', { spec: { name: 'Bedtime', groups: ['home'], blocks: [{ days: WEEK.slice(0, 5), start: '21:00', end: '07:00' }] } })
+  expect(status).toBe(201)
+  const page = await onFamily(testbed)
+  // Every change to the schedule takes a while to be answered: each next tap comes before it is.
+  await page.route('**/api/v1/schedules/*', async (route) => {
+    if (route.request().method() === 'PATCH') await new Promise((resolve) => setTimeout(resolve, 500))
+    await route.continue()
+  })
+
+  await scheduleRow(page, 'Bedtime').click()
+  const sheet = page.getByRole('dialog', { name: 'Bedtime' })
+  await sheet.getByRole('button', { name: 'Saturday' }).click()
+  await sheet.getByRole('button', { name: 'Sunday' }).click()
+  await sheet.getByRole('button', { name: /Visitors/ }).click()
+  await sheet.getByRole('button', { name: /Untrusted/ }).click()
+  await expect(sheet.getByRole('button', { name: 'Saturday' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(sheet.getByRole('button', { name: 'Sunday' })).toHaveAttribute('aria-pressed', 'true')
+
+  const saved = async () => ((await testbed.get('/api/v1/schedules')).body as { items: { spec: { groups: string[]; blocks: { days: string[] }[] } }[] }).items[0].spec
+  await expect.poll(async () => [...(await saved()).blocks[0].days].sort()).toEqual([...WEEK].sort())
+  await expect.poll(async () => [...(await saved()).groups].sort()).toEqual(['home', 'untrusted', 'visitors'])
+  await expect(scheduleRow(page, 'Bedtime')).toContainText('Every day')
+  await expect(sheet.getByRole('button', { name: 'Saturday' })).toHaveAttribute('aria-pressed', 'true')
+})
+
 test.describe('in New York', () => {
   // The browsers are in New York, so the appliance is: the testbed saves the password with their zone.
   test.use({ timeZone: 'America/New_York' })

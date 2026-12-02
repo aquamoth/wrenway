@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use super::nftables::{Chain, Element, Hook, MARK, Set, Table, drop, is};
+use crate::drift::Area;
 
 /// The name of the set, and of the chain.
 pub const NAME: &str = "internet_off";
@@ -34,6 +35,7 @@ const CUTTING: i32 = -10;
 pub fn add(inet: &mut Table, marks: &BTreeSet<u32>) {
     inet.sets.push(Set {
         name: NAME.into(),
+        area: Area::InternetOff,
         key: MARK,
         map: None,
         elements: marks.iter().map(|m| Element::mark(*m)).collect(),

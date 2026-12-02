@@ -5,15 +5,12 @@
 // the same shows the refusal's message over the screen, and the button stays as it was.
 import { api, type Group } from '../api/client'
 import { useLive } from '../api/live'
+import { write } from '../api/write'
 import { groupPauseRuledOut } from '../devices/lockout'
 import { PauseButton } from '../ui/PauseButton'
-import { refuse } from '../ui/Refusal'
 
 export function GroupPause({ group, wide }: { group: Group; wide?: boolean }) {
   const devices = useLive('devices')
-  const setPaused = async (paused: boolean) => {
-    const { error } = await api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { paused } } })
-    if (error) refuse(error.message)
-  }
+  const setPaused = (paused: boolean) => write(api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { paused } } }))
   return <PauseButton paused={group.spec.paused} name={group.spec.name} setPaused={setPaused} ruledOut={groupPauseRuledOut(group, devices)} wide={wide} />
 }

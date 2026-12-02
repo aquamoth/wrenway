@@ -12,7 +12,8 @@ pub(super) struct ObservationsInterface(pub(super) Arc<dyn Hal>);
 #[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, Upstream, UpstreamLease, Presence, ClockReading, Drift, Heard, HeardAddress])]
 impl ObservationsInterface {
     /// The observation stream: first what the HAL knows now, then each new thing as it happens.
-    /// Call it with `more`; it ends only when the HAL goes away.
+    /// Call it with `more`. It ends when the HAL goes away, or with an error when the HAL ends it
+    /// (an observer that fell behind): observe again.
     #[zlink(more)]
     async fn observe(
         &self,
@@ -23,7 +24,16 @@ impl ObservationsInterface {
         // method returns, for as long as the core keeps listening.
         let _ = more;
         match self.0.observe().await {
-            Ok(stream) => stream.map(|o| Ok(Reply::new(Some(o)).set_continues(Some(true)))).boxed(),
+            // Every reply says more is coming, so when the HAL ends the stream the core is told so with
+            // an error: a stream that just stopped would leave it waiting for ever.
+            Ok(stream) => stream
+                .map(|o| Ok(Reply::new(Some(o)).set_continues(Some(true))))
+                .chain(futures_util::stream::once(async {
+                    Err(ObservationsError::Failed {
+                        message: "the HAL ended the observation stream; observe again".into(),
+                    })
+                }))
+                .boxed(),
             Err(e) => futures_util::stream::iter([Err(e.into())]).boxed(),
         }
     }

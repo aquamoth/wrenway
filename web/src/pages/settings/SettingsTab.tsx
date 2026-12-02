@@ -19,7 +19,7 @@
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
 import { useId, type ReactNode } from 'react'
-import { useOpenSheet } from '../../daily/sheets'
+import { useOpenSheet } from '../../ui/sheets'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
 import { DownloadSheet, FactoryResetSheet, ICON, InstallSheet, RestartSheet, RestoreSheet } from './SettingsSheets'

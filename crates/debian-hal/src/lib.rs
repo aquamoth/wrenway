@@ -1,5 +1,5 @@
 //! The Debian HAL: the HAL of the first platform, a Debian 13 image on an x86 box. See
-//! `docs/design/hal.md`, and "Where the Debian HAL's parts go" in `docs/development.md`.
+//! `docs/design/hal.md`, and "Where the Debian HAL's parts go" in `docs/development/hal.md`.
 //!
 //! It is a program of its own (`main.rs`), which systemd starts on the core's first connection to
 //! the HAL's socket. It holds no business logic and keeps nothing between boots. When it starts it
@@ -25,7 +25,7 @@
 //!   to make managed or forget.
 //! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
 //!   lets the HAL hear only someone new.
-//! - [`drift`]: when the drift loop reads which areas back, which area a difference belongs to, and
+//! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their

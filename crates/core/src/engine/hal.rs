@@ -1,0 +1,249 @@
+//! The link to the HAL: it connects and goes away, and what it observes lands here.
+
+use super::*;
+
+impl Engine {
+    /// A HAL connected, on a box with these ports, as its handshake named them: from now on it gets
+    /// every change. Its clock is read, and it is handed every area right away, so a schedule's block
+    /// that runs now takes effect at once, after a restart too. The WAN check starts afresh: the
+    /// ports have what this HAL reports, and nothing until it does. So does who is on the network.
+    ///
+    /// The HAL is handed the running revision: the current state. A confirm window keeps running
+    /// across a reconnect, since its deadline is in the store, by the HAL's clock: it is handed with
+    /// the alarm again, and reverts at once if it passed while the HAL was away. But a window still
+    /// open when the core started is from before it stopped, and its client can't have confirmed it
+    /// since: the first HAL to connect gets it reverted first, so the appliance always comes back in
+    /// a confirmed state, and the HAL is never handed the pending one. (Should the HAL's clock not be
+    /// read then, nothing is handed and the HAL is tried again: the revert needs its time.)
+    pub async fn connected(&self, hal: Arc<dyn Hal>, mut ports: Vec<u32>) -> Result<(), Error> {
+        let mut conn = self.connection.lock().await;
+        conn.hal = Some(hal);
+        conn.handed = None;
+        // In order and each once, whatever the HAL sent, so that every list of ports the core
+        // derives from them (the WAN's, the DHCP area's) reads the same however a HAL wrote them.
+        ports.sort_unstable();
+        ports.dedup();
+        let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, ..Ports::default() }))?;
+        // At first start the LAN subnet is picked here, before the HAL is handed anything.
+        self.pick_lan()?;
+        changed.extend(self.change_online(Online::clear)?);
+        let reading = self.read_clock(&conn).await;
+        if let Some(reading) = &reading {
+            changed.extend(self.change_clock(reading.clone())?);
+        }
+        match (conn.connected_since_start, reading.map(|r| r.now.timestamp())) {
+            (true, Some(now)) => changed.extend(self.check_window(now)?),
+            (true, None) => {}
+            (false, Some(now)) => changed.extend(self.revert(now, Unconfirmed::Restart)?),
+            (false, None) if self.store().window()?.is_some() => {
+                self.announce_all(changed);
+                conn.hal = None;
+                return Err(HalError::Failed(
+                    "its clock can't be read, so the change pending at the start can't be reverted yet".into(),
+                )
+                .into());
+            }
+            (false, None) => {}
+        }
+        conn.connected_since_start = true;
+        self.announce_all(changed);
+        let desired = self.desired()?;
+        hand_over(&mut conn, desired).await?;
+        Ok(())
+    }
+
+    /// The HAL went away. Before Activate, changes are still saved, and handed over when one connects
+    /// again; from Activate on, a change waits for it, since its revision needs the HAL's clock. What
+    /// it saw is forgotten: the WAN is being checked, and no device is seen on the network, until a
+    /// HAL reports again.
+    pub async fn disconnected(&self) {
+        let mut conn = self.connection.lock().await;
+        conn.hal = None;
+        conn.handed = None;
+        let changed = self.change_ports(|known| *known = None).and_then(|mut changed| {
+            changed.extend(self.change_online(Online::clear)?);
+            Ok(changed)
+        });
+        match changed {
+            Ok(changed) => self.announce_all(changed),
+            Err(e) => tracing::error!("clients didn't hear that the HAL went away: {e}"),
+        }
+    }
+
+    /// Something the HAL saw. A device's lease is stamped with the HAL's clock as it arrives; what a
+    /// port sees upstream carries the HAL's own times; a device coming or going changes only whether
+    /// it is online. A reading of the HAL's clock (its alarm went off, or its clock jumped) is the
+    /// time from now on: whatever depends on the time is worked out again from it. A drift is only
+    /// logged.
+    pub async fn observed(&self, mut observation: Observation) -> Result<(), Error> {
+        if let Some(drift) = observation.drift.take() {
+            log_drift(&drift);
+        }
+        if observation == Observation::default() {
+            return Ok(());
+        }
+        let mut conn = self.connection.lock().await;
+        let hal = conn.hal.clone().ok_or_else(|| HalError::Unreachable("no HAL is connected".into()))?;
+        let mut changed = Vec::new();
+        if let Some(reading) = &observation.clock {
+            // An alarm wakes the core once, so the HAL holds none now: it is handed the next one,
+            // even when that is the same time again.
+            if let Some(handed) = conn.handed.as_mut() {
+                handed.alarm = Alarm::default();
+            }
+            changed.extend(self.change_clock(Reading {
+                now: self.in_the_time_zone(reading.now.0),
+                since_boot: reading.since_boot(),
+            })?);
+            changed.extend(self.check_window(reading.now.0)?);
+        }
+        if let Some(lease) = &observation.lease {
+            let now = hal.now().await?.now.0;
+            let mut store = self.store();
+            let seen = store.record_lease(lease, now)?;
+            // A switch or an access point that asked for an address is no device: its lease is where it
+            // is now, which its check reads.
+            if store.seen_device(&seen.id)?.is_some() {
+                changed.push(Changed::Device(derive::device(&store.state()?, &seen, &self.online())));
+            } else if let Some(item) = store
+                .seen_infrastructure()?
+                .into_iter()
+                .find(|item| seen.hardware_addresses.contains(&item.hardware_address))
+            {
+                let (checks, online) = self.checks_and_online();
+                changed.push(Changed::Infrastructure(derive::infrastructure_item(
+                    &store.state()?,
+                    &item,
+                    &checks,
+                    &online,
+                )));
+            }
+        }
+        if let Some(presence) = observation.presence {
+            // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
+            let address = presence.hardware_address.to_ascii_lowercase();
+            changed.extend(self.change_online(|online| {
+                if presence.online {
+                    online.insert(address);
+                } else {
+                    online.remove(&address);
+                }
+            })?);
+        }
+        if let Some(heard) = observation.heard {
+            // The HAL has listened at least since the core first heard from it: how long ago the box
+            // booted then, by a fresh reading, is kept for as long as this HAL is connected.
+            let kept = self.ports().as_ref().and_then(|p| p.hearing.as_ref()).map(|h| h.since);
+            let since = match kept {
+                Some(since) => since,
+                None => hal.now().await?.since_boot(),
+            };
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).hearing = Some(Hearing::new(since, heard.addresses));
+            })?);
+        }
+        let mut settled = Ok(());
+        if let Some(upstream) = observation.upstream {
+            changed.extend(self.change_ports(|known| {
+                let known = known.get_or_insert_with(Ports::default);
+                match upstream.lease {
+                    Some(lease) => known.leases.insert(upstream.port, lease),
+                    None => known.leases.remove(&upstream.port),
+                };
+                match upstream.listened {
+                    true => known.listened.insert(upstream.port),
+                    false => known.listened.remove(&upstream.port),
+                };
+            })?);
+            // Before Activate, a lease that landed in the LAN subnet moves it.
+            settled = self.pick_lan();
+        }
+        let handed = match settled.and_then(|()| self.desired()) {
+            Ok(desired) => hand_over(&mut conn, desired).await.map_err(Error::from),
+            Err(e) => Err(e),
+        };
+        // What was observed is kept whatever the HAL or the store says, so clients hear of it.
+        self.announce_all(changed);
+        handed
+    }
+
+    /// Makes `reading` the time from now on, and gives the announcements for every access group and
+    /// schedule that changed with it, such as a group whose block began. As with the ports, the
+    /// change is made even when the store can't be read.
+    pub(super) fn change_clock(&self, reading: Reading) -> Result<Vec<Changed>, Error> {
+        let state = self.store().state();
+        let earlier = self.clock().replace(reading).map(|r| r.now);
+        let state = state?;
+        Ok(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())))
+    }
+
+    /// Changes what the HAL says about the ports with `change`, and gives the announcements for
+    /// every WAN that changed with it. The change is made even when the store can't be read; the
+    /// state is needed only to tell which WANs changed, since a WAN set by hand is part of each.
+    pub(super) fn change_ports(&self, change: impl FnOnce(&mut Option<Ports>)) -> Result<Vec<Changed>, Error> {
+        let state = self.store().state();
+        let mut ports = self.ports();
+        let before = ports.clone();
+        change(&mut ports);
+        let state = state?;
+        let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, ports.as_ref()));
+        Ok(after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect())
+    }
+
+    /// Changes which hardware addresses the HAL sees on the network with `change`, and gives the
+    /// announcements for every device, switch and access point that came or went with it. As with the
+    /// ports, the change is made even when the store can't be read.
+    pub(super) fn change_online(&self, change: impl FnOnce(&mut Online)) -> Result<Vec<Changed>, Error> {
+        let store = self.store();
+        let (state, seen, infrastructure) = (store.state(), store.seen_devices(), store.seen_infrastructure());
+        let checks = self.checks().clone();
+        let mut online = self.online();
+        let before = online.clone();
+        change(&mut online);
+        let (state, seen, infrastructure) = (state?, seen?, infrastructure?);
+        let devices = seen
+            .iter()
+            .filter(|device| device.is_online(&before) != device.is_online(&online))
+            .map(|device| Changed::Device(derive::device(&state, device, &online)));
+        let items = infrastructure
+            .iter()
+            .filter(|item| before.contains(&item.hardware_address) != online.contains(&item.hardware_address))
+            .map(|item| Changed::Infrastructure(derive::infrastructure_item(&state, item, &checks, &online)));
+        Ok(devices.chain(items).collect())
+    }
+
+    /// Runs the LAN subnet pick ([`lan_pick::pick`]) on what the ports see upstream now, and saves
+    /// the subnet when it is new: at first start, and before Activate when an upstream lease landed
+    /// in it. It is saved as the state, not as a revision: from Activate on it only stays. The HAL
+    /// gets it with the networks area, and the scan reads it.
+    pub(super) fn pick_lan(&self) -> Result<(), Error> {
+        let mut store = self.store();
+        let mut state = store.state()?;
+        let leases = self.ports().as_ref().map(|p| p.leases.clone()).unwrap_or_default();
+        let lan = lan_pick::pick(state.lan, &leases, state.activated, random::below);
+        if state.lan == Some(lan) {
+            return Ok(());
+        }
+        match state.lan {
+            Some(before) => {
+                tracing::warn!("an upstream lease is in the LAN subnet {before}, so the LAN moves to {lan}")
+            }
+            None => tracing::info!("the LAN subnet is {lan}"),
+        }
+        state.lan = Some(lan);
+        store.save_state(&state)?;
+        Ok(())
+    }
+}
+
+/// Logs what the HAL found changed behind its back: a warning when it put the area back, an error
+/// when it couldn't. The core keeps nothing of it and shows it to nobody. The time is the HAL's,
+/// since the core's log has none of its own.
+pub(super) fn log_drift(drift: &Drift) {
+    let Drift { area, detail, seen, repaired } = drift;
+    if *repaired {
+        tracing::warn!("the HAL found drift in {area} at {} and repaired it: {detail}", seen.0);
+    } else {
+        tracing::error!("the HAL found drift in {area} at {} and couldn't repair it: {detail}", seen.0);
+    }
+}

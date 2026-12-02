@@ -4,7 +4,7 @@ use futures_util::{Stream, StreamExt};
 use serde::Serialize;
 use zlink::Reply;
 
-use crate::{Disk, Hal, HalError, InstallPhase, InstallProgress};
+use crate::{Disk, Hal, HalError, InstallPhase, InstallProgress, Transport};
 
 pub(super) struct InstallInterface(pub(super) Arc<dyn Hal>);
 
@@ -14,7 +14,7 @@ pub(super) struct Disks {
     disks: Vec<Disk>,
 }
 
-#[zlink::interface("org.wrenway.hal.Install", types = [Disk, InstallProgress, InstallPhase])]
+#[zlink::interface("org.wrenway.hal.Install", types = [Disk, Transport, InstallProgress, InstallPhase])]
 impl InstallInterface {
     /// The disks of the box an install could use, the one it runs from among them. None unless the
     /// box runs live.

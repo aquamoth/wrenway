@@ -14,7 +14,7 @@ use crate::{
 /// block of one of its schedules runs, and free when nothing stops it. Its next block is the first
 /// to start of all its schedules' blocks.
 pub fn group(state: &State, id: &GroupId, now: Option<&Zoned>) -> Option<Group> {
-    if !id.is_built_in() {
+    if !state.group_ids().contains(id) {
         return None;
     }
     let spec = state.groups.get(id).cloned().or_else(|| id.default_spec())?;
@@ -35,9 +35,9 @@ pub fn group(state: &State, id: &GroupId, now: Option<&Zoned>) -> Option<Group> 
     Some(Group { id: id.clone(), spec, status })
 }
 
-/// Every access group, in the order they are offered. So far these are the built-in ones.
+/// Every access group, in the order they are offered ([`State::group_ids`]).
 pub fn groups(state: &State, now: Option<&Zoned>) -> Vec<Group> {
-    GroupId::built_in().iter().filter_map(|id| group(state, id, now)).collect()
+    state.group_ids().iter().filter_map(|id| group(state, id, now)).collect()
 }
 
 #[cfg(test)]

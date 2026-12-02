@@ -307,3 +307,18 @@ async fn the_install_job_starts_at_a_fresh_reading_of_the_hals_clock() {
     assert_eq!(status, 202, "{job}");
     assert_eq!(job["status"]["started_at"], "2030-01-01T00:08:00Z");
 }
+
+#[tokio::test]
+async fn an_install_refuses_a_file_whose_store_doesnt_open_and_installs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = TestCore::running_live_on(&dir.path().join("store.sqlite")).await;
+    core.mock.set_disks(vec![stick(), nvme()]);
+    // A whole, encrypted file whose store is only the start of an SQLite database: the installed
+    // router couldn't start on it.
+    let file = wrenway_core::configuration::export(b"SQLite format 3\0", None, PASSWORD);
+
+    let (status, refused) = core.anonymous().install_bringing("nvme0n1", &file, PASSWORD, None).await;
+
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_a_configuration")));
+    assert_eq!(installs(&core), vec![], "the HAL was asked nothing");
+}

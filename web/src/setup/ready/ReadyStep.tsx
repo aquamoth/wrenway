@@ -6,9 +6,9 @@
 // appliance says it is activated, the wizard asks where setup is again, and the app leaves it for
 // the daily view.
 import { useState } from 'react'
-import { api } from '../../api/client'
+import { api, isUnreachable } from '../../api/client'
 import { useLive } from '../../api/live'
-import { refuseUnreachable } from '../../ui/Refusal'
+import { IN_PLACE, write } from '../../api/write'
 import { StepActions, type StepProps } from '../step'
 
 export function ReadyStep({ setup, refresh }: StepProps) {
@@ -25,11 +25,11 @@ export function ReadyStep({ setup, refresh }: StepProps) {
     setBusy(true)
     setFailed(false)
     try {
-      const { response, error } = await api.POST('/api/v1/setup/activate')
+      const { refusal, response } = await write(api.POST('/api/v1/setup/activate'), IN_PLACE)
       // 409: another browser activated it meanwhile, which is just as done.
-      if (response.ok || response.status === 409) return await refresh()
+      if (!refusal || response.status === 409) return await refresh()
       // A request that didn't get through says so over the screen; the button needn't add "try again".
-      if (!refuseUnreachable(error)) setFailed(true)
+      if (!isUnreachable(refusal)) setFailed(true)
     } finally {
       setBusy(false)
     }

@@ -4,12 +4,15 @@
 // hook serves them all. The browser only caches: the core owns every value.
 //
 // One socket is shared by the whole page. It opens with the first subscriber, subscribes to every
-// topic in use, and reconnects by itself, getting each topic's state again when it does.
+// topic in use, and reconnects by itself, getting each topic's state again when it does. Once nobody
+// has followed any topic for a moment (`IDLE_AFTER`), as on the sign-in page, which follows nothing,
+// it closes, stops reconnecting, and forgets what it had: the next subscriber opens it again.
 // `probe(topic)` opens a connection of its own beside it: a new connection that gets through proves
 // this browser still reaches the appliance, as the confirm window asks after a risky change.
 // `onSignedOut(listener)` hears when the appliance closes the socket because its session ended, as
-// at a takeover of setup (close code `SESSION_ENDED`). `useReachable()` says whether the socket is
-// open now: whether this page reaches the appliance.
+// at a takeover of setup (close code `SESSION_ENDED`); what the socket had is that session's, so it
+// is forgotten at once. `useReachable()` says whether the socket is open now: whether this page
+// reaches the appliance.
 //
 // The appliance sends a heartbeat on the socket every 2 seconds, so the socket is never silent while
 // the link works. A link that dies without closing it, as when a cable is pulled, goes silent: after
@@ -45,10 +48,18 @@ const SESSION_ENDED = 4001
  */
 const SILENT_FOR = 5000
 
-class LiveSocket {
+/**
+ * How long the socket stays once nobody follows any topic, in milliseconds. React drops a component's
+ * subscription and makes the next one's in the same moment, as when a tab changes: that is no reason
+ * to close it.
+ */
+const IDLE_AFTER = 1000
+
+export class LiveSocket {
   private socket: WebSocket | null = null
   private retry: ReturnType<typeof setTimeout> | null = null
   private watchdog: ReturnType<typeof setTimeout> | null = null
+  private idle: ReturnType<typeof setTimeout> | null = null
   private failures = 0
   /** When the page last heard the appliance on its socket, or started a new one. */
   private heard = 0
@@ -68,7 +79,7 @@ class LiveSocket {
   private lost = Date.now()
   private openListeners = new Set<() => void>()
 
-  constructor() {
+  constructor(private readonly url: () => string = eventsUrl) {
     // A page that was hidden may have been frozen, and heard nothing meanwhile: the socket gets a
     // fresh while to prove itself once it shows again.
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => void (this.heard = Date.now()))
@@ -113,7 +124,36 @@ class LiveSocket {
     return () => {
       set.delete(listener)
       if (set.size === 0) this.listeners.delete(topic)
+      if (this.listeners.size === 0 && !this.idle) this.idle = setTimeout(() => this.stopIfIdle(), IDLE_AFTER)
     }
+  }
+
+  /** Once nobody follows any topic still: closes the socket, stops reconnecting, and forgets every topic's items. */
+  private stopIfIdle() {
+    this.idle = null
+    if (this.listeners.size > 0) return
+    if (this.retry) clearTimeout(this.retry)
+    this.retry = null
+    const socket = this.socket
+    if (socket) {
+      this.forget(socket)
+      socket.close()
+      if (this.opened) {
+        this.lost = Date.now()
+        this.setOpen(false)
+      }
+    }
+    this.items.clear()
+    this.failures = 0
+  }
+
+  /** Stops listening to `socket`, which is gone or going. */
+  private forget(socket: WebSocket) {
+    socket.onopen = socket.onmessage = socket.onclose = null
+    if (this.watchdog) clearTimeout(this.watchdog)
+    this.watchdog = null
+    this.offset = undefined
+    this.socket = null
   }
 
   get(topic: Topic): Item[] | undefined {
@@ -122,7 +162,9 @@ class LiveSocket {
 
   private connect() {
     this.retry = null
-    const socket = new WebSocket(eventsUrl())
+    // Nobody follows anything any more, as after a sign-out: no socket until someone does.
+    if (this.listeners.size === 0) return
+    const socket = new WebSocket(this.url())
     this.socket = socket
     this.heard = Date.now()
     this.watch(socket)
@@ -154,16 +196,18 @@ class LiveSocket {
 
   /** `socket` is gone; the page last heard the appliance on it at `heard`. Opens another soon. */
   private closed(socket: WebSocket, heard: number, code?: number) {
-    socket.onopen = socket.onmessage = socket.onclose = null
-    if (this.watchdog) clearTimeout(this.watchdog)
-    this.offset = undefined
-    this.watchdog = null
-    this.socket = null
+    this.forget(socket)
     if (this.opened) {
       this.lost = heard
       this.setOpen(false)
     }
-    if (code === SESSION_ENDED) for (const listener of this.signedOut) listener()
+    if (code === SESSION_ENDED) {
+      // What it had is the ended session's: nobody may read it any more.
+      const topics = [...this.items.keys()]
+      this.items.clear()
+      for (const topic of topics) for (const listener of this.listeners.get(topic) ?? []) listener()
+      for (const listener of this.signedOut) listener()
+    }
     // Try again soon, then less often: 0.25 s, 0.5 s, 1 s, 2 s, 2 s, …
     const delay = Math.min(2000, 250 * 2 ** this.failures++)
     this.retry = setTimeout(() => this.connect(), delay)

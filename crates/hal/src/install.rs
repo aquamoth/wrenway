@@ -49,19 +49,19 @@ pub struct Disk {
 #[serde(rename_all = "snake_case")]
 #[zlink(rename_all = "snake_case")]
 pub enum Transport {
-    /// NVMe, on PCI Express.
+    // NVMe, on PCI Express.
     Nvme,
-    /// SATA, or older ATA.
+    // SATA, or older ATA.
     Sata,
-    /// SCSI or SAS.
+    // SCSI or SAS.
     Scsi,
-    /// USB: never offered for an install.
+    // USB: never offered for an install.
     Usb,
-    /// An SD card or eMMC.
+    // An SD card or eMMC.
     Mmc,
-    /// A virtual machine's disk.
+    // A virtual machine's disk.
     Virtio,
-    /// Any other way, or one the OS can't tell.
+    // Any other way, or one the OS can't tell.
     #[default]
     #[serde(other)]
     Other,
@@ -81,13 +81,13 @@ impl Disk {
 #[serde(rename_all = "snake_case")]
 #[zlink(rename_all = "snake_case")]
 pub enum InstallPhase {
-    /// The disk is being erased and laid out afresh.
+    // The disk is being erased and laid out afresh.
     Erasing,
-    /// The system is being copied onto it.
+    // The system is being copied onto it.
     Copying,
-    /// The carried setup is put on it, and it is registered in the firmware's boot menu.
+    // The carried setup is put on it, and it is registered in the firmware's boot menu.
     Finishing,
-    /// The disk is ready: the box restarts from it once the install media (the stick) are out.
+    // The disk is ready: the box restarts from it once the install media (the stick) are out.
     RemoveMedia,
 }
 

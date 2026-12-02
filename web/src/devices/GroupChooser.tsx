@@ -13,11 +13,11 @@
 // has answered.
 import { useState } from 'react'
 import { api, type Device } from '../api/client'
+import { write } from '../api/write'
 import { AccessDot } from '../groups/access'
 import { useGroups } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { cx } from '../ui/cx'
-import { refuse } from '../ui/Refusal'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 import { moveRuledOut } from './lockout'
@@ -27,10 +27,8 @@ export function GroupChooser({ device }: { device: Device }) {
   const { hint, pending, send } = useSend()
   const [refused, setRefused] = useState<string | null>(null)
   const moveTo = async (group: string) => {
-    const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { group } } })
-    if (!error) return
-    setRefused(group)
-    refuse(error.message)
+    const { refusal } = await write(api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { group } } }))
+    if (refusal) setRefused(group)
   }
   return (
     <div role="radiogroup" aria-label="Access group" className="mt-4 grid grid-cols-2 gap-2">

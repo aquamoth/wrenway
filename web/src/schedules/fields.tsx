@@ -3,6 +3,8 @@
 // fields. Each shows its own state: a chosen group or day is filled blue. The new-schedule sheet keeps
 // what they say until Create; the schedule's own sheet saves each change as it is made, so there they
 // send (`sends`): while the page can't reach the router they are grayed out and do nothing (ui/send.ts).
+// Each change is a step on the value shown (`change(current => next)`), so quick taps build on each
+// other while the appliance hasn't answered yet (ui/pending.ts).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BlockSpec, Day } from '../api/client'
 import { useGroups } from '../groups/live'
@@ -107,14 +109,17 @@ export function TimeField({ label, value, save, sends = false }: { label: string
   )
 }
 
-/** One block of a schedule: its days, and the hours its internet is off, from "Off from" to "Back on". */
-export function BlockFields({ block, change, sends = false }: { block: BlockSpec; change: (block: BlockSpec) => void; sends?: boolean }) {
+/**
+ * One block of a schedule: its days, and the hours its internet is off, from "Off from" to "Back on".
+ * `change` takes a step on the block as shown.
+ */
+export function BlockFields({ block, change, sends = false }: { block: BlockSpec; change: (update: (block: BlockSpec) => BlockSpec) => void; sends?: boolean }) {
   return (
     <div className="space-y-3">
-      <DayButtons chosen={block.days} toggle={(day) => change({ ...block, days: toggled(block.days, day) })} sends={sends} />
+      <DayButtons chosen={block.days} toggle={(day) => change((b) => ({ ...b, days: toggled(b.days, day) }))} sends={sends} />
       <div className="grid grid-cols-2 gap-3">
-        <TimeField label="Off from" value={block.start} save={(start) => change({ ...block, start })} sends={sends} />
-        <TimeField label="Back on" value={block.end} save={(end) => change({ ...block, end })} sends={sends} />
+        <TimeField label="Off from" value={block.start} save={(start) => change((b) => ({ ...b, start }))} sends={sends} />
+        <TimeField label="Back on" value={block.end} save={(end) => change((b) => ({ ...b, end }))} sends={sends} />
       </div>
     </div>
   )

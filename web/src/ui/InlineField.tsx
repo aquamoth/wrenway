@@ -32,7 +32,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   const [shown, setShown] = useState(true)
   const editing = useRef(false)
   const input = useRef<HTMLInputElement>(null)
-  useFitText(secret ? input : NO_FIELD, [draft, shown])
+  useFitText(secret ? input : NO_FIELD, draft, shown)
   const pending = useRef<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const latest = useRef({ value, save, secret })

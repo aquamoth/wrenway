@@ -1,0 +1,133 @@
+//! First boot: the wizard's place, taking setup over, Activate, and what clients read of History and
+//! the appliance's first-boot state.
+
+use super::*;
+
+impl Engine {
+    // ---- first boot: the wizard's place, the root account and sessions ----
+
+    pub fn setup(&self) -> Result<Setup, Error> {
+        let store = self.store();
+        Ok(derive::setup(&store.state()?, &store.wizard_place()?))
+    }
+
+    /// Moves the wizard. Its place is saved before this returns, so it resumes there after a
+    /// restart. Nothing reaches the HAL: the place is the wizard's alone. Once the appliance is
+    /// activated the wizard is gone, and it doesn't move.
+    pub fn update_setup(&self, patch: &SetupSpecPatch) -> Result<Setup, Error> {
+        // The store stays locked from the check to the save, so an Activate can't fall in between.
+        let mut store = self.store();
+        let state = store.state()?;
+        state::check_wizard_open(&state)?;
+        let mut place = store.wizard_place()?;
+        if let Some(step) = patch.step {
+            place = place.moved_to(step, &state)?;
+            store.save_wizard_place(&place)?;
+        }
+        let setup = derive::setup(&state, &place);
+        self.announce(Changed::Setup(setup.clone()));
+        Ok(setup)
+    }
+
+    /// Takes setup for `caller`, the device the request comes from (`None` when the core can't
+    /// tell): the device that opens setup while nobody drives it, or a second device taking it over
+    /// from the one that does ([`rules::claim`]). Before the admin password exists anyone may; once
+    /// it exists the API lets only a signed-in browser ask, so a takeover needs the password.
+    ///
+    /// The device that drove setup goes back to Untrusted, loses its internet, and every session
+    /// started on it ends, so its browser is signed out and its live sockets close. The new one is
+    /// placed in Home and, once the password is saved, has the internet. After a takeover from
+    /// another device the wizard starts again at its first step, with everything saved kept and
+    /// Forward still reaching as far as it went; taking setup nobody drove keeps its place. Asked by
+    /// the device driving setup already, nothing changes. Refused once the appliance is activated.
+    pub async fn take_over(&self, caller: Option<&DeviceId>) -> Result<Setup, Error> {
+        let mut conn = self.connection.lock().await;
+        let (setup, before, state) = {
+            let mut store = self.store();
+            let before = store.state()?;
+            state::check_wizard_open(&before)?;
+            let seen = store.seen_devices()?;
+            let state = rules::claim(&before, seen.iter().find(|seen| Some(&seen.id) == caller));
+            let mut place = store.wizard_place()?;
+            if state == before {
+                return Ok(derive::setup(&before, &place));
+            }
+            store.save_state(&state)?;
+            if let Some(first) = &before.driving_setup {
+                store.end_sessions_on(first)?;
+                place = place.started_again();
+                store.save_wizard_place(&place)?;
+            }
+            (derive::setup(&state, &place), before, state)
+        };
+        // Clients hear of both devices, then of setup. The first device's live sockets, their session
+        // ended, close on the first of these.
+        self.finish(&mut conn, &before, &state, None).await?;
+        self.announce(Changed::Setup(setup.clone()));
+        Ok(setup)
+    }
+
+    /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
+    /// once. `by` is who asks; `None` when nobody is signed in, which is refused.
+    ///
+    /// In one step it fixes the WAN where it is now (the port set by hand or picked, or none), marks
+    /// the state activated, and saves that state as revision 1, stamped by the HAL's clock: history
+    /// starts here, with a working network. Then the HAL is handed what follows: every device routed
+    /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
+    /// that connects later gets it.
+    ///
+    /// From then on every change people make is a revision too (see [`Engine::make`]).
+    pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
+        let mut conn = self.connection.lock().await;
+        state::check_activate(&self.store().state()?)?;
+        // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
+        // fixed.
+        let Stamp { made_at, made_by } = stamp_revision(&conn, by, "it can't be activated").await?;
+        let revision = {
+            let mut store = self.store();
+            let mut state = store.state()?;
+            let leases = self.ports().as_ref().map(|ports| ports.leases.clone()).unwrap_or_default();
+            state.wan_port = derive::wan_port(&state, Some(&leases));
+            state.activated = true;
+            // First boot is over: nobody drives setup, and the device that did is routed as its
+            // group says, in Home unless someone moved it.
+            state.driving_setup = None;
+            let made =
+                RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into(), same_as_now: true };
+            let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
+            // Announced once saved, as `commit_change` does with every revision after it.
+            self.announce(Changed::Revision(revision.clone()));
+            self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
+            revision
+        };
+        hand_over_saved(&mut conn, self.desired()?).await;
+        Ok(revision)
+    }
+
+    /// Every revision, oldest first. Empty until Activate.
+    pub fn revisions(&self) -> Result<Vec<Revision>, Error> {
+        Ok(self.store().revisions()?)
+    }
+
+    /// The latest revisions, newest first: the activity log as clients list it. A page of
+    /// [`REVISIONS_PER_PAGE`] at most, from the newest, or with `before`, from the one before that.
+    /// Each has when, who and what changed; the whole state it holds stays in the store.
+    pub fn latest_revisions(&self, before: Option<RevisionId>) -> Result<Vec<Revision>, Error> {
+        Ok(self.store().latest_revisions(before, REVISIONS_PER_PAGE)?)
+    }
+
+    /// Whether the admin password is saved. From then on every request needs a session.
+    pub fn password_saved(&self) -> Result<bool, Error> {
+        Ok(self.store().state()?.password_saved())
+    }
+
+    /// Whether the appliance is activated: first boot is over.
+    pub fn activated(&self) -> Result<bool, Error> {
+        Ok(self.store().state()?.activated)
+    }
+
+    /// The appliance's own address on the LAN, once it has picked a LAN subnet.
+    pub fn lan_address(&self) -> Result<Option<std::net::Ipv4Addr>, Error> {
+        Ok(self.store().state()?.lan.map(|lan| lan.address()))
+    }
+}

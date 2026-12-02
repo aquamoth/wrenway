@@ -5,14 +5,11 @@
 // tooltip. A pause the appliance refuses all the same shows the refusal's message over the screen,
 // and the button stays as it was.
 import { api, type Device } from '../api/client'
+import { write } from '../api/write'
 import { PauseButton } from '../ui/PauseButton'
-import { refuse } from '../ui/Refusal'
 import { pauseRuledOut } from './lockout'
 
 export function DevicePause({ device }: { device: Device }) {
-  const setPaused = async (paused: boolean) => {
-    const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { paused } } })
-    if (error) refuse(error.message)
-  }
+  const setPaused = (paused: boolean) => write(api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { paused } } }))
   return <PauseButton paused={device.spec.paused} name={device.spec.name} setPaused={setPaused} ruledOut={pauseRuledOut(device)} wide />
 }

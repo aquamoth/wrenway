@@ -7,15 +7,17 @@
 //
 // Before the password exists anyone may take over. Once it exists a signed-in browser takes over
 // with a tap; one that was signed out by a takeover (`signIn`) types the password first, in a real
-// `current-password` field with a hidden `root` username, so a password manager fills it in. The
+// `current-password` field with a hidden username, so a password manager fills it in; a refusal says
+// why over the screen, and a wrong password also outlines the field red, as on the sign-in page. The
 // prototype's "Leave it there" is left out: there is nowhere to leave to.
 import { useState, type FormEvent } from 'react'
-import { api, type Setup } from '../../api/client'
+import { signIn as signInWith } from '../../api/account'
+import { api, isUnreachable, type Setup } from '../../api/client'
 import { useLive } from '../../api/live'
 import { useUnreachable } from '../../api/reach'
+import { IN_PLACE, write } from '../../api/write'
 import { ActionBar } from '../../ui/ActionBar'
-import { PasswordField } from '../../ui/PasswordField'
-import { refuseUnreachable } from '../../ui/Refusal'
+import { AccountName, PasswordField } from '../../ui/PasswordField'
 
 export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
   /** This browser drove setup until another device took it over. */
@@ -44,14 +46,14 @@ export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
     setBusy(true)
     try {
       if (signIn) {
-        const { response, error } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
-        // A request that didn't get through says so over the screen: the password may be right.
-        if (refuseUnreachable(error)) return
-        if (!response.ok) return setWrong(true)
+        const { refusal } = await write(signInWith(password))
+        if (refusal?.code === 'wrong_password') setWrong(true)
+        if (refusal) return
       }
-      const { data, error } = await api.POST('/api/v1/setup/takeover')
+      // A refusal here is the app's to show: it asks where setup is again.
+      const { data, refusal } = await write(api.POST('/api/v1/setup/takeover'), IN_PLACE)
       if (data) onTookOver(data)
-      else if (!refuseUnreachable(error)) onRefused()
+      else if (refusal && !isUnreachable(refusal)) onRefused()
     } finally {
       setBusy(false)
     }
@@ -65,7 +67,7 @@ export function TakeOverPage({ moved, signIn, setup, onTookOver, onRefused }: {
         <div className="mt-8 flex-1 pb-8">
           {signIn ? (
             <>
-              <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+              <AccountName />
               <p className="mb-6 text-slate-600">Another device took over setup, and this one is signed out. Type the router's admin password to take it back.</p>
               <PasswordField
                 label="Admin password"

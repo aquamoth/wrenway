@@ -37,13 +37,24 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
                 .routes(routes!(install))
                 .routes(routes!(restore))
                 .routes(routes!(restore_alone))
-                .layer(DefaultBodyLimit::max(MOST_UPLOADED)),
+                .layer(DefaultBodyLimit::max(MOST_UPLOADED))
+                .layer(axum::middleware::from_fn(one_upload_at_a_time)),
         )
 }
 
 /// The largest configuration file a restore takes: far more than a store with years of History holds,
-/// and few enough bytes that an upload before sign-in can't fill the box's memory.
+/// and few enough bytes that one upload can't fill the box's memory.
 const MOST_UPLOADED: usize = 256 * 1024 * 1024;
+
+/// Lets one upload (a restore's or an install's form) be read at a time; any other waits its turn,
+/// its bytes left unread. Each is read whole into memory, up to [`MOST_UPLOADED`], so without this a
+/// few sent at once could run the box out of memory, the recovery's restore, which answers before
+/// sign-in, among them. They are rare, and each is over in seconds, so waiting costs nobody.
+async fn one_upload_at_a_time(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _turn = UPLOADS.acquire().await.expect("the semaphore is never closed");
+    next.run(request).await
+}
 
 /// Read what the appliance knows about itself: the installed firmware's version, and whether the box
 /// runs live, from the install stick. Whether an update exists is not known yet; it needs signed
@@ -345,6 +356,8 @@ async fn restore_alone(
     Extension(caller): Extension<Caller>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<Response, Rejection> {
+    // Before the file is read: it answers before sign-in, so anyone may send one.
+    engine.admit_restore_alone(caller.device.as_ref()).await?;
     let form = Form::read(multipart).await?;
     Ok(answered(engine.restore_alone(caller.device.as_ref(), form.file, &form.password, form.another_box).await?))
 }

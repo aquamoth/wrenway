@@ -21,7 +21,7 @@ Use roles (owner, household member, child) and generic examples (`example.com`, 
 
 ## Development
 
-How to build, run and test, and the conventions every slice follows (where a resource, HAL area, simulator command or page goes): [`docs/development.md`](docs/development.md). While working, run `cargo xtask test`: the quick suites (lint, the Rust tests, the web UI's checks), well under a minute. Before merging into `development`, run `cargo xtask test --full`: every suite, the behaviour suite and the end-to-end tests too, several minutes. Both exit 0 only when everything they ran passed, and leave their results in `test-results/`.
+How to build, run and test, and the conventions every slice follows (where a resource, HAL area, simulator command or page goes): [`docs/development.md`](docs/development.md) and the pages it links in `docs/development/`. While working, run `cargo xtask test`: the quick suites (lint, the Rust tests, the web UI's checks), well under a minute. Before merging into `development`, run `cargo xtask test --full`: every suite, the behaviour suite and the end-to-end tests too, several minutes. Both exit 0 only when everything they ran passed, and leave their results in `test-results/`.
 
 ## Agent skills
 

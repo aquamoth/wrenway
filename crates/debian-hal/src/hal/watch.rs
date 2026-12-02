@@ -1,0 +1,260 @@
+//! What the HAL does on its own, for as long as it runs: it looks at what each port sees upstream,
+//! probes for another router, hears every hardware address on the ports, and follows the DHCP
+//! server's leases, the neighbour table and the WAN lease's DNS servers.
+
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
+
+use super::{DebianHal, LOOK_UPSTREAM_EVERY};
+use crate::{
+    hearing::{self, Frame, Hearing},
+    internet::{self, Schedule},
+    listening::{self, Listening},
+    ports::Port,
+    probe::{self, Heard},
+    readback, tools,
+    upstream::{self, Held, LeaseId, Obtained},
+};
+
+impl DebianHal {
+    /// Looks at what each port sees upstream every [`LOOK_UPSTREAM_EVERY`], and as each internet
+    /// check ends, for as long as the HAL runs, and reports each change. The internet check runs
+    /// over each lease when [`Schedule`] says. What the HAL knows of each lease is kept in `kept` (a
+    /// file in its runtime directory) when there is one, so it survives the HAL's restarts.
+    pub async fn watch_upstream(&self, kept: Option<PathBuf>) {
+        let mut obtained: Obtained = kept
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let mut saved = obtained.clone();
+        let mut schedule = Schedule::default();
+        let mut checks: FuturesUnordered<BoxFuture<'static, (Held, Result<(), String>)>> = FuturesUnordered::new();
+        // Why each port's check failed last, while it fails.
+        let mut failing: BTreeMap<u32, String> = BTreeMap::new();
+        let mut every = tokio::time::interval(LOOK_UPSTREAM_EVERY);
+        loop {
+            tokio::select! {
+                _ = every.tick() => {}
+                Some((held, result)) = checks.next(), if !checks.is_empty() => {
+                    let lease = LeaseId::from(&held.lease);
+                    let passed = result.is_ok();
+                    schedule.ended(held.port, lease, passed, Instant::now());
+                    let changed = obtained.checked(held.port, lease, passed, self.clock.now().now);
+                    // Each pass after a failure is logged, and each new reason for a failure.
+                    match &result {
+                        Ok(()) if changed => tracing::info!("port {}: the internet check passes", held.port),
+                        Err(e) if failing.get(&held.port) != Some(e) => {
+                            tracing::info!("port {}: the internet check fails: {e}", held.port);
+                        }
+                        _ => {}
+                    }
+                    match result {
+                        Ok(()) => failing.remove(&held.port),
+                        Err(e) => failing.insert(held.port, e),
+                    };
+                }
+            }
+            let links = match tools::networkd_links().await {
+                Ok(links) => links,
+                Err(e) => {
+                    // networkd isn't up yet, or is restarting: what the ports saw last stands.
+                    tracing::debug!("can't read networkd's links: {e}");
+                    continue;
+                }
+            };
+            let ports = self.ports();
+            let now = Instant::now();
+            let up = ports.iter().map(|port| {
+                let link = port.interface.as_ref().and_then(|i| links.iter().find(|l| &l.name == i));
+                (port.number, link.is_some_and(|l| l.carrier))
+            });
+            if self.listening().links(up, now) {
+                // A link came up: the probe asks there at once.
+                self.ask_now.notify_one();
+            }
+            for held in schedule.due(&upstream::held(&ports, &links), Instant::now()) {
+                checks.push(Box::pin(async move {
+                    let result = internet::check(&held).await;
+                    (held, result)
+                }));
+            }
+            let offers = self.heard().offers(Instant::now());
+            let mut upstreams = obtained.upstreams(&ports, &links, &offers, self.clock.now().now);
+            self.listening().mark(&mut upstreams, now);
+            if let Some(path) = kept.as_ref().filter(|_| obtained != saved) {
+                saved = obtained.clone();
+                let json = serde_json::to_string(&obtained).expect("JSON");
+                if let Err(e) = std::fs::write(path, json) {
+                    tracing::warn!("{}: {e}", path.display());
+                }
+            }
+            self.observations.upstreams(upstreams);
+            self.follow_wan_dns(&ports, &links).await;
+        }
+    }
+
+    /// Asks for an address on each served port every [`probe::ASK_EVERY`], and at once when the
+    /// bridge or a link may have changed, and on each port the HAL listens on every
+    /// [`listening::ASK_EVERY`], for as long as the HAL runs; and remembers each offer from another
+    /// router that answers, for [`Self::watch_upstream`] to report. It never takes one.
+    #[cfg(target_os = "linux")]
+    pub async fn probe(&self) {
+        use crate::{packet::PacketSocket, probe::Look, readback::ip};
+
+        let socket = loop {
+            match PacketSocket::open(&crate::packet::DHCP_REPLIES) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the probe's packet socket: {e}"),
+            }
+            tokio::time::sleep(probe::ASK_EVERY).await;
+        };
+        let mut look = Look::default();
+        let mut every = tokio::time::interval(listening::ASK_EVERY);
+        // When it last asked on every port, the served ones too.
+        let mut asked_all: Option<Instant> = None;
+        let mut xid =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        loop {
+            let mut all = false;
+            tokio::select! {
+                _ = every.tick() => {}
+                () = self.ask_now.notified() => all = true,
+                received = socket.receive() => {
+                    match received {
+                        Ok((received, frame)) if !received.outgoing => {
+                            let offer = probe::offer(&frame);
+                            if let Some((port, offer)) = offer.and_then(|o| Some((look.port_of(received.index, &o)?, o))) {
+                                tracing::debug!("port {port}: {} offers {}", offer.server, offer.address);
+                                self.heard().heard(port, offer, Instant::now());
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!("the probe's packet socket: {e}");
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                    }
+                    continue;
+                }
+            }
+            let now = Instant::now();
+            let (listening, up) = {
+                let listening = self.listening();
+                (listening.listening(now), listening.up())
+            };
+            match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
+                Ok(links) => look = Look::new(&self.ports(), &links, &listening),
+                Err(e) => tracing::debug!("can't list the links: {e}"),
+            }
+            self.heard().keep_only(&up);
+            all |= asked_all.is_none_or(|at| now.saturating_duration_since(at) >= probe::ASK_EVERY);
+            if all {
+                asked_all = Some(now);
+            }
+            for (index, hardware) in look.asking(all) {
+                xid = xid.wrapping_add(1);
+                if let Err(e) = socket.send(index, &probe::discover(hardware, xid)).await {
+                    tracing::debug!("can't ask for an address as {hardware}: {e}");
+                }
+            }
+        }
+    }
+
+    /// Hears every hardware address a frame comes in from on the box's ports, for as long as the HAL
+    /// runs, and reports what it heard: once as soon as it listens, with nobody in it, and again each
+    /// time it hears someone new ([`crate::hearing`]). The links are listed again when a frame comes
+    /// in on an interface the HAL doesn't know, which a NIC plugged in since makes.
+    #[cfg(target_os = "linux")]
+    pub async fn hear(&self) {
+        use crate::{packet::PacketSocket, readback::ip};
+
+        let list = || async {
+            match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
+                Ok(links) => self.hearing().links(&self.ports(), &links),
+                Err(e) => tracing::warn!("hearing can't list the links: {e}"),
+            }
+        };
+        list().await;
+        let socket = loop {
+            match PacketSocket::open(&self.hearing().filter()) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the packet socket to hear the ports on: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        self.observations.heard(self.hearing().report());
+        loop {
+            let (received, frame) = match socket.receive().await {
+                Ok(received) => received,
+                Err(e) => {
+                    tracing::warn!("the packet socket the ports are heard on: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            let Some(source) = hearing::source(&frame).filter(|_| !received.outgoing) else { continue };
+            let mut heard = self.hearing().frame(received.index, source);
+            if heard == Frame::NoPort {
+                list().await;
+                heard = self.hearing().frame(received.index, source);
+                if heard == Frame::NoPort {
+                    self.hearing().elsewhere(source);
+                }
+            }
+            if heard == Frame::New {
+                tracing::info!("heard {source} on a port");
+                self.observations.heard(self.hearing().report());
+            }
+            if heard != Frame::Known
+                && let Err(e) = socket.set_filter(&self.hearing().filter())
+            {
+                tracing::warn!("can't tell the packet socket whom it has heard: {e}");
+            }
+        }
+    }
+
+    pub(super) fn hearing(&self) -> std::sync::MutexGuard<'_, Hearing> {
+        self.hearing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn heard(&self) -> std::sync::MutexGuard<'_, Heard> {
+        self.heard.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn listening(&self) -> std::sync::MutexGuard<'_, Listening> {
+        self.listening.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Follows the leases dnsmasq hands out, for as long as the HAL runs, and reports each one.
+    #[cfg(target_os = "linux")]
+    pub async fn follow_leases(&self) {
+        crate::bus::follow_leases(&self.observations).await
+    }
+
+    /// Follows the neighbour table on the LAN, for as long as the HAL runs, and reports each
+    /// hardware address that comes onto the LAN or leaves it ([`crate::presence`]).
+    #[cfg(target_os = "linux")]
+    pub async fn follow_presence(&self) {
+        crate::neighbours::follow(&self.observations).await
+    }
+
+    /// Points the resolver at the DNS servers the WAN lease names in `links`, when they changed.
+    /// A call converging now reads them itself, so this waits for nothing.
+    pub(super) async fn follow_wan_dns(&self, ports: &[Port], links: &[readback::networkd::Link]) {
+        let Ok(mut areas) = self.areas.try_lock() else { return };
+        let Some(networks) = &areas.networks else { return };
+        let forwarders = upstream::wan_dns(ports, networks.wan, links);
+        if forwarders == areas.forwarders {
+            return;
+        }
+        areas.forwarders = forwarders;
+        // A failure is logged; the next change, or the core's next call, converges it again.
+        let _ = self.converge_resolver(&mut areas).await;
+    }
+}

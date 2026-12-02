@@ -14,10 +14,11 @@
 // Saving it sends this browser's time zone too, without asking: the appliance tells the time of day
 // in it from then on, so schedules run on the clocks at home.
 import { useState, type FormEvent } from 'react'
-import { api } from '../../api/client'
+import { changePassword } from '../../api/account'
+import { api, isUnreachable } from '../../api/client'
 import { useUnreachable } from '../../api/reach'
-import { PasswordField } from '../../ui/PasswordField'
-import { refuseUnreachable } from '../../ui/Refusal'
+import { IN_PLACE, write } from '../../api/write'
+import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { StepActions, type StepProps } from '../step'
 import { suggestPassword } from './suggest'
 
@@ -71,12 +72,11 @@ export function PasswordStep({ setup, next }: StepProps) {
     setBusy(true)
     try {
       if (value) {
-        const { error } = saved
-          ? await api.PATCH('/api/v1/accounts/{id}', { params: { path: { id: 'root' } }, body: { spec: { password: value } } })
-          : await api.POST('/api/v1/accounts', { body: { spec: { password: value, time_zone: browserTimeZone() } } })
-        // Not the password's fault: the client's words for a request that didn't get through go over the screen.
-        if (refuseUnreachable(error)) return
-        if (error) return setRefused(true)
+        // The field outlined red says the appliance refused the password; the client's words for a
+        // request that didn't get through go over the screen, since they are not about the password.
+        const { refusal } = await write(saved ? changePassword(value) : api.POST('/api/v1/accounts', { body: { spec: { password: value, time_zone: browserTimeZone() } } }), IN_PLACE)
+        if (refusal && isUnreachable(refusal)) return
+        if (refusal) return setRefused(true)
       }
       await next()
     } finally {
@@ -86,7 +86,7 @@ export function PasswordStep({ setup, next }: StepProps) {
 
   return (
     <form id="password" onSubmit={submit}>
-      <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+      <AccountName />
       <p className="text-slate-600">This is the router's admin password. You need it to change any setting, on every phone or computer you manage the router from.</p>
       <p className="mt-2 font-semibold text-slate-900">Save it in your password manager, or write it down and keep it somewhere safe.</p>
       <div className="mt-6">

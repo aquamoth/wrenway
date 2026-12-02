@@ -19,9 +19,9 @@
 // the router not answer within 15 seconds, one line appears under the fields, and nothing else moves:
 // "If this page doesn't continue, unplug this device's network cable and plug it back in." (#132)
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
-import { refuse, refuseUnreachable } from '../ui/Refusal'
+import { write, type Refusal, type WriteOptions } from '../api/write'
 import { cx } from '../ui/cx'
-import { PasswordField } from '../ui/PasswordField'
+import { AccountName, PasswordField } from '../ui/PasswordField'
 import { restore, revertNoticeAt, signInOnceBack, type RestorePath, type RestoreRequest } from './configuration'
 
 /** How long the page waits for the router after a restore before it says what may help, in milliseconds. */
@@ -33,6 +33,13 @@ const REPLUG_AFTER = 15_000
  * link goes down and up.
  */
 const REPLUG = "If this page doesn't continue, unplug this device's network cable and plug it back in."
+
+/**
+ * How a restore, or an install that brings a file, reports its refusals (api/write.ts): the form
+ * itself says that the file needs its own password too, and that it is from another box; every other
+ * refusal goes to the notification bar, a wrong password or file as well as outlined red here.
+ */
+export const RESTORE_REFUSALS: WriteOptions = { report: (refusal) => refusal.code !== 'file_password_needed' && refusal.code !== 'another_box' }
 
 export type Restore = {
   /** The fields, in a form with the id `form`, which the primary button submits. */
@@ -46,11 +53,11 @@ export type Restore = {
 export function useRestore({ path, form, passwordLabel, action, send }: {
   path: RestorePath
   /**
-   * Sends the file another way than as a restore to `path`, as an install that brings it does: it
-   * answers the appliance's refusal, if any, and takes it from there once accepted, with the password
-   * that opened the file.
+   * Sends the file another way than as a restore to `path`, as an install that brings it does,
+   * reporting refusals as `RESTORE_REFUSALS` says: it answers the appliance's refusal, if any, and
+   * takes it from there once accepted, with the password that opened the file.
    */
-  send?: (request: RestoreRequest, opens: string) => Promise<{ code: string; message: string } | undefined>
+  send?: (request: RestoreRequest, opens: string) => Promise<Refusal | undefined>
   form: string
   /** "Admin password", or "The file's password" where there is no admin password to type. */
   passwordLabel: string
@@ -82,40 +89,34 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
     const request = { file, password, filePassword: askFilePassword ? filePassword : undefined, anotherBox: anotherBox !== null }
     // The router's admin password is the one that opened the file from now on.
     const opens = askFilePassword ? filePassword : password
-    let error: { code: string; message: string } | undefined
+    let refusal: Refusal | undefined
     if (send) {
-      error = await send(request, opens)
-      if (!error) return
+      refusal = await send(request, opens)
+      if (!refusal) return
     } else {
       const noticeBefore = await revertNoticeAt()
-      const sent = await restore(path, request)
-      if (sent.response.ok) {
+      const sent = await write(restore(path, request), RESTORE_REFUSALS)
+      if (!sent.refusal) {
         setWaiting(true)
         await signInOnceBack(opens, sent.response.status === 202, noticeBefore)
         return
       }
-      error = sent.error
+      refusal = sent.refusal
     }
     setPending(false)
-    // A request that didn't get through says so over the screen: the password may be right.
-    if (refuseUnreachable(error)) return
-    switch (error?.code) {
+    // The words are in the notification bar already (RESTORE_REFUSALS); the form shows where it is wrong.
+    switch (refusal.code) {
       case 'wrong_password':
-        setWrong('password')
-        return refuse(error.message)
+        return setWrong('password')
       case 'wrong_file_password':
-        setWrong('file-password')
-        return refuse(error.message)
+        return setWrong('file-password')
       case 'file_password_needed':
         return setAskFilePassword(true)
       case 'another_box':
-        return setAnotherBox(error.message)
+        return setAnotherBox(refusal.message)
       case 'not_a_configuration':
       case 'too_new':
-        setWrong('file')
-        return refuse(error.message)
-      default:
-        refuse(error?.message ?? 'The router refused.')
+        return setWrong('file')
     }
   }
 
@@ -128,7 +129,7 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
 
   const fields = (
     <form id={form} onSubmit={submit} className="flex flex-col gap-3">
-      <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+      <AccountName />
       <label
         htmlFor={fileId}
         className={cx(

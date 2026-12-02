@@ -4,7 +4,7 @@
 // card's button stretches over the whole card, so a control of its own (such as the pause button) sits
 // above it with `relative z-10` and takes its own taps.
 import type { Group } from '../../api/client'
-import { useOpenSheet } from '../../daily/sheets'
+import { useOpenSheet } from '../../ui/sheets'
 import { AccessLine } from '../../groups/access'
 import { GroupPause } from '../../groups/GroupPause'
 import { GroupSheet } from '../../groups/GroupSheet'

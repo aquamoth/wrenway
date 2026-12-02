@@ -5,14 +5,13 @@
 // router accepts it, the page shows only that it is erasing everything and shutting down
 // (system/ShutDownPage.tsx). A refusal (the recovery closed meanwhile) says why over the screen.
 import { api } from '../api/client'
+import { write } from '../api/write'
 import { shutDown } from '../system/shutDown'
 import { ActionBar } from '../ui/ActionBar'
-import { refuse, refuseUnreachable } from '../ui/Refusal'
 
 async function erase() {
-  const { response, error } = await api.POST('/api/v1/system/recovery/factory-reset')
-  if (response.ok) shutDown()
-  else if (!refuseUnreachable(error)) refuse(error?.message ?? 'The router refused.')
+  const { refusal } = await write(api.POST('/api/v1/system/recovery/factory-reset'))
+  if (!refusal) shutDown()
 }
 
 export function FactoryResetPage({ onBack }: { onBack: () => void }) {

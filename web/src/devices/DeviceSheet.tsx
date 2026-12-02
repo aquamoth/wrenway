@@ -4,21 +4,33 @@
 // group means for it where that matters, and what the appliance knows about it. Each part is a
 // component of its own, in the order the sheet shows them; a control for the device goes in under
 // the head.
+//
+// On first boot's Devices step (`firstBoot`, grown from the device sheet on
+// prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
+// and places it in a group, with Done to dismiss it.
 import { api, MAX_NAME, type Device } from '../api/client'
 import { useLive } from '../api/live'
-import type { SheetProps } from '../daily/sheets'
+import { IN_PLACE, write } from '../api/write'
+import type { SheetProps } from '../ui/sheets'
 import { lookOf } from '../groups/look'
 import { BottomSheet } from '../ui/BottomSheet'
 import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
-import { refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
 import { GroupChooser } from './GroupChooser'
 
-export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) {
+export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps & { id: string; firstBoot?: boolean }) {
   const device = useLive('devices')?.find((d) => d.id === id)
   if (!device) return null
+  if (firstBoot) {
+    return (
+      <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={[{ label: 'Done', primary: true, leaves: true }]}>
+        <DeviceHead device={device} />
+        <GroupChooser device={device} />
+      </BottomSheet>
+    )
+  }
   // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
   // no pause button.
   const offNetwork = device.spec.group === 'black_hole'
@@ -39,11 +51,7 @@ export function DeviceSheet({ id, open, onClose }: SheetProps & { id: string }) 
 
 /** The device's icon and name, renamed in place. */
 function DeviceHead({ device }: { device: Device }) {
-  const rename = async (name: string) => {
-    const { error } = await api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } })
-    refuseUnreachable(error)
-    return !error
-  }
+  const rename = async (name: string) => !(await write(api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } }), IN_PLACE)).refusal
   return (
     <div className="flex items-center gap-3">
       <span className="text-4xl" aria-hidden="true">❔</span>

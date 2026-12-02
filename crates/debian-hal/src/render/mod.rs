@@ -179,10 +179,9 @@ impl Sysctl {
     }
 }
 
-/// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
-/// LAN address isn't an IPv4 address with a prefix length from 1 to 30.
-pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
-    let networks = &desired.networks;
+/// The LAN a networks area holds. Refuses one whose LAN address isn't an IPv4 address with a prefix
+/// length from 1 to 30.
+pub fn lan(networks: &Networks) -> Result<networkd::Lan, String> {
     let address: Ipv4Addr = networks
         .lan_address
         .parse()
@@ -190,10 +189,18 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     if !(1..=30).contains(&networks.lan_prefix) {
         return Err(format!("the LAN prefix length {} isn't from 1 to 30", networks.lan_prefix));
     }
+    Ok(networkd::Lan { address, prefix: networks.lan_prefix })
+}
+
+/// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
+/// LAN address isn't an IPv4 address with a prefix length from 1 to 30 ([`lan`]).
+pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
+    let networks = &desired.networks;
+    let lan = lan(networks)?;
+    let address = lan.address;
     let wan = networks.wan.and_then(|wan| ports.iter().find(|p| p.number == wan));
     let served = |port: &Port| Some(port.number) != networks.wan && desired.dhcp.ports.contains(&port.number);
 
-    let lan = networkd::Lan { address, prefix: networks.lan_prefix };
     let networkd = networkd::files(&lan, ports, served);
     let members: BTreeSet<String> = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
 
@@ -307,6 +314,34 @@ pub(crate) mod tests {
             rate_limits: None,
             ssh: false,
         }
+    }
+
+    #[test]
+    fn a_difference_in_a_set_is_reported_in_the_area_that_renders_the_set() {
+        use crate::drift::Area;
+
+        let mut every_area = desired(Some(1), &[2, 3]);
+        every_area.reachability = Some(nftables::tests::reachability());
+        every_area.internet_off = [nftables::mark("kids")].into();
+        every_area.rate_limits = Some(rate_limits::tests::rate_limits());
+        let ruleset = render(&every_area, &ports()).unwrap().firewall.unwrap();
+
+        let areas: Vec<(String, Area)> = ruleset
+            .sets()
+            .into_iter()
+            .map(|((family, _, name), set)| (format!("{} {name}", family.as_str()), set.area))
+            .collect();
+        let expected = [
+            ("inet groups", Area::Reachability),
+            ("inet internet_off", Area::InternetOff),
+            ("inet throttled_up", Area::RateLimits),
+            ("bridge destinations", Area::Reachability),
+            ("bridge groups", Area::Reachability),
+            ("bridge paused", Area::Reachability),
+            ("netdev black_hole", Area::Reachability),
+            ("netdev throttled_down", Area::RateLimits),
+        ];
+        assert_eq!(areas, expected.map(|(set, area)| (set.to_string(), area)));
     }
 
     #[test]

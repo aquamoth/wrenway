@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::render::nftables::{Data, Element, Ruleset, SetKey, TABLE};
+use crate::{
+    drift::Area,
+    render::nftables::{Data, Element, Ruleset, SetKey, TABLE},
+};
 
 /// The ruleset as listed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -78,9 +81,11 @@ pub fn firewall(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing
     by_set(rendered, baseline, seen).into_iter().map(|(_, difference)| difference).collect()
 }
 
-/// As [`firewall`], each difference with the name of the set or map it is about, if it is about
-/// one: the drift loop tells the areas that share the ruleset apart by it.
-pub fn by_set(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) -> Vec<(Option<String>, String)> {
+/// As [`firewall`], each difference with the area it is reported in, which the drift loop tells
+/// the areas that share the ruleset apart by: the area of the set or map it is about (the one that
+/// rendered it), or the reachability area's for a difference in the tables, chains or rules, which
+/// the reachability area's rules make up most of.
+pub fn by_set(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) -> Vec<(Area, String)> {
     let mut differences = Vec::new();
     let mut about_sets = Vec::new();
     let ours: BTreeSet<(String, String)> =
@@ -115,9 +120,9 @@ pub fn by_set(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) 
             }
         }
     }
-    for (key, desired) in rendered.elements() {
-        let at = listed_key(&key);
-        let mut about = |difference: String| about_sets.push((Some(at.2.clone()), difference));
+    for (key, set) in rendered.sets() {
+        let (at, desired) = (listed_key(&key), &set.elements);
+        let mut about = |difference: String| about_sets.push((set.area, difference));
         let Some(listed) = seen.elements.get(&at) else {
             if baseline.is_none() {
                 about(format!("the set {} is missing", name(&at)));
@@ -131,7 +136,7 @@ pub fn by_set(rendered: &Ruleset, baseline: Option<&Structure>, seen: &Listing) 
             about(format!("{} has {element}, which isn't the HAL's", name(&at)));
         }
     }
-    differences.into_iter().map(|d| (None, d)).chain(about_sets).collect()
+    differences.into_iter().map(|d| (Area::Reachability, d)).chain(about_sets).collect()
 }
 
 impl Structure {
@@ -320,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn a_difference_in_a_set_names_the_set_and_one_in_the_rules_none() {
+    fn a_difference_is_reported_in_the_area_of_its_set_and_one_in_the_rules_in_reachability() {
         let (rendered, seen) = recorded();
         let mut edited = seen.clone();
         let input = ("inet".to_string(), "wrenway".to_string(), "input".to_string());
@@ -330,8 +335,8 @@ mod tests {
         assert_eq!(
             by_set(&rendered, Some(&seen.structure), &edited),
             [
-                (None, "the rules of inet wrenway input aren't as the HAL loaded them".to_string()),
-                (Some("paused".to_string()), "bridge wrenway paused lacks 02:00:00:00:00:02".to_string()),
+                (Area::Reachability, "the rules of inet wrenway input aren't as the HAL loaded them".to_string()),
+                (Area::Reachability, "bridge wrenway paused lacks 02:00:00:00:00:02".to_string()),
             ]
         );
     }

@@ -315,6 +315,20 @@ async fn before_the_admin_password_anyone_restores_with_the_files_password() {
 }
 
 #[tokio::test]
+async fn before_activate_a_file_whose_store_doesnt_open_is_refused_and_nothing_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    // A whole, encrypted file whose store is only the start of an SQLite database: the file opens,
+    // but the core couldn't start on what it holds.
+    let file = configuration::export(b"SQLite format 3\0", None, PASSWORD);
+
+    let (status, refused) = core.client.restore(RESTORE, &file, PASSWORD, None).await;
+
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_a_configuration")));
+    assert!(!under_way(dir.path()), "nothing is put in place");
+}
+
+#[tokio::test]
 async fn a_file_made_by_a_newer_wrenway_is_refused() {
     let core = TestCore::start_on(&tempfile::tempdir().unwrap().path().join("store.sqlite")).await;
     let file = file_of_another_router(PASSWORD, "laptop").await;
@@ -326,6 +340,21 @@ async fn a_file_made_by_a_newer_wrenway_is_refused() {
 
     assert_eq!((status, refused["code"].as_str()), (422, Some("too_new")));
     assert_eq!(refused["message"], "This file was made by a newer version of Wrenway: update this router first.");
+}
+
+#[tokio::test]
+async fn the_recovery_refuses_a_device_not_alone_before_it_reads_the_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = activated_on(dir.path()).await;
+    // A form a restore couldn't read: it has no password. Refused for who sends it, it is never read.
+    let file = reqwest::multipart::Part::bytes(vec![0; 1024]).file_name("wrenway-configuration.age");
+    let form = reqwest::multipart::Form::new().part("file", file);
+
+    let answer = core.anonymous().write(reqwest::Method::POST, RESTORE_ALONE).multipart(form).send().await.unwrap();
+
+    assert_eq!(answer.status(), 422);
+    let refused: Value = answer.json().await.unwrap();
+    assert_eq!(refused["code"], "not_alone");
 }
 
 #[tokio::test]

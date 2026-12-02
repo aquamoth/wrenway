@@ -584,7 +584,7 @@ fn needs() -> Result<(), String> {
     for (program, package) in programs {
         if Command::new(program).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             return Err(format!(
-                "{program} is missing (on Debian and Ubuntu, package {package}); see \"The hands-on lab\" in docs/development.md"
+                "{program} is missing (on Debian and Ubuntu, package {package}); see docs/development/lab.md"
             ));
         }
     }

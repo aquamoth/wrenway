@@ -13,7 +13,8 @@
 // order, with the same id as its variant of `Step` in the core (crates/core/src/state/setup.rs).
 // The build fails while a step the core knows has no page here. A page gets `StepProps` and puts
 // its buttons in the action bar with `<StepActions>` (step.tsx); its Next calls `next()` once the
-// step's work is saved.
+// step's work is saved. It opens a bottom sheet with `useOpenSheet()` (ui/sheets.tsx), as the daily
+// view does: each step holds its own, so its sheets go with it.
 //
 // **Which steps the wizard has** is the appliance's to say (`setup.status.steps`): the Wi-Fi step
 // only once there is Wi-Fi to configure, which trusting an access point on the scan step brings. The
@@ -23,8 +24,9 @@
 import { useState, type ComponentType } from 'react'
 import { api, type Setup, type Step } from '../api/client'
 import { useLive } from '../api/live'
+import { write } from '../api/write'
 import { cx } from '../ui/cx'
-import { refuse } from '../ui/Refusal'
+import { SheetHost } from '../ui/sheets'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 import { CheckStep } from './check/CheckStep'
@@ -68,12 +70,11 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
   }
 
   const go = async (to: number) => {
-    const { data, error } = await api.PATCH('/api/v1/setup', { body: { spec: { step: steps[to].id } } })
-    // Activated from another browser meanwhile: the wizard is gone, so leave it.
-    if (error?.code === 'activated') await refresh()
-    // A move that didn't get through in time stays where it is, and says so; nothing that comes
+    // Activated from another browser meanwhile: the wizard is gone, so leave it, with no word. A move
+    // refused, or that didn't get through in time, stays where it is, and says so; nothing that comes
     // later moves the page (api/client.ts).
-    else if (error) refuse(error.message)
+    const { data, refusal } = await write(api.PATCH('/api/v1/setup', { body: { spec: { step: steps[to].id } } }), { report: (refusal) => refusal.code !== 'activated' })
+    if (refusal?.code === 'activated') await refresh()
     if (!data) return false
     setDirection(to < at ? 'back' : 'next')
     onChange(data)
@@ -96,7 +97,9 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
           <h1 className="mt-8 text-center text-3xl font-bold">{title}</h1>
           <div className="mt-8 flex-1 pb-8">
             <ActionSlot.Provider value={bar}>
-              <Page setup={setup} next={() => go(Math.min(at + 1, steps.length - 1))} refresh={refresh} />
+              <SheetHost>
+                <Page setup={setup} next={() => go(Math.min(at + 1, steps.length - 1))} refresh={refresh} />
+              </SheetHost>
             </ActionSlot.Provider>
           </div>
         </div>

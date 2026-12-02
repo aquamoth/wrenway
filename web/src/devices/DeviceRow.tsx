@@ -1,20 +1,22 @@
 // One device in a list (docs/design/interaction.md): its icon, its name (tagged "this device" when the
 // appliance says this page is on it), a status line with whether it is on the network now, the pill of
-// its access group where the list mixes groups, and a chevron. A tap opens its bottom sheet.
+// its access group where the list mixes groups, and a chevron. A tap opens its bottom sheet. On first
+// boot's Devices step (`firstBoot`) nothing is routed yet, so it has no status line, and its sheet
+// only names it and places it in a group (./DeviceSheet.tsx).
 import type { Device } from '../api/client'
-import { useOpenSheet } from '../daily/sheets'
 import { GroupPill } from '../groups/GroupPill'
 import { cx } from '../ui/cx'
+import { useOpenSheet } from '../ui/sheets'
 import { DeviceSheet } from './DeviceSheet'
 import { ThisDeviceTag } from './ThisDeviceTag'
 
-export function DeviceRow({ device, showGroup = false }: { device: Device; showGroup?: boolean }) {
+export function DeviceRow({ device, showGroup = false, firstBoot = false }: { device: Device; showGroup?: boolean; firstBoot?: boolean }) {
   const openSheet = useOpenSheet()
   const { online } = device.status
   return (
     <button
       type="button"
-      onClick={() => openSheet((sheet) => <DeviceSheet id={device.id} {...sheet} />)}
+      onClick={() => openSheet((sheet) => <DeviceSheet id={device.id} firstBoot={firstBoot} {...sheet} />)}
       className="flex min-h-14 w-full items-center gap-3 py-2 text-left active:bg-slate-50"
     >
       <span className="w-8 text-center text-2xl" aria-hidden="true">❔</span>
@@ -23,7 +25,7 @@ export function DeviceRow({ device, showGroup = false }: { device: Device; showG
           {device.spec.name}{' '}
           <ThisDeviceTag device={device} />
         </span>
-        <span className={cx('block truncate text-xs', online ? 'text-emerald-700' : 'text-slate-500')}>{online ? 'Online' : 'Offline'}</span>
+        {!firstBoot && <span className={cx('block truncate text-xs', online ? 'text-emerald-700' : 'text-slate-500')}>{online ? 'Online' : 'Offline'}</span>}
       </span>
       {showGroup && <GroupPill id={device.spec.group} />}
       <span className="text-xl text-slate-300" aria-hidden="true">›</span>

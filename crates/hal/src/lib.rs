@@ -60,7 +60,9 @@ pub use areas::{
 };
 pub use error::HalError;
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
-pub use observation::{Drift, Heard, HeardAddress, Lease, Observation, Presence, Upstream, UpstreamLease};
+pub use observation::{
+    Drift, Heard, HeardAddress, Lease, Observation, Presence, Upstream, UpstreamLease, live_until_behind,
+};
 pub use time::{ClockReading, Time};
 
 use async_trait::async_trait;
@@ -122,8 +124,9 @@ pub trait Hal: Send + Sync {
     async fn now(&self) -> Result<ClockReading, HalError>;
 
     /// The observation stream: first what the HAL knows now (the current leases, and what each port
-    /// sees upstream), then each new thing it sees, as it happens. It ends only when the HAL goes
-    /// away.
+    /// sees upstream), then each new thing it sees, as it happens. It ends when the HAL goes away,
+    /// and when the observer fell behind and missed something ([`live_until_behind`]): either way
+    /// the core observes again and hands every area over again.
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError>;
 
     /// Area: networks. Converge to this whole desired state.

@@ -112,6 +112,13 @@ impl State {
     pub fn password_saved(&self) -> bool {
         !self.accounts.is_empty()
     }
+
+    /// Every access group there is, in the order they are offered: the one place that says which
+    /// groups exist, which a device, a schedule or a switch may name and clients list. So far these
+    /// are the built-in ones, whatever the state; a group owners make of their own comes in here.
+    pub fn group_ids(&self) -> Vec<GroupId> {
+        GroupId::built_in().to_vec()
+    }
 }
 
 /// The longest name a device or an access group can have, in characters.

@@ -1,0 +1,343 @@
+//! What is plugged into the box's ports on the LAN side: clients with a fixed address or asking by
+//! DHCP, unmanaged switches with clients behind them, another router, and a port's NIC pulled out
+//! and plugged back in.
+
+use super::{TESTBED, Testbed, UDHCPC_SCRIPT};
+
+/// Another router, such as an old one left on the LAN side: its own address, which it names the
+/// router in the offers its DHCP server makes, from `192.0.2.100` up.
+pub const FOREIGN_ROUTER: &str = "192.0.2.1";
+
+/// The foreign router's hardware address.
+const FOREIGN_ROUTER_HARDWARE: &str = "02:00:00:00:01:01";
+
+/// The leases the foreign router's DHCP server has handed out, inside the container.
+pub(super) const FOREIGN_LEASES: &str = "/run/wrenway-testbed/old-router.leases";
+
+impl Testbed {
+    /// Plugs a client into `port`: a device of its own (a network namespace named `name`) with
+    /// `hardware_address`, at the fixed `address` (with its prefix, `192.0.2.10/24`), on `eth0`,
+    /// routing through `router`, the box's address on the LAN.
+    pub async fn plug_client(
+        &self,
+        port: u32,
+        name: &str,
+        hardware_address: &str,
+        address: &str,
+        router: &str,
+    ) -> Client {
+        let client = self.plug_device(port, name, hardware_address).await;
+        self.run(&format!(
+            "nsenter --net=/run/netns/{name} sh -ec '\
+               ip address add {address} dev eth0\n\
+               ip route add default via {router}'\n"
+        ))
+        .await;
+        client
+    }
+
+    /// Plugs a client into `port` that gets its address by DHCP, as most devices do: a device of
+    /// its own (a network namespace named `name`) with `hardware_address` on `eth0`, and no address
+    /// until it asks for one ([`Testbed::ask_for_address`]).
+    pub async fn plug_dhcp_client(&self, port: u32, name: &str, hardware_address: &str) -> Client {
+        self.plug_device(port, name, hardware_address).await
+    }
+
+    /// Plugs a client into `port` that asks for an address by DHCP each time its link comes up, as
+    /// a laptop does, and again every few seconds until it has one: a device of its own (a network
+    /// namespace named `name`) with `hardware_address`, which keeps its address while its link is
+    /// down. [`Testbed::address`] is its address now, and [`Testbed::link_drops`] how often its link
+    /// went down.
+    pub async fn plug_dhcp_client_that_follows_its_link(
+        &self,
+        port: u32,
+        name: &str,
+        hardware_address: &str,
+    ) -> Client {
+        let client = self.plug_device(port, name, hardware_address).await;
+        self.run(&format!(
+            "set -e\n\
+             cat > {TESTBED}/follow-{name} <<'EOF'\n\
+             up=no leased=no\n\
+             while :; do\n\
+               if ip -o link show eth0 | grep -q LOWER_UP; then\n\
+                 up=yes\n\
+                 if [ $leased = no ]; then\n\
+                   busybox udhcpc -i eth0 -f -q -n -t 3 -T 1 -x hostname:{name} -s {UDHCPC_SCRIPT} \
+                     > /dev/null 2>&1 && leased=yes\n\
+                 fi\n\
+               else\n\
+                 [ $up = no ] || echo down >> {TESTBED}/{name}.drops\n\
+                 up=no leased=no\n\
+               fi\n\
+               sleep 0.2\n\
+             done\n\
+             EOF\n\
+             systemd-run --quiet --unit=wrenway-testbed-{name} \
+               nsenter --net=/run/netns/{name} sh {TESTBED}/follow-{name}\n"
+        ))
+        .await;
+        client
+    }
+
+    /// The IPv4 address `client` holds now, without its prefix, if it holds one.
+    pub async fn address(&self, client: &Client) -> Option<String> {
+        let out = self.run(&format!("nsenter --net=/run/netns/{} ip -4 -o address show dev eth0\n", client.name)).await;
+        let address = out.split_whitespace().skip_while(|word| *word != "inet").nth(1)?;
+        address.split('/').next().map(String::from)
+    }
+
+    /// How often the link of `client` went down, since it was plugged in by
+    /// [`Testbed::plug_dhcp_client_that_follows_its_link`].
+    pub async fn link_drops(&self, client: &Client) -> usize {
+        self.run(&format!("cat {TESTBED}/{}.drops 2> /dev/null || true\n", client.name)).await.lines().count()
+    }
+
+    /// `client` asks for an address by DHCP (busybox's `udhcpc`), giving its name as its host name,
+    /// and takes the one it gets, with the router it names: that address, or `None` when no DHCP server answered within nine
+    /// seconds. (Before it offers an address for the first time, dnsmasq pings it and waits three
+    /// seconds for an answer.) It doesn't release the lease.
+    pub async fn ask_for_address(&self, client: &Client) -> Option<String> {
+        let name = &client.name;
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{name} busybox udhcpc -i eth0 -f -q -n -t 3 -T 3 \
+                   -x hostname:{name} -s {UDHCPC_SCRIPT} || true\n"
+            ))
+            .await;
+        out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)
+    }
+
+    /// `client` leaves the network, as a phone that walks out of an access point's range: its
+    /// cable stays in, but nothing answers at its address any more.
+    pub async fn leave(&self, client: &Client) {
+        self.run(&format!("nsenter --net=/run/netns/{} ip address flush dev eth0\n", client.name)).await;
+    }
+
+    /// A device of its own, a network namespace named `name`, plugged into `port`, with
+    /// `hardware_address` on `eth0`, up, and no address yet.
+    pub(super) async fn plug_device(&self, port: u32, name: &str, hardware_address: &str) -> Client {
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/unplugged ip link set cable{port} netns {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set cable{port} name eth0\n\
+               ip link set eth0 address {hardware_address}\n\
+               ip link set eth0 up\n\
+               ip link set lo up'\n\
+             {}",
+            until_forwarding(None, &format!("wp{port}"))
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// Plugs an unmanaged switch into `port`: a namespace of its own (`switchN`) holding a plain
+    /// bridge, which clients are plugged into ([`Testbed::plug_client_into`]). Clients behind the
+    /// same switch reach each other without the box, as they would at home. Like an unmanaged
+    /// switch, it has no IP of its own and says nothing itself: IPv6 is off in its namespace, none
+    /// of its interfaces joins a multicast group, and its bridge doesn't snoop multicast, since a
+    /// snooping Linux bridge joins the snoopers' group (224.0.0.106) and sends an IGMP report from
+    /// its own hardware address whenever it comes up, `multicast off` or not.
+    pub async fn plug_switch(&self, port: u32) -> Switch {
+        let name = format!("switch{port}");
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6\n\
+               echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6'\n\
+             nsenter --net=/run/netns/unplugged ip link set cable{port} netns {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link add br0 type bridge mcast_snooping 0\n\
+               ip link set br0 multicast off\n\
+               ip link set cable{port} multicast off master br0\n\
+               ip link set cable{port} up\n\
+               ip link set br0 up'\n\
+             {}{}",
+            until_forwarding(None, &format!("wp{port}")),
+            until_forwarding(Some(&name), &format!("cable{port}"))
+        ))
+        .await;
+        Switch { name, port }
+    }
+
+    /// `switch` is switched off and on again, as a power cut does to it: its bridge goes down and
+    /// comes up again, its cable to the box still in. Whatever a switch says when it comes up, the
+    /// box then hears for sure.
+    pub async fn restart_switch(&self, switch: &Switch) {
+        let Switch { name, port } = switch;
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set br0 down\n\
+               ip link set br0 up'\n\
+             {}",
+            until_forwarding(Some(name), &format!("cable{port}"))
+        ))
+        .await;
+    }
+
+    /// `switch` starts to speak spanning tree, as a managed switch does: every two seconds it sends a
+    /// BPDU out of each of its ports, from that port's own hardware address, to the bridges' group
+    /// address, which no bridge passes on. Nothing behind it needs to talk for the box to hear it.
+    pub async fn speak_spanning_tree(&self, switch: &Switch) {
+        self.run(&format!("nsenter --net=/run/netns/{} ip link set br0 type bridge stp_state 1\n", switch.name)).await;
+    }
+
+    /// Plugs a client into `switch`, as [`Testbed::plug_client`] plugs one into a port. `name` has
+    /// at most 12 characters.
+    pub async fn plug_client_into(
+        &self,
+        switch: &Switch,
+        name: &str,
+        hardware_address: &str,
+        address: &str,
+        router: &str,
+    ) -> Client {
+        let switch = &switch.name;
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/{switch} sh -ec '\
+               ip link add sw-{name} type veth peer name eth0 netns {name}\n\
+               ip link set sw-{name} multicast off master br0\n\
+               ip link set sw-{name} up'\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set eth0 address {hardware_address}\n\
+               ip address add {address} dev eth0\n\
+               ip link set eth0 up\n\
+               ip link set lo up\n\
+               ip route add default via {router}'\n\
+             {}",
+            until_forwarding(Some(switch), &format!("sw-{name}"))
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// Plugs a client into `switch` that gets its address by DHCP, as [`Testbed::plug_dhcp_client`]
+    /// plugs one into a port: no address until it asks for one ([`Testbed::ask_for_address`]).
+    /// `name` has at most 12 characters.
+    pub async fn plug_dhcp_client_into(&self, switch: &Switch, name: &str, hardware_address: &str) -> Client {
+        let switch = &switch.name;
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/{switch} sh -ec '\
+               ip link add sw-{name} type veth peer name eth0 netns {name}\n\
+               ip link set sw-{name} multicast off master br0\n\
+               ip link set sw-{name} up'\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set eth0 address {hardware_address}\n\
+               ip link set eth0 up\n\
+               ip link set lo up'\n\
+             {}",
+            until_forwarding(Some(switch), &format!("sw-{name}"))
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// Starts recording every DHCP answer (a datagram from port 67: an offer, an ACK or a NAK) that
+    /// the box sends out of `port`, at the far end of its cable, in the switch plugged into it
+    /// ([`Self::plug_switch`]). [`Self::dhcp_answers_from`] says what it recorded.
+    pub async fn record_dhcp_answers_from(&self, port: u32) {
+        self.run(&format!(
+            "set -e\n\
+             mkdir -p {TESTBED}\n\
+             systemd-run --quiet --unit=wrenway-answers-{port} nsenter --net=/run/netns/switch{port} \
+               tcpdump -Z root -U -n -Q in -i cable{port} -w {TESTBED}/answers-{port}.pcap 'udp src port 67'\n\
+             for i in $(seq 50); do \
+               journalctl -q -o cat -u wrenway-answers-{port} | grep -q 'listening on' && exit 0; sleep 0.1; \
+             done\n\
+             echo the recording never started; exit 1\n"
+        ))
+        .await;
+    }
+
+    /// The DHCP answers the box sent out of `port` since [`Self::record_dhcp_answers_from`] started,
+    /// one line each, as `tcpdump` prints them: none, when it sent none.
+    pub async fn dhcp_answers_from(&self, port: u32) -> String {
+        self.run(&format!(
+            "systemctl stop wrenway-answers-{port}\n\
+             tcpdump -n -r {TESTBED}/answers-{port}.pcap 2>/dev/null\n"
+        ))
+        .await
+    }
+
+    /// Pulls `port`'s NIC out of the box, as a USB NIC unplugged: its interface, `wpN`, is gone, and
+    /// the far end of its cable with it. Whatever the cable led to keeps its place.
+    pub async fn unplug_nic(&self, port: u32) {
+        self.run(&format!("ip link del wp{port}\n")).await;
+    }
+
+    /// Plugs `port`'s NIC back in, after [`Self::unplug_nic`], its cable leading to `switch` again:
+    /// the kernel makes a new interface with the same name, `wpN`, with nothing of the old one's.
+    pub async fn plug_nic_back(&self, port: u32, switch: &Switch) {
+        let switch = &switch.name;
+        self.run(&format!(
+            "set -e\n\
+             ip link add wp{port} type veth peer name cable{port} netns {switch}\n\
+             nsenter --net=/run/netns/{switch} sh -ec '\
+               ip link set cable{port} master br0\n\
+               ip link set cable{port} up'\n\
+             {}",
+            until_forwarding(Some(switch), &format!("cable{port}"))
+        ))
+        .await;
+    }
+
+    /// Plugs another router into `port`, as an owner who leaves an old router on the LAN side does:
+    /// a namespace, `old-router`, at [`FOREIGN_ROUTER`], whose DHCP server hands out addresses from
+    /// `192.0.2.100` up, naming itself the router, and keeps the leases it handed out
+    /// ([`Self::foreign_router_leases`]).
+    pub async fn plug_foreign_router(&self, port: u32) -> Client {
+        let router = self.plug_device(port, "old-router", FOREIGN_ROUTER_HARDWARE).await;
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/old-router ip address add {FOREIGN_ROUTER}/24 dev eth0\n\
+             touch {FOREIGN_LEASES}\n\
+             systemd-run --quiet --unit=wrenway-old-router-dhcp nsenter --net=/run/netns/old-router \
+               dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
+                 --dhcp-range=192.0.2.100,192.0.2.199,10m --dhcp-option=option:router,{FOREIGN_ROUTER} \
+                 --dhcp-leasefile={FOREIGN_LEASES} --pid-file= --log-dhcp\n"
+        ))
+        .await;
+        router
+    }
+
+    /// The leases the foreign router's DHCP server has handed out, one line each, as its lease file
+    /// has them: an offer it made is no lease until the device asks for it.
+    pub async fn foreign_router_leases(&self) -> String {
+        self.run(&format!("cat {FOREIGN_LEASES}")).await
+    }
+}
+
+/// A client: a device of its own, plugged into a port or a switch.
+#[derive(Debug, Clone)]
+pub struct Client {
+    pub(super) name: String,
+}
+
+/// An unmanaged switch, plugged into a port.
+#[derive(Debug, Clone)]
+pub struct Switch {
+    pub(super) name: String,
+    /// The box's port its cable leads to.
+    port: u32,
+}
+
+/// A shell line that waits, for up to two seconds, until `interface` (in the namespace `namespace`,
+/// or the box's own with `None`) forwards, when it is a bridge's port. A port whose carrier just
+/// came on forwards only once the kernel's link watch has seen the carrier, which may take up to a
+/// second; until then the bridge drops what it would send there, such as a client's first ARP.
+pub(super) fn until_forwarding(namespace: Option<&str>, interface: &str) -> String {
+    let enter = namespace.map(|n| format!("nsenter --net=/run/netns/{n} ")).unwrap_or_default();
+    format!(
+        "for i in $(seq 100); do l=$({enter}bridge link show dev {interface}); \
+           case \"$l\" in *'state forwarding'*|'') break ;; esac; \
+           sleep 0.02; done\n"
+    )
+}

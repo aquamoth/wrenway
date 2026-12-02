@@ -109,15 +109,15 @@ pub async fn networks_drifted(os: &Os) -> Result<Vec<String>, String> {
     Ok(readback::networks_drifted(os, &tools::seen().await?))
 }
 
-/// How the ruleset differs from `ruleset` now, for the drift loop, each difference with the set it
-/// is about ([`readback::nftables::by_set`]). None before the HAL first loaded it in this run: until
+/// How the ruleset differs from `ruleset` now, for the drift loop, each difference with the area it
+/// is reported in ([`readback::nftables::by_set`]). None before the HAL first loaded it in this run: until
 /// then it stands as the HAL found it. The chains in `held` (a gone port's,
 /// [`crate::render::black_hole::gone_chains`]) are left out, there or not.
 pub async fn firewall_drifted(
     ruleset: &Ruleset,
     converged: &Converged,
     held: &BTreeSet<(String, String, String)>,
-) -> Result<Option<Vec<(Option<String>, String)>>, String> {
+) -> Result<Option<Vec<(crate::drift::Area, String)>>, String> {
     let Some(loaded) = &converged.firewall else { return Ok(None) };
     let mut seen = tools::nft_listing().await?;
     seen.structure = seen.structure.without(held);
