@@ -315,6 +315,20 @@ async fn before_the_admin_password_anyone_restores_with_the_files_password() {
 }
 
 #[tokio::test]
+async fn before_activate_a_file_whose_store_doesnt_open_is_refused_and_nothing_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    // A whole, encrypted file whose store is only the start of an SQLite database: the file opens,
+    // but the core couldn't start on what it holds.
+    let file = configuration::export(b"SQLite format 3\0", None, PASSWORD);
+
+    let (status, refused) = core.client.restore(RESTORE, &file, PASSWORD, None).await;
+
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_a_configuration")));
+    assert!(!under_way(dir.path()), "nothing is put in place");
+}
+
+#[tokio::test]
 async fn a_file_made_by_a_newer_wrenway_is_refused() {
     let core = TestCore::start_on(&tempfile::tempdir().unwrap().path().join("store.sqlite")).await;
     let file = file_of_another_router(PASSWORD, "laptop").await;

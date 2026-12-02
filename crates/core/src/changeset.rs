@@ -111,6 +111,26 @@ pub struct Made {
 }
 
 impl Operation {
+    /// Whether what it does depends on the time: a schedule's blocks, and which overrides last, are
+    /// told by the HAL's clock, and the last reading may be from the last alarm, hours ago. So once
+    /// such a change is saved, the clock is read afresh to work out what follows; any other needs no
+    /// HAL to be made.
+    pub fn reads_the_time(&self) -> bool {
+        matches!(
+            self,
+            Operation::CreateSchedule { .. }
+                | Operation::UpdateSchedule { .. }
+                | Operation::DeleteSchedule { .. }
+                | Operation::OverrideBlock { .. }
+        )
+    }
+
+    /// Whether it is worked out at the time it is made, so the clock is read afresh before: an
+    /// override names a block, and whether that block runs now decides what the override does.
+    pub fn worked_out_now(&self) -> bool {
+        matches!(self, Operation::OverrideBlock { .. })
+    }
+
     /// `state` with this operation made, or why it can't be made. `None` when it changes nothing,
     /// such as a rename to the name a device has: then nothing is saved.
     pub fn apply(&self, state: &State, context: &Context) -> Result<Option<Made>, Refusal> {

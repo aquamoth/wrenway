@@ -4,7 +4,7 @@
 //!
 //! History starts at Activate ([`Engine::activate`]), which saves revision 1. The wizard's saves
 //! before it are not revisions; from Activate on, every change people make is one, the way
-//! [`Engine::commit`] says.
+//! [`Engine::make`] says.
 //!
 //! **The confirm window.** A risky change (the rules decide which: a rollback, the WAN, a group's
 //! management access) is applied at once and stays pending for [`CONFIRM_WITHIN`], by the HAL's
@@ -102,7 +102,7 @@ pub enum Changed {
     Devices(Vec<Device>),
     Group(Group),
     Wan(Wan),
-    /// A new revision: every change people make from Activate on is one (see [`Engine::commit`]).
+    /// A new revision: every change people make from Activate on is one (see [`Engine::make`]).
     Revision(Revision),
     Schedule(Schedule),
     /// Every schedule, as they are now: after one is deleted, so that clients drop it.
@@ -346,18 +346,11 @@ impl Engine {
     /// WAN stays on that port whatever the ports see, and the HAL is handed the new WAN at once. The
     /// change is saved before this returns, so it survives a restart.
     pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch, by: Option<Author>) -> Result<Wan, Error> {
-        let mut conn = self.connection.lock().await;
-        let before = self.store().state()?;
-        let ports = self.ports().clone();
         let operation = Operation::UpdateWan { id: id.clone(), spec: patch.clone() };
-        let context = changeset::Context { ports: ports.as_ref(), ..Default::default() };
-        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
-            return Ok(find_wan(derive::wans(&before, ports.as_ref()), id)?);
-        };
-        let desired = self.commit(&mut conn, by, &state, summary).await?;
-        let wan = find_wan(derive::wans(&state, ports.as_ref()), id)?;
-        self.saved(&mut conn, desired, Changed::Wan(wan.clone())).await;
-        Ok(wan)
+        self.write(operation, by, None, |engine, _, state| {
+            Ok(find_wan(derive::wans(state, engine.ports().as_ref()), id)?)
+        })
+        .await
     }
 
     /// Changes what people set for a device. The change is saved before this returns. `caller` is the
@@ -370,22 +363,14 @@ impl Engine {
         by: Option<Author>,
         caller: Option<&DeviceId>,
     ) -> Result<Device, Error> {
-        let mut conn = self.connection.lock().await;
-        let (seen, before) = {
-            let store = self.store();
-            (store.seen_devices()?, store.state()?)
-        };
         let operation = Operation::UpdateDevice { id: id.clone(), spec: patch.clone() };
-        let context = changeset::Context { seen: &seen, ..Default::default() };
-        let made = operation.apply(&before, &context)?;
-        let seen = seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_device(id))?;
-        let Some(Made { state, summary }) = made else {
-            return Ok(derive::device(&before, seen, &self.online()));
-        };
-        let desired = self.commit_change(&mut conn, by, &state, summary, false, caller).await?;
-        let device = derive::device(&state, seen, &self.online());
-        self.saved(&mut conn, desired, Changed::Device(device.clone())).await;
-        Ok(device)
+        self.write(operation, by, caller, |engine, _, state| engine.device_in(state, id)).await
+    }
+
+    /// Device `id` as it is in `state`.
+    fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
+        let seen = self.store().seen_device(id)?.ok_or_else(|| no_device(id))?;
+        Ok(derive::device(state, &seen, &self.online()))
     }
 
     /// Every access group, in the order they are offered.
@@ -407,17 +392,11 @@ impl Engine {
         by: Option<Author>,
         caller: Option<&DeviceId>,
     ) -> Result<Group, Error> {
-        let mut conn = self.connection.lock().await;
-        let before = self.store().state()?;
         let operation = Operation::UpdateGroup { id: id.clone(), spec: patch.clone() };
-        let context = changeset::Context::default();
-        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
-            return Ok(derive::group(&before, id, self.now().as_ref()).ok_or_else(|| no_group(id))?);
-        };
-        let desired = self.commit_change(&mut conn, by, &state, summary, false, caller).await?;
-        let group = derive::group(&state, id, self.now().as_ref()).ok_or_else(|| no_group(id))?;
-        self.saved(&mut conn, desired, Changed::Group(group.clone())).await;
-        Ok(group)
+        self.write(operation, by, caller, |engine, _, state| {
+            Ok(derive::group(state, id, engine.now().as_ref()).ok_or_else(|| no_group(id))?)
+        })
+        .await
     }
 
     /// Deletes an access group, or says why it can't be. A built-in group can't be deleted, and so
@@ -442,16 +421,17 @@ impl Engine {
     /// Creates a schedule with this spec, under an id of the appliance's own. It is saved before this
     /// returns, and its blocks take effect at once: when one runs now, its groups' internet goes off.
     pub async fn create_schedule(&self, spec: &ScheduleSpec, by: Option<Author>) -> Result<Schedule, Error> {
-        let mut conn = self.connection.lock().await;
-        let before = self.store().state()?;
-        let id = ScheduleId::next(before.schedules.keys());
         let operation = Operation::CreateSchedule { spec: spec.clone() };
-        let context = changeset::Context::default();
-        let Made { state, summary } =
-            operation.apply(&before, &context)?.expect("a new schedule always changes the state");
-        self.commit(&mut conn, by, &state, summary).await?;
-        self.schedule_saved(&mut conn, &before, &state).await;
-        Ok(derive::schedule(&state, &id, self.now().as_ref()).ok_or_else(|| no_schedule(&id))?)
+        self.write(operation, by, None, |engine, before, state| {
+            let id = ScheduleId::next(before.schedules.keys());
+            Ok(derive::schedule(state, &id, engine.now().as_ref()).ok_or_else(|| no_schedule(&id))?)
+        })
+        .await
+    }
+
+    /// Schedule `id` as it is in `state`, by the last reading of the HAL's clock.
+    fn schedule_in(&self, state: &state::State, id: &ScheduleId) -> Result<Schedule, Error> {
+        Ok(derive::schedule(state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
     }
 
     /// Changes what people set for a schedule: its name, its groups, its blocks, or whether it is
@@ -462,31 +442,13 @@ impl Engine {
         patch: &ScheduleSpecPatch,
         by: Option<Author>,
     ) -> Result<Schedule, Error> {
-        let mut conn = self.connection.lock().await;
-        let before = self.store().state()?;
         let operation = Operation::UpdateSchedule { id: id.clone(), spec: patch.clone() };
-        let now = self.now();
-        let context = changeset::Context { now: now.as_ref(), ..Default::default() };
-        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
-            return self.schedule(id);
-        };
-        self.commit(&mut conn, by, &state, summary).await?;
-        self.schedule_saved(&mut conn, &before, &state).await;
-        Ok(derive::schedule(&state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
+        self.write(operation, by, None, |engine, _, state| engine.schedule_in(state, id)).await
     }
 
     /// Deletes a schedule: whatever it turned off comes back on at once.
     pub async fn delete_schedule(&self, id: &ScheduleId, by: Option<Author>) -> Result<(), Error> {
-        let mut conn = self.connection.lock().await;
-        let before = self.store().state()?;
-        let operation = Operation::DeleteSchedule { id: id.clone() };
-        let now = self.now();
-        let context = changeset::Context { now: now.as_ref(), ..Default::default() };
-        let Made { state, summary } =
-            operation.apply(&before, &context)?.expect("deleting a schedule always changes the state");
-        self.commit(&mut conn, by, &state, summary).await?;
-        self.schedule_saved(&mut conn, &before, &state).await;
-        Ok(())
+        self.write(Operation::DeleteSchedule { id: id.clone() }, by, None, |_, _, _| Ok(())).await
     }
 
     /// Makes an override on one block of a schedule, named by when it starts as scheduled: skips it,
@@ -500,33 +462,8 @@ impl Engine {
         block: jiff::Timestamp,
         by: Option<Author>,
     ) -> Result<Schedule, Error> {
-        let mut conn = self.connection.lock().await;
-        let before = self.store().state()?;
         let operation = Operation::OverrideBlock { id: id.clone(), kind, block };
-        let now = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
-        let context = changeset::Context { now: now.as_ref(), ..Default::default() };
-        let Some(Made { state, summary }) = operation.apply(&before, &context)? else {
-            return self.schedule(id);
-        };
-        self.commit(&mut conn, by, &state, summary).await?;
-        self.schedule_saved(&mut conn, &before, &state).await;
-        Ok(derive::schedule(&state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
-    }
-
-    /// The end of every change to the schedules, once it is saved: the HAL's clock is read afresh,
-    /// so the blocks are worked out from the time now, the HAL is handed what follows, and clients
-    /// hear of every schedule and access group that changed with it.
-    async fn schedule_saved(&self, conn: &mut HalConnection, before: &state::State, after: &state::State) {
-        let earlier = self.now();
-        if let Some(reading) = self.read_clock(conn).await {
-            *self.clock() = Some(reading);
-        }
-        let changed = differences((before, earlier.as_ref()), (after, self.now().as_ref()));
-        match self.desired() {
-            Ok(desired) => hand_over_saved(conn, desired).await,
-            Err(e) => tracing::error!("the HAL wasn't handed the change: {e}"),
-        }
-        self.announce_all(changed);
+        self.write(operation, by, None, |engine, _, state| engine.schedule_in(state, id)).await
     }
 
     // ---- changesets: several operations at once ----
@@ -539,7 +476,8 @@ impl Engine {
     /// `caller` is the device the request comes from, when the core can tell.
     pub async fn preview(&self, changeset: &ChangesetSpec, caller: Option<&DeviceId>) -> Result<Preview, Error> {
         let conn = self.connection.lock().await;
-        let now = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
+        let fresh = self.read_clock_for(&conn, &changeset.operations).await;
+        let now = fresh.map(|r| r.now).or_else(|| self.now());
         let current = self.current()?;
         self.check_base(changeset, &current)?;
         let context = current.context(now.as_ref());
@@ -559,7 +497,7 @@ impl Engine {
                     summary: Some(made.summary),
                     warnings: rules::warnings(&change),
                     risky,
-                    // Every change made while a window is open joins it (see `commit`).
+                    // Every change made while a window is open joins it (see `commit_change`).
                     joins: self.confirm_window()?,
                 }
             }
@@ -569,7 +507,7 @@ impl Engine {
     }
 
     /// Applies a changeset: every one of its operations, in order, all or none, saved as one
-    /// revision through [`Engine::commit`], like any single change, so the rules and the confirm
+    /// revision through [`Engine::make`], like any single change, so the rules and the confirm
     /// window apply to it the same way. The HAL is handed what follows, and clients hear every
     /// device, access group, WAN and schedule that changed.
     ///
@@ -581,8 +519,8 @@ impl Engine {
         caller: Option<&DeviceId>,
     ) -> Result<AppliedChangeset, Error> {
         let mut conn = self.connection.lock().await;
-        // The time an override is worked out at, as for a single one.
-        let now = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
+        let fresh = self.read_clock_for(&conn, &changeset.operations).await;
+        let now = fresh.as_ref().map(|r| r.now.clone()).or_else(|| self.now());
         let current = self.current()?;
         self.check_base(changeset, &current)?;
         let before = &current.state;
@@ -594,31 +532,13 @@ impl Engine {
         let Some(Made { state, summary }) = made else {
             return Ok(applied(None, None));
         };
-        self.commit_change(&mut conn, by, &state, summary, false, caller).await?;
+        let change = Change { before, after: &state, summary, by, caller, rollback: false };
+        self.make(&mut conn, change, &changeset.operations, fresh).await?;
         // Under the connection lock nothing else saves a revision, so the newest is this one.
         let revision = match before.activated {
             true => self.store().latest_revisions(None, 1)?.pop(),
             false => None,
         };
-        // The devices, WANs, switches and access points, the Wi-Fi and the wizard's steps that changed;
-        // the access groups and schedules follow, with the HAL's clock read afresh, as after any change
-        // to the schedules.
-        let items: Vec<Changed> = self
-            .state_changed(before, &state)?
-            .into_iter()
-            .filter(|changed| {
-                matches!(
-                    changed,
-                    Changed::Device(_)
-                        | Changed::Wan(_)
-                        | Changed::Infrastructure(_)
-                        | Changed::Wifi(_)
-                        | Changed::Setup(_)
-                )
-            })
-            .collect();
-        self.schedule_saved(&mut conn, before, &state).await;
-        self.announce_all(items);
         let pending = self
             .confirm_window()?
             .filter(|window| revision.as_ref().is_some_and(|r| window.status.revisions.contains(r)));
@@ -658,26 +578,14 @@ impl Engine {
         patch: &InfrastructureSpecPatch,
         by: Option<Author>,
     ) -> Result<Infrastructure, Error> {
-        let mut conn = self.connection.lock().await;
-        let (seen, before) = {
-            let store = self.store();
-            (store.seen_infrastructure()?, store.state()?)
-        };
-        let (checks, online) = self.checks_and_online();
         let operation = Operation::UpdateInfrastructure { id: id.clone(), spec: patch.clone() };
-        let context = changeset::Context { infrastructure: &seen, checks: Some(&checks), ..Default::default() };
-        let made = operation.apply(&before, &context)?;
-        let seen = seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_infrastructure(id))?;
-        let Some(Made { state, summary }) = made else {
-            return Ok(derive::infrastructure_item(&before, seen, &checks, &online));
-        };
         // It places no device, so it hands the rules no caller.
-        let desired = self.commit(&mut conn, by, &state, summary).await?;
-        let item = derive::infrastructure_item(&state, seen, &checks, &online);
-        let changed = self.state_changed(&before, &state)?;
-        hand_over_saved(&mut conn, desired).await;
-        self.announce_all(changed);
-        Ok(item)
+        self.write(operation, by, None, |engine, _, state| {
+            let seen = engine.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
+            let (checks, online) = engine.checks_and_online();
+            Ok(derive::infrastructure_item(state, &seen, &checks, &online))
+        })
+        .await
     }
 
     // ---- the household's Wi-Fi ----
@@ -689,23 +597,14 @@ impl Engine {
     }
 
     /// Changes the household's Wi-Fi: its name, its password, or both. Refused while there is none
-    /// (404 `no_wifi`). It is saved the one way every change is ([`Engine::commit`]), a revision from
+    /// (404 `no_wifi`). It is saved the one way every change is ([`Engine::make`]), a revision from
     /// Activate on, and clients hear the Wi-Fi as it is now. Nothing reaches the HAL: the access points
     /// that serve it are set up by hand, and the owner sets the same on each.
     pub async fn update_wifi(&self, patch: &WifiSpecPatch, by: Option<Author>) -> Result<Wifi, Error> {
-        let mut conn = self.connection.lock().await;
-        let (before, seen) = {
-            let store = self.store();
-            (store.state()?, store.seen_infrastructure()?)
-        };
-        let made = Operation::UpdateWifi { spec: patch.clone() }.apply(&before, &changeset::Context::default())?;
-        let Some(Made { state, summary }) = made else {
-            return derive::wifi(&before, &seen).ok_or_else(|| no_wifi().into());
-        };
-        let desired = self.commit(&mut conn, by, &state, summary).await?;
-        let wifi = derive::wifi(&state, &seen).ok_or_else(no_wifi)?;
-        self.saved(&mut conn, desired, Changed::Wifi(Some(wifi.clone()))).await;
-        Ok(wifi)
+        self.write(Operation::UpdateWifi { spec: patch.clone() }, by, None, |engine, _, state| {
+            derive::wifi(state, &engine.store().seen_infrastructure()?).ok_or_else(|| no_wifi().into())
+        })
+        .await
     }
 
     /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
@@ -845,8 +744,8 @@ impl Engine {
         let (seen, new) = self.store().record_found_device(found, at)?;
         if new {
             let device = derive::device(&self.store().state()?, &seen, &self.online());
-            let desired = self.desired()?;
-            self.saved(&mut conn, desired, Changed::Device(device)).await;
+            hand_over_saved(&mut conn, self.desired()?).await;
+            self.announce(Changed::Device(device));
         }
         Ok(Recorded::Device(seen.id))
     }
@@ -929,7 +828,7 @@ impl Engine {
     /// the device driving setup already, nothing changes. Refused once the appliance is activated.
     pub async fn take_over(&self, caller: Option<&DeviceId>) -> Result<Setup, Error> {
         let mut conn = self.connection.lock().await;
-        let (setup, desired, before, state) = {
+        let (setup, before, state) = {
             let mut store = self.store();
             let before = store.state()?;
             state::check_wizard_open(&before)?;
@@ -945,39 +844,13 @@ impl Engine {
                 place = place.started_again();
                 store.save_wizard_place(&place)?;
             }
-            let ports = self.ports().clone().unwrap_or_default();
-            let desired = derive::desired(
-                &state,
-                &seen,
-                &store.seen_infrastructure()?,
-                &ports,
-                self.now().as_ref(),
-                self.since_boot(),
-                None,
-            );
-            (derive::setup(&state, &place), desired, before, state)
+            (derive::setup(&state, &place), before, state)
         };
-        // Clients hear of both devices and of setup. The first device's live sockets, their session
+        // Clients hear of both devices, then of setup. The first device's live sockets, their session
         // ended, close on the first of these.
-        self.setup_saved(&mut conn, (&before, &state), desired, setup.clone()).await?;
+        self.finish(&mut conn, &before, &state, None).await?;
+        self.announce(Changed::Setup(setup.clone()));
         Ok(setup)
-    }
-
-    /// What follows a change of the state saved in first boot that moves who drives setup (the
-    /// password saved, a takeover): like any change of the state, the HAL is handed what follows from
-    /// it, and clients hear every device that changed, then `setup` as it is now.
-    async fn setup_saved(
-        &self,
-        conn: &mut HalConnection,
-        (before, after): (&state::State, &state::State),
-        desired: Desired,
-        setup: Setup,
-    ) -> Result<(), Error> {
-        let changed = self.state_changed(before, after);
-        hand_over_saved(conn, desired).await;
-        self.announce_all(changed?);
-        self.announce(Changed::Setup(setup));
-        Ok(())
     }
 
     /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
@@ -989,18 +862,18 @@ impl Engine {
     /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
     /// that connects later gets it.
     ///
-    /// From then on every change people make is a revision too (see [`Engine::commit`]).
+    /// From then on every change people make is a revision too (see [`Engine::make`]).
     pub async fn activate(&self, by: Option<Author>) -> Result<Revision, Error> {
         let mut conn = self.connection.lock().await;
         state::check_activate(&self.store().state()?)?;
         // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
         // fixed.
         let Stamp { made_at, made_by } = stamp_revision(&conn, by, "it can't be activated").await?;
-        let (revision, desired) = {
+        let revision = {
             let mut store = self.store();
             let mut state = store.state()?;
-            let ports = self.ports().clone().unwrap_or_default();
-            state.wan_port = derive::wan_port(&state, Some(&ports.leases));
+            let leases = self.ports().as_ref().map(|ports| ports.leases.clone()).unwrap_or_default();
+            state.wan_port = derive::wan_port(&state, Some(&leases));
             state.activated = true;
             // First boot is over: nobody drives setup, and the device that did is routed as its
             // group says, in Home unless someone moved it.
@@ -1008,23 +881,12 @@ impl Engine {
             let made =
                 RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into(), same_as_now: true };
             let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
-            // Announced once saved, as `commit` does with every revision after it.
+            // Announced once saved, as `commit_change` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
             self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
-            (
-                revision,
-                derive::desired(
-                    &state,
-                    &store.seen_devices()?,
-                    &store.seen_infrastructure()?,
-                    &ports,
-                    self.now().as_ref(),
-                    self.since_boot(),
-                    None,
-                ),
-            )
+            revision
         };
-        hand_over_saved(&mut conn, desired).await;
+        hand_over_saved(&mut conn, self.desired()?).await;
         Ok(revision)
     }
 
@@ -1078,12 +940,14 @@ impl Engine {
         }
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
-        let mut state = self.store().state()?;
+        let before = self.store().state()?;
+        let mut state = before.clone();
         let saved = state.accounts.get_mut(id).ok_or_else(|| no_account(id))?;
         saved.password_hash = hash;
         let account = derive::account(id, saved);
-        let desired = self.commit(&mut conn, by, &state, format!("Changed the password of {id}")).await?;
-        hand_over_saved(&mut conn, desired).await;
+        let summary = format!("Changed the password of {id}");
+        let change = Change { before: &before, after: &state, summary, by, caller: None, rollback: false };
+        self.make(&mut conn, change, &[], None).await?;
         Ok(account)
     }
 
@@ -1549,22 +1413,25 @@ impl Engine {
         caller: Option<&DeviceId>,
         how: &str,
     ) -> Result<Restored, Error> {
-        if !self.activated()? {
-            self.begin_restore(store, how)?;
-            return Ok(Restored::StartsAgain);
-        }
+        // Either way the file's store must open, as the core opens its own as it starts, and hold a
+        // state it reads: otherwise a core started again on it couldn't start at all.
         let file = SqliteStore::from_image(store).and_then(|store| store.state()).map_err(|e| {
             tracing::warn!("a configuration file's store doesn't read: {e}");
             Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION)
         })?;
+        // Under the connection lock from here on, so an Activate can't come between the look at
+        // whether the router has History and the restore that follows from it.
         let mut conn = self.connection.lock().await;
+        if !self.activated()? {
+            self.begin_restore(store, how)?;
+            return Ok(Restored::StartsAgain);
+        }
         let before = self.store().state()?;
         let state = activated_as_activate_leaves_it(file, self.ports().as_ref());
         let summary = "Restored a configuration".to_owned();
-        let desired = self.commit_change(&mut conn, by, &state, summary, true, caller).await?;
-        let changed = self.state_changed(&before, &state);
-        hand_over_saved(&mut conn, desired).await;
-        self.announce_all(changed?);
+        // Never refused for what it does to the caller's device, as a rollback isn't.
+        let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };
+        self.make(&mut conn, change, &[], None).await?;
         tracing::warn!("a configuration is restored{how}, as a revision pending until it is confirmed");
         let window = self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))?;
         Ok(Restored::InHistory(window))
@@ -1634,18 +1501,19 @@ impl Engine {
         };
         let by = Author { account: account.clone(), via: Via::Web };
         let summary = format!("{summary}, signing in on it alone with the router");
-        let desired = match self.commit_change(&mut conn, Some(by), &state, summary, false, Some(device)).await {
+        let change =
+            Change { before: &before, after: &state, summary, by: Some(by), caller: Some(device), rollback: false };
+        match self.make(&mut conn, change, &[], None).await {
             Err(Error::Refused(refusal)) => {
                 tracing::warn!("the recovery sign-in couldn't move {device} into Home: {refusal}");
-                return Ok(());
+                Ok(())
             }
-            desired => desired?,
-        };
-        tracing::warn!("{device} signed in alone with the box, and is in Home now");
-        let seen = seen.iter().find(|seen| seen.id == *device).ok_or_else(|| no_device(device))?;
-        let moved = derive::device(&state, seen, &self.online());
-        self.saved(&mut conn, desired, Changed::Device(moved)).await;
-        Ok(())
+            made => {
+                made?;
+                tracing::warn!("{device} signed in alone with the box, and is in Home now");
+                Ok(())
+            }
+        }
     }
 
     /// Saves the admin password, which creates the root account, and starts a session for the
@@ -1671,7 +1539,7 @@ impl Engine {
         time_zone.map(state::check_time_zone).transpose()?;
         let hash = self.hash_password(password).await;
         let mut conn = self.connection.lock().await;
-        let (account, token, desired, before, state, setup, earlier) = {
+        let (account, token, before, state, setup) = {
             let mut store = self.store();
             let before = store.state()?;
             let seen = store.seen_devices()?;
@@ -1692,25 +1560,15 @@ impl Engine {
                 state.time_zone = Some(zone.to_owned());
             }
             store.save_state(&state)?;
-            let earlier = self.rezone_clock(&state);
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root, caller.map(|device| &device.id))?;
-            let ports = self.ports().clone().unwrap_or_default();
-            let desired = derive::desired(
-                &state,
-                &seen,
-                &store.seen_infrastructure()?,
-                &ports,
-                self.now().as_ref(),
-                self.since_boot(),
-                None,
-            );
             let setup = derive::setup(&state, &store.wizard_place()?);
-            (account, token, desired, before, state, setup, earlier)
+            (account, token, before, state, setup)
         };
-        // Clients hear of the device that claimed setup, now in Home, and of what the time zone changed.
-        self.setup_saved(&mut conn, (&before, &state), desired, setup).await?;
-        self.announce_all(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())));
+        // Clients hear of the device that claimed setup, now in Home, and of what the time zone changed,
+        // then of setup.
+        self.finish(&mut conn, &before, &state, None).await?;
+        self.announce(Changed::Setup(setup));
         Ok((account, token))
     }
 
@@ -1732,15 +1590,82 @@ impl Engine {
             .expect("checking never panics")
     }
 
-    /// Saves a change people made: `state` is the whole state with the change made, and `summary`
-    /// says what changed. This is the one way every change is saved, from a rename to a new
-    /// password, so every kind of change becomes a revision the same way. It answers what the HAL
-    /// should be handed now, for [`Engine::saved`].
+    // ---- the one way a change people make is written ----
+
+    /// Makes one operation, the way every single write (such as `PATCH /devices/{id}`) is made: as a
+    /// changeset of one. It is worked out by [`Operation::apply`] on the current state and everything
+    /// the appliance observes, as a changeset's operations are, so a single write and a changeset
+    /// that makes the same change never differ. When it changes something it is made the one way
+    /// every change is ([`Engine::make`]); one that can't be made, or changes nothing, asks the HAL
+    /// nothing, unless it is worked out at the time it is made ([`Operation::worked_out_now`]).
     ///
-    /// Called under the connection lock, once the change is checked and known to change something:
-    /// a change that can't be made, or makes no difference, is answered before this, without the
-    /// HAL's clock. Nothing else changes the state while the connection lock is held, so the state
-    /// read for the check is still the current one here.
+    /// `answer` gives what the write answers, from the state before and the state now (the same state
+    /// twice when the operation changed nothing), while the connection lock is still held, so it never
+    /// shows a change made after this one.
+    async fn write<T>(
+        &self,
+        operation: Operation,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+        answer: impl FnOnce(&Self, &state::State, &state::State) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut conn = self.connection.lock().await;
+        let fresh = match operation.worked_out_now() {
+            true => self.read_clock(&conn).await,
+            false => None,
+        };
+        let now = fresh.as_ref().map(|r| r.now.clone()).or_else(|| self.now());
+        let current = self.current()?;
+        let before = &current.state;
+        let Some(Made { state, summary }) = operation.apply(before, &current.context(now.as_ref()))? else {
+            return answer(self, before, before);
+        };
+        let operations = std::slice::from_ref(&operation);
+        self.make(&mut conn, Change { before, after: &state, summary, by, caller, rollback: false }, operations, fresh)
+            .await?;
+        answer(self, before, &state)
+    }
+
+    /// A fresh reading of the HAL's clock when any of `operations` is worked out at the time it is
+    /// made; `None` when none is, or the HAL can't tell (then the last reading stands).
+    async fn read_clock_for(&self, conn: &HalConnection, operations: &[Operation]) -> Option<Reading> {
+        match operations.iter().any(Operation::worked_out_now) {
+            true => self.read_clock(conn).await,
+            false => None,
+        }
+    }
+
+    /// Makes a change people asked for: every single write, changeset, rollback, restore and new
+    /// password comes here once it is worked out. It is saved ([`Engine::commit_change`]), and then
+    /// everything follows from it as from any change of the state ([`Engine::finish`]).
+    ///
+    /// `fresh` is a reading of the HAL's clock the change was worked out at. Without one, a change made
+    /// of `operations` whose effect depends on the time ([`Operation::reads_the_time`]) reads the clock
+    /// once it is saved, so what follows (which blocks run, the HAL's alarm) is worked out at the time
+    /// now. Either reading becomes the time from now on.
+    ///
+    /// Called under the connection lock, once the change is checked and known to change something.
+    async fn make(
+        &self,
+        conn: &mut HalConnection,
+        change: Change<'_>,
+        operations: &[Operation],
+        fresh: Option<Reading>,
+    ) -> Result<(), Error> {
+        let (before, after) = (change.before, change.after);
+        self.commit_change(conn, change).await?;
+        let fresh = match fresh {
+            None if operations.iter().any(Operation::reads_the_time) => self.read_clock(conn).await,
+            fresh => fresh,
+        };
+        self.finish(conn, before, after, fresh).await
+    }
+
+    /// Saves a change people made, the one way every change is saved, from a rename to a new
+    /// password, so every kind of change becomes a revision the same way.
+    ///
+    /// Nothing else changes the state while the connection lock is held, so the state read for the
+    /// check is still the current one here.
     ///
     /// - Before Activate, the state is saved as it is, and is no revision: history starts at
     ///   Activate.
@@ -1748,10 +1673,11 @@ impl Engine {
     ///   and who made it (`by`), and every live subscriber hears of the new revision. A change from
     ///   nobody signed in is refused then, and so is one while no HAL is connected, since there is no
     ///   clock to stamp it with.
-    /// - The rules ([`rules::check`]) decide whether it may be made, and whether it is risky. A risky
-    ///   change is saved the same way, at once, and opens the confirm window in the same
-    ///   transaction: it reverts [`CONFIRM_WITHIN`] after it was made, by the HAL's clock, unless it
-    ///   is confirmed ([`Engine::confirm`]). Every live subscriber hears of the window too.
+    /// - The rules ([`rules::check`]) decide whether it may be made, and whether it is risky, from the
+    ///   device the request comes from (`caller`) when the core can tell, and whether it is a
+    ///   rollback. A risky change is saved the same way, at once, and opens the confirm window in the
+    ///   same transaction: it reverts [`CONFIRM_WITHIN`] after it was made, by the HAL's clock, unless
+    ///   it is confirmed ([`Engine::confirm`]). Every live subscriber hears of the window too.
     /// - While a window is open, every change joins it, whoever makes it and whether or not it is
     ///   risky by itself: it is saved at once, in the window, and the deadline moves to
     ///   [`CONFIRM_WITHIN`] after it. The changes in the window are confirmed or reverted together.
@@ -1761,33 +1687,8 @@ impl Engine {
     ///
     /// It takes the HAL connection to change (`&mut`), not only to read, because a change that comes
     /// too late hands the HAL the reverted state itself, before it is refused.
-    ///
-    /// It hands the rules no caller: it is for the single writes that never pause or move a device,
-    /// nor pause a group (the WAN, the schedules and their overrides, a new password). Those that may
-    /// call [`Engine::commit_change`] with the device the request comes from.
-    async fn commit(
-        &self,
-        conn: &mut HalConnection,
-        by: Option<Author>,
-        state: &state::State,
-        summary: String,
-    ) -> Result<Desired, Error> {
-        self.commit_change(conn, by, state, summary, false, None).await
-    }
-
-    /// [`Engine::commit`], for a change that is a rollback when `rollback` is set, asked from the device
-    /// `caller` when the core can tell, which the rules need: the lockout rules, and whether it cuts
-    /// the caller's own management access. A single write that may pause or move a device, or pause
-    /// a group, hands its caller in here, as a changeset does.
-    async fn commit_change(
-        &self,
-        conn: &mut HalConnection,
-        by: Option<Author>,
-        state: &state::State,
-        summary: String,
-        rollback: bool,
-        caller: Option<&DeviceId>,
-    ) -> Result<Desired, Error> {
+    async fn commit_change(&self, conn: &mut HalConnection, change: Change<'_>) -> Result<(), Error> {
+        let Change { after: state, summary, by, caller, rollback, .. } = change;
         // The time is asked of the HAL while the store is not locked: the store's lock is never held
         // while the engine waits on the HAL. (The state and the window are read in a statement of
         // their own, so the lock taken to read them is let go before the wait.)
@@ -1836,17 +1737,45 @@ impl Engine {
                 }
             }
         }
-        let ports = self.ports().clone().unwrap_or_default();
-        let deadline = store.window()?.map(|w| w.deadline);
-        Ok(derive::desired(
-            state,
-            &store.seen_devices()?,
-            &store.seen_infrastructure()?,
-            &ports,
-            self.now().as_ref(),
-            self.since_boot(),
-            deadline,
-        ))
+        Ok(())
+    }
+
+    /// What follows every change of the whole state from `before` to `after`, once it is saved, be it
+    /// a change people made, a takeover, the admin password or a revert: the time from now on is
+    /// `fresh` when the change read the HAL's clock, told in `after`'s time zone (see
+    /// [`Engine::transition`]), the HAL is handed the areas that changed, and clients hear every
+    /// resource that isn't as it was.
+    async fn finish(
+        &self,
+        conn: &mut HalConnection,
+        before: &state::State,
+        after: &state::State,
+        fresh: Option<Reading>,
+    ) -> Result<(), Error> {
+        let changed = self.transition(before, after, fresh);
+        hand_over_saved(conn, self.desired()?).await;
+        self.announce_all(changed?);
+        Ok(())
+    }
+
+    /// The time from now on, once the state changed from `before` to `after`, and what clients must
+    /// hear of it: `fresh`, or else the last reading of the HAL's clock, told in `after`'s time zone,
+    /// since a change may bring another (a restore, or a rollback past one). Every resource is
+    /// compared as it was, by the reading before, with how it is now ([`Engine::state_changed`]).
+    fn transition(
+        &self,
+        before: &state::State,
+        after: &state::State,
+        fresh: Option<Reading>,
+    ) -> Result<Vec<Changed>, Error> {
+        let earlier = {
+            let mut clock = self.clock();
+            let earlier = clock.as_ref().map(|r| r.now.clone());
+            let reading = fresh.or_else(|| clock.clone());
+            *clock = reading.map(|r| Reading { now: r.now.timestamp().to_zoned(after.time_zone()), ..r });
+            earlier
+        };
+        self.state_changed((before, earlier.as_ref()), (after, self.now().as_ref()))
     }
 
     // ---- rollback and the confirm window ----
@@ -1862,8 +1791,10 @@ impl Engine {
     /// place, and everything the appliance only observes. Every revision holds the appliance
     /// activated, so no rollback goes back to first boot.
     ///
-    /// `caller` is the device the request comes from, when the core can tell: a rollback that would
-    /// pause or move it, or pause its group, is refused as any change is ([`rules::check`]).
+    /// `caller` is the device the request comes from, when the core can tell: unlike any other
+    /// change, a rollback is never refused for pausing or moving it, or pausing its group, since it
+    /// returns the appliance to a revision that worked ([`rules::check`]). It may cut the caller off
+    /// all the same, which is why it reverts unless confirmed.
     pub async fn roll_back(
         &self,
         to: RevisionId,
@@ -1881,10 +1812,8 @@ impl Engine {
             return Err(Refusal::invalid("already_there", message).into());
         }
         let summary = format!("Rolled back to revision {}", to.0);
-        let desired = self.commit_change(&mut conn, by, &state, summary, true, caller).await?;
-        let changed = self.state_changed(&before, &state);
-        hand_over_saved(&mut conn, desired).await;
-        self.announce_all(changed?);
+        let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };
+        self.make(&mut conn, change, &[], None).await?;
         self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))
     }
 
@@ -1977,7 +1906,7 @@ impl Engine {
         };
         let notice = self.note_revert(what, at);
         let mut changed = vec![Changed::Revision(revision), notice, Changed::ConfirmWindow(None)];
-        changed.extend(self.state_changed(&before, &after)?);
+        changed.extend(self.transition(&before, &after, None)?);
         Ok(changed)
     }
 
@@ -2027,17 +1956,20 @@ impl Engine {
         Changed::RevertNotice(Some(notice))
     }
 
-    /// What clients must hear when the whole state changed from `before` to `after` at once, as with
-    /// a rollback or a revert: every device, access group, WAN, schedule, switch and access point that
+    /// What clients must hear when the state changed from `before` to `after`, each with the time it
+    /// is worked out at: every device, access group, WAN, schedule, switch and access point that
     /// isn't as it was, the Wi-Fi when it isn't, and `setup` when the wizard's steps aren't.
-    fn state_changed(&self, before: &state::State, after: &state::State) -> Result<Vec<Changed>, Error> {
+    fn state_changed(
+        &self,
+        (before, earlier): (&state::State, Option<&Zoned>),
+        (after, now): (&state::State, Option<&Zoned>),
+    ) -> Result<Vec<Changed>, Error> {
         let (seen, infrastructure) = {
             let store = self.store();
             (store.seen_devices()?, store.seen_infrastructure()?)
         };
         let (checks, online) = self.checks_and_online();
         let ports = self.ports().clone();
-        let now = self.now();
         let devices_before = derive::devices(before, &seen, &online);
         let mut changed: Vec<Changed> = derive::devices(after, &seen, &online)
             .into_iter()
@@ -2063,15 +1995,8 @@ impl Engine {
         if state::steps(before) != state::steps(after) {
             changed.push(Changed::Setup(derive::setup(after, &self.store().wizard_place()?)));
         }
-        changed.extend(differences((before, now.as_ref()), (after, now.as_ref())));
+        changed.extend(differences((before, earlier), (after, now)));
         Ok(changed)
-    }
-
-    /// The end of every change people make, once it is saved: hands the HAL the areas that changed
-    /// (see [`hand_over_saved`]) and tells every live subscriber.
-    async fn saved(&self, conn: &mut HalConnection, desired: Desired, changed: Changed) {
-        hand_over_saved(conn, desired).await;
-        self.announce(changed);
     }
 
     /// A HAL connected, on a box with these ports, as its handshake named them: from now on it gets
@@ -2351,17 +2276,6 @@ impl Engine {
         moment.to_zoned(zone)
     }
 
-    /// Tells the last reading of the HAL's clock in `state`'s time zone from now on, as when the
-    /// time zone is saved, and gives the reading as it was. Called with the store locked, which is
-    /// taken before the clock.
-    fn rezone_clock(&self, state: &state::State) -> Option<Zoned> {
-        let mut clock = self.clock();
-        let rezoned = clock
-            .as_ref()
-            .map(|r| Reading { now: r.now.timestamp().to_zoned(state.time_zone()), since_boot: r.since_boot });
-        std::mem::replace(&mut *clock, rezoned).map(|r| r.now)
-    }
-
     /// The last reading of the HAL's clock, in the appliance's time zone; `None` while nobody can
     /// tell the time.
     fn now(&self) -> Option<Zoned> {
@@ -2479,6 +2393,19 @@ impl Current {
     }
 }
 
+/// A change people asked for, worked out: the whole state before it and after it, what it did as a
+/// revision's summary says it, who made it, and the device the request came from, when the core can
+/// tell. A rollback (or a restore, which is one) is never refused for what it does to that device.
+/// [`Engine::make`] makes it.
+struct Change<'a> {
+    before: &'a state::State,
+    after: &'a state::State,
+    summary: String,
+    by: Option<Author>,
+    caller: Option<&'a DeviceId>,
+    rollback: bool,
+}
+
 /// When a change is made, by the HAL's clock, and who makes it: what its revision records.
 struct Stamp {
     made_at: jiff::Timestamp,
@@ -2559,24 +2486,27 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
-    let before = conn.handed.take();
-    if before.as_ref().map(|b| &b.alarm) != Some(&desired.alarm) {
-        hal.apply_alarm(desired.alarm.clone()).await?;
+    let was = conn.handed.take();
+    let was = was.as_ref();
+    // Every area by name, so that an area added to `Desired` doesn't compile until it is handed over.
+    let Desired { alarm, networks, reachability, rate_limits, internet_off, dhcp } = &desired;
+    if was.map(|was| &was.alarm) != Some(alarm) {
+        hal.apply_alarm(alarm.clone()).await?;
     }
-    if before.as_ref().map(|b| &b.networks) != Some(&desired.networks) {
-        hal.apply_networks(desired.networks.clone()).await?;
+    if was.map(|was| &was.networks) != Some(networks) {
+        hal.apply_networks(networks.clone()).await?;
     }
-    if before.as_ref().map(|b| &b.reachability) != Some(&desired.reachability) {
-        hal.apply_reachability(desired.reachability.clone()).await?;
+    if was.map(|was| &was.reachability) != Some(reachability) {
+        hal.apply_reachability(reachability.clone()).await?;
     }
-    if before.as_ref().map(|b| &b.rate_limits) != Some(&desired.rate_limits) {
-        hal.apply_rate_limits(desired.rate_limits.clone()).await?;
+    if was.map(|was| &was.rate_limits) != Some(rate_limits) {
+        hal.apply_rate_limits(rate_limits.clone()).await?;
     }
-    if before.as_ref().map(|b| &b.internet_off) != Some(&desired.internet_off) {
-        hal.apply_internet_off(desired.internet_off.clone()).await?;
+    if was.map(|was| &was.internet_off) != Some(internet_off) {
+        hal.apply_internet_off(internet_off.clone()).await?;
     }
-    if before.as_ref().map(|b| &b.dhcp) != Some(&desired.dhcp) {
-        hal.apply_dhcp(desired.dhcp.clone()).await?;
+    if was.map(|was| &was.dhcp) != Some(dhcp) {
+        hal.apply_dhcp(dhcp.clone()).await?;
     }
     conn.handed = Some(desired);
     Ok(())
@@ -4595,6 +4525,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restore_that_brings_another_time_zone_tells_the_time_in_it_at_once() {
+        // A router in New York with a bedtime at 21:00, its configuration downloaded.
+        let (there, there_hal) = connected_engine().await;
+        there_hal.set_time(utc("2030-01-07T12:00:00Z"));
+        there.save_password(PASSWORD, Some("America/New_York"), None).await.unwrap();
+        there.activate(root_on_the_web()).await.unwrap();
+        let bedtime = every_day("Bedtime", &[GroupId::home()], "21:00", "07:00");
+        there.create_schedule(&bedtime, root_on_the_web()).await.unwrap();
+        let (_, file) = there.configuration(PASSWORD).await.unwrap();
+        // This router tells the time in UTC.
+        let (engine, mock) = activated_at("2030-01-07T12:00:00Z").await;
+
+        let restored = engine.restore(file, PASSWORD, None, true, root_on_the_web(), None).await.unwrap();
+        let Restored::InHistory(window) = restored else { panic!("restored as a revision") };
+        engine.confirm(window.id, root_on_the_web()).await.unwrap();
+
+        // With no new reading of the HAL's clock: 21:00 in New York is 02:00 UTC in winter.
+        let next = engine.schedule(&one()).unwrap().status.next.unwrap();
+        assert_eq!(next.start.0.to_string(), "2030-01-07T21:00:00-05:00[America/New_York]");
+        assert_eq!(mock.alarm(), wakes_at("2030-01-08T02:00:00Z"));
+    }
+
+    #[tokio::test]
     async fn until_the_admin_password_is_saved_the_time_is_told_in_utc_and_then_in_the_zone_saved_with_it() {
         let (engine, mock) = connected_engine().await;
         mock.set_time(utc("2030-01-07T12:00:00Z"));
@@ -5480,6 +5433,32 @@ mod tests {
     /// A changeset of these operations, written as a client writes them, with no preview behind it.
     fn changeset(operations: serde_json::Value) -> ChangesetSpec {
         serde_json::from_value(serde_json::json!({ "operations": operations })).unwrap()
+    }
+
+    /// Everything announced so far.
+    fn drained(live: &mut broadcast::Receiver<Changed>) -> Vec<Changed> {
+        std::iter::from_fn(|| live.try_recv().ok()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_single_write_and_a_changeset_of_it_hand_over_and_announce_the_same() {
+        let moved = serde_json::json!([
+            { "op": "update_device", "id": "1", "spec": { "group": "visitors", "paused": true } },
+        ]);
+        let (single, single_hal, tablet) = activated_with_a_tablet().await;
+        let (set, set_hal, _) = activated_with_a_tablet().await;
+        let (mut single_live, mut set_live) = (single.subscribe(), set.subscribe());
+        single_hal.clear_calls();
+        set_hal.clear_calls();
+
+        let patch = DeviceSpecPatch { group: Some(GroupId::visitors()), paused: Some(true), ..Default::default() };
+        single.update_device(&tablet, &patch, root_on_the_web(), None).await.unwrap();
+        set.apply(&changeset(moved), root_on_the_web(), None).await.unwrap();
+
+        assert_eq!(single_hal.calls(), set_hal.calls());
+        let announced = drained(&mut single_live);
+        assert!(announced.iter().any(|c| matches!(c, Changed::Device(_))), "{announced:?}");
+        assert_eq!(announced, drained(&mut set_live));
     }
 
     #[tokio::test]
