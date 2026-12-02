@@ -157,8 +157,9 @@ test('two alike disks are a choice by slot, and Try it first goes on live to the
 test('with no disk to take it, Try it first from a saved configuration runs the saved router from the stick', async ({ testbed }) => {
   const { file, certificate } = await savedThenFresh(testbed, [])
   const page = await firstPage(testbed)
-  await expect(page.getByText('This box has no disk Wrenway can be installed on.')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Install on this box' })).toHaveCount(0)
+  await expect(page.getByText("You're running Wrenway from a USB stick.")).toBeVisible()
+  await expect(page.getByText('Install on this box'), 'not offered at all').toHaveCount(0)
+  await expect(page.getByText('Try it first', { exact: true }).first()).toBeVisible()
   await screenshot(page, 'stick-no-disk')
 
   await page.getByRole('button', { name: 'Start from a saved configuration' }).click()

@@ -24,7 +24,9 @@
 //     the install to "Remove the USB stick to finish" (system/InstallPage.tsx).
 //   A wrong password outlines its field red, as on the sign-in page.
 //
-// On the stick, Restart's confirm button says the session is lost: nothing is kept in memory.
+// On the stick, Restart's confirm button says the session is lost: nothing is kept in memory. And a
+// restore there is for this session only, as the danger zone says: the router runs from the stick as
+// the file has it, until it is powered off.
 //
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
@@ -192,7 +194,7 @@ export function RouterSheet({ open, onClose }: SheetProps) {
           </p>
         )}
         <p className="mt-2 text-slate-700">
-          Restoring a configuration replaces everything on the router with what the file holds, History and certificate too. It reverts unless a page reaches the router afterwards.
+          Restoring a configuration replaces everything on the router with what the file holds, History and certificate too{live ? ', for this session only: the router runs from the stick as the file has it, until you power off' : ''}. It reverts unless a page reaches the router afterwards.
         </p>
         <p className="mt-2 text-slate-700">
           A factory reset erases the router's configuration, accounts, sessions, agent grants, certificate, logs and statistics. Only its installed version stays. Then it shuts down, ready to hand on, and starts at first boot when it is turned on again.

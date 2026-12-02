@@ -8,13 +8,14 @@
 //   Cancel.
 // - **Live, from the install stick** (the stick's first page): "You're running Wrenway from a USB
 //   stick.", with two choices, each said in a line:
-//   - **Install on this box**, first, only when a disk can take it (the page says so plainly when none
-//     can): it confirms in place, in a danger zone card that names the disk, or lists them to pick
-//     one (system/DiskChoice.tsx), and the bar turns into a red "Erase and install" and Cancel. Before
-//     the admin password exists it asks for nothing more; once it does, for the admin password. "Bring
-//     a saved configuration" adds the file and its password: the installed router then starts from the
-//     file, not from what the live one has. Once the router accepts it, the page follows the install
-//     to "Remove the USB stick to finish" (system/InstallPage.tsx).
+//   - **Install on this box**, first, only when a disk can take it (left out entirely when none can:
+//     the page offers only what the box can do): it confirms in place, in a danger zone card that
+//     names the disk, or lists them to pick one (system/DiskChoice.tsx), and the bar turns into a red
+//     "Erase and install" and Cancel. Before the admin password exists it asks for nothing more; once
+//     it does, for the admin password. "Bring a saved configuration" adds the file and its password:
+//     the installed router then starts from the file, not from what the live one has. Once the
+//     router accepts it, the page follows the install to "Remove the USB stick to finish"
+//     (system/InstallPage.tsx).
 //   - **Try it first** goes on to the check, running from the stick. "Start from a saved
 //     configuration" restores a file for this session only, confirmed in place as the installed
 //     router's restore is.
@@ -182,15 +183,10 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
     <div className="py-3">
       <p className="text-slate-700">You're running Wrenway from a USB stick.</p>
       <dl className="mt-6 flex flex-col gap-5">
-        {installable ? (
+        {installable && (
           <div>
             <dt className="font-semibold">Install on this box</dt>
             <dd className="mt-1 text-slate-700">Erases {disks.length === 1 ? disks[0].name : 'the disk you choose'} and installs Wrenway on it.</dd>
-          </div>
-        ) : (
-          <div>
-            <dt className="font-semibold">Install on this box</dt>
-            <dd className="mt-1 text-slate-700">This box has no disk Wrenway can be installed on.</dd>
           </div>
         )}
         <div>

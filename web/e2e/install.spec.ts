@@ -86,23 +86,27 @@ test('two identical disks are told apart by their slot, and the install needs on
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).installed_on).toBe('nvme1n1')
 })
 
-test('a router not running from the stick offers no install, and Restart says nothing of a session', async ({ testbed }) => {
+test('a router not running from the stick offers no install, and neither a restore nor Restart says anything of a session', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const page = await routerSheet(testbed)
   const sheet = page.getByRole('dialog', { name: 'Router' })
 
   await expect(sheet.getByRole('button', { name: 'Install on this box' })).toHaveCount(0)
+  await expect(sheet.getByRole('region', { name: 'Danger zone' })).not.toContainText('for this session only')
   await sheet.getByRole('button', { name: 'Restart', exact: true }).click()
   await expect(sheet.getByRole('button', { name: 'Restart now', exact: true })).toBeVisible()
 })
 
-test('on the stick, Restart says the session is lost', async ({ testbed }) => {
+test('on the stick, a restore is for this session only, and Restart says the session is lost', async ({ testbed }) => {
   await liveBox(testbed, [])
   const page = await routerSheet(testbed)
   const sheet = page.getByRole('dialog', { name: 'Router' })
 
   await expect(sheet.getByRole('button', { name: 'Install on this box' }), 'no disk can take it').toHaveCount(0)
+  await expect(sheet.getByRole('region', { name: 'Danger zone' })).toContainText(
+    'History and certificate too, for this session only: the router runs from the stick as the file has it, until you power off.',
+  )
   await sheet.getByRole('button', { name: 'Restart', exact: true }).click()
   await expect(sheet.getByRole('button', { name: 'Restart now · the session is lost' })).toBeVisible()
 })
