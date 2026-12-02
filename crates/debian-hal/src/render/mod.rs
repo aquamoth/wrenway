@@ -317,6 +317,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_difference_in_a_set_is_reported_in_the_area_that_renders_the_set() {
+        use crate::drift::Area;
+
+        let mut every_area = desired(Some(1), &[2, 3]);
+        every_area.reachability = Some(nftables::tests::reachability());
+        every_area.internet_off = [nftables::mark("kids")].into();
+        every_area.rate_limits = Some(rate_limits::tests::rate_limits());
+        let ruleset = render(&every_area, &ports()).unwrap().firewall.unwrap();
+
+        let areas: Vec<(String, Area)> = ruleset
+            .sets()
+            .into_iter()
+            .map(|((family, _, name), set)| (format!("{} {name}", family.as_str()), set.area))
+            .collect();
+        let expected = [
+            ("inet groups", Area::Reachability),
+            ("inet internet_off", Area::InternetOff),
+            ("inet throttled_up", Area::RateLimits),
+            ("bridge destinations", Area::Reachability),
+            ("bridge groups", Area::Reachability),
+            ("bridge paused", Area::Reachability),
+            ("netdev black_hole", Area::Reachability),
+            ("netdev throttled_down", Area::RateLimits),
+        ];
+        assert_eq!(areas, expected.map(|(set, area)| (set.to_string(), area)));
+    }
+
+    #[test]
     fn the_served_ports_but_the_wan_form_the_bridge_which_holds_the_lan_address() {
         let os = render(&desired(Some(1), &[1, 2, 3]), &ports()).unwrap();
 
