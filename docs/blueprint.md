@@ -49,7 +49,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **Job:** presents the REST API to agents.
 - **Boundaries:** a part of the core and a client of the REST API, with every operation the API has and nothing more. The appliance is its own OAuth authorization server, so an agent links with no API key.
 - **Contracts:** [`design/ai-link.md`](design/ai-link.md) for how agents link; [`design/rest-api.md`](design/rest-api.md) for what they call.
-- **Open:** map 2.
+- **Open:** map 2, which is deferred: it may not be built at all.
 
 ### HAL
 
@@ -88,7 +88,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **Job:** lets the owner's own Claude Code or Codex, on their own computer, manage the appliance through the MCP server. It is an optional accelerator; the web UI is the product.
 - **Boundaries:** one copied command, no admin rights and no API key. Trust is pinned per CLI, never in the OS store. Approval is one tap on the router's consent page. The router addresses itself by name, never by IP. The offer appears only on a computer with internet.
 - **Contracts:** [`design/ai-link.md`](design/ai-link.md). The starting point is `prototypes/ai-link-stub` on branch `prototype/ai-link`.
-- **Open:** map 2.
+- **Open:** map 2, which is deferred: it may not be built at all.
 
 ### Testing
 
@@ -99,7 +99,9 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 
 ## The follow-up maps
 
-In order. Each is charted with `/wayfinder` when work on it starts, and starts from this page and the documents it links. None reopens a decision that spans parts. Map 3 needs nothing from maps 1 and 2 and may run alongside them, and map 2 waits for it: the alpha is the first build on real hardware.
+In order. Each is charted with `/wayfinder` when work on it starts, and starts from this page and the documents it links. None reopens a decision that spans parts. Map 3 needs nothing from maps 1 and 2 and may run alongside them. Map 2 is deferred, so map 4 comes next.
+
+Two milestones (the owner, 2026-12-02): the **alpha** is when the owner uses Wrenway in their own home, with every 1.0 feature in place. Running on real hardware at the end of map 3 was a milestone, not the alpha. The **beta** is when Wrenway runs unattended in other households, updates itself and the repository is public. The owner says when each is reached.
 
 ### 1. The first build
 
@@ -124,7 +126,7 @@ Open on this map:
 
 ### 2. The MCP server and the agent working the setup
 
-Unblocked by the alpha: the first build running on real hardware, on the Debian HAL (map 3), not only on the hardware simulator.
+**Deferred** (the owner, 2026-12-02): AI support is out of focus. This map waits until after a beta release, which isn't on the roadmap yet, and it may not be built at all: the web UI is the product. What is known so far stays here for when it returns. It would need the first build running on real hardware, on the Debian HAL of map 3, which exists now.
 
 - How the MCP server presents the API to agents: tool grain, and how preview, confirm and the revision list become tools.
 - The AI link built from [`design/ai-link.md`](design/ai-link.md), and the offer back on the admin password page.
@@ -136,7 +138,7 @@ Unblocked by the alpha: the first build running on real hardware, on the Debian 
 
 The real HAL for a two-NIC x86 box on Debian 13, with the behaviour suite in Debian 13 containers and a hands-on lab where the unchanged image is tried by hand with real internet. Scripted VM tests wait for map 4 ([Grilling: the smallest VM lab v1 for the alpha](https://github.com/aquamoth/wrenway/issues/72)). It starts from [`design/hal.md`](design/hal.md), [`design/testing.md`](design/testing.md) (including the measurements handed to the Debian HAL) and the stub on `prototype/hal-hooks`.
 
-Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. **Done:** the alpha was built and ran on its box from a USB stick (PRD closed; follow-ups #64 and #106 to #111), which unblocks map 2. What the map left out:
+Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/65), which ends in [PRD: the Debian HAL on the first platform](https://github.com/aquamoth/wrenway/issues/80): contract v9, the HAL's packages, the image, the behaviour suite, the HAL and the core as processes, drift readback and the hands-on lab. **Done:** the first build ran on its box from a USB stick (PRD closed; follow-ups #64 and #106 to #111). What the map left out:
 
 - the systemd confinement of an OS component in its own network namespace, which comes with the plugin installer (map 5);
 - a hardware watchdog with a health check into the core, which returns with a later HAL;
@@ -144,9 +146,10 @@ Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamo
 
 ### 4. Requirements
 
-The decisions the first build doesn't need, gathered into one map:
+The decisions the first build doesn't need. Too much for one map, so it is split into maps of their own, each charted with `/wayfinder` when its work starts (the owner, 2026-12-02). Things share a map only when there is a reason, given below. **VLAN support is next**; the order after it is open.
 
-- **The owner's configuration UI:** interfaces, VLANs, access groups, people and schedules. A non-AI path covers all of it, offline included. Open: how much is shaped for humans and how much is left to an agent.
+- **VLAN support:** the owner's configuration of interfaces and VLANs, and **a minimum separation** below which the appliance refuses to place a device, since strong separation is what VLANs give. It comes before switch adoption (map 5).
+- **Access group configuration:** creating and editing access groups and what each may reach, with the settings on the same pages: UPnP and NAT-PMP/PCP per access group; IoT devices with less access than Visitors without making it harder for kids' friends; whether Visitors may reach any home device; better names for the built-in groups; prioritizing a device. A non-AI path covers all of the owner's configuration, offline included.
 - **Identity beyond the root account:**
   - household members' accounts and enrolling their phones;
   - roles beyond owner and manager;
@@ -155,33 +158,32 @@ The decisions the first build doesn't need, gathered into one map:
   - passkeys as a later MFA step, which need a name the device trusts;
   - a short-lived QR code on a signed-in device that signs in another device;
   - session length and the list of signed-in devices per account.
-- **Configuration as code:** exporting and importing the appliance's settings as a file people read and edit (the encrypted backup is something else).
-- **Backup and restore:** manual and probably automatic backups (the manual download and restore, encrypted with the admin password, comes first, with the install stick: [Map: the install stick: try live, install, and keep the configuration](https://github.com/aquamoth/wrenway/issues/116)); statistics copied off the device regularly; restore onto a clean install, for disaster recovery and for moving to new hardware.
-- **The rest of the appliance image:**
-  - per-hardware images and install media: the USB stick the alpha runs from becomes an installer onto the internal disk. Open: whether the install media fit a 512 MB or 1 GB stick, with only the boot partition and a `/usr` shrunk to its content on the stick (systemd-repart's `Minimize=`), and slot B and `/var` made at their full sizes on the internal disk at install (`systemd-repart --copy-from`). The alpha's image holds about 520 MB of data, 142 MB of it the kernel image, mostly an untrimmed initrd. The slots' sizes must be settled before boxes get A/B updates, since they are fixed on a box's disk from then on;
+- **Updates and releases**, one path from a release to a healthy box:
   - an A/B update spike in QEMU, and writing new builds into slot B with `systemd-sysupdate`;
-  - Secure Boot: signing the kernel image and systemd-boot with mkosi, then our own keys enrolled in the firmware or Debian's shim, and who holds the keys; a debug shell as a separate, signed boot entry ([Grilling: the alpha's image and how it gets onto the box](https://github.com/aquamoth/wrenway/issues/73));
-  - the exact health timings, and the power-cycle gesture's count and timing;
+  - the slots' sizes, which must be settled before boxes get A/B updates, since they are fixed on a box's disk from then on;
+  - release metadata, probably a signed manifest per release (version, severity, image hashes), which also brings back the firmware row's update status ([#42](https://github.com/aquamoth/wrenway/issues/42));
   - release channels and offline update media;
   - patch duty: which advisories we watch, how fast a rebuilt image ships, which packages we rebuild ourselves;
-  - release metadata, probably a signed manifest per release (version, severity, image hashes).
+  - the exact health timings, and the power-cycle gesture's count and timing.
 
   Automatic security patches and scheduled feature upgrades are required in some form.
-- **Wi-Fi:** renaming the household's Wi-Fi after first boot, when every device must rejoin.
-- **WAN troubleshooting** beyond "no cable" and "no internet".
-- **IPv6 and PPPoE on the WAN**, including listening for an upstream PPPoE server at first boot.
-- **Per-device Wi-Fi keys**, delivered as a one-time QR code that changes every few seconds, only if it never feels complicated or unstable ([Research: one Wi-Fi code while each device keeps its own access group](https://github.com/aquamoth/wrenway/issues/22)).
-- **A minimum separation** below which the appliance refuses to place a device.
-- **Visitors and devices:** IoT devices with less access than Visitors without making it harder for kids' friends; whether Visitors may reach any home device; better names for the built-in groups; prioritizing a device.
-- **Schedules:** a "school days" calendar that schedules can refer to.
+- **Secure Boot:** signing the kernel image and systemd-boot with mkosi, then our own keys enrolled in the firmware or Debian's shim, and who holds the keys; a debug shell as a separate, signed boot entry ([Grilling: the alpha's image and how it gets onto the box](https://github.com/aquamoth/wrenway/issues/73)).
+- **Backups:** automatic backups next to the manual download and restore the install stick brought ([Map: the install stick: try live, install, and keep the configuration](https://github.com/aquamoth/wrenway/issues/116)); statistics copied off the device regularly; restore onto a clean install, for disaster recovery and for moving to new hardware.
+- **Configuration as code:** exporting and importing the appliance's settings as a file people read and edit (the encrypted configuration file is something else).
+- **Wi-Fi:** renaming the household's Wi-Fi after first boot, when every device must rejoin, and **per-device Wi-Fi keys**, delivered as a one-time QR code that changes every few seconds, only if it never feels complicated or unstable ([Research: one Wi-Fi code while each device keeps its own access group](https://github.com/aquamoth/wrenway/issues/22)). Together because both change what devices join with, and both wait for adopted access points (map 5).
+- **WAN:** troubleshooting beyond "no cable" and "no internet", and PPPoE, including listening for an upstream PPPoE server at first boot.
+- **IPv6**, on the WAN and beyond: a map of its own, since it reaches into the LAN, the firewall and DNS.
 - **Filtering per access group:** which categories, where the lists come from while offline, who may change it, and whether it shows in the daily view.
-- **UPnP and NAT-PMP/PCP** as a setting per access group.
-- **Language and formats** per person, with a system default. Low priority.
-- **Alerts:** which events reach the owner, and over which channel. Low priority.
 - **Watching devices:** what any device talks to, honeypots and tripwires; which parts are HAL features and which are plugins, and where the data goes. The pro hooks under Room to grow in [`design/hal.md`](design/hal.md) come with it.
 - **Security model:** the threat model, the supply chain of Rust and npm dependencies, and root access only behind an explicit developer mode.
-- **Unit test coverage goals.**
 - **The open-source project:** the license (probably Apache-2.0), the final name, how others contribute HALs and plugins, and when to go public.
+- **Alerts:** which events reach the owner, and over which channel. Low priority.
+
+Too small for a map, each decided when it is needed:
+
+- a "school days" calendar that schedules can refer to;
+- language and formats per person, with a system default (low priority);
+- unit test coverage goals.
 
 ### 5. Adoption of the first-release hardware
 
