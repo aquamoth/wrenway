@@ -17,12 +17,15 @@
 // On first boot and in the daily view the page follows the appliance live, and the banner at the top
 // (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. A change the router
 // reverted because nobody confirmed it in time shows on them too, red, until someone taps OK
-// (confirm/RevertNotice.tsx). The sign-in page follows nothing, and has no banner.
+// (confirm/RevertNotice.tsx); a window whose deadline passed while the page couldn't reach the router
+// says, orange, that the router reverts it (confirm/OverdueNotice.tsx). The sign-in page follows
+// nothing, and has no banner.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api, type Setup } from './api/client'
 import { onSignedOut } from './api/live'
 import { Unreachable, useLost } from './api/reach'
 import { ConfirmBanner } from './confirm/ConfirmBanner'
+import { OverdueNotice } from './confirm/OverdueNotice'
 import { RevertNotice } from './confirm/RevertNotice'
 import { Daily } from './daily/Daily'
 import { FirstBoot } from './setup/FirstBoot'
@@ -103,6 +106,7 @@ function Followed({ children }: { children: ReactNode }) {
     <Unreachable.Provider value={reach.lost}>
       <ConfirmBanner reach={reach} />
       <RevertNotice />
+      <OverdueNotice />
       {children}
     </Unreachable.Provider>
   )

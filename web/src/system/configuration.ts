@@ -9,9 +9,14 @@
 //   (#128): the loaded page then confirms it, as every signed-in page confirms a risky change
 //   (confirm/confirm.ts).
 // - On a router without History yet (202), the core starts again on the whole file, without a
-//   reboot, with its own certificate still (a file holds none). So the page first waits a moment for
-//   the old core to stop, then signs in the same way until the new core answers, and loads the Home
-//   tab the same way.
+//   reboot, with its own certificate still (a file holds none), and keeps it at once: there is no
+//   confirm window to open, since the only way back would be the empty first boot (#132). So the page
+//   first waits a moment for the old core to stop, then signs in the same way until the new core
+//   answers, and loads the Home tab the same way.
+//
+// While the page waits, should the router revert the restore (a revision nobody confirmed in time,
+// as when this device can't reach the router on its new subnet), the page loads afresh as well, so
+// the red revert notice shows rather than a spinner that never ends.
 import { api } from '../api/client'
 import { loadHome } from '../daily/loadHome'
 
@@ -48,17 +53,30 @@ export async function restore(path: RestorePath, { file, password, filePassword,
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
+ * When the revert notice the router shows now was made, by its clock; `null` when there is none, or
+ * the page can't read it. Read before a restore, so that the wait after it can tell a newer one.
+ */
+export async function revertNoticeAt(): Promise<string | null> {
+  const { data } = await api.GET('/api/v1/changesets/reverted')
+  return data?.status.reverted_at ?? null
+}
+
+/**
  * Once a restore was accepted: signs in to the restored router with `password` as soon as it answers,
  * and loads the page afresh onto the Home tab. `restarts` when the core starts again on the restore
- * (202). Never resolves.
+ * (202). Should the router revert meanwhile, as when this device never reached it in the confirm
+ * window, it says so with a revert notice newer than `noticeBefore` (`revertNoticeAt`): the page
+ * then stops waiting and loads afresh too, so the red notice shows. Never resolves.
  */
-export async function signInOnceBack(password: string, restarts: boolean): Promise<never> {
+export async function signInOnceBack(password: string, restarts: boolean, noticeBefore: string | null): Promise<never> {
   // The old core stops a moment after it answered: never sign in to it.
   if (restarts) await wait(1500)
   for (;;) {
     const { response } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
     // Signed in, or the router answers but takes another password: either way the page starts again.
     if (response.ok || response.status === 401) break
+    const notice = await revertNoticeAt()
+    if (notice !== null && notice !== noticeBefore) break
     await wait(1000)
   }
   loadHome()

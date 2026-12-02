@@ -151,8 +151,7 @@ async fn confirm(
 /// Read the revert notice: the latest confirm window that reverted because nobody confirmed it in
 /// time, by its changes' summaries and when it reverted. It stays until someone dismisses it, after
 /// a restart of the appliance too, and a newer revert takes its place, so every client can show it
-/// until then. A whole-store restore that went back leaves one too ("Restored a configuration"). The
-/// live topic `revert_notice` follows it.
+/// until then. The live topic `revert_notice` follows it.
 #[utoipa::path(
     get,
     path = "/changesets/reverted",

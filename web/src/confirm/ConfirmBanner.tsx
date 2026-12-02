@@ -12,8 +12,8 @@
 // keeps it; a tap dismisses it. Screen readers hear it as a status. A window that reverted says
 // nothing here: the revert notice says it instead, red, until someone taps OK (./RevertNotice.tsx),
 // on every page, those that load later too. The page tells a revert by the revision right after the
-// window's last, which nobody makes, or by the revert notice, which a whole-store restore that went
-// back leaves with no such revision; the appliance sends both before it says the window is gone.
+// window's last, which nobody makes, or by a revert notice from after its last change; the appliance
+// sends both before it says the window is gone.
 //
 // It is a slim strip over the very top of the screen, over any open sheet's backdrop too, and takes
 // no room in the page: nothing under it moves when it comes or goes. It fits above every tab's

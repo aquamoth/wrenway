@@ -294,3 +294,16 @@ async fn once_the_admin_password_exists_an_install_bringing_a_file_takes_it_and_
     assert_eq!((wrong_file.0, wrong_file.1["code"].as_str()), (401, Some("wrong_file_password")));
     assert_eq!(status, 202, "{job}");
 }
+
+#[tokio::test]
+async fn the_install_job_starts_at_a_fresh_reading_of_the_hals_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = live_and_activated(dir.path()).await;
+    // Minutes on, and nothing told the core: its last reading is from Activate.
+    core.mock.set_time("2030-01-01T00:08:00Z".parse().unwrap());
+
+    let (status, job) = core.client.install("nvme0n1", PASSWORD).await;
+
+    assert_eq!(status, 202, "{job}");
+    assert_eq!(job["status"]["started_at"], "2030-01-01T00:08:00Z");
+}

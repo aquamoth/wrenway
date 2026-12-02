@@ -280,9 +280,8 @@ impl Form {
 /// sessions and everything it observed, and goes on serving. On a router without History yet (first
 /// boot), the file's store replaces everything the router keeps, History included: once answered,
 /// the core starts again on it, without a reboot, so every client loses the router for a moment, and
-/// signs in again with the password the file was downloaded with. Should the file have History, the
-/// restore is then pending in the confirm window, and unless a client confirms it within 90 seconds
-/// the router goes back to what it had before. Either way the router keeps its own certificate: a
+/// signs in again with the password the file was downloaded with. It is kept at once, with no confirm
+/// window, whether the file has History or not: there is nothing to protect. Either way the router keeps its own certificate: a
 /// file holds none, and one in a file made before that is ignored. A file made on another box is
 /// refused with 409 `another_box` until it is sent again with `another_box`. Before the admin
 /// password is saved anyone may restore, with the file's password; once it is, the caller is signed

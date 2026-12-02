@@ -221,7 +221,7 @@ Returning the appliance to an earlier revision, exactly as it was then. A rollba
 _Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)
 
 **Risky change**:
-A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, adoption, a restore, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
+A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, adoption, a restore on a router with History, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
 _Avoid_: dangerous change, unsafe change
 
 **Confirm window**:
@@ -229,7 +229,7 @@ The time, 90 seconds by the appliance's clock, during which a risky change is pe
 _Avoid_: grace period, timeout, trial
 
 **Revert notice**:
-What the appliance keeps of the latest confirm window that reverted because nobody confirmed it in time: what it held and when. Every page shows it, red, until someone dismisses it, which clears it for every page; it survives a restart, and a whole-store restore going back. A newer revert takes its place.
+What the appliance keeps of the latest confirm window that reverted because nobody confirmed it in time: what it held and when. Every page shows it, red, until someone dismisses it, which clears it for every page; it survives a restart. A newer revert takes its place. A page that can't reach the appliance at the deadline doesn't have it yet: it says, orange, that the appliance reverts the change, until it reaches the appliance again.
 _Avoid_: revert alert, rollback notice
 
 **Fallback**:
@@ -245,11 +245,11 @@ Regaining access with proof that someone is at the box: for the first 10 minutes
 _Avoid_: rescue mode, password reset, recovery mode
 
 **Configuration file**:
-The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), and the box it was made on. Not the certificate or its private key: they belong to the box. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore warns first when the file comes from another box, and is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
+The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), and the box it was made on. Not the certificate or its private key: they belong to the box. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore warns first when the file comes from another box. On a router with History it is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
 _Avoid_: backup (alone), export, config
 
 **Restore**:
-Putting a configuration file back on a router. On a router with History, the file's configuration becomes a new revision, "Restored a configuration", which can be rolled back as any other; the router keeps its History, sessions, certificate and what it observed. On a router without History yet (first boot), the file replaces everything in the store, History included. Either way the router keeps its own certificate.
+Putting a configuration file back on a router. On a router with History, the file's configuration becomes a new revision, "Restored a configuration", which can be rolled back as any other; the router keeps its History, sessions, certificate and what it observed. On a router without History yet (first boot, after a factory reset, live before Activate), the file replaces everything in the store, History included, and is kept at once: it is no risky change, since the only way back would be the empty first boot. Either way the router keeps its own certificate.
 _Avoid_: rollback (kept for revisions), import, load
 
 ## Development and testing

@@ -139,13 +139,12 @@ fn main() -> ExitCode {
         }
     };
     match placed {
-        Placed::Restored => tracing::warn!("a restored configuration is in place, pending until it is confirmed"),
-        Placed::Reverted => tracing::warn!("the restore that nobody confirmed is reverted"),
+        Placed::Restored => tracing::warn!("a restored configuration is in place"),
         Placed::Carried => tracing::info!("the setup the install carried from the stick is in place"),
         Placed::Nothing => {}
     }
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
-    let stopped = runtime.block_on(run(cli, files.clone(), placed == Placed::Restored));
+    let stopped = runtime.block_on(run(cli, files.clone()));
     // Everything the core ran stops with its runtime: the store closes, and every port and
     // connection with it.
     runtime.shutdown_timeout(Duration::from_secs(5));
@@ -199,14 +198,11 @@ fn finish_factory_reset(files: &Files, hal: Endpoint) -> ExitCode {
     }
 }
 
-async fn run(cli: Cli, files: Files, restored: bool) -> anyhow::Result<Stop> {
+async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_scanner(store, Scanner::snmp(cli.scan_range, cli.snmp_port));
     engine.erases(files);
-    if restored {
-        engine.started_on_a_restore();
-    }
     match cli.scan_range {
         Some(range) => tracing::info!("scan: SNMP on port {} of {range}", cli.snmp_port),
         None => tracing::info!("scan: SNMP on port {} of the LAN subnet", cli.snmp_port),
@@ -258,7 +254,8 @@ async fn run(cli: Cli, files: Files, restored: bool) -> anyhow::Result<Stop> {
             Ok(Stop::FactoryReset)
         }
         () = restore_asked(&engine) => {
-            tracing::warn!("stopping, to start again on the restored configuration");
+            // The engine said on what: a restored configuration, or what an install carried.
+            tracing::warn!("stopping, to start again");
             Ok(Stop::Restore)
         }
         () = stopped() => {
@@ -275,7 +272,8 @@ async fn factory_reset_asked(engine: &Engine) {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
-/// Once a restore was asked for, and its answer has had a moment to reach the browser.
+/// Once a restore was asked for, or an install is done, and the answer has had a moment to reach the
+/// browser.
 async fn restore_asked(engine: &Engine) {
     engine.restore_asked().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
