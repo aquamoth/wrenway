@@ -151,10 +151,10 @@ pub struct Download {
 pub struct ConfigurationFile(Vec<u8>);
 
 /// Download the configuration file: everything the router keeps (its configuration, accounts,
-/// sessions, History, the devices it has seen) and its certificate with the private key, so a restore
-/// brings it back exactly. It is encrypted with the admin password, which it needs again, in the
-/// age format: `age -d` opens it too, as a tar. Its name says the day, as
-/// `wrenway-configuration-2030-01-07.age`. It changes nothing.
+/// sessions, History, the devices it has seen), so a restore brings it back. Not the certificate or
+/// its private key: they belong to the box, which keeps them through a restore. It is encrypted with
+/// the admin password, which it needs again, in the age format: `age -d` opens it too, as a tar. Its
+/// name says the day, as `wrenway-configuration-2030-01-07.age`. It changes nothing.
 #[utoipa::path(
     post,
     path = "/system/configuration",
@@ -277,16 +277,17 @@ impl Form {
 /// passwords) becomes a new revision, "Restored a configuration", as a rollback does: it answers the
 /// confirm window it opens or joins, and unless a client confirms it (`POST
 /// /changesets/pending/confirm`) within 90 seconds, it reverts. The router keeps its own History,
-/// sessions, certificate and everything it observed, and goes on serving. On a router without History
-/// yet (first boot), everything in the file replaces everything the router keeps, its certificate and
-/// History included: once answered, the core starts again on it, without a reboot, so every client
-/// loses the router for a moment, and signs in again with the password the file was downloaded with.
-/// Should the file have History, the restore is then pending in the confirm window, and unless a client
-/// confirms it within 90 seconds the router goes back to what it had before, files and all. A file made
-/// on another box is refused with 409 `another_box` until it is sent again with `another_box`. Before
-/// the admin password is saved anyone may restore, with the file's password; once it is, the caller is
-/// signed in and sends the admin password, and the file's own password too, only when the admin
-/// password doesn't open the file.
+/// sessions and everything it observed, and goes on serving. On a router without History yet (first
+/// boot), the file's store replaces everything the router keeps, History included: once answered,
+/// the core starts again on it, without a reboot, so every client loses the router for a moment, and
+/// signs in again with the password the file was downloaded with. Should the file have History, the
+/// restore is then pending in the confirm window, and unless a client confirms it within 90 seconds
+/// the router goes back to what it had before. Either way the router keeps its own certificate: a
+/// file holds none, and one in a file made before that is ignored. A file made on another box is
+/// refused with 409 `another_box` until it is sent again with `another_box`. Before the admin
+/// password is saved anyone may restore, with the file's password; once it is, the caller is signed
+/// in and sends the admin password, and the file's own password too, only when the admin password
+/// doesn't open the file.
 #[utoipa::path(
     post,
     path = "/system/restore",
@@ -375,14 +376,14 @@ pub struct Install {
 /// it has now: the setup, accounts, sessions, History and certificate, so the installed router
 /// starts as this one, and a browser simply reconnects. Should the wizard be at its first page, the
 /// welcome, the installed router goes on at the check. With a configuration `file`, the installed
-/// router starts from the file instead, as a restore would bring it back, with nothing to confirm;
-/// the file opens as `POST /system/restore` opens it. The disk is erased whole first. It is a job: it
-/// answers at once, and the install runs on through its phases (`erasing`, `copying`, `finishing`,
-/// then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick, the box
-/// restarts from its disk as soon as the stick is pulled. An install that fails says so in its job,
-/// and the router goes on running from the stick. Once the admin password exists, the caller is
-/// signed in and sends it again; before, anyone may install, with the file's password when bringing
-/// one.
+/// router starts from the file instead, as a restore would bring it back, with nothing to confirm,
+/// and with this router's certificate, since a file holds none; the file opens as `POST
+/// /system/restore` opens it. The disk is erased whole first. It is a job: it answers at once, and
+/// the install runs on through its phases (`erasing`, `copying`, `finishing`, then `remove_stick`):
+/// follow it on the `jobs` topic. Once it says to remove the stick, the box restarts from its disk as
+/// soon as the stick is pulled. An install that fails says so in its job, and the router goes on
+/// running from the stick. Once the admin password exists, the caller is signed in and sends it
+/// again; before, anyone may install, with the file's password when bringing one.
 #[utoipa::path(
     post,
     path = "/system/install",

@@ -20,9 +20,9 @@
 //!   power cut too.
 //! - [`configuration`]: the configuration file, the router's whole setup encrypted with the admin
 //!   password, and what it holds read back (pure).
-//! - [`snapshot`]: a store, a certificate and its key next to the store, put in place of the core's
-//!   own as it starts: how a restore is applied, and how an install carries the setup onto the
-//!   box's disk, after a power cut too.
+//! - [`snapshot`]: a store, and for an install the certificate and its key, next to the store, put
+//!   in place of the core's own as it starts: how a restore is applied, and how an install carries
+//!   the setup onto the box's disk, after a power cut too.
 //! - [`disks`]: which disks an install may use, named as people tell them apart (pure).
 //! - [`recovery`]: regaining access with proof that someone is at the box: when one device alone is
 //!   on the ports soon after boot (pure).

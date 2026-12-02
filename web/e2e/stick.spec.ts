@@ -27,9 +27,9 @@ async function liveBox(testbed: Testbed, disks: [string, string][]) {
   await testbed.startCore()
 }
 
-/** A phone on the stick's first page, which no browser has signed in to. */
+/** A phone on the stick's first page, which no browser has signed in to, trusting the live box's certificate alone. */
 async function firstPage(testbed: Testbed): Promise<Page> {
-  const page = await testbed.phone()
+  const page = await testbed.phone({ onlyThisCertificate: true })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Welcome to Wrenway', level: 1 })).toBeVisible()
   await expect(page.getByText("You're running Wrenway from a USB stick.")).toBeVisible()
@@ -37,17 +37,15 @@ async function firstPage(testbed: Testbed): Promise<Page> {
 }
 
 /**
- * The configuration file of an activated router with the tablet in Home, saved as a file, and that
- * router's certificate; then the box is erased, and starts again live from its stick with `disks`,
- * as a fresh box does.
+ * The configuration file of an activated router with the tablet in Home, saved as a file; then the
+ * box is erased, and starts again live from its stick with `disks`, as a fresh box does, with a new
+ * certificate. Gives the file, and that new certificate, which a restore or an install keeps.
  */
 async function savedThenFresh(testbed: Testbed, disks: [string, string][]): Promise<{ file: string; certificate: string }> {
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
-  const certificate = testbed.certificate()
-  // The owner's browser knew the saved router's certificate.
-  await testbed.phone()
+  const saved = testbed.certificate()
   const file = test.info().outputPath('configuration.age')
   fs.writeFileSync(file, await testbed.download())
   expect((await testbed.request('POST', '/api/v1/system/factory-reset', { password: PASSWORD })).status).toBe(202)
@@ -55,8 +53,8 @@ async function savedThenFresh(testbed: Testbed, disks: [string, string][]): Prom
   await testbed.coreStopped()
   testbed.signOut()
   await liveBox(testbed, disks)
-  expect(testbed.certificate()).not.toEqual(certificate)
-  return { file, certificate }
+  expect(testbed.certificate()).not.toEqual(saved)
+  return { file, certificate: testbed.certificate() }
 }
 
 /** The device `id` as the API gives it, once the core answers. */
@@ -104,7 +102,7 @@ test('the stick names the disk, installs on it, and the box from its disk goes o
   await screenshot(page, 'stick-installed-check')
 })
 
-test('an install that brings a saved configuration comes back from the disk as the saved router, signed in, with its certificate', async ({ testbed }) => {
+test("an install that brings a saved configuration comes back from the disk as the saved router, signed in, with the live box's certificate", async ({ testbed }) => {
   const { file, certificate } = await savedThenFresh(testbed, [['Example NVMe', '500GB']])
   const page = await firstPage(testbed)
 
@@ -133,7 +131,7 @@ test('an install that brings a saved configuration comes back from the disk as t
 
   // The page signs in with the file's password and reloads onto the saved router, from its disk.
   await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible({ timeout: 30_000 })
-  expect(testbed.certificate(), 'the certificate is the saved one').toEqual(certificate)
+  expect(testbed.certificate(), "the certificate is the box's own, not the saved one").toEqual(certificate)
   expect(await shown(testbed)).toMatchObject({ live: false, installed_on: 'nvme0n1' })
   await testbed.signIn()
   const devices = (await testbed.get('/api/v1/devices')).body as { items: Device[] }
@@ -184,7 +182,7 @@ test('with no disk to take it, Try it first from a saved configuration runs the 
 
   // The core starts again on the file, and the page signs in and reloads onto the restored router, live.
   await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible({ timeout: 20_000 })
-  expect(testbed.certificate(), 'the certificate is the saved one').toEqual(certificate)
+  expect(testbed.certificate(), "the certificate is the box's own, not the saved one").toEqual(certificate)
   expect((await shown(testbed)).live, 'still from the stick').toBe(true)
   await testbed.signIn()
   const devices = (await testbed.get('/api/v1/devices')).body as { items: { id: string }[] }

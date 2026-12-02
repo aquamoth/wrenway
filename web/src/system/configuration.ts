@@ -9,11 +9,9 @@
 //   (#128): the loaded page then confirms it, as every signed-in page confirms a risky change
 //   (confirm/confirm.ts).
 // - On a router without History yet (202), the core starts again on the whole file, without a
-//   reboot, and it may come back with another certificate (the file's). So the page first waits a
-//   moment for the old core to stop, then signs in the same way until the new core answers, and
-//   loads the Home tab the same way. A
-//   browser that never accepted the restored certificate gets no answer, and the banner's Reload
-//   shows the browser's warning for it.
+//   reboot, with its own certificate still (a file holds none). So the page first waits a moment for
+//   the old core to stop, then signs in the same way until the new core answers, and loads the Home
+//   tab the same way.
 import { api } from '../api/client'
 import { loadHome } from '../daily/loadHome'
 

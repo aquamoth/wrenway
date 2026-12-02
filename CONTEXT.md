@@ -241,11 +241,11 @@ Regaining access with proof that someone is at the box: for the first 10 minutes
 _Avoid_: rescue mode, password reset, recovery mode
 
 **Configuration file**:
-The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), the certificate and its private key, and the box it was made on. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore warns first when the file comes from another box, and is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
+The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), and the box it was made on. Not the certificate or its private key: they belong to the box. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore warns first when the file comes from another box, and is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
 _Avoid_: backup (alone), export, config
 
 **Restore**:
-Putting a configuration file back on a router. On a router with History, the file's configuration becomes a new revision, "Restored a configuration", which can be rolled back as any other; the router keeps its History, sessions, certificate and what it observed. On a router without History yet (first boot), the file replaces everything, History and certificate included.
+Putting a configuration file back on a router. On a router with History, the file's configuration becomes a new revision, "Restored a configuration", which can be rolled back as any other; the router keeps its History, sessions, certificate and what it observed. On a router without History yet (first boot), the file replaces everything in the store, History included. Either way the router keeps its own certificate.
 _Avoid_: rollback (kept for revisions), import, load
 
 ## Development and testing

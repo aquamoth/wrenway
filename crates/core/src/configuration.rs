@@ -2,11 +2,12 @@
 //! the owner downloads and a restore brings back (see "The configuration file" in
 //! `docs/design/first-boot.md`, and `CONTEXT.md`). Pure: bytes in, bytes out.
 //!
-//! **What it holds** is a [`Snapshot`]: the whole store (the state, History, the wizard's place, the
-//! sessions and everything observed), the certificate and its private key, and a manifest that says
-//! the file's format ([`FORMAT`]), the Wrenway version that made it, and the store's schema version.
-//! They are files of a tar, in that order: `manifest.json`, `store.sqlite`, `certificate.pem`,
-//! `private-key.pem`.
+//! **What it holds** is the whole store (the state, History, the wizard's place, the sessions and
+//! everything observed), and a manifest that says the file's format ([`FORMAT`]), the Wrenway version
+//! that made it, and the store's schema version. They are files of a tar, in that order:
+//! `manifest.json`, `store.sqlite`. No certificate and no private key: the certificate belongs to the
+//! box, and a restore keeps the box's own. A file made before that holds them too, as
+//! `certificate.pem` and `private-key.pem`; they are ignored.
 //!
 //! **How it is encrypted:** the tar is an age file (<https://age-encryption.org/v1>), with the
 //! password as its passphrase, which age stretches with scrypt ([`WORK_FACTOR`]). age is a
@@ -23,7 +24,7 @@ use std::io::{Read, Write};
 use age::secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
-use crate::{snapshot::Snapshot, store::SCHEMA_VERSION, web::certificate};
+use crate::store::SCHEMA_VERSION;
 
 /// The format of the files this core makes. A file of a newer format is refused; a new format
 /// raises it, and reads the older ones still.
@@ -89,11 +90,22 @@ impl Origin {
     }
 }
 
-/// What a configuration file holds, read back: the snapshot to restore, and the box it was made on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a configuration file holds, read back: the store to restore, as a SQLite database image, and
+/// the box it was made on.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Imported {
-    pub snapshot: Snapshot,
+    pub store: Vec<u8>,
     pub from: Option<Origin>,
+}
+
+impl std::fmt::Debug for Imported {
+    /// Never the store's password hashes: what a file holds may be logged by mistake.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Imported")
+            .field("store", &format_args!("{} bytes", self.store.len()))
+            .field("from", &self.from)
+            .finish()
+    }
 }
 
 /// Why a file can't be restored.
@@ -107,43 +119,48 @@ pub enum Refused {
     TooNew,
 }
 
-/// The configuration file of `snapshot`, made on the box `from`, encrypted with `password`.
-pub fn export(snapshot: &Snapshot, from: Option<&Origin>, password: &str) -> Vec<u8> {
+/// The configuration file of the store `store` (a SQLite database image), made on the box `from`,
+/// encrypted with `password`.
+pub fn export(store: &[u8], from: Option<&Origin>, password: &str) -> Vec<u8> {
     let manifest = Manifest {
         format: FORMAT,
         wrenway: env!("CARGO_PKG_VERSION").into(),
-        schema: schema(&snapshot.store),
+        schema: schema(store),
         from: from.cloned(),
     };
-    let mut tar = tar::Builder::new(Vec::new());
     let manifest = serde_json::to_vec_pretty(&manifest).expect("a manifest is JSON");
-    for (name, bytes) in [
-        (MANIFEST, manifest.as_slice()),
-        (STORE, snapshot.store.as_slice()),
-        (certificate::CERTIFICATE_FILE, snapshot.certificate.as_bytes()),
-        (certificate::PRIVATE_KEY_FILE, snapshot.private_key.as_bytes()),
-    ] {
+    encrypt(&tar(&[(MANIFEST, &manifest), (STORE, store)]), password)
+}
+
+/// A tar of `files`, by name, in that order.
+fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, bytes) in files {
         let mut header = tar::Header::new_ustar();
         header.set_size(bytes.len() as u64);
         header.set_mode(0o600);
         // No time: the core reads none from its OS. The file's name says the day, by the HAL's clock.
         header.set_mtime(0);
         header.set_entry_type(tar::EntryType::Regular);
-        tar.append_data(&mut header, name, bytes).expect("a tar in memory");
+        tar.append_data(&mut header, name, *bytes).expect("a tar in memory");
     }
-    let tar = tar.into_inner().expect("a tar in memory");
+    tar.into_inner().expect("a tar in memory")
+}
 
+/// `tar`, as an age file with `password` as its passphrase.
+fn encrypt(tar: &[u8], password: &str) -> Vec<u8> {
     let mut recipient = age::scrypt::Recipient::new(SecretString::from(password.to_owned()));
     recipient.set_work_factor(WORK_FACTOR);
     let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
         .expect("one passphrase is a valid set of recipients");
     let mut file = Vec::new();
     let mut writer = encryptor.wrap_output(&mut file).expect("writing to memory");
-    writer.write_all(&tar).and_then(|()| writer.finish()).expect("writing to memory");
+    writer.write_all(tar).and_then(|()| writer.finish()).expect("writing to memory");
     file
 }
 
-/// What the configuration file `file` holds, opened with `password`.
+/// What the configuration file `file` holds, opened with `password`. Anything else in its tar, such
+/// as the certificate and key of a file made before files held none, is ignored.
 pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
     let decryptor = age::Decryptor::new_buffered(file).map_err(|_| Refused::NotAConfiguration)?;
     if !decryptor.is_scrypt() {
@@ -160,7 +177,7 @@ pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
     reader.read_to_end(&mut tar).map_err(|_| Refused::NotAConfiguration)?;
 
     let mut manifest: Option<Manifest> = None;
-    let (mut store, mut pem, mut key) = (None, None, None);
+    let mut store = None;
     let mut archive = tar::Archive::new(tar.as_slice());
     for entry in archive.entries().map_err(|_| Refused::NotAConfiguration)? {
         let mut entry = entry.map_err(|_| Refused::NotAConfiguration)?;
@@ -170,8 +187,6 @@ pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
         match name.as_str() {
             MANIFEST => manifest = Some(serde_json::from_slice(&bytes).map_err(|_| Refused::NotAConfiguration)?),
             STORE => store = Some(bytes),
-            certificate::CERTIFICATE_FILE => pem = String::from_utf8(bytes).ok(),
-            certificate::PRIVATE_KEY_FILE => key = String::from_utf8(bytes).ok(),
             _ => {}
         }
     }
@@ -179,7 +194,7 @@ pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
     if manifest.format > FORMAT {
         return Err(Refused::TooNew);
     }
-    let (Some(store), Some(certificate), Some(private_key)) = (store, pem, key) else {
+    let Some(store) = store else {
         return Err(Refused::NotAConfiguration);
     };
     if !store.starts_with(SQLITE_MAGIC) {
@@ -188,8 +203,7 @@ pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
     if schema(&store) > SCHEMA_VERSION {
         return Err(Refused::TooNew);
     }
-    certificate::check_pair(&certificate, &private_key).map_err(|_| Refused::NotAConfiguration)?;
-    Ok(Imported { snapshot: Snapshot { store, certificate, private_key }, from: manifest.from })
+    Ok(Imported { store, from: manifest.from })
 }
 
 /// What every SQLite database file starts with.
@@ -213,20 +227,16 @@ pub fn file_name(day: Option<jiff::civil::Date>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{SqliteStore, Store};
+    use crate::{
+        store::{SqliteStore, Store},
+        web::certificate,
+    };
 
     const PASSWORD: &str = "otter-maple-canyon-ember-417";
 
-    /// A snapshot of a fresh store, with a real certificate and its key.
-    fn snapshot() -> Snapshot {
-        let dir = tempfile::tempdir().unwrap();
-        certificate::Certificate::load_or_create(dir.path()).unwrap();
-        let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
-        Snapshot {
-            store: SqliteStore::open_in_memory().unwrap().image().unwrap(),
-            certificate: read(certificate::CERTIFICATE_FILE),
-            private_key: read(certificate::PRIVATE_KEY_FILE),
-        }
+    /// A fresh store, as a SQLite database image.
+    fn store() -> Vec<u8> {
+        SqliteStore::open_in_memory().unwrap().image().unwrap()
     }
 
     /// The box the files are made on.
@@ -240,25 +250,41 @@ mod tests {
         store
     }
 
+    /// The files of the tar inside `file`, by name, opened with age alone, as the `age` command opens it.
+    fn files_in(file: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let identity = age::scrypt::Identity::new(SecretString::from(PASSWORD.to_owned()));
+        let tar = age::decrypt(&identity, file).unwrap();
+        let mut archive = tar::Archive::new(tar.as_slice());
+        let mut entries = vec![];
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            entries.push((name, bytes));
+        }
+        entries
+    }
+
     #[test]
-    fn a_file_gives_back_the_same_store_certificate_and_key() {
-        let snapshot = snapshot();
+    fn a_file_gives_back_the_same_store() {
+        let store = store();
 
-        let file = export(&snapshot, Some(&box_a()), PASSWORD);
+        let file = export(&store, Some(&box_a()), PASSWORD);
 
-        assert_eq!(import(&file, PASSWORD), Ok(Imported { snapshot, from: Some(box_a()) }));
+        assert_eq!(import(&file, PASSWORD), Ok(Imported { store, from: Some(box_a()) }));
     }
 
     #[test]
     fn a_wrong_password_is_refused() {
-        let file = export(&snapshot(), None, PASSWORD);
+        let file = export(&store(), None, PASSWORD);
 
         assert_eq!(import(&file, "not-the-password"), Err(Refused::WrongPassword));
     }
 
     #[test]
     fn a_file_with_a_byte_changed_is_refused() {
-        let mut file = export(&snapshot(), None, PASSWORD);
+        let mut file = export(&store(), None, PASSWORD);
         let last = file.len() - 20;
         file[last] ^= 1;
 
@@ -269,48 +295,29 @@ mod tests {
     fn a_file_that_isnt_one_is_refused() {
         assert_eq!(import(b"SQLite format 3\0 and more", PASSWORD), Err(Refused::NotAConfiguration));
         assert_eq!(import(b"", PASSWORD), Err(Refused::NotAConfiguration));
-        let mut cut = export(&snapshot(), None, PASSWORD);
+        let mut cut = export(&store(), None, PASSWORD);
         cut.truncate(cut.len() / 2);
         assert_eq!(import(&cut, PASSWORD), Err(Refused::NotAConfiguration), "a download cut short");
     }
 
     #[test]
     fn a_store_from_a_newer_wrenway_is_refused_and_an_older_one_taken() {
-        let snapshot = snapshot();
-        let newer =
-            Snapshot { store: with_schema(snapshot.store.clone(), SCHEMA_VERSION as u32 + 1), ..snapshot.clone() };
-        let older = Snapshot { store: with_schema(snapshot.store.clone(), 3), ..snapshot };
+        let newer = with_schema(store(), SCHEMA_VERSION as u32 + 1);
+        let older = with_schema(store(), 3);
 
         assert_eq!(import(&export(&newer, Some(&box_a()), PASSWORD), PASSWORD), Err(Refused::TooNew));
-        assert_eq!(import(&export(&older, None, PASSWORD), PASSWORD).map(|i| i.snapshot), Ok(older));
-    }
-
-    #[test]
-    fn a_certificate_whose_key_isnt_its_own_is_refused() {
-        let snapshot = Snapshot { private_key: self::snapshot().private_key, ..snapshot() };
-
-        assert_eq!(import(&export(&snapshot, Some(&box_a()), PASSWORD), PASSWORD), Err(Refused::NotAConfiguration));
+        assert_eq!(import(&export(&older, None, PASSWORD), PASSWORD).map(|i| i.store), Ok(older));
     }
 
     #[test]
     fn the_file_opens_with_age_alone_as_the_age_command_opens_it_and_holds_a_tar_with_a_manifest() {
-        let snapshot = snapshot();
-        let file = export(&snapshot, Some(&box_a()), PASSWORD);
+        let store = store();
+        let file = export(&store, Some(&box_a()), PASSWORD);
 
-        let identity = age::scrypt::Identity::new(SecretString::from(PASSWORD.to_owned()));
-        let tar = age::decrypt(&identity, &file).unwrap();
+        let entries = files_in(&file);
 
-        let mut archive = tar::Archive::new(tar.as_slice());
-        let mut entries = vec![];
-        for entry in archive.entries().unwrap() {
-            let mut entry = entry.unwrap();
-            let name = entry.path().unwrap().to_string_lossy().into_owned();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            entries.push((name, bytes));
-        }
         let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, [MANIFEST, STORE, "certificate.pem", "private-key.pem"]);
+        assert_eq!(names, [MANIFEST, STORE], "no certificate and no private key: they are the box's");
         let manifest: serde_json::Value = serde_json::from_slice(&entries[0].1).unwrap();
         assert_eq!(
             manifest,
@@ -321,7 +328,35 @@ mod tests {
                 "box": { "id": "5133a5f1b7e04c9e8d6f2a0c3b4e5d61", "model": "Simulated box", "ports": [1, 2, 3, 4] }
             })
         );
-        assert_eq!(entries[1].1, snapshot.store);
+        assert_eq!(entries[1].1, store);
+    }
+
+    #[test]
+    fn a_file_made_when_files_held_the_certificate_restores_its_store_and_ignores_the_certificate_and_key() {
+        // A file as a core made it before #130: its tar holds the certificate and its key after the store.
+        let dir = tempfile::tempdir().unwrap();
+        certificate::Certificate::load_or_create(dir.path()).unwrap();
+        let read = |name| std::fs::read(dir.path().join(name)).unwrap();
+        let store = store();
+        let manifest = serde_json::json!({
+            "format": 1,
+            "wrenway": "0.1.0",
+            "schema": SCHEMA_VERSION,
+            "box": { "id": "5133a5f1b7e04c9e8d6f2a0c3b4e5d61", "model": "Simulated box", "ports": [1, 2, 3, 4] }
+        });
+        let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+        let older = encrypt(
+            &tar(&[
+                ("manifest.json", &manifest),
+                ("store.sqlite", &store),
+                ("certificate.pem", &read(certificate::CERTIFICATE_FILE)),
+                ("private-key.pem", &read(certificate::PRIVATE_KEY_FILE)),
+            ]),
+            PASSWORD,
+        );
+        assert_eq!(files_in(&older).len(), 4, "the fixture holds the certificate and key");
+
+        assert_eq!(import(&older, PASSWORD), Ok(Imported { store, from: Some(box_a()) }));
     }
 
     #[test]

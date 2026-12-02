@@ -1200,11 +1200,11 @@ impl Engine {
     /// Installs the system onto `disk` (an id of [`Engine::system`]'s disks), from the install stick
     /// the box runs live from, carrying everything the router has now, or the configuration file
     /// `brought`: the HAL erases the disk, copies the system onto it and puts the carried snapshot
-    /// ([`Snapshot::carry`]) on its new `/var`, so the installed router starts on that setup and
-    /// certificate. It is a job: it answers at once, and clients follow its phases on the `jobs` topic,
-    /// up to "remove the stick", once the disk is ready. Then the box restarts from its disk as soon as
-    /// the stick is out, and the job is done. A failure fails the job, and the live router goes on as it
-    /// was.
+    /// ([`Snapshot::carry`]) on its new `/var`, so the installed router starts on that setup, with the
+    /// live box's certificate (a file holds none). It is a job: it answers at once, and clients follow
+    /// its phases on the `jobs` topic, up to "remove the stick", once the disk is ready. Then the box
+    /// restarts from its disk as soon as the stick is out, and the job is done. A failure fails the
+    /// job, and the live router goes on as it was.
     ///
     /// What the router has now is carried with the wizard past its first page, should it be there:
     /// installing was the welcome's choice, so the installed router goes on at the check. A file brought
@@ -1234,7 +1234,7 @@ impl Engine {
             Some(brought) => {
                 let imported = self.open(brought.file, password, brought.file_password.as_deref()).await?;
                 self.check_box(&imported, brought.another_box)?;
-                Some(imported.snapshot)
+                Some(imported.store)
             }
             None => {
                 let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
@@ -1259,7 +1259,7 @@ impl Engine {
     async fn start_install(
         self: &Arc<Self>,
         disk: &str,
-        brought: Option<Snapshot>,
+        brought: Option<Vec<u8>>,
         by: Option<Author>,
     ) -> Result<Job, Error> {
         let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't install"))?;
@@ -1273,11 +1273,12 @@ impl Engine {
         let at = self.now().ok_or_else(|| no_hal("it can't install"))?.timestamp();
         let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no files to carry"))?;
         let what = if brought.is_some() { "the configuration file brought" } else { "the setup" };
-        let snapshot = match brought {
-            Some(snapshot) => Ok(snapshot),
-            None => Snapshot::of(files, self.carried_image()?),
+        // Either way with the live box's certificate: a file holds none, and the box keeps its own.
+        let store = match brought {
+            Some(store) => store,
+            None => self.carried_image()?,
         };
-        let carry = snapshot
+        let carry = Snapshot::of(files, store)
             .and_then(|snapshot| snapshot.carry(files))
             .map_err(|e| StoreError::new(format!("the setup couldn't be written to carry onto the disk: {e}")))?;
         let stream = match hal.install(disk, &carry.to_string_lossy()).await {
@@ -1368,10 +1369,10 @@ impl Engine {
     }
 
     /// The configuration file, encrypted with `password`, once it is the admin password: the whole
-    /// store, the certificate and its key ([`crate::configuration`]), and the box it is made on, with
-    /// its file name, which says the day by the HAL's clock in the appliance's time zone. A wrong
-    /// password is refused, as at sign-in, and so is any before the admin password is saved. It
-    /// changes nothing.
+    /// store and the box it is made on ([`crate::configuration`]), but not the certificate, which is
+    /// the box's, with its file name, which says the day by the HAL's clock in the appliance's time
+    /// zone. A wrong password is refused, as at sign-in, and so is any before the admin password is
+    /// saved. It changes nothing.
     pub async fn configuration(&self, password: &str) -> Result<(String, Vec<u8>), Error> {
         let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
         let Some(hash) = hash else {
@@ -1380,14 +1381,11 @@ impl Engine {
         if !self.password_matches(password, &hash).await {
             return Err(Refusal::wrong_password().into());
         }
-        let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no certificate to download"))?;
         let image = self.store().image()?;
-        let snapshot = Snapshot::of(files, image)
-            .map_err(|e| StoreError::new(format!("the certificate couldn't be read for the configuration: {e}")))?;
         let day = self.clock().as_ref().map(|reading| reading.now.date());
         let from = self.this_box();
         let password = password.to_owned();
-        let file = self.with_scrypt(move || configuration::export(&snapshot, from.as_ref(), &password)).await;
+        let file = self.with_scrypt(move || configuration::export(&image, from.as_ref(), &password)).await;
         tracing::info!("the configuration was downloaded");
         Ok((configuration::file_name(day), file))
     }
@@ -1412,11 +1410,14 @@ impl Engine {
     ///   certificate, and the core goes on serving. A file from before Activate is put in place
     ///   activated, as Activate would leave it: every revision holds the router activated.
     /// - **On a router without History yet** (first boot, live before Activate), the file replaces
-    ///   the whole store, History and certificate included: from now on its snapshot is put in place
-    ///   at the core's next start, even after a power cut ([`crate::snapshot`]), and the core stops
-    ///   serving to start again on it ([`Engine::restore_asked`]). Once it has, a file with History
-    ///   opens its confirm window, and unless a client confirms it in time, the core goes back to what
-    ///   it had before, files and all.
+    ///   the whole store, History included: from now on its snapshot is put in place at the core's
+    ///   next start, even after a power cut ([`crate::snapshot`]), and the core stops serving to start
+    ///   again on it ([`Engine::restore_asked`]). Once it has, a file with History opens its confirm
+    ///   window, and unless a client confirms it in time, the core goes back to the store it had
+    ///   before.
+    ///
+    /// Either way the box keeps its own certificate: a file holds none (one made before files held
+    /// none has it ignored), so a browser that trusts the router now trusts it after the restore.
     ///
     /// Before the admin password is saved, anyone may restore, as anyone may take setup over:
     /// `password` is the file's. Once it is saved, the caller is signed in and `password` must be the
@@ -1436,7 +1437,7 @@ impl Engine {
     ) -> Result<Restored, Error> {
         let imported = self.open(file, password, file_password).await?;
         self.check_box(&imported, another_box)?;
-        self.put_in_place(&imported.snapshot, by, caller, "").await
+        self.put_in_place(&imported.store, by, caller, "").await
     }
 
     /// What the configuration file `file` holds, opened as a restore or an install opens it: before
@@ -1494,7 +1495,7 @@ impl Engine {
         self.check_box(&imported, another_box)?;
         let root = Author { account: AccountId::root(), via: Via::Web };
         let how = ", without the router's password, from the one device alone with the box";
-        self.put_in_place(&imported.snapshot, Some(root), caller, how).await
+        self.put_in_place(&imported.store, Some(root), caller, how).await
     }
 
     /// Refuses a file made on another box than this one (409 `another_box`), unless the owner said to
@@ -1540,16 +1541,16 @@ impl Engine {
     /// journal.
     async fn put_in_place(
         &self,
-        snapshot: &Snapshot,
+        store: &[u8],
         by: Option<Author>,
         caller: Option<&DeviceId>,
         how: &str,
     ) -> Result<Restored, Error> {
         if !self.activated()? {
-            self.begin_restore(snapshot, how)?;
+            self.begin_restore(store, how)?;
             return Ok(Restored::StartsAgain);
         }
-        let file = SqliteStore::from_image(&snapshot.store).and_then(|store| store.state()).map_err(|e| {
+        let file = SqliteStore::from_image(store).and_then(|store| store.state()).map_err(|e| {
             tracing::warn!("a configuration file's store doesn't read: {e}");
             Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION)
         })?;
@@ -1569,9 +1570,11 @@ impl Engine {
     /// Begins a restore: the snapshot is written next to the store, with its marker, so it is put in
     /// place at the core's next start even after a power cut, and the core stops serving to start
     /// again on it ([`Engine::restore_asked`]). `how` says how it was asked for, in the journal.
-    fn begin_restore(&self, snapshot: &Snapshot, how: &str) -> Result<(), Error> {
+    fn begin_restore(&self, store: &[u8], how: &str) -> Result<(), Error> {
         if let Some(files) = self.files.get() {
-            snapshot.write(files).map_err(|e| StoreError::new(format!("the restore couldn't begin: {e}")))?;
+            Snapshot::restoring(store.to_vec())
+                .write(files)
+                .map_err(|e| StoreError::new(format!("the restore couldn't begin: {e}")))?;
         }
         tracing::warn!("a configuration is being restored{how}: the core starts again on it");
         self.restore.send_replace(true);

@@ -245,18 +245,29 @@ export class Testbed {
    * it is a browser on that device: it reaches the core through the port `wrenway-sim browse` opens
    * for it, which carries its connections on from the device's address, so the core takes it for
    * that device, by the source address alone.
+   *
+   * With `onlyThisCertificate`, its browser is a new one that trusts the core's certificate of now
+   * alone, as an owner's browser that met the router only after a factory reset: a restore must keep
+   * that certificate for the page to reach the router again.
    */
-  async phone({ signedIn = false, device }: { signedIn?: boolean; device?: string } = {}): Promise<Page> {
-    // A browser that trusts every certificate this core has had, as an owner's browser that accepted
-    // each once: after a factory reset and a restore, the restored certificate is one it knows.
+  async phone({ signedIn = false, device, onlyThisCertificate = false }: { signedIn?: boolean; device?: string; onlyThisCertificate?: boolean } = {}): Promise<Page> {
+    // Otherwise a browser that trusts every certificate this core has had, as an owner's browser
+    // that accepted each once.
     const pin = keyPin(this.certificate())
-    if (!this.pins.includes(pin) || !this.browser) {
-      if (!this.pins.includes(pin)) this.pins.push(pin)
-      this.browser = await chromium.launch({ args: browserArgs(this.pins.join(',')) })
-      this.browsers.push(this.browser)
+    let browser: Browser
+    if (onlyThisCertificate) {
+      browser = await chromium.launch({ args: browserArgs(pin) })
+      this.browsers.push(browser)
+    } else {
+      if (!this.pins.includes(pin) || !this.browser) {
+        if (!this.pins.includes(pin)) this.pins.push(pin)
+        this.browser = await chromium.launch({ args: browserArgs(this.pins.join(',')) })
+        this.browsers.push(this.browser)
+      }
+      browser = this.browser
     }
     const url = device ? await this.browse(device) : this.url
-    const context = await this.browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone })
+    const context = await browser.newContext({ ...devices['Pixel 7'], baseURL: url, timezoneId: this.timeZone })
     if (signedIn) {
       const value = await this.newSession()
       await context.addCookies([{ name: SESSION_COOKIE, value, url, httpOnly: true, secure: true, sameSite: 'Strict' }])

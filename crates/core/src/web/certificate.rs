@@ -1,10 +1,11 @@
 //! The appliance's own certificate: self-signed, made on the core's first start and kept ever
 //! after, so a browser that accepted it once, and a CLI that pinned it, keep trusting it.
 //!
-//! It is kept as two PEM files next to the store, so whatever wipes or backs up the store's
-//! directory (a factory reset, a backup) takes the certificate with it. Development tools read
-//! the same files: the Vite dev server serves the web UI with them, and the end-to-end tests pin
-//! the browser to this certificate.
+//! It is kept as two PEM files next to the store, so whatever wipes the store's directory (a factory
+//! reset) takes the certificate with it. It belongs to the box: the configuration file holds none,
+//! so a restore keeps it, and only an install carries it, onto the box's disk. Development tools
+//! read the same files: the Vite dev server serves the web UI with them, and the end-to-end tests
+//! pin the browser to this certificate.
 
 use std::{
     io::Write,
@@ -85,12 +86,6 @@ impl Certificate {
     pub(super) fn tls(&self) -> Arc<ServerConfig> {
         self.tls.clone()
     }
-}
-
-/// Whether `private_key` is the key of `pem`, and both read: what a restore checks before it puts them in
-/// place, since a core refuses to start with a pair that doesn't match.
-pub fn check_pair(pem: &str, private_key: &str) -> Result<(), String> {
-    tls_config(pem, private_key).map(|_| ())
 }
 
 /// Writes a certificate and its private key into `dir`, as they are kept next to the store: the key

@@ -3,8 +3,8 @@
 // boot after a factory reset, in the danger zone, and from the recovery; and the confirm window a
 // restore goes through. On a router with History a restore is a revision, and the core goes on; on one
 // without (first boot), the core exits with 4, and the testbed starts it again, as its unit does on the
-// box. The browser trusts every certificate the core has had, as an owner's browser
-// that accepted each once, so a restore that brings the saved certificate back shows no warning.
+// box. A restore keeps the router's own certificate: the file holds none. So a browser that met the
+// router only at first boot, after a factory reset, reaches it again once the restore is in place.
 import fs from 'node:fs'
 import type { Page } from '@playwright/test'
 import { expect, PASSWORD, test, type Testbed } from './testbed'
@@ -47,7 +47,7 @@ async function pending(testbed: Testbed): Promise<number> {
   return (await testbed.get('/api/v1/changesets/pending').catch(() => ({ status: 0 }))).status
 }
 
-test('download, factory reset, and restore at first boot bring the router back as it was, with its certificate', async ({ testbed }) => {
+test('download, factory reset, and restore at first boot bring the router back as it was, keeping the first-boot certificate', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const tablet = await testbed.device(TABLET, 'tablet', 'home')
@@ -76,12 +76,13 @@ test('download, factory reset, and restore at first boot bring the router back a
   expect((await testbed.request('POST', '/api/v1/system/factory-reset', { password: PASSWORD })).status).toBe(202)
   await testbed.simulatorStopped()
   await testbed.coreStopped()
-  // The box is turned on again: first boot, with a new certificate.
+  // The box is turned on again: first boot, with a new certificate, which the owner's browser accepts.
   await testbed.start()
   testbed.signOut()
   expect(testbed.certificate()).not.toEqual(certificate)
 
-  const fresh = await testbed.phone()
+  const firstBoot = testbed.certificate()
+  const fresh = await testbed.phone({ onlyThisCertificate: true })
   await fresh.goto('/')
   await expect(fresh.getByRole('heading', { name: 'Welcome to Wrenway', level: 1 })).toBeVisible()
   await screenshot(fresh, 'welcome')
@@ -96,7 +97,7 @@ test('download, factory reset, and restore at first boot bring the router back a
 
   // The core starts again on the file, and the page signs in and reloads onto the restored router.
   await expect(fresh.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible({ timeout: 20_000 })
-  expect(testbed.certificate(), 'the certificate is the saved one').toEqual(certificate)
+  expect(testbed.certificate(), 'the certificate is the first boot one, not the saved one').toEqual(firstBoot)
   await testbed.signIn()
   expect((await device(testbed, tablet)).spec).toMatchObject({ name: 'tablet', group: 'home' })
   // The page confirmed the restore by itself, as it confirms any risky change.

@@ -56,6 +56,15 @@ fn reverted(dir: &Path) -> bool {
     dir.join("before-restore").join("revert").exists()
 }
 
+/// The names of the files in the tar inside the configuration file `file`, opened with age alone, as
+/// `age -d FILE | tar t` lists them.
+fn names_in(file: &[u8]) -> Vec<String> {
+    let identity = age::scrypt::Identity::new(age::secrecy::SecretString::from(PASSWORD.to_owned()));
+    let tar = age::decrypt(&identity, file).unwrap();
+    let mut archive = tar::Archive::new(tar.as_slice());
+    archive.entries().unwrap().map(|entry| entry.unwrap().path().unwrap().to_string_lossy().into_owned()).collect()
+}
+
 fn names(devices: &Value) -> Vec<&str> {
     devices["items"].as_array().unwrap().iter().map(|d| d["spec"]["name"].as_str().unwrap()).collect()
 }
@@ -84,9 +93,7 @@ async fn the_download_takes_the_admin_password_and_answers_the_file_named_for_th
     // The mock HAL's clock stands at 2030-01-01 in UTC, the appliance's time zone here.
     assert_eq!(disposition.as_deref(), Some("attachment; filename=\"wrenway-configuration-2030-01-01.age\""));
     let imported = configuration::import(&file, PASSWORD).unwrap();
-    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
-    assert_eq!(imported.snapshot.certificate, read("certificate.pem"));
-    assert_eq!(imported.snapshot.private_key, read("private-key.pem"));
+    assert_eq!(names_in(&file), ["manifest.json", "store.sqlite"], "no certificate and no key: they are the box's");
     let from = imported.from.unwrap();
     assert_eq!(
         (from.id.as_str(), from.model.as_str(), from.ports),
@@ -190,7 +197,8 @@ async fn a_file_saved_before_activate_is_restored_activated() {
 }
 
 #[tokio::test]
-async fn before_activate_a_restore_brings_back_the_whole_store_history_and_certificate_pending_until_confirmed() {
+async fn before_activate_a_restore_brings_back_the_whole_store_and_history_keeping_its_certificate_pending_until_confirmed()
+ {
     let dir = tempfile::tempdir().unwrap();
     let mut core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
     core.client.save_password(PASSWORD).await;
@@ -199,7 +207,8 @@ async fn before_activate_a_restore_brings_back_the_whole_store_history_and_certi
     other_core.report_lease("02:00:00:00:00:09", "laptop").await;
     let (_, file, _) = other_core.client.download(PASSWORD).await;
     let (_, history) = other_core.get("/api/v1/revisions").await;
-    let certificate = std::fs::read_to_string(other.path().join("certificate.pem")).unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    let (certificate, key) = (read("certificate.pem"), read("private-key.pem"));
 
     let answer = core.client.restore(RESTORE, &file, PASSWORD, None).await;
 
@@ -208,7 +217,11 @@ async fn before_activate_a_restore_brings_back_the_whole_store_history_and_certi
     assert!(core.starts_again().await);
     let core = started_again(core, dir.path(), PASSWORD).await;
     assert!(!under_way(dir.path()));
-    assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
+    assert_eq!(
+        (read("certificate.pem"), read("private-key.pem")),
+        (certificate.clone(), key),
+        "the box's own, byte for byte"
+    );
     assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"]);
     let (_, now) = core.get("/api/v1/revisions").await;
     assert_eq!(now["items"][0]["status"]["summary"], "Restored a configuration");
@@ -223,6 +236,7 @@ async fn before_activate_a_restore_brings_back_the_whole_store_history_and_certi
     assert!(!dir.path().join("before-restore").exists(), "confirmed, what the router had is gone");
     let core = started_again(core, dir.path(), PASSWORD).await;
     assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"], "and it stays restored");
+    assert_eq!(read("certificate.pem"), certificate, "the certificate is the box's own still");
     assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
 }
 
@@ -352,8 +366,8 @@ async fn a_file_made_by_a_newer_wrenway_is_refused() {
     let core = TestCore::start_on(&tempfile::tempdir().unwrap().path().join("store.sqlite")).await;
     let file = file_of_another_router(PASSWORD, "laptop").await;
     let mut imported = configuration::import(&file, PASSWORD).unwrap();
-    imported.snapshot.store[60..64].copy_from_slice(&(wrenway_core::store::SCHEMA_VERSION as u32 + 1).to_be_bytes());
-    let newer = configuration::export(&imported.snapshot, imported.from.as_ref(), PASSWORD);
+    imported.store[60..64].copy_from_slice(&(wrenway_core::store::SCHEMA_VERSION as u32 + 1).to_be_bytes());
+    let newer = configuration::export(&imported.store, imported.from.as_ref(), PASSWORD);
 
     let (status, refused) = core.client.restore(RESTORE, &newer, PASSWORD, None).await;
 

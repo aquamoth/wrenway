@@ -350,28 +350,42 @@ async fn a_core_that_starts_while_a_factory_reset_is_under_way_finishes_it_befor
     assert_eq!(still_there(&place, &core_files), [false; 4]);
 }
 
-/// The configuration file of another router: a fresh store, and a certificate of its own, encrypted
-/// with `password`. Gives the file and that certificate.
-fn file_of_another_router(password: &str) -> (Vec<u8>, String) {
+/// The configuration file of another router, as a core made it before files held no certificate
+/// (#130): a manifest, a fresh store, and that router's own certificate and private key, in a tar
+/// encrypted with `password` as age does.
+fn older_file_of_another_router(password: &str) -> Vec<u8> {
+    use age::secrecy::SecretString;
     use wrenway_core::{
-        configuration,
-        snapshot::Snapshot,
-        store::{SqliteStore, Store},
+        store::{SCHEMA_VERSION, SqliteStore, Store},
         web::certificate::Certificate,
     };
     let other = tempfile::tempdir().unwrap();
     Certificate::load_or_create(other.path()).unwrap();
-    let read = |name: &str| std::fs::read_to_string(other.path().join(name)).unwrap();
-    let snapshot = Snapshot {
-        store: SqliteStore::open_in_memory().unwrap().image().unwrap(),
-        certificate: read("certificate.pem"),
-        private_key: read("private-key.pem"),
-    };
-    (configuration::export(&snapshot, None, password), snapshot.certificate)
+    let read = |name: &str| std::fs::read(other.path().join(name)).unwrap();
+    let manifest = serde_json::json!({ "format": 1, "wrenway": "0.1.0", "schema": SCHEMA_VERSION });
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    let store = SqliteStore::open_in_memory().unwrap().image().unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, bytes) in [
+        ("manifest.json", manifest),
+        ("store.sqlite", store),
+        ("certificate.pem", read("certificate.pem")),
+        ("private-key.pem", read("private-key.pem")),
+    ] {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o600);
+        header.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(&mut header, name, bytes.as_slice()).unwrap();
+    }
+    let tar = tar.into_inner().unwrap();
+    let mut recipient = age::scrypt::Recipient::new(SecretString::from(password.to_owned()));
+    recipient.set_work_factor(18);
+    age::encrypt(&recipient, &tar).unwrap()
 }
 
 #[tokio::test]
-async fn a_restore_exits_with_4_and_the_core_starts_again_on_the_restored_store_and_certificate() {
+async fn a_restore_exits_with_4_and_the_core_starts_again_on_the_restored_store_with_its_own_certificate() {
     let place = Place::new();
     let hal = MockHal::new();
     let served = hal.serve(Endpoint::loopback(0)).unwrap();
@@ -380,7 +394,9 @@ async fn a_restore_exits_with_4_and_the_core_starts_again_on_the_restored_store_
     let mut core = place.start(CORE, &args.to_vec());
     core.doorway(args.http).await;
     let pem = std::fs::read_to_string(place.path().join("certificate.pem")).unwrap();
-    let (file, restored) = file_of_another_router("otter-maple-canyon-ember-417");
+    let key = std::fs::read_to_string(place.path().join("private-key.pem")).unwrap();
+    // A file with a certificate of its own in it, which the restore ignores.
+    let file = older_file_of_another_router("otter-maple-canyon-ember-417");
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(trusting(Some(&pem)))
         .resolve("router.local", args.https)
@@ -405,7 +421,9 @@ async fn a_restore_exits_with_4_and_the_core_starts_again_on_the_restored_store_
     drop(core);
     let core = place.start(CORE, &args.to_vec());
     core.doorway(args.http).await;
-    assert_eq!(std::fs::read_to_string(place.path().join("certificate.pem")).unwrap(), restored);
     assert!(!place.path().join("snapshot").exists());
-    assert!(core.web_ui(args.https).await.contains("Wrenway"), "it serves with the restored certificate");
+    assert_eq!(std::fs::read_to_string(place.path().join("certificate.pem")).unwrap(), pem, "byte for byte");
+    assert_eq!(std::fs::read_to_string(place.path().join("private-key.pem")).unwrap(), key);
+    let page = core.eventually(|| client.get(format!("https://router.local:{}/", args.https.port())).send()).await;
+    assert_eq!(page.status(), 200, "a client that trusts only the certificate from before the restore reaches it");
 }

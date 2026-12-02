@@ -228,8 +228,8 @@ async fn once_the_install_is_done_the_core_starts_again_on_what_it_carried_as_th
 }
 
 /// A configuration file downloaded from an activated router with the admin password [`PASSWORD`] and
-/// one device, "tablet", and that router's certificate.
-async fn saved_configuration() -> (Vec<u8>, String) {
+/// one device, "tablet".
+async fn saved_configuration() -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let mut saved = TestCore::start_on(&dir.path().join("store.sqlite")).await;
     saved.client.save_password(PASSWORD).await;
@@ -238,14 +238,16 @@ async fn saved_configuration() -> (Vec<u8>, String) {
     saved.report_lease("02:00:00:00:00:01", "tablet").await;
     let (status, file, _) = saved.client.download(PASSWORD).await;
     assert_eq!(status, 200);
-    (file, std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap())
+    file
 }
 
 #[tokio::test]
-async fn a_fresh_live_router_installs_a_saved_configuration_with_the_files_password_and_carries_it_whole() {
-    let (file, certificate) = saved_configuration().await;
+async fn a_fresh_live_router_installs_a_saved_configuration_with_the_files_password_and_its_own_certificate() {
+    let file = saved_configuration().await;
     let dir = tempfile::tempdir().unwrap();
     let core = TestCore::running_live_on(&dir.path().join("store.sqlite")).await;
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+    let certificate = read(&dir.path().join("certificate.pem"));
     core.mock.set_disks(vec![stick(), nvme()]);
 
     let wrong = core.anonymous().install_bringing("nvme0n1", &file, "not-the-password", None).await;
@@ -258,6 +260,7 @@ async fn a_fresh_live_router_installs_a_saved_configuration_with_the_files_passw
     job_until(&core, &job, |job| job["status"]["state"] == "done").await;
     let (_, live) = core.get("/api/v1/setup").await;
     assert_eq!(live["status"]["activated"], false, "the live router is as it was");
+    assert_eq!(read(&dir.path().join("snapshot").join("certificate.pem")), certificate, "the live box's is carried");
     drop(core);
 
     let mut installed = TestCore::start_on(&dir.path().join("store.sqlite")).await;
@@ -266,13 +269,13 @@ async fn a_fresh_live_router_installs_a_saved_configuration_with_the_files_passw
     assert_eq!(setup["status"]["activated"], true);
     let (_, devices) = installed.get("/api/v1/devices").await;
     assert_eq!(devices["items"][0]["spec"]["name"], "tablet");
-    assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
+    assert_eq!(read(&dir.path().join("certificate.pem")), certificate, "the box's own, not the saved router's");
     assert_eq!(installed.get("/api/v1/changesets/pending").await.0, 404, "nothing to confirm: no restore");
 }
 
 #[tokio::test]
 async fn once_the_admin_password_exists_an_install_bringing_a_file_takes_it_and_the_files_own_only_when_needed() {
-    let (file, _) = saved_configuration().await;
+    let file = saved_configuration().await;
     let dir = tempfile::tempdir().unwrap();
     let mut core = TestCore::running_live_on(&dir.path().join("store.sqlite")).await;
     core.mock.set_disks(vec![stick(), nvme()]);

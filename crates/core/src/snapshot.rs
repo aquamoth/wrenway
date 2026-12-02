@@ -1,9 +1,13 @@
-//! Snapshots: a store, a certificate and its private key, in a directory next to the store, put in
-//! place of the core's own when it starts (see "The configuration file" in
-//! `docs/design/first-boot.md`, and `CONTEXT.md`). A restore on a router without History yet
-//! (first boot) writes one from a configuration file and the core starts again; an install carries one
-//! onto the box's disk the same way. On a router with History a restore is a revision instead, and
-//! writes none.
+//! Snapshots: a store, and for an install the certificate and its private key too, in a directory
+//! next to the store, put in place of the core's own when it starts (see "The configuration file" in
+//! `docs/design/first-boot.md`, and `CONTEXT.md`). A restore on a router without History yet (first
+//! boot) writes one from a configuration file and the core starts again; an install carries one onto
+//! the box's disk the same way. On a router with History a restore is a revision instead, and writes
+//! none.
+//!
+//! **A restore's snapshot holds the store alone.** The certificate belongs to the box, not to the
+//! configuration file, so a restore never replaces it: the core's certificate and key stay where they
+//! are, and a revert leaves them so too.
 //!
 //! **A power cut never leaves the core half restored.** A snapshot is written into [`DIR`] next to the
 //! store, each file whole and on the disk, and its marker, [`MARKER`], last. Only a snapshot with its
@@ -12,11 +16,11 @@
 //! still there finishes the move: a file moved already is no longer in the snapshot, and the rest
 //! still are. A snapshot without its marker was cut off while it was written, and is thrown away.
 //!
-//! **An install carries one** onto the box's disk ([`Snapshot::carry`]): the same snapshot, with one
-//! more marker, [`CARRIED`], written before [`MARKER`]. The installed core puts it in place at its
-//! first start as it does a restore's, but keeps nothing of its own (there is nothing: it starts on an
-//! empty `/var`), and it is no restore: it opens no confirm window, since the setup is the one the
-//! owner had all along.
+//! **An install carries one** onto the box's disk ([`Snapshot::carry`]): the same snapshot, with the
+//! live box's certificate and key, and one more marker, [`CARRIED`], written before [`MARKER`]. The
+//! installed core puts it in place at its first start as it does a restore's, but keeps nothing of
+//! its own (there is nothing: it starts on an empty `/var`), and it is no restore: it opens no confirm
+//! window, since the setup is the one the owner had all along.
 //!
 //! It is built as the factory reset's marker is ([`crate::factory_reset`]), with the same files.
 
@@ -44,12 +48,20 @@ const KEPT: &str = "kept";
 /// The file in [`BEFORE`] that says the restore is reverted: at the next start, what it holds goes back.
 const REVERT: &str = "revert";
 
-/// What a snapshot holds: what the configuration file holds, and what a restore puts in place.
+/// What a snapshot holds: what a restore or an install puts in place.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// The whole store, as a SQLite database image.
     pub store: Vec<u8>,
-    /// The appliance's certificate, as PEM text.
+    /// The box's certificate and its private key, which an install carries onto the box's disk. A
+    /// restore's snapshot has none: the box keeps its own.
+    pub certificate: Option<CertificatePair>,
+}
+
+/// The appliance's certificate and its private key, as they are kept next to the store.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CertificatePair {
+    /// The certificate, as PEM text.
     pub certificate: String,
     /// Its private key, as PEM text.
     pub private_key: String,
@@ -63,15 +75,22 @@ impl std::fmt::Debug for Snapshot {
 }
 
 impl Snapshot {
-    /// The snapshot of the core whose files are `files`, read from them: its store as `store` gives it
-    /// (the store is open, so the engine reads it), and its certificate and key.
+    /// The snapshot a restore puts in place: the store `store`, and no certificate, since the box
+    /// keeps its own.
+    pub fn restoring(store: Vec<u8>) -> Snapshot {
+        Snapshot { store, certificate: None }
+    }
+
+    /// The snapshot of the core whose files are `files`, as an install carries it: its store as
+    /// `store` gives it (the store is open, so the engine reads it), and its certificate and key, read
+    /// from its files.
     pub fn of(files: &Files, store: Vec<u8>) -> io::Result<Snapshot> {
         let read = |name: &str| std::fs::read_to_string(files.dir().join(name));
-        Ok(Snapshot {
-            store,
+        let certificate = CertificatePair {
             certificate: read(certificate::CERTIFICATE_FILE)?,
             private_key: read(certificate::PRIVATE_KEY_FILE)?,
-        })
+        };
+        Ok(Snapshot { store, certificate: Some(certificate) })
     }
 
     /// Writes the snapshot next to the core's store, `files`, and then its marker: from then on it is
@@ -101,7 +120,9 @@ impl Snapshot {
         let mut file = std::fs::File::create(&store)?;
         io::Write::write_all(&mut file, &self.store)?;
         file.sync_all()?;
-        certificate::write_pair(&dir, &self.certificate, &self.private_key).map_err(io::Error::other)?;
+        if let Some(pair) = &self.certificate {
+            certificate::write_pair(&dir, &pair.certificate, &pair.private_key).map_err(io::Error::other)?;
+        }
         sync(&dir)?;
         if carried {
             std::fs::File::create(dir.join(CARRIED))?.sync_all()?;
@@ -131,9 +152,11 @@ pub enum Placed {
 ///
 /// - a restore that wasn't confirmed ([`revert`]): what the core had before the restore goes back in
 ///   place of the restored files;
-/// - a whole snapshot: its store, certificate and key go in place of the core's own, which are kept in
-///   [`BEFORE`] until the restore is confirmed. When a restore is pending already, what was before
-///   that one is kept instead: the restored files it replaces were never confirmed.
+/// - a whole snapshot: its store goes in place of the core's own, and so do the certificate and key an
+///   install's holds. What it replaces is kept in [`BEFORE`] until the restore is confirmed. When a
+///   restore is pending already, what was before that one is kept instead: the restored files it
+///   replaces were never confirmed. A restore's snapshot holds no certificate, so the core's own
+///   stays in place, and is neither kept nor put back.
 ///
 /// Each step is a rename, and a marker says how far it got, so a power cut anywhere is finished at
 /// the next start. A snapshot without its marker is thrown away, and the core starts as it was.
@@ -295,8 +318,15 @@ mod tests {
         (dir, files)
     }
 
+    /// A restore's snapshot: a store, and no certificate.
     fn snapshot() -> Snapshot {
-        Snapshot { store: b"the snapshot's store".to_vec(), certificate: CERTIFICATE.into(), private_key: KEY.into() }
+        Snapshot::restoring(b"the snapshot's store".to_vec())
+    }
+
+    /// An install's snapshot: a store, with the live box's certificate and key.
+    fn carried() -> Snapshot {
+        let certificate = CertificatePair { certificate: CERTIFICATE.into(), private_key: KEY.into() };
+        Snapshot { store: b"the snapshot's store".to_vec(), certificate: Some(certificate) }
     }
 
     fn read(dir: &tempfile::TempDir, name: &str) -> Option<String> {
@@ -310,8 +340,15 @@ mod tests {
         names
     }
 
-    /// Whether the core's files are the snapshot's.
+    /// Whether the core's store is the snapshot's, and its certificate and key its own still.
     fn restored(dir: &tempfile::TempDir) -> bool {
+        read(dir, "store.sqlite").as_deref() == Some("the snapshot's store")
+            && read(dir, "certificate.pem").as_deref() == Some("the core's own")
+            && read(dir, "private-key.pem").as_deref() == Some("the core's own")
+    }
+
+    /// Whether the core's files are the carried snapshot's, its certificate and key included.
+    fn carried_in(dir: &tempfile::TempDir) -> bool {
         read(dir, "store.sqlite").as_deref() == Some("the snapshot's store")
             && read(dir, "certificate.pem").as_deref() == Some(CERTIFICATE)
             && read(dir, "private-key.pem").as_deref() == Some(KEY)
@@ -332,12 +369,14 @@ mod tests {
 
         assert!(waiting_before);
         assert!(!waiting(&files));
-        assert!(restored(&dir));
+        assert!(restored(&dir), "the store is the snapshot's, the certificate the box's own");
         assert!(pending(&files));
         assert_eq!(read(&dir, "before-restore/store.sqlite").as_deref(), Some("the core's own"));
+        assert!(!dir.path().join("before-restore/certificate.pem").exists(), "the certificate never moved");
         keep(&files).unwrap();
         assert!(!pending(&files));
         assert_eq!(left(&dir), ["certificate.pem", "private-key.pem", "store.sqlite"], "the old journal is gone too");
+        assert!(restored(&dir));
         assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing, "and stays so at the next start");
     }
 
@@ -360,7 +399,7 @@ mod tests {
         let (dir, files) = place();
         snapshot().write(&files).unwrap();
         put_in_place(&files).unwrap();
-        let second = Snapshot { store: b"the second store".to_vec(), ..snapshot() };
+        let second = Snapshot::restoring(b"the second store".to_vec());
         second.write(&files).unwrap();
 
         assert_eq!(put_in_place(&files).unwrap(), Placed::Restored);
@@ -394,7 +433,7 @@ mod tests {
     #[test]
     fn a_carried_snapshot_is_put_in_place_at_the_first_start_keeping_nothing_and_pending_nothing() {
         let (live, on_the_stick) = place();
-        let carried = snapshot().carry(&on_the_stick).unwrap();
+        let carried = carried().carry(&on_the_stick).unwrap();
         assert_eq!(carried, live.path().join(DIR));
         // The HAL copies the directory to the same place on the new /var.
         let (disk, files) = fresh();
@@ -406,7 +445,7 @@ mod tests {
 
         assert_eq!(put_in_place(&files).unwrap(), Placed::Carried);
 
-        assert!(restored(&disk));
+        assert!(carried_in(&disk), "the store, and the live box's certificate and key");
         assert!(!pending(&files), "no confirm window: it is the owner's own setup");
         assert_eq!(left(&disk), ["certificate.pem", "private-key.pem", "store.sqlite"]);
         assert_eq!(put_in_place(&files).unwrap(), Placed::Nothing, "and stays so at the next start");
@@ -416,14 +455,14 @@ mod tests {
     fn a_power_cut_while_a_carried_snapshot_is_put_in_place_is_finished_at_the_next_start() {
         for moved in 0..=3 {
             let (disk, files) = fresh();
-            snapshot().carry(&files).unwrap();
+            carried().carry(&files).unwrap();
             for name in NAMES.into_iter().take(moved) {
                 std::fs::rename(disk.path().join(DIR).join(name), disk.path().join(name)).unwrap();
             }
 
             assert_eq!(put_in_place(&files).unwrap(), Placed::Carried, "{moved} moved");
 
-            assert!(restored(&disk), "{moved} moved");
+            assert!(carried_in(&disk), "{moved} moved");
             assert!(!disk.path().join(DIR).exists());
             assert!(!pending(&files));
         }
@@ -432,7 +471,7 @@ mod tests {
     #[test]
     fn a_carried_snapshot_left_on_the_live_box_is_discarded() {
         let (dir, files) = place();
-        snapshot().carry(&files).unwrap();
+        carried().carry(&files).unwrap();
 
         discard(&files).unwrap();
 
@@ -456,39 +495,37 @@ mod tests {
 
     #[test]
     fn a_power_cut_at_each_step_of_putting_it_in_place_is_finished_at_the_next_start() {
-        // The power goes after `kept` of the core's files were moved aside, then after `moved` of the
-        // snapshot's were moved in (once all three are kept, as the marker says).
-        for (kept, moved) in [(0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3)] {
+        // The power goes after the core's store was moved aside or not, then after the snapshot's
+        // was moved in or not (once it is kept, as the marker says).
+        for (kept, moved) in [(false, false), (true, false), (true, true)] {
             let (dir, files) = place();
             snapshot().write(&files).unwrap();
             let before = dir.path().join(BEFORE);
             std::fs::create_dir_all(&before).unwrap();
-            for name in NAMES.into_iter().take(kept) {
-                std::fs::rename(dir.path().join(name), before.join(name)).unwrap();
-            }
-            if kept == 3 {
+            if kept {
+                std::fs::rename(dir.path().join("store.sqlite"), before.join("store.sqlite")).unwrap();
                 std::fs::write(before.join(KEPT), "").unwrap();
             }
-            for name in NAMES.into_iter().take(moved) {
-                std::fs::rename(dir.path().join(DIR).join(name), dir.path().join(name)).unwrap();
+            if moved {
+                std::fs::rename(dir.path().join(DIR).join("store.sqlite"), dir.path().join("store.sqlite")).unwrap();
             }
 
-            assert_eq!(put_in_place(&files).unwrap(), Placed::Restored, "{kept} kept, {moved} moved");
+            assert_eq!(put_in_place(&files).unwrap(), Placed::Restored, "kept {kept}, moved {moved}");
 
-            assert!(restored(&dir), "{kept} kept, {moved} moved");
+            assert!(restored(&dir), "kept {kept}, moved {moved}");
             assert!(!dir.path().join(DIR).exists());
             revert(&files).unwrap();
             put_in_place(&files).unwrap();
-            assert!(its_own(&dir), "{kept} kept, {moved} moved: what it had is kept whole");
+            assert!(its_own(&dir), "kept {kept}, moved {moved}: what it had is kept whole");
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_private_key_is_readable_by_the_cores_own_user_only_in_the_snapshot_and_once_in_place() {
+    fn the_private_key_is_readable_by_the_cores_own_user_only_in_the_carried_snapshot_and_once_in_place() {
         use std::os::unix::fs::PermissionsExt;
-        let (dir, files) = place();
-        snapshot().write(&files).unwrap();
+        let (dir, files) = fresh();
+        carried().carry(&files).unwrap();
         let mode = |path: PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
         assert_eq!(mode(dir.path().join(DIR).join("private-key.pem")), 0o600);
@@ -497,13 +534,28 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_is_read_from_the_cores_files_with_the_store_it_is_given() {
+    fn a_restores_snapshot_writes_no_certificate() {
+        let (dir, files) = place();
+
+        snapshot().write(&files).unwrap();
+
+        let mut written: Vec<String> = std::fs::read_dir(dir.path().join(DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into())
+            .collect();
+        written.sort();
+        assert_eq!(written, [MARKER, "store.sqlite"]);
+    }
+
+    #[test]
+    fn an_installs_snapshot_is_read_from_the_cores_files_with_the_store_it_is_given() {
         let (_dir, files) = place();
 
         let snapshot = Snapshot::of(&files, b"image".to_vec()).unwrap();
 
         assert_eq!(snapshot.store, b"image");
-        assert_eq!(snapshot.certificate, "the core's own");
+        let pair = snapshot.certificate.as_ref().unwrap();
+        assert_eq!((pair.certificate.as_str(), pair.private_key.as_str()), ("the core's own", "the core's own"));
         assert_eq!(format!("{snapshot:?}"), "Snapshot { store: 5 bytes, .. }", "no key in a log");
     }
 }
