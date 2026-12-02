@@ -18,7 +18,7 @@
 // as when this device can't reach the router on its new subnet), the page loads afresh as well, so
 // the red revert notice shows rather than a spinner that never ends.
 import { signIn } from '../api/account'
-import { api } from '../api/client'
+import { api, FILE_REQUEST } from '../api/client'
 import { SILENT, write, type Refusal } from '../api/write'
 import { loadHome } from '../daily/loadHome'
 
@@ -27,7 +27,7 @@ import { loadHome } from '../daily/loadHome'
  * any, which shows in the notification bar too.
  */
 export async function download(password: string): Promise<Refusal | undefined> {
-  const { data, refusal, response } = await write(api.POST('/api/v1/system/configuration', { body: { password }, parseAs: 'blob' }))
+  const { data, refusal, response } = await write(api.POST('/api/v1/system/configuration', { body: { password }, parseAs: 'blob', ...FILE_REQUEST }))
   if (refusal || !data) return refusal
   const disposition = response.headers.get('Content-Disposition') ?? ''
   const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'wrenway-configuration.age'
@@ -52,7 +52,7 @@ export async function restore(path: RestorePath, { file, password, filePassword,
   form.append('password', password)
   if (filePassword) form.append('file_password', filePassword)
   if (anotherBox) form.append('another_box', 'true')
-  return api.POST(path, { body: form as never, bodySerializer: (body: unknown) => body as FormData })
+  return api.POST(path, { body: form as never, bodySerializer: (body: unknown) => body as FormData, ...FILE_REQUEST })
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))

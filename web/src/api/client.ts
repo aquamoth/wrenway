@@ -12,12 +12,22 @@
 // its heartbeat tells it (api/live.ts), and the core refuses one that arrives later, doing nothing:
 // what the page gave up never acts. The deadline leaves room for the work and the answer within
 // `REQUEST_WITHIN` (`ARRIVE_WITHIN`). Before the page has heard the core's clock, a write goes without.
+//
+// A request that carries or fetches a configuration file (a restore, an install that brings one, a
+// download) may take the router longer to answer: it opens the file with the password, which takes a
+// second of work on purpose, and a restore hands the new configuration over before it answers, which
+// may restart the LAN's ports. Such a request goes with `FILE_REQUEST`, whose time limit is
+// `FILE_REQUEST_WITHIN`. Its deadline is the same: it is about the request reaching the router, which
+// the core checks before it reads the file, not about the answer.
 import createClient from 'openapi-fetch'
 import { coreClock } from './live'
 import type { components, paths } from './schema'
 
 /** How long a request to the appliance may take, answer included, in milliseconds. */
 export const REQUEST_WITHIN = 8_000
+
+/** How long a request that carries or fetches a configuration file may take, answer included, in milliseconds. */
+export const FILE_REQUEST_WITHIN = 60_000
 
 /**
  * How long a write may take to reach the appliance, in milliseconds: the rest of `REQUEST_WITHIN` is
@@ -44,19 +54,21 @@ export const isUnreachable = (error: unknown): boolean => (error as { code?: unk
 const NO_BODY = new Set([101, 204, 205, 304])
 
 /**
- * Sends `request`, with its deadline when it writes, and reads its answer whole, both within
- * `REQUEST_WITHIN`, or answers `UNREACHABLE`.
+ * How the client sends a request: with its deadline when it writes, reading its answer whole, both
+ * within `limit` milliseconds, or answering `UNREACHABLE`.
  * The abort drops the request in the browser, so an answer that comes later is never seen.
  */
-async function timed(request: Request): Promise<Response> {
-  const now = coreClock()
-  if (now !== undefined && !READS.has(request.method)) request.headers.set(DEADLINE, String(Math.floor(now + ARRIVE_WITHIN)))
-  try {
-    const response = await fetch(request, { signal: AbortSignal.timeout(REQUEST_WITHIN) })
-    const body = await response.arrayBuffer()
-    return new Response(NO_BODY.has(response.status) ? null : body, response)
-  } catch {
-    return new Response(JSON.stringify(UNREACHABLE), { status: 503, headers: { 'Content-Type': 'application/json' } })
+export function within(limit: number) {
+  return async function timed(request: Request): Promise<Response> {
+    const now = coreClock()
+    if (now !== undefined && !READS.has(request.method)) request.headers.set(DEADLINE, String(Math.floor(now + ARRIVE_WITHIN)))
+    try {
+      const response = await fetch(request, { signal: AbortSignal.timeout(limit) })
+      const body = await response.arrayBuffer()
+      return new Response(NO_BODY.has(response.status) ? null : body, response)
+    } catch {
+      return new Response(JSON.stringify(UNREACHABLE), { status: 503, headers: { 'Content-Type': 'application/json' } })
+    }
   }
 }
 
@@ -67,7 +79,10 @@ async function timed(request: Request): Promise<Response> {
  * the anti-forgery header, which the core requires on every write: a page of another site can't
  * add it, so it proves the request came from this web UI.
  */
-export const api = createClient<paths>({ headers: { 'Wrenway-Anti-Forgery': '1' }, fetch: timed })
+export const api = createClient<paths>({ headers: { 'Wrenway-Anti-Forgery': '1' }, fetch: within(REQUEST_WITHIN) })
+
+/** The option of a request that carries or fetches a configuration file: its longer time limit. */
+export const FILE_REQUEST = { fetch: within(FILE_REQUEST_WITHIN) }
 
 export type Schemas = components['schemas']
 export type Device = Schemas['Device']
