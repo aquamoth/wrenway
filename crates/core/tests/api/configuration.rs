@@ -1,7 +1,9 @@
 //! The configuration file: downloading it with the admin password, and restoring one, before the
-//! admin password is saved, signed in, and from the recovery. A restore writes its snapshot next to
-//! the store, and a core started again on that store has it in place, pending in the confirm window:
-//! confirmed it stays, and otherwise the core goes back to what it had before.
+//! admin password is saved, signed in, and from the recovery. On a router with History a restore is a
+//! revision, pending in the confirm window as a rollback is. On one without, it writes its snapshot
+//! next to the store, and a core started again on that store has it in place, pending in the confirm
+//! window when the file has History: confirmed it stays, and otherwise the core goes back to what it
+//! had before.
 
 use std::path::Path;
 
@@ -107,29 +109,103 @@ async fn the_download_needs_a_session_and_the_admin_password_to_exist() {
 }
 
 #[tokio::test]
-async fn a_restore_brings_back_the_store_history_and_certificate_pending_until_it_is_confirmed() {
+async fn on_a_router_with_history_a_restore_is_a_revision_pending_until_it_is_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let core = activated_on(dir.path()).await;
     let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
     let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
-    core.patch(&path, json!({ "spec": { "group": "home" } })).await;
+    core.patch(&path, json!({ "spec": { "name": "tablet", "group": "home" } })).await;
     let (_, file, _) = core.client.download(PASSWORD).await;
-    let (_, history) = core.get("/api/v1/revisions").await;
-    // Changed since the download: a rename, and a new certificate.
+    // Changed since the download.
     core.patch(&path, json!({ "spec": { "name": "Kitchen tablet" } })).await;
+    let (_, history) = core.get("/api/v1/revisions").await;
     let certificate = std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap();
-    std::fs::write(dir.path().join("certificate.pem"), "replaced").unwrap();
+
+    let (status, window) = core.client.restore(RESTORE, &file, PASSWORD, None).await;
+
+    assert_eq!(status, 201);
+    let revisions = window["status"]["revisions"].as_array().unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0]["status"]["summary"], "Restored a configuration");
+    assert_eq!(window["status"]["reverts_to"], history["items"][0]["id"]);
+    assert!(!under_way(dir.path()), "no snapshot: the core goes on");
+    assert!(!core.starts_again().await, "the core doesn't start again for it");
+    let (_, devices) = core.get("/api/v1/devices").await;
+    assert_eq!(names(&devices), ["tablet"]);
+    assert_eq!(devices["items"][0]["spec"]["group"], "home");
+    let (_, now) = core.get("/api/v1/revisions").await;
+    assert_eq!(now["items"][0]["status"]["summary"], "Restored a configuration");
+    assert_eq!(now["items"].as_array().unwrap()[1..], history["items"].as_array().unwrap()[..], "History is kept");
+    assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 200, "signed in still: the session is kept");
+
+    let confirmed = core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+
+    assert_eq!(confirmed.0, 204);
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+    let before_restore = history["items"][0]["id"].as_str().unwrap();
+    let rolled_back = core.post(&format!("/api/v1/revisions/{before_restore}/rollback"), json!({})).await;
+    assert_eq!(rolled_back.0, 201, "a restore rolls back as any revision");
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["Kitchen tablet"]);
+}
+
+#[tokio::test]
+async fn on_a_router_with_history_a_restore_nobody_confirms_in_time_reverts_as_any_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = activated_on(dir.path()).await;
+    let device = core.report_lease("02:00:00:00:00:01", "tablet").await;
+    let path = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+    core.patch(&path, json!({ "spec": { "name": "tablet" } })).await;
+    let (_, file, _) = core.client.download(PASSWORD).await;
+    core.patch(&path, json!({ "spec": { "name": "Kitchen tablet" } })).await;
+    let (status, window) = core.client.restore(RESTORE, &file, PASSWORD, None).await;
+    assert_eq!(status, 201);
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["tablet"]);
+
+    core.mock.jump_to(window["status"]["deadline"].as_str().unwrap().parse().unwrap());
+
+    core.get_until("/api/v1/devices", |devices| names(devices) == ["Kitchen tablet"]).await;
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_file_saved_before_activate_is_restored_activated() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = activated_on(dir.path()).await;
+    let other = tempfile::tempdir().unwrap();
+    let mut first_boot = TestCore::start_on(&other.path().join("store.sqlite")).await;
+    first_boot.client.save_password(PASSWORD).await;
+    let (status, file, _) = first_boot.client.download(PASSWORD).await;
+    assert_eq!(status, 200);
+
+    let (status, refused) = core.client.restore(RESTORE, &file, PASSWORD, None).await;
+
+    assert_eq!(status, 201, "{refused}");
+    let (_, setup) = core.get("/api/v1/setup").await;
+    assert_eq!(setup["status"]["activated"], true, "every revision holds the router activated");
+}
+
+#[tokio::test]
+async fn before_activate_a_restore_brings_back_the_whole_store_history_and_certificate_pending_until_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    core.client.save_password(PASSWORD).await;
+    let other = tempfile::tempdir().unwrap();
+    let other_core = activated_on(other.path()).await;
+    other_core.report_lease("02:00:00:00:00:09", "laptop").await;
+    let (_, file, _) = other_core.client.download(PASSWORD).await;
+    let (_, history) = other_core.get("/api/v1/revisions").await;
+    let certificate = std::fs::read_to_string(other.path().join("certificate.pem")).unwrap();
 
     let answer = core.client.restore(RESTORE, &file, PASSWORD, None).await;
 
     assert_eq!(answer, (202, Value::Null));
     assert!(under_way(dir.path()), "the restore is under way, across a power cut too");
+    assert!(core.starts_again().await);
     let core = started_again(core, dir.path(), PASSWORD).await;
     assert!(!under_way(dir.path()));
     assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
-    let (_, devices) = core.get("/api/v1/devices").await;
-    assert_eq!(names(&devices), ["tablet"]);
-    assert_eq!(devices["items"][0]["spec"]["group"], "home");
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"]);
     let (_, now) = core.get("/api/v1/revisions").await;
     assert_eq!(now["items"][0]["status"]["summary"], "Restored a configuration");
     assert_eq!(now["items"].as_array().unwrap()[1..], history["items"].as_array().unwrap()[..], "the file's History");
@@ -142,14 +218,15 @@ async fn a_restore_brings_back_the_store_history_and_certificate_pending_until_i
     assert_eq!(confirmed.0, 204);
     assert!(!dir.path().join("before-restore").exists(), "confirmed, what the router had is gone");
     let core = started_again(core, dir.path(), PASSWORD).await;
-    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["tablet"], "and it stays restored");
+    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"], "and it stays restored");
     assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
 }
 
 #[tokio::test]
-async fn a_restore_nobody_confirms_in_time_goes_back_to_what_the_router_had_files_and_all() {
+async fn before_activate_a_restore_nobody_confirms_in_time_goes_back_to_what_the_router_had_files_and_all() {
     let dir = tempfile::tempdir().unwrap();
-    let core = activated_on(dir.path()).await;
+    let mut core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    core.client.save_password(PASSWORD).await;
     let certificate = std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap();
     core.report_lease("02:00:00:00:00:01", "tablet").await;
     let file = file_of_another_router(PASSWORD, "laptop").await;
@@ -169,9 +246,10 @@ async fn a_restore_nobody_confirms_in_time_goes_back_to_what_the_router_had_file
 }
 
 #[tokio::test]
-async fn a_core_that_starts_again_before_the_restore_is_confirmed_goes_back_to_what_it_had() {
+async fn a_core_that_starts_again_before_the_whole_store_restore_is_confirmed_goes_back_to_what_it_had() {
     let dir = tempfile::tempdir().unwrap();
-    let core = activated_on(dir.path()).await;
+    let mut core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    core.client.save_password(PASSWORD).await;
     core.report_lease("02:00:00:00:00:01", "tablet").await;
     let file = file_of_another_router(PASSWORD, "laptop").await;
     assert_eq!(core.client.restore(RESTORE, &file, PASSWORD, None).await.0, 202);
@@ -195,21 +273,27 @@ async fn signed_in_a_restore_takes_the_admin_password_and_the_files_own_only_whe
     let file = file_of_another_router(other, "laptop").await;
 
     let wrong = core.client.restore(RESTORE, &file, other, None).await;
-    assert_eq!((wrong.0, wrong.1["code"].as_str()), (401, Some("wrong_password")), "the admin password comes first");
+    assert_eq!(
+        (wrong.0, wrong.1["code"].as_str(), wrong.1["message"].as_str()),
+        (401, Some("wrong_password"), Some("Incorrect admin password.")),
+        "the admin password comes first"
+    );
     let needed = core.client.restore(RESTORE, &file, PASSWORD, None).await;
     assert_eq!((needed.0, needed.1["code"].as_str()), (422, Some("file_password_needed")));
     let wrong_file = core.client.restore(RESTORE, &file, PASSWORD, Some("not-the-files")).await;
-    assert_eq!((wrong_file.0, wrong_file.1["code"].as_str()), (401, Some("wrong_file_password")));
-    assert!(!under_way(dir.path()));
+    assert_eq!(
+        (wrong_file.0, wrong_file.1["code"].as_str(), wrong_file.1["message"].as_str()),
+        (401, Some("wrong_file_password"), Some("Incorrect file password."))
+    );
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404, "nothing changed");
     assert_eq!(core.anonymous().restore(RESTORE, &file, PASSWORD, Some(other)).await.0, 401, "it needs a session");
 
     let answer = core.client.restore(RESTORE, &file, PASSWORD, Some(other)).await;
 
-    assert_eq!(answer, (202, Value::Null));
-    let core = started_again(core, dir.path(), other).await;
-    assert_eq!(names(&core.get("/api/v1/devices").await.1), ["laptop"], "the admin password is the file's now");
+    assert_eq!(answer.0, 201);
+    assert_eq!(core.anonymous().sign_in(other).await.0, 204, "the admin password is the file's now");
+    assert_eq!(core.anonymous().sign_in(PASSWORD).await.0, 401);
 }
-
 #[tokio::test]
 async fn a_file_from_another_box_is_refused_until_the_owner_says_to_go_on() {
     let dir = tempfile::tempdir().unwrap();
@@ -280,7 +364,7 @@ async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_th
     let other = "cedar-lantern-violet-harbor-208";
     let file = file_of_another_router(other, "laptop").await;
     core.report_lease_at("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
-    let tablet = core.anonymous().from("127.0.2.1".parse().unwrap());
+    let mut tablet = core.anonymous().from("127.0.2.1".parse().unwrap());
     core.mock.set_since_boot(SignedDuration::from_secs(30));
     let reads = || core.mock.calls().iter().filter(|c| **c == Call::Now).count();
     let before = reads();
@@ -298,10 +382,15 @@ async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_th
         (401, Some("wrong_password")),
         "the router's password isn't the file's"
     );
+    assert_eq!(wrong.1["message"], "Incorrect file password.");
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404, "nothing changed");
+
+    let (status, window) = tablet.restore(RESTORE_ALONE, &file, other, None).await;
+
+    assert_eq!(status, 201, "the router has History: a revision");
+    assert_eq!(window["status"]["revisions"][0]["status"]["summary"], "Restored a configuration");
     assert!(!under_way(dir.path()));
-
-    let answer = tablet.restore(RESTORE_ALONE, &file, other, None).await;
-
-    assert_eq!(answer, (202, Value::Null));
-    assert!(under_way(dir.path()));
+    assert_eq!(tablet.sign_in(other).await.0, 204, "the device signs in with the file's password");
+    let confirmed = tablet.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+    assert_eq!(confirmed.0, 204);
 }

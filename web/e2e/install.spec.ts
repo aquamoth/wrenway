@@ -99,7 +99,7 @@ test('on the stick, a restore is for this session only, and Restart says the ses
 
   await expect(page.getByRole('button', { name: 'Install on this box' }), 'no disk can take it').toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Danger zone' })).toContainText(
-    'History and certificate too, for this session only: the router runs from the stick as the file has it, until you power off.',
+    'as a new entry in History, for this session only. It reverts unless a page reaches the router afterwards.',
   )
   await page.getByRole('button', { name: 'Restart', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Restart now · the session is lost' })).toBeVisible()

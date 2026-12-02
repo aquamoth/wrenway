@@ -46,6 +46,15 @@ impl SqliteStore {
         Self::migrated(Connection::open_in_memory()?)
     }
 
+    /// The store a database image holds ([`Store::image`]), as a configuration file has it, in memory
+    /// and brought up to date as [`SqliteStore::open`] brings a file: a restore reads the state out
+    /// of it. Changing it changes nothing but this copy.
+    pub fn from_image(image: &[u8]) -> Result<Self, StoreError> {
+        let mut db = Connection::open_in_memory()?;
+        db.deserialize_read_exact(rusqlite::MAIN_DB, image, image.len(), false)?;
+        Self::migrated(db)
+    }
+
     fn migrated(mut db: Connection) -> Result<Self, StoreError> {
         db.pragma_update(None, "foreign_keys", true)?;
         let applied: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -510,6 +519,29 @@ mod tests {
         store.save_state(&state).unwrap();
 
         assert_eq!(store.state().unwrap(), state);
+    }
+
+    #[test]
+    fn a_store_opens_from_its_image_as_it_was_and_an_older_one_is_brought_up_to_date() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let mut state = State::default();
+        state.devices.insert(
+            DeviceId("1".into()),
+            DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false },
+        );
+        store.save_state(&state).unwrap();
+        let mut older = Connection::open_in_memory().unwrap();
+        older.execute_batch(MIGRATIONS[0]).unwrap();
+        older.pragma_update(None, "user_version", 1).unwrap();
+        let older = older.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+
+        let opened = SqliteStore::from_image(&store.image().unwrap()).unwrap();
+        let brought = SqliteStore::from_image(&older).unwrap();
+
+        assert_eq!(opened.state().unwrap(), state);
+        assert_eq!(brought.state().unwrap(), State::default());
+        assert_eq!(brought.revisions().unwrap(), vec![], "its migrations ran: History's table is there");
+        assert!(SqliteStore::from_image(b"a photo of the cat").and_then(|s| s.state()).is_err());
     }
 
     #[test]

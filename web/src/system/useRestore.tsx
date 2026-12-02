@@ -11,9 +11,11 @@
 // - a file from another box: the appliance says so before anything changes (`another_box`), the
 //   form shows its words, and the primary button restores it all the same.
 //
-// A wrong password outlines its field red; a file that isn't one, or is from a newer Wrenway, outlines
-// the file's control red and says why over the screen. Once accepted, the button stays pending while
-// the router starts again on it, and the page signs in and reloads (system/configuration.ts).
+// A wrong password outlines its field red and says so over the screen, in the appliance's words
+// ("Incorrect admin password." or "Incorrect file password."); a file that isn't one, or is from a
+// newer Wrenway, outlines the file's control red and says why over the screen. Once accepted, the
+// button stays pending, and the page signs in and reloads, once the router is back when it starts
+// again on the file (system/configuration.ts).
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { refuse, refuseUnreachable } from '../ui/Refusal'
 import { cx } from '../ui/cx'
@@ -40,7 +42,7 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
   form: string
   /** "Admin password", or "The file's password" where there is no admin password to type. */
   passwordLabel: string
-  /** What the primary button does: "Erase and restore", or "Restore" at first boot. */
+  /** What the primary button does: "Restore", or "Erase and install" for an install that brings the file. */
   action: string
 }): Restore {
   const [file, setFile] = useState<File | null>(null)
@@ -66,7 +68,7 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
     } else {
       const sent = await restore(path, request)
       if (sent.response.ok) {
-        await signInOnceBack(opens)
+        await signInOnceBack(opens, sent.response.status === 202)
         return
       }
       error = sent.error
@@ -76,9 +78,11 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
     if (refuseUnreachable(error)) return
     switch (error?.code) {
       case 'wrong_password':
-        return setWrong('password')
+        setWrong('password')
+        return refuse(error.message)
       case 'wrong_file_password':
-        return setWrong('file-password')
+        setWrong('file-password')
+        return refuse(error.message)
       case 'file_password_needed':
         return setAskFilePassword(true)
       case 'another_box':

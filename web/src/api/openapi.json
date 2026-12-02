@@ -169,7 +169,7 @@
             "description": "Signed in; the session cookie is set"
           },
           "401": {
-            "description": "That isn't the password",
+            "description": "Incorrect admin password (`wrong_password`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1647,7 +1647,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Restore a configuration file without signing in, with the password it was downloaded with, from\nthe one device alone with the router soon after it started (see `GET /system/recovery`): the way\nback for an owner who forgot the router's password. Otherwise as `POST /system/restore`. It\nanswers before sign-in.",
+        "summary": "Restore a configuration file without signing in, with the password it was downloaded with, from\nthe one device alone with the router soon after it started (see `GET /system/recovery`): the way\nback for an owner who forgot the router's password. Otherwise as `POST /system/restore`: on a\nrouter with History the revision is the root account's, and the device then signs in with the\nfile's password, which is the admin password now, to confirm it. It answers before sign-in.",
         "operationId": "restore_alone",
         "requestBody": {
           "content": {
@@ -1660,11 +1660,21 @@
           "required": true
         },
         "responses": {
+          "201": {
+            "description": "Restored as a new revision, pending in the confirm window it opened or joined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmWindow"
+                }
+              }
+            }
+          },
           "202": {
-            "description": "The core starts again on the restored configuration"
+            "description": "The router had no History: the core starts again on the restored configuration"
           },
           "401": {
-            "description": "That isn't the file's password (`wrong_password`)",
+            "description": "Incorrect file password (`wrong_password`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1684,7 +1694,7 @@
             }
           },
           "422": {
-            "description": "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`)",
+            "description": "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), or the appliance can't reach its hardware right now (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1735,7 +1745,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Restore a configuration file: everything in it replaces everything the router keeps, its\ncertificate included, and History becomes the file's. Once answered, the core starts again on it,\nwithout a reboot, so every client loses the router for a moment, and signs in again with the\npassword the file was downloaded with. Then the restore is a risky change: History gets \"Restored a\nconfiguration\", pending in the confirm window, and unless a client confirms it within 90 seconds\nthe router goes back to what it had before the restore, files and all. A file made on another box\nis refused with 409 `another_box` until it is sent again with `another_box`. Before the admin\npassword is saved anyone may restore, with the file's password; once it is, the caller is signed\nin and sends the admin password, and the file's own password too, only when the admin password\ndoesn't open the file.",
+        "summary": "Restore a configuration file. On a router with History (activated), the file's configuration\n(what a revision holds: names, groups, pauses, schedules, the WAN, the LAN, the accounts and their\npasswords) becomes a new revision, \"Restored a configuration\", as a rollback does: it answers the\nconfirm window it opens or joins, and unless a client confirms it (`POST\n/changesets/pending/confirm`) within 90 seconds, it reverts. The router keeps its own History,\nsessions, certificate and everything it observed, and goes on serving. On a router without History\nyet (first boot), everything in the file replaces everything the router keeps, its certificate and\nHistory included: once answered, the core starts again on it, without a reboot, so every client\nloses the router for a moment, and signs in again with the password the file was downloaded with.\nShould the file have History, the restore is then pending in the confirm window, and unless a client\nconfirms it within 90 seconds the router goes back to what it had before, files and all. A file made\non another box is refused with 409 `another_box` until it is sent again with `another_box`. Before\nthe admin password is saved anyone may restore, with the file's password; once it is, the caller is\nsigned in and sends the admin password, and the file's own password too, only when the admin\npassword doesn't open the file.",
         "operationId": "restore",
         "requestBody": {
           "content": {
@@ -1748,11 +1758,21 @@
           "required": true
         },
         "responses": {
+          "201": {
+            "description": "Restored as a new revision, pending in the confirm window it opened or joined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmWindow"
+                }
+              }
+            }
+          },
           "202": {
-            "description": "The core starts again on the restored configuration"
+            "description": "The router had no History: the core starts again on the restored configuration"
           },
           "401": {
-            "description": "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)",
+            "description": "Incorrect admin password (`wrong_password`), or file password (`wrong_file_password`; before the admin password is saved, `wrong_password`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1772,7 +1792,7 @@
             }
           },
           "422": {
-            "description": "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); or it was made by a newer version of Wrenway (`too_new`)",
+            "description": "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {

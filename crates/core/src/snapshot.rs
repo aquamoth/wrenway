@@ -1,7 +1,9 @@
 //! Snapshots: a store, a certificate and its private key, in a directory next to the store, put in
 //! place of the core's own when it starts (see "The configuration file" in
-//! `docs/design/first-boot.md`, and `CONTEXT.md`). A restore writes one from a configuration file
-//! and the core starts again; an install will carry one onto the box's disk the same way.
+//! `docs/design/first-boot.md`, and `CONTEXT.md`). A restore on a router without History yet
+//! (first boot) writes one from a configuration file and the core starts again; an install carries one
+//! onto the box's disk the same way. On a router with History a restore is a revision instead, and
+//! writes none.
 //!
 //! **A power cut never leaves the core half restored.** A snapshot is written into [`DIR`] next to the
 //! store, each file whole and on the disk, and its marker, [`MARKER`], last. Only a snapshot with its

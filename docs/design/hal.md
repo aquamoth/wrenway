@@ -126,7 +126,7 @@ The contract between the core and the hardware access layer, as settled by [Gril
 
 An update's health check counts a boot as good only once the core has converged, so an update whose core won't start falls back by itself.
 
-**The core crashing is fatal:** the appliance restarts. So does any other exit but 0 and 4: a store or certificate it can't open, or a HAL it refuses (`FailureAction=reboot` on its unit). Exit code 4 is a restore: the unit starts the core again at once (`RestartForceExitStatus=4`, `SuccessExitStatus=4`), with no reboot, so the HAL routes on meanwhile and a live box keeps its RAM drive; the new core hands every area from the restored store. A HAL may later offer a hardware watchdog with a continuous health check into the core, but that isn't part of the first version.
+**The core crashing is fatal:** the appliance restarts. So does any other exit but 0 and 4: a store or certificate it can't open, or a HAL it refuses (`FailureAction=reboot` on its unit). Exit code 4 is a restore onto a router without History yet (on one with History a restore is a revision, with no restart): the unit starts the core again at once (`RestartForceExitStatus=4`, `SuccessExitStatus=4`), with no reboot, so the HAL routes on meanwhile and a live box keeps its RAM drive; the new core hands every area from the restored store. A HAL may later offer a hardware watchdog with a continuous health check into the core, but that isn't part of the first version.
 
 ## Revisions, confirm and drift
 

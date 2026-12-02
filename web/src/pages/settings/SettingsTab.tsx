@@ -12,9 +12,11 @@
 // - **The danger zone**, a card outlined red, says what restoring and a factory reset replace or
 //   erase before anything is tapped, and holds both buttons. Each confirms in place too:
 //   - **Restore a configuration**: the card asks for the file and the admin password (and the file's
-//     own password only when the admin password doesn't open it), and the bar turns into a red "Erase
-//     and restore" and Cancel. Once the router accepts it, it starts again on the file, the banner
-//     covers the gap, and the page signs in again and reloads (system/useRestore.tsx).
+//     own password only when the admin password doesn't open it), and the bar turns into "Restore"
+//     (blue: it erases nothing) and Cancel. Once the router accepts it, the file's configuration is a
+//     new entry in History, pending as a rollback is: the page signs in again and reloads, and the
+//     reloaded page confirms it (system/useRestore.tsx). History, the sessions and the certificate
+//     stay.
 //   - **Factory reset**: the card asks for the admin password, and the bar turns into a red "Erase
 //     and shut down" and Cancel. Once the appliance accepts it, the page shows only that the router is
 //     erasing everything and shutting down (system/ShutDownPage.tsx).
@@ -23,11 +25,10 @@
 //     technical line), says the current setup is kept, and asks for the admin password, and the bar
 //     turns into a red "Erase and install" and Cancel. Once the router accepts it, the page follows
 //     the install to "Remove the USB stick to finish" (system/InstallPage.tsx).
-//   A wrong password outlines its field red, as on the sign-in page.
+//   A wrong password outlines its field red and says so over the screen ("Incorrect admin password.").
 //
 // On the stick, Restart's confirm button says the session is lost: nothing is kept in memory. And a
-// restore there is for this session only, as the danger zone says: the router runs from the stick as
-// the file has it, until it is powered off.
+// restore there is for this session only, as the danger zone says.
 //
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
@@ -106,7 +107,7 @@ export function SettingsTab() {
       // A request that didn't get through says so over the screen: the password may be right.
       if (refuseUnreachable(error)) return
       if (error.code === 'wrong_password') setWrong(true)
-      else refuse(error.message)
+      refuse(error.message)
     } finally {
       setBusy(false)
     }
@@ -134,7 +135,7 @@ export function SettingsTab() {
     return data ? undefined : (error ?? { code: 'unknown', message: 'The router refused.' })
   })
 
-  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: 'Admin password', action: 'Erase and restore' })
+  const restore = useRestore({ path: '/api/v1/system/restore', form: 'restore', passwordLabel: 'Admin password', action: 'Restore' })
 
   const needs = (label: string) => (password ? label : `${label} · needs the password`)
   let actions: Action[]
@@ -152,7 +153,7 @@ export function SettingsTab() {
   else if (confirming === 'factory-reset') {
     actions = [{ label: needs('Erase and shut down'), primary: true, tone: 'danger', disabled: !password, pending: busy, form: 'factory-reset' }, cancel]
   } else if (confirming === 'restore') {
-    actions = [{ label: restore.label, primary: true, tone: 'danger', disabled: !restore.ready, pending: restore.pending, form: 'restore' }, cancel]
+    actions = [{ label: restore.label, primary: true, disabled: !restore.ready, pending: restore.pending, form: 'restore' }, cancel]
   } else {
     actions = [
       { label: 'Download configuration', local: true, onClick: () => setConfirming('download') },
@@ -192,7 +193,7 @@ export function SettingsTab() {
           </p>
         )}
         <p className="mt-2 text-slate-700">
-          Restoring a configuration replaces everything on the router with what the file holds, History and certificate too{live ? ', for this session only: the router runs from the stick as the file has it, until you power off' : ''}. It reverts unless a page reaches the router afterwards.
+          Restoring a configuration replaces the router's configuration with what the file holds, as a new entry in History{live ? ', for this session only' : ''}. It reverts unless a page reaches the router afterwards.
         </p>
         <p className="mt-2 text-slate-700">
           A factory reset erases the router's configuration, accounts, sessions, agent grants, certificate, logs and statistics. Only its installed version stays. Then it shuts down, ready to hand on, and starts at first boot when it is turned on again.

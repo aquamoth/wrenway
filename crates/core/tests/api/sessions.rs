@@ -108,7 +108,7 @@ async fn a_wrong_password_signs_nobody_in() {
 
     let answer = browser.sign_in("otter-maple-canyon-ember-418").await;
 
-    assert_eq!(answer, (401, json!({ "code": "wrong_password", "message": "That isn't the password." })));
+    assert_eq!(answer, (401, json!({ "code": "wrong_password", "message": "Incorrect admin password." })));
     assert_eq!(browser.session, None, "no cookie");
     assert_eq!(browser.get("/api/v1/devices").await.0, 401);
 }

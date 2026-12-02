@@ -37,7 +37,11 @@ impl Refusal {
     }
 
     pub fn wrong_password() -> Self {
-        Refusal { kind: RefusalKind::WrongPassword, code: "wrong_password", message: "That isn't the password.".into() }
+        Refusal {
+            kind: RefusalKind::WrongPassword,
+            code: "wrong_password",
+            message: "Incorrect admin password.".into(),
+        }
     }
 
     /// A password that isn't the one asked for, with a code and words of its own (401), such as a

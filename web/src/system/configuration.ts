@@ -1,13 +1,17 @@
 // The configuration file (docs/design/first-boot.md: The configuration file): downloading it, which
 // takes the admin password since the file is encrypted with it, and restoring one.
 //
-// A restore the router accepted makes the core start again on it, without a reboot, and it may come
-// back with another certificate (the file's). So the page waits a moment for the old core to stop,
-// then signs in with the password that opened the file (the restored router's admin password now)
-// until the new core answers, and reloads: the reloaded page then confirms the restore, which is
-// pending in the confirm window, as every signed-in page confirms a risky change (confirm/confirm.ts).
-// A browser that never accepted the restored certificate gets no answer, and the banner's Reload
-// shows the browser's warning for it.
+// A restore the router accepted is one of two kinds (`POST /system/restore` answers which):
+//
+// - On a router with History (201), it is a new revision, pending in the confirm window, as a
+//   rollback is: the router goes on, with its own certificate and sessions. The page signs in with
+//   the password that opened the file (the admin password now) and reloads: the reloaded page then
+//   confirms it, as every signed-in page confirms a risky change (confirm/confirm.ts).
+// - On a router without History yet (202), the core starts again on the whole file, without a
+//   reboot, and it may come back with another certificate (the file's). So the page first waits a
+//   moment for the old core to stop, then signs in the same way until the new core answers. A
+//   browser that never accepted the restored certificate gets no answer, and the banner's Reload
+//   shows the browser's warning for it.
 import { api } from '../api/client'
 
 /** Downloads the configuration file, as the browser saves a file. Answers the appliance's refusal, if any. */
@@ -44,11 +48,11 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
  * Once a restore was accepted: signs in to the restored router with `password` as soon as it answers,
- * and reloads the page. Never resolves.
+ * and reloads the page. `restarts` when the core starts again on the restore (202). Never resolves.
  */
-export async function signInOnceBack(password: string): Promise<never> {
+export async function signInOnceBack(password: string, restarts: boolean): Promise<never> {
   // The old core stops a moment after it answered: never sign in to it.
-  await wait(1500)
+  if (restarts) await wait(1500)
   for (;;) {
     const { response } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
     // Signed in, or the router answers but takes another password: either way the page starts again.

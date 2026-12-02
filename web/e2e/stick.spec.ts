@@ -79,6 +79,7 @@ test('the stick names the disk, installs on it, and the box from its disk goes o
   const page = await firstPage(testbed)
   await expect(page.getByText('Erases Example NVMe 500 GB and installs Wrenway on it.')).toBeVisible()
   await expect(page.getByText('Runs from the stick without changing anything on this box. You can install it later, with what you set up.')).toBeVisible()
+  await expect(page.getByText('Runs from the stick with a configuration you saved earlier, until you power off.')).toBeVisible()
   await expect(page.locator('dt'), 'the lines name the three choices in order').toHaveText(['Install on this box', 'Try it first', 'Run from live USB with a saved configuration'])
   await expect(choices(page), 'the bar holds them in the same order').toHaveText(['Install on this box', 'Try it first', 'Run from live USB with a saved configuration'])
   await expect(page.getByRole('button', { name: 'Back' }), 'the first page').toHaveCount(0)

@@ -20,8 +20,8 @@ use super::{
     error::{ApiError, Json, Rejection},
 };
 use crate::{
-    engine::{Brought, Engine},
-    resources::{Author, Job, Recovery, RecoveryStatus, System},
+    engine::{Brought, Engine, Restored},
+    resources::{Author, ConfirmWindow, Job, Recovery, RecoveryStatus, System},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -272,61 +272,81 @@ impl Form {
     }
 }
 
-/// Restore a configuration file: everything in it replaces everything the router keeps, its
-/// certificate included, and History becomes the file's. Once answered, the core starts again on it,
-/// without a reboot, so every client loses the router for a moment, and signs in again with the
-/// password the file was downloaded with. Then the restore is a risky change: History gets "Restored a
-/// configuration", pending in the confirm window, and unless a client confirms it within 90 seconds
-/// the router goes back to what it had before the restore, files and all. A file made on another box
-/// is refused with 409 `another_box` until it is sent again with `another_box`. Before the admin
-/// password is saved anyone may restore, with the file's password; once it is, the caller is signed
-/// in and sends the admin password, and the file's own password too, only when the admin password
-/// doesn't open the file.
+/// Restore a configuration file. On a router with History (activated), the file's configuration
+/// (what a revision holds: names, groups, pauses, schedules, the WAN, the LAN, the accounts and their
+/// passwords) becomes a new revision, "Restored a configuration", as a rollback does: it answers the
+/// confirm window it opens or joins, and unless a client confirms it (`POST
+/// /changesets/pending/confirm`) within 90 seconds, it reverts. The router keeps its own History,
+/// sessions, certificate and everything it observed, and goes on serving. On a router without History
+/// yet (first boot), everything in the file replaces everything the router keeps, its certificate and
+/// History included: once answered, the core starts again on it, without a reboot, so every client
+/// loses the router for a moment, and signs in again with the password the file was downloaded with.
+/// Should the file have History, the restore is then pending in the confirm window, and unless a client
+/// confirms it within 90 seconds the router goes back to what it had before, files and all. A file made
+/// on another box is refused with 409 `another_box` until it is sent again with `another_box`. Before
+/// the admin password is saved anyone may restore, with the file's password; once it is, the caller is
+/// signed in and sends the admin password, and the file's own password too, only when the admin
+/// password doesn't open the file.
 #[utoipa::path(
     post,
     path = "/system/restore",
     tag = "system",
     request_body(content = Restore, content_type = "multipart/form-data"),
     responses(
-        (status = 202, description = "The core starts again on the restored configuration"),
-        (status = 401, description = "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
+        (status = 201, description = "Restored as a new revision, pending in the confirm window it opened or joined", body = ConfirmWindow),
+        (status = 202, description = "The router had no History: the core starts again on the restored configuration"),
+        (status = 401, description = "Incorrect admin password (`wrong_password`), or file password (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
         (status = 409, description = "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same", body = ApiError),
-        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); or it was made by a newer version of Wrenway (`too_new`)", body = ApiError)
+        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
     )
 )]
 async fn restore(
     State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    by: Option<Extension<Author>>,
     multipart: Result<Multipart, MultipartRejection>,
-) -> Result<StatusCode, Rejection> {
+) -> Result<Response, Rejection> {
     let form = Form::read(multipart).await?;
-    engine.restore(form.file, &form.password, form.file_password.as_deref(), form.another_box).await?;
-    Ok(StatusCode::ACCEPTED)
+    let by = by.map(|Extension(author)| author);
+    let restored = engine
+        .restore(form.file, &form.password, form.file_password.as_deref(), form.another_box, by, caller.device.as_ref())
+        .await?;
+    Ok(answered(restored))
+}
+
+/// What a restore answers: the confirm window of its revision, or that the core starts again.
+fn answered(restored: Restored) -> Response {
+    match restored {
+        Restored::InHistory(window) => (StatusCode::CREATED, Json(window)).into_response(),
+        Restored::StartsAgain => StatusCode::ACCEPTED.into_response(),
+    }
 }
 
 /// Restore a configuration file without signing in, with the password it was downloaded with, from
 /// the one device alone with the router soon after it started (see `GET /system/recovery`): the way
-/// back for an owner who forgot the router's password. Otherwise as `POST /system/restore`. It
-/// answers before sign-in.
+/// back for an owner who forgot the router's password. Otherwise as `POST /system/restore`: on a
+/// router with History the revision is the root account's, and the device then signs in with the
+/// file's password, which is the admin password now, to confirm it. It answers before sign-in.
 #[utoipa::path(
     post,
     path = "/system/recovery/restore",
     tag = "system",
     request_body(content = RestoreAlone, content_type = "multipart/form-data"),
     responses(
-        (status = 202, description = "The core starts again on the restored configuration"),
-        (status = 401, description = "That isn't the file's password (`wrong_password`)", body = ApiError),
+        (status = 201, description = "Restored as a new revision, pending in the confirm window it opened or joined", body = ConfirmWindow),
+        (status = 202, description = "The router had no History: the core starts again on the restored configuration"),
+        (status = 401, description = "Incorrect file password (`wrong_password`)", body = ApiError),
         (status = 409, description = "The file was made on another box (`another_box`), as `POST /system/restore` says", body = ApiError),
-        (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), or it was made by a newer version of Wrenway (`too_new`)", body = ApiError)
+        (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
     )
 )]
 async fn restore_alone(
     State(engine): State<Arc<Engine>>,
     Extension(caller): Extension<Caller>,
     multipart: Result<Multipart, MultipartRejection>,
-) -> Result<StatusCode, Rejection> {
+) -> Result<Response, Rejection> {
     let form = Form::read(multipart).await?;
-    engine.restore_alone(caller.device.as_ref(), form.file, &form.password, form.another_box).await?;
-    Ok(StatusCode::ACCEPTED)
+    Ok(answered(engine.restore_alone(caller.device.as_ref(), form.file, &form.password, form.another_box).await?))
 }
 
 /// Which disk to install onto, the admin password, and a configuration file to bring, as a form.

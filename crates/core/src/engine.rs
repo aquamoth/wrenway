@@ -77,7 +77,7 @@ use crate::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
     },
-    store::{Store, StoreError, WindowAfter},
+    store::{SqliteStore, Store, StoreError, WindowAfter},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -1400,29 +1400,42 @@ impl Engine {
         self.on_box.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// Restores the configuration file `file`: from now on its snapshot is put in place at the core's
-    /// next start, even after a power cut ([`crate::snapshot`]), and the core stops serving to start
-    /// again on it ([`Engine::restore_asked`]). Everything the file holds replaces what the core has:
-    /// the state, History, the sessions, everything observed, the certificate. Once it has started
-    /// again on it, the restore is a risky change: it stays pending in the confirm window, and unless a
-    /// client confirms it in time, the core goes back to what it had before.
+    /// Restores the configuration file `file`. Both ways are risky changes: they open the confirm
+    /// window, and unless a client confirms it in time, the router goes back to what it had.
+    ///
+    /// - **On a router with History** (activated), the file's state (what a revision holds: names,
+    ///   groups, pauses, schedules, the WAN, the LAN, the accounts with their passwords) is put in
+    ///   place as a new revision, "Restored a configuration", as a rollback puts an earlier one
+    ///   ([`Engine::roll_back`]): answered with the confirm window, and reverted as any change in it.
+    ///   The router keeps its own History, its sessions, what it observed, its wizard's place and its
+    ///   certificate, and the core goes on serving. A file from before Activate is put in place
+    ///   activated, as Activate would leave it: every revision holds the router activated.
+    /// - **On a router without History yet** (first boot, live before Activate), the file replaces
+    ///   the whole store, History and certificate included: from now on its snapshot is put in place
+    ///   at the core's next start, even after a power cut ([`crate::snapshot`]), and the core stops
+    ///   serving to start again on it ([`Engine::restore_asked`]). Once it has, a file with History
+    ///   opens its confirm window, and unless a client confirms it in time, the core goes back to what
+    ///   it had before, files and all.
     ///
     /// Before the admin password is saved, anyone may restore, as anyone may take setup over:
     /// `password` is the file's. Once it is saved, the caller is signed in and `password` must be the
     /// admin password (refused as at sign-in otherwise), which opens the file too, unless the file was
     /// downloaded with another: then `file_password` opens it, and while there is none the restore is
     /// refused with 422 `file_password_needed`. A file made on another box is refused with 409
-    /// `another_box`, before anything changes, unless `another_box` says to go on.
+    /// `another_box`, before anything changes, unless `another_box` says to go on. `by` and `caller`
+    /// are as for a rollback: a restore is never refused for what it does to the caller's device.
     pub async fn restore(
         &self,
         file: Vec<u8>,
         password: &str,
         file_password: Option<&str>,
         another_box: bool,
-    ) -> Result<(), Error> {
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Restored, Error> {
         let imported = self.open(file, password, file_password).await?;
         self.check_box(&imported, another_box)?;
-        self.begin_restore(&imported.snapshot, "")
+        self.put_in_place(&imported.snapshot, by, caller, "").await
     }
 
     /// What the configuration file `file` holds, opened as a restore or an install opens it: before
@@ -1448,8 +1461,7 @@ impl Engine {
             )
             .into()),
             (Err(Error::Refused(r)), Some(_)) if r.code() == "wrong_password" => {
-                Err(Refusal::wrong("wrong_file_password", "That isn't the password this file was downloaded with.")
-                    .into())
+                Err(Refusal::wrong("wrong_file_password", "Incorrect file password.").into())
             }
             (imported, _) => imported,
         }
@@ -1458,15 +1470,16 @@ impl Engine {
     /// Restores the configuration file `file` without signing in, with the password it was downloaded
     /// with, from the one device alone with the box soon after it booted ([`Engine::recovery_open`]):
     /// the way back for an owner who forgot the router's password and has a file whose password they
-    /// know. Otherwise as [`Engine::restore`]. Refused (422 `not_alone`) while the recovery isn't open
-    /// to `caller`.
+    /// know. Otherwise as [`Engine::restore`]: on a router with History, the revision is the root
+    /// account's, and the device signs in with the file's password to confirm it. Refused (422
+    /// `not_alone`) while the recovery isn't open to `caller`.
     pub async fn restore_alone(
         &self,
         caller: Option<&DeviceId>,
         file: Vec<u8>,
         password: &str,
         another_box: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Restored, Error> {
         if !self.recovery_open(caller).await? {
             return Err(Refusal::invalid(
                 "not_alone",
@@ -1478,10 +1491,9 @@ impl Engine {
         }
         let imported = self.import(file, password).await?;
         self.check_box(&imported, another_box)?;
-        self.begin_restore(
-            &imported.snapshot,
-            ", without the router's password, from the one device alone with the box",
-        )
+        let root = Author { account: AccountId::root(), via: Via::Web };
+        let how = ", without the router's password, from the one device alone with the box";
+        self.put_in_place(&imported.snapshot, Some(root), caller, how).await
     }
 
     /// Refuses a file made on another box than this one (409 `another_box`), unless the owner said to
@@ -1501,13 +1513,10 @@ impl Engine {
         let imported = self.with_scrypt(move || configuration::import(&file, &password)).await;
         imported.map_err(|refused| {
             match refused {
-                configuration::Refused::WrongPassword => {
-                    Refusal::wrong("wrong_password", "That isn't the password this file was downloaded with.")
+                configuration::Refused::WrongPassword => Refusal::wrong("wrong_password", "Incorrect file password."),
+                configuration::Refused::NotAConfiguration => {
+                    Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION)
                 }
-                configuration::Refused::NotAConfiguration => Refusal::invalid(
-                    "not_a_configuration",
-                    "This isn't a Wrenway configuration file, or it is damaged: choose the file you downloaded.",
-                ),
                 configuration::Refused::TooNew => Refusal::invalid(
                     "too_new",
                     "This file was made by a newer version of Wrenway: update this router first.",
@@ -1523,6 +1532,37 @@ impl Engine {
     async fn with_scrypt<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> T {
         let _turn = self.scrypt.acquire().await.expect("the semaphore is never closed");
         tokio::task::spawn_blocking(work).await.expect("scrypt never panics")
+    }
+
+    /// Puts the restored `snapshot` in place, as [`Engine::restore`] says: as a revision on a router
+    /// with History, or as the whole store on one without. `how` says how it was asked for, in the
+    /// journal.
+    async fn put_in_place(
+        &self,
+        snapshot: &Snapshot,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+        how: &str,
+    ) -> Result<Restored, Error> {
+        if !self.activated()? {
+            self.begin_restore(snapshot, how)?;
+            return Ok(Restored::StartsAgain);
+        }
+        let file = SqliteStore::from_image(&snapshot.store).and_then(|store| store.state()).map_err(|e| {
+            tracing::warn!("a configuration file's store doesn't read: {e}");
+            Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION)
+        })?;
+        let mut conn = self.connection.lock().await;
+        let before = self.store().state()?;
+        let state = activated_as_activate_leaves_it(file, self.ports().as_ref());
+        let summary = "Restored a configuration".to_owned();
+        let desired = self.commit_change(&mut conn, by, &state, summary, true, caller).await?;
+        let changed = self.state_changed(&before, &state);
+        hand_over_saved(&mut conn, desired).await;
+        self.announce_all(changed?);
+        tracing::warn!("a configuration is restored{how}, as a revision pending until it is confirmed");
+        let window = self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))?;
+        Ok(Restored::InHistory(window))
     }
 
     /// Begins a restore: the snapshot is written next to the store, with its marker, so it is put in
@@ -2490,6 +2530,31 @@ async fn stamp_revision(conn: &HalConnection, by: Option<Author>, what: &str) ->
 
 /// How many phases an install's job counts: erasing, copying, finishing, and the stick to remove.
 const INSTALL_PHASES: u32 = 4;
+
+/// How a restore went ([`Engine::restore`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Restored {
+    /// The router has History: the file's state is a new revision, pending in this confirm window.
+    InHistory(ConfirmWindow),
+    /// The router has no History yet: the core stops, and starts again on the whole file.
+    StartsAgain,
+}
+
+/// Why a file that isn't a whole configuration file can't be restored.
+const NOT_A_CONFIGURATION: &str =
+    "This isn't a Wrenway configuration file, or it is damaged: choose the file you downloaded.";
+
+/// A restored file's state as a revision holds it on an activated router: as it is when the file was
+/// saved after Activate, and otherwise as Activate leaves it, with the WAN fixed where it was picked
+/// (by the leases on `ports`, should the file have none) and nobody driving setup.
+fn activated_as_activate_leaves_it(mut state: state::State, ports: Option<&Ports>) -> state::State {
+    if !state.activated {
+        state.wan_port = derive::wan_port(&state, ports.map(|ports| &ports.leases));
+        state.activated = true;
+        state.driving_setup = None;
+    }
+    state
+}
 
 /// A configuration file brought to an install ([`Engine::install`]), to carry in place of what the
 /// router has now.

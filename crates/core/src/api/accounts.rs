@@ -105,7 +105,7 @@ pub struct SignIn {
     request_body = SignIn,
     responses(
         (status = 204, description = "Signed in; the session cookie is set"),
-        (status = 401, description = "That isn't the password", body = ApiError),
+        (status = 401, description = "Incorrect admin password (`wrong_password`)", body = ApiError),
         (status = 404, description = "There is no such account, such as before the admin password is saved", body = ApiError)
     )
 )]

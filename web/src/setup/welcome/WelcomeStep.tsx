@@ -197,7 +197,7 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
         </div>
         <div>
           <dt className="font-semibold">Run from live USB with a saved configuration</dt>
-          <dd className="mt-1 text-slate-700">Runs from the stick as a configuration you downloaded has it, until you power off.</dd>
+          <dd className="mt-1 text-slate-700">Runs from the stick with a configuration you saved earlier, until you power off.</dd>
         </div>
       </dl>
       <StepActions
