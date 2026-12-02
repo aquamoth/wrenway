@@ -10,6 +10,7 @@ import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
 import type { SheetProps } from '../ui/sheets'
+import { usePending } from '../ui/pending'
 import { Section } from '../ui/Section'
 import { BlockFields, GroupChips, toggled } from './fields'
 import { useSchedule } from './live'
@@ -59,13 +60,17 @@ function ScheduleDoing({ schedule }: { schedule: Schedule }) {
   )
 }
 
-/** The access groups it covers. The last one stays: a schedule covers at least one. */
+/**
+ * The access groups it covers. The last one stays: a schedule covers at least one. Quick taps build
+ * on each other (ui/pending.ts).
+ */
 function ScheduleGroups({ schedule }: { schedule: Schedule }) {
-  const { groups } = schedule.spec
-  const toggle = (group: string) => {
-    const next = toggled(groups, group)
-    if (next.length > 0) void change(schedule.id, { groups: next })
-  }
+  const [groups, step] = usePending(schedule.spec.groups, (groups) => change(schedule.id, { groups }))
+  const toggle = (group: string) =>
+    step((current) => {
+      const next = toggled(current, group)
+      return next.length > 0 ? next : current
+    })
   return (
     <Section title="Groups">
       <GroupChips chosen={groups} toggle={toggle} sends />
@@ -73,17 +78,26 @@ function ScheduleGroups({ schedule }: { schedule: Schedule }) {
   )
 }
 
-/** Its blocks: each one's days and hours. A block keeps at least one day. */
+/**
+ * Its blocks: each one's days and hours. A block keeps at least one day. The blocks are saved whole,
+ * so a change to one builds on every change made to them before it is answered (ui/pending.ts).
+ */
 function ScheduleBlocks({ schedule }: { schedule: Schedule }) {
-  const { blocks } = schedule.spec
+  const [blocks, step] = usePending(schedule.spec.blocks, (blocks) => change(schedule.id, { blocks }))
   return blocks.map((block, n) => (
     <Section key={n} title="Internet off">
       <BlockFields
         sends
         block={block}
-        change={(changed) => {
-          if (changed.days.length > 0) void change(schedule.id, { blocks: blocks.map((b, i) => (i === n ? changed : b)) })
-        }}
+        change={(update) =>
+          step((current) =>
+            current.map((b, i) => {
+              if (i !== n) return b
+              const changed = update(b)
+              return changed.days.length > 0 ? changed : b
+            }),
+          )
+        }
       />
     </Section>
   ))

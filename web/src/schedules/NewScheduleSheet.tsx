@@ -46,10 +46,10 @@ export function NewScheduleSheet({ open, onClose }: SheetProps) {
         </div>
       </Section>
       <Section title="Groups">
-        <GroupChips chosen={groups} toggle={(id) => setGroups(toggled(groups, id))} />
+        <GroupChips chosen={groups} toggle={(id) => setGroups((groups) => toggled(groups, id))} />
       </Section>
       <Section title="Internet off">
-        <BlockFields block={block} change={setBlock} />
+        <BlockFields block={block} change={(update) => setBlock(update)} />
       </Section>
     </BottomSheet>
   )
