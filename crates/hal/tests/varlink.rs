@@ -264,6 +264,24 @@ async fn the_observation_stream_ends_when_the_hal_goes_away() {
 }
 
 #[tokio::test]
+async fn an_observation_stream_the_hal_ends_ends_the_cores_too_and_the_hal_serves_on() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let mut stream = served.client().observe().await.unwrap();
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+
+    // As a HAL ends the stream of an observer that fell behind: the core must hear it end, so it
+    // observes again, rather than wait on a stream that will never say anything more.
+    mock.end_observations();
+
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
+    assert_eq!(ended, Ok(None));
+    let mut again = served.client().observe().await.unwrap();
+    mock.report(lease("02:00:00:00:00:01", None));
+    assert_eq!(again.next().await, Some(lease("02:00:00:00:00:01", None)));
+}
+
+#[tokio::test]
 async fn no_hal_on_the_socket_is_unreachable() {
     let dir = tempfile::tempdir().unwrap();
     let client = VarlinkHal::new(nobody_on(Transport::DEFAULT, &dir).await);

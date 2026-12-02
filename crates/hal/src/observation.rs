@@ -184,3 +184,67 @@ pub struct HeardAddress {
     // The port it was first heard on, by the number printed on the box.
     pub port: u32,
 }
+
+/// The live part of an observation stream, from a broadcast channel: each observation sent after
+/// `receiver` subscribed, until the observer falls behind. A broadcast channel keeps only so many
+/// observations for a slow observer, and one that missed some (a device going offline, a lease, a
+/// port's upstream) can't tell what it missed, so the stream ends there, as it does when the HAL
+/// goes away: the core observes again, hears what the HAL knows now, and hands it every area again.
+pub fn live_until_behind<T: Clone + Send + 'static>(
+    receiver: tokio::sync::broadcast::Receiver<T>,
+) -> futures_util::stream::BoxStream<'static, T> {
+    use futures_util::StreamExt;
+    tokio_stream::wrappers::BroadcastStream::new(receiver)
+        .take_while(|received| {
+            if let Err(behind) = received {
+                tracing::warn!("an observer fell behind ({behind}); ending its stream so it observes again");
+            }
+            std::future::ready(received.is_ok())
+        })
+        .filter_map(|received| std::future::ready(received.ok()))
+        .boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::StreamExt;
+    use tokio::sync::broadcast;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_live_stream_follows_each_observation_sent() {
+        let (live, receiver) = broadcast::channel(4);
+        let mut stream = live_until_behind(receiver);
+
+        live.send(1).unwrap();
+        live.send(2).unwrap();
+
+        assert_eq!(stream.next().await, Some(1));
+        assert_eq!(stream.next().await, Some(2));
+    }
+
+    #[tokio::test]
+    async fn an_observer_that_falls_behind_hears_what_it_read_then_its_stream_ends() {
+        let (live, receiver) = broadcast::channel(2);
+        let mut stream = live_until_behind(receiver);
+        live.send(1).unwrap();
+        assert_eq!(stream.next().await, Some(1));
+
+        for n in 2..=4 {
+            live.send(n).unwrap();
+        }
+
+        assert_eq!(stream.next().await, None, "it missed 2, so it hears nothing after it either");
+    }
+
+    #[tokio::test]
+    async fn the_live_stream_ends_when_nothing_can_send_on_it_any_more() {
+        let (live, receiver) = broadcast::channel::<u32>(2);
+        let mut stream = live_until_behind(receiver);
+
+        drop(live);
+
+        assert_eq!(stream.next().await, None);
+    }
+}

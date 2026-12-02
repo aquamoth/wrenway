@@ -45,7 +45,6 @@ use futures_util::{
     stream::{BoxStream, FuturesUnordered},
 };
 use tokio::sync::{Mutex, Notify};
-use tokio_stream::wrappers::BroadcastStream;
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
     Observation, RateLimits, Reachability,
@@ -843,10 +842,8 @@ impl Hal for DebianHal {
 
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError> {
         // The clock's readings are about their moment, so a new observer hears only those after it.
-        // The stream stays open until the HAL goes away.
-        let readings = BroadcastStream::new(self.clock.readings()).filter_map(|r| async { r.ok() });
-        let known_then_live = self.observations.observe().await;
-        Ok(futures_util::stream::select(known_then_live, readings.map(Observation::clock)).boxed())
+        // The stream stays open until the HAL goes away, or the core falls behind.
+        Ok(self.observations.observe(self.clock.readings()).await)
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
