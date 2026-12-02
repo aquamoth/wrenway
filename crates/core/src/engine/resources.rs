@@ -118,8 +118,7 @@ impl Engine {
     pub async fn create_schedule(&self, spec: &ScheduleSpec, by: Option<Author>) -> Result<Schedule, Error> {
         let operation = Operation::CreateSchedule { spec: spec.clone() };
         self.write(operation, by, None, |engine, before, state| {
-            let id = ScheduleId::next(before.schedules.keys());
-            Ok(derive::schedule(state, &id, engine.now().as_ref()).ok_or_else(|| no_schedule(&id))?)
+            engine.schedule_in(state, &ScheduleId::next(before.schedules.keys()))
         })
         .await
     }

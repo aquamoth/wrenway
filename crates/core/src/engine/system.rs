@@ -150,6 +150,7 @@ impl Engine {
             Some(brought) => {
                 let imported = self.open(brought.file, password, brought.file_password.as_deref()).await?;
                 self.check_box(&imported, brought.another_box)?;
+                readable_state(&imported.store)?;
                 Some(imported.store)
             }
             None => {
@@ -478,12 +479,7 @@ impl Engine {
         caller: Option<&DeviceId>,
         how: &str,
     ) -> Result<Restored, Error> {
-        // Either way the file's store must open, as the core opens its own as it starts, and hold a
-        // state it reads: otherwise a core started again on it couldn't start at all.
-        let file = SqliteStore::from_image(store).and_then(|store| store.state()).map_err(|e| {
-            tracing::warn!("a configuration file's store doesn't read: {e}");
-            Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION)
-        })?;
+        let file = readable_state(store)?;
         // Under the connection lock from here on, so an Activate can't come between the look at
         // whether the router has History and the restore that follows from it.
         let mut conn = self.connection.lock().await;
@@ -541,6 +537,16 @@ pub enum Restored {
 /// Why a file that isn't a whole configuration file can't be restored.
 pub(super) const NOT_A_CONFIGURATION: &str =
     "This isn't a Wrenway configuration file, or it is damaged: choose the file you downloaded.";
+
+/// The state a configuration file's store holds, or why it can't be restored or installed: it must
+/// open, as the core opens its own store as it starts, and hold a state the core reads. Otherwise a
+/// core started on it, after a restore at first boot or on the installed disk, couldn't start at all.
+pub(super) fn readable_state(store: &[u8]) -> Result<state::State, Error> {
+    SqliteStore::from_image(store).and_then(|store| store.state()).map_err(|e| {
+        tracing::warn!("a configuration file's store doesn't read: {e}");
+        Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION).into()
+    })
+}
 
 /// A restored file's state as a revision holds it on an activated router: as it is when the file was
 /// saved after Activate, and otherwise as Activate leaves it, with the WAN fixed where it was picked

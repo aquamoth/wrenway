@@ -40,10 +40,12 @@ impl Engine {
         answer(self, before, &state)
     }
 
-    /// A fresh reading of the HAL's clock when any of `operations` is worked out at the time it is
-    /// made; `None` when none is, or the HAL can't tell (then the last reading stands).
+    /// A fresh reading of the HAL's clock for a changeset (previewed or applied) when what any of its
+    /// `operations` does depends on the time ([`Operation::reads_the_time`]), so its preview's diff and
+    /// which overrides last are worked out at the time now; `None` when none does, or the HAL can't
+    /// tell (then the last reading stands).
     pub(super) async fn read_clock_for(&self, conn: &HalConnection, operations: &[Operation]) -> Option<Reading> {
-        match operations.iter().any(Operation::worked_out_now) {
+        match operations.iter().any(Operation::reads_the_time) {
             true => self.read_clock(conn).await,
             false => None,
         }
@@ -147,7 +149,9 @@ impl Engine {
                 let revision = store.save_revision(state, &made, window_after)?;
                 self.announce(Changed::Revision(revision));
                 if pending {
-                    self.announce(Changed::ConfirmWindow(confirm_window_in(&**store, self.now().as_ref())?));
+                    // Its deadline told in the time zone of the state saved, which a restore may bring.
+                    let now = self.now().map(|now| now.timestamp().to_zoned(state.time_zone()));
+                    self.announce(Changed::ConfirmWindow(confirm_window_in(&**store, now.as_ref())?));
                 }
             }
         }

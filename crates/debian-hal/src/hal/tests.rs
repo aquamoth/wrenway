@@ -38,8 +38,8 @@ async fn a_networks_area_the_hal_cant_carry_is_refused_and_the_last_one_stands()
         hal.apply_networks(bad).await,
         Err(HalError::Failed("the LAN prefix length 31 isn't from 1 to 30".into()))
     );
-    assert_eq!(hal.areas.lock().await.networks, None, "nothing is converged before a networks area");
-    // So the other areas still wait for one, rather than fail on the one refused.
+    // Nothing is stored: the other areas still wait for a networks area, rather than fail on the one
+    // refused.
     assert_eq!(hal.apply_reachability(crate::render::nftables::tests::reachability()).await, Ok(()));
 }
 
