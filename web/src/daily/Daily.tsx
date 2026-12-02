@@ -1,6 +1,6 @@
 // The daily view: what an activated appliance opens on, grown from variant A of
 // prototype/daily-phone-ui. Five tabs, Home, Family, Network, Devices and Settings, in a tab bar at
-// the bottom of a phone's screen, and the bottom sheets any tab opens (sheets.tsx).
+// the bottom of a phone's screen, and the bottom sheets any tab opens (ui/sheets.tsx).
 //
 // While a confirm window is open, or the page has lost the appliance, the banner lies over the top of
 // every tab and sheet (confirm/; the app shows it, App.tsx).
@@ -15,7 +15,7 @@ import { DevicesTab } from '../pages/devices/DevicesTab'
 import { SettingsTab } from '../pages/settings/SettingsTab'
 import { ConfirmWhenReached } from '../confirm/confirm'
 import { cx } from '../ui/cx'
-import { SheetHost } from './sheets'
+import { SheetHost } from '../ui/sheets'
 import type { TabId, TabProps } from './tab'
 
 const TABS: { id: TabId; label: string; icon: string; Page: ComponentType<TabProps> }[] = [

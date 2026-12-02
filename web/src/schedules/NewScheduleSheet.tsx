@@ -5,10 +5,10 @@
 // it can't be used. The sheet closes once the appliance has made the schedule; should it refuse,
 // the sheet stays, with the reason in Create's label. Dismissing the sheet drops the schedule.
 import { useEffect, useState } from 'react'
-import { api, MAX_NAME, type BlockSpec } from '../api/client'
-import type { SheetProps } from '../daily/sheets'
+import { api, isUnreachable, MAX_NAME, type BlockSpec } from '../api/client'
+import { IN_PLACE, write } from '../api/write'
 import { BottomSheet } from '../ui/BottomSheet'
-import { refuseUnreachable } from '../ui/Refusal'
+import type { SheetProps } from '../ui/sheets'
 import { Section } from '../ui/Section'
 import { BlockFields, GroupChips, toggled } from './fields'
 import { WEEK } from './words'
@@ -22,12 +22,11 @@ export function NewScheduleSheet({ open, onClose }: SheetProps) {
   useEffect(() => setRefused(null), [name, groups, block])
   const needs = !name.trim() ? 'a name' : groups.length === 0 ? 'a group' : block.days.length === 0 ? 'a day' : null
   const create = async () => {
-    const { error } = await api.POST('/api/v1/schedules', { body: { spec: { name: name.trim(), groups, blocks: [block] } } })
     // The client's words for a request that didn't get through say nothing about the schedule: they
     // go over the screen, not into Create.
-    if (refuseUnreachable(error)) return
-    if (error) setRefused(error.message)
-    else onClose()
+    const { refusal } = await write(api.POST('/api/v1/schedules', { body: { spec: { name: name.trim(), groups, blocks: [block] } } }), IN_PLACE)
+    if (!refusal) onClose()
+    else if (!isUnreachable(refusal)) setRefused(refusal.message)
   }
   const label = needs ? `Create · needs ${needs}` : refused ? `Create · ${refused}` : 'Create'
   return (
@@ -47,10 +46,10 @@ export function NewScheduleSheet({ open, onClose }: SheetProps) {
         </div>
       </Section>
       <Section title="Groups">
-        <GroupChips chosen={groups} toggle={(id) => setGroups(toggled(groups, id))} />
+        <GroupChips chosen={groups} toggle={(id) => setGroups((groups) => toggled(groups, id))} />
       </Section>
       <Section title="Internet off">
-        <BlockFields block={block} change={setBlock} />
+        <BlockFields block={block} change={(update) => setBlock(update)} />
       </Section>
     </BottomSheet>
   )

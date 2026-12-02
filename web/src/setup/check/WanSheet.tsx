@@ -6,10 +6,10 @@
 // can't reach the router the ports are grayed out and do nothing; a tapped port shows a spinner under
 // its socket, in place of its number, until the appliance has answered (ui/send.ts).
 import { useState } from 'react'
-import { api, type Wan } from '../../api/client'
+import { api, isUnreachable, type Wan } from '../../api/client'
+import { IN_PLACE, write } from '../../api/write'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { cx } from '../../ui/cx'
-import { refuseUnreachable } from '../../ui/Refusal'
 import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
 import { internetState } from './internet'
@@ -23,10 +23,10 @@ export function WanSheet({ wan, open, onClose }: { wan: Wan; open: boolean; onCl
   const { hint, pending, send } = useSend()
   const choose = async (port: number) => {
     setRefused(null)
-    const { error } = await api.PATCH('/api/v1/wans/{id}', { params: { path: { id: wan.id } }, body: { spec: { port } } })
-    // Not the port's fault: the client's words for a request that didn't get through go over the screen.
-    if (refuseUnreachable(error)) return
-    if (error) setRefused(port)
+    // The port outlined red says the appliance refused it; the client's words for a request that
+    // didn't get through go over the screen, since it is not the port's fault.
+    const { refusal } = await write(api.PATCH('/api/v1/wans/{id}', { params: { path: { id: wan.id } }, body: { spec: { port } } }), IN_PLACE)
+    if (refusal && !isUnreachable(refusal)) setRefused(port)
   }
   return (
     <BottomSheet open={open} onClose={onClose} label="Internet">

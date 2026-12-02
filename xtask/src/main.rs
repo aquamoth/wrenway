@@ -67,11 +67,13 @@ const SUITES: &[Suite] = &[
     },
     Suite {
         name: "web",
-        about: "the web UI: generated types up to date, type check, production build",
+        about: "the web UI: generated types up to date, type check, lint, unit tests, production build",
         commands: &[
             &[PNPM, "--dir", "web", "install", "--frozen-lockfile", "--prefer-offline"],
             &[PNPM, "--dir", "web", "check:api"],
             &[PNPM, "--dir", "web", "typecheck"],
+            &[PNPM, "--dir", "web", "lint"],
+            &[PNPM, "--dir", "web", "test"],
             &[PNPM, "--dir", "web", "build"],
         ],
         here: true,

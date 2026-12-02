@@ -5,13 +5,13 @@
 // in under the head, and a section of its own (such as its schedules) above its devices.
 import { api, MAX_NAME, type Group } from '../api/client'
 import { useLive } from '../api/live'
-import type { SheetProps } from '../daily/sheets'
+import { IN_PLACE, write } from '../api/write'
+import type { SheetProps } from '../ui/sheets'
 import { DeviceList } from '../devices/DeviceList'
 import { useSchedules } from '../schedules/live'
 import { ScheduleList } from '../schedules/ScheduleList'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
-import { refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { GroupPause } from './GroupPause'
 import { useGroup } from './live'
@@ -46,11 +46,7 @@ function GroupSchedules({ group }: { group: Group }) {
 
 /** The group's icon and name: an inline field, or a plain heading for a group whose name is fixed. */
 function GroupHead({ group }: { group: Group }) {
-  const rename = async (name: string) => {
-    const { error } = await api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { name } } })
-    refuseUnreachable(error)
-    return !error
-  }
+  const rename = async (name: string) => !(await write(api.PATCH('/api/v1/groups/{id}', { params: { path: { id: group.id } }, body: { spec: { name } } }), IN_PLACE)).refusal
   return (
     <div className="flex items-center gap-3">
       <span className="text-4xl" aria-hidden="true">{lookOf(group.id).icon}</span>

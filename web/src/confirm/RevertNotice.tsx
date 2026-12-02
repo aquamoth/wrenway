@@ -12,7 +12,8 @@
 import { createPortal } from 'react-dom'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
-import { refuse, useStickySlot } from '../ui/Refusal'
+import { write } from '../api/write'
+import { useStickySlot } from '../ui/Refusal'
 import { cx } from '../ui/cx'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
@@ -26,11 +27,7 @@ export function RevertNotice() {
   const { send, pending, hint } = useSend()
   if (!notice || !slot) return null
 
-  const dismiss = () =>
-    send('ok', async () => {
-      const { error } = await api.DELETE('/api/v1/changesets/reverted')
-      if (error) refuse(error.message)
-    })
+  const dismiss = () => send('ok', () => write(api.DELETE('/api/v1/changesets/reverted')))
   return createPortal(
     <div role="alert" className="pointer-events-auto flex items-center gap-3 rounded-2xl bg-red-700 py-2 pr-2 pl-4 text-sm text-white shadow-lg">
       <p className="min-w-0 flex-1">

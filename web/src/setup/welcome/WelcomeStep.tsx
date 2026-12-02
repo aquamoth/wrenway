@@ -25,11 +25,11 @@
 // A restore the router accepts makes it start again on the file, the banner covers the gap, and the
 // page signs in with that password and reloads onto the restored router (system/useRestore.tsx).
 import { useState, type FormEvent } from 'react'
-import { refuse, refuseUnreachable } from '../../ui/Refusal'
-import { PasswordField } from '../../ui/PasswordField'
+import { write } from '../../api/write'
+import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { DiskChoice } from '../../system/DiskChoice'
 import { install, setInstalling, useSystem, type InstallDisk } from '../../system/install'
-import { useRestore } from '../../system/useRestore'
+import { RESTORE_REFUSALS, useRestore } from '../../system/useRestore'
 import { StepActions, type StepProps } from '../step'
 
 export function WelcomeStep(props: StepProps) {
@@ -88,9 +88,9 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
     action: 'Erase and install',
     send: async (request, opens) => {
       if (!disk) return undefined
-      const { data, error } = await install(disk.id, '', request)
+      const { data, refusal } = await write(install(disk.id, '', request), RESTORE_REFUSALS)
       if (data) setInstalling({ job: data.id, disk: disk.name, signIn: opens })
-      return data ? undefined : (error ?? { code: 'unknown', message: 'The router refused.' })
+      return refusal
     },
   })
 
@@ -107,12 +107,10 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
     if (!disk || (saved && !password) || busy) return
     setBusy(true)
     try {
-      const { data, error } = await install(disk.id, password)
+      // Every refusal shows over the screen; a wrong password outlines its field red as well.
+      const { data, refusal } = await write(install(disk.id, password))
       if (data) return setInstalling({ job: data.id, disk: disk.name })
-      // A request that didn't get through says so over the screen: the password may be right.
-      if (refuseUnreachable(error)) return
-      if (error?.code === 'wrong_password') setWrong(true)
-      else refuse(error?.message ?? 'The router refused.')
+      if (refusal?.code === 'wrong_password') setWrong(true)
     } finally {
       setBusy(false)
     }
@@ -135,7 +133,7 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
             <form id="install" onSubmit={erase} aria-label="Install on this box" className="mt-4">
               {saved && (
                 <>
-                  <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+                  <AccountName />
                   <PasswordField
                     label="Admin password"
                     placeholder="Admin password"

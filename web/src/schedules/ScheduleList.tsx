@@ -3,7 +3,7 @@
 // chevron. A deactivated schedule's row is dimmed. A row opens the schedule's sheet. A short line
 // instead while there are none, and nothing until the appliance has said.
 import type { Schedule } from '../api/client'
-import { useOpenSheet } from '../daily/sheets'
+import { useOpenSheet } from '../ui/sheets'
 import { useGroups } from '../groups/live'
 import { cx } from '../ui/cx'
 import { ScheduleSheet } from './ScheduleSheet'

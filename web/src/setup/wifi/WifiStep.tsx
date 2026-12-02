@@ -11,11 +11,11 @@
 // appliance for another suggestion and save it. A value the appliance refuses outlines its field red
 // and Next says what it needs, so the page is left only with what is saved.
 import { useState } from 'react'
-import { api, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, type Schemas } from '../../api/client'
+import { api, isUnreachable, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, type Schemas } from '../../api/client'
 import { useLive } from '../../api/live'
+import { IN_PLACE, write } from '../../api/write'
 import { cx } from '../../ui/cx'
 import { InlineField } from '../../ui/InlineField'
-import { refuseUnreachable } from '../../ui/Refusal'
 import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
 import { StepActions, type StepProps } from '../step'
@@ -32,9 +32,10 @@ export function WifiStep({ next }: StepProps) {
   const { hint, pending, send } = useSend()
 
   const change = async (spec: Schemas['WifiSpecPatch']) => {
-    const { error } = await api.PATCH('/api/v1/wifi', { body: { spec } })
-    // Not the value's fault: the client's words for a request that didn't get through go over the screen.
-    if (refuseUnreachable(error)) return false
+    // Next says what a refused value needs; the client's words for a request that didn't get through
+    // go over the screen, since they are not the value's fault.
+    const { refusal: error } = await write(api.PATCH('/api/v1/wifi', { body: { spec } }), IN_PLACE)
+    if (error && isUnreachable(error)) return false
     if (spec.name !== undefined) setNeeds((n) => ({ ...n, name: error ? 'a shorter name' : null }))
     if (spec.password !== undefined) {
       setNeeds((n) => ({ ...n, password: error ? passwordNeeds(spec.password ?? '') : null }))
@@ -43,9 +44,9 @@ export function WifiStep({ next }: StepProps) {
     return !error
   }
   const suggest = async (field: Field) => {
-    const { data, error } = await api.GET('/api/v1/wifi/suggestion')
+    // A read, but one a tap sends, as part of the change: it says so when it doesn't get through.
+    const { data } = await write(api.GET('/api/v1/wifi/suggestion'))
     if (data) await change({ [field]: data[field] })
-    else refuseUnreachable(error)
   }
   /** "New name" or "New password": a suggestion from the appliance, saved; it sends a request. */
   const suggestButton = (field: Field, text: string) => (

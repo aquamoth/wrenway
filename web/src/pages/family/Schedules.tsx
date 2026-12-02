@@ -1,6 +1,6 @@
 // The Family tab's schedules, under the groups, as on variant A of prototype/daily-phone-ui: every
 // schedule, live, each opening its own sheet, and "+ New schedule" right of the section's title.
-import { useOpenSheet } from '../../daily/sheets'
+import { useOpenSheet } from '../../ui/sheets'
 import { useSchedules } from '../../schedules/live'
 import { NewScheduleSheet } from '../../schedules/NewScheduleSheet'
 import { ScheduleList } from '../../schedules/ScheduleList'

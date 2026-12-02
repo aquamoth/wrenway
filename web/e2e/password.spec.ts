@@ -144,6 +144,7 @@ test('after a restart of the core the wizard resumes at its step, the session is
   await field.fill('not-the-password-0')
   await other.getByRole('button', { name: 'Sign in' }).click()
   await expect(field).toHaveAttribute('aria-invalid', 'true')
+  await expect(other.getByRole('alert'), 'and says so over the screen').toHaveText('Incorrect admin password.')
   await field.fill(password)
   await other.getByRole('button', { name: 'Sign in' }).click()
   await expect(other.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
@@ -250,4 +251,22 @@ test.describe('in a browser in New York', () => {
     const { alarm } = JSON.parse(await testbed.sim('show')) as { alarm: { wake_at: string } }
     expect(alarm.wake_at).toBe('2030-01-08T02:00:00Z')
   })
+})
+
+test('a sign-in the router refuses for another reason than the password says the router\'s words, and leaves the field as it is', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.savePassword()
+  const page = await testbed.phone()
+  // The router answers an error of its own, not a wrong password.
+  await page.route('**/api/v1/accounts/*/sessions', (route) =>
+    route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 'internal', message: 'The router could not start a session.' }) }),
+  )
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  const field = page.getByLabel('Admin password')
+  await field.fill(PASSWORD)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+
+  await expect(page.getByRole('alert')).toHaveText('The router could not start a session.')
+  await expect(field, 'the password may be right').toHaveAttribute('aria-invalid', 'false')
 })

@@ -7,8 +7,8 @@
 // second tap can't delay twice by mistake. While the page can't reach the router they are grayed
 // out (ui/send.ts).
 import { api, type Block, type OverrideKind, type Schedule } from '../api/client'
+import { write } from '../api/write'
 import { cx } from '../ui/cx'
-import { refuseUnreachable } from '../ui/Refusal'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 import { when } from './words'
@@ -17,12 +17,10 @@ export function OverrideButtons({ schedule }: { schedule: Schedule }) {
   const { hint, pending, send } = useSend()
   const { running, next } = schedule.status
   if (!schedule.spec.active) return null
-  // A refusal needs no words of its own: it comes from a block that started or ended meanwhile, and
-  // the buttons have changed to what can be done now by the time it arrives.
-  const make = async (kind: OverrideKind, block: Block) => {
-    const { error } = await api.POST('/api/v1/schedules/{id}/overrides', { params: { path: { id: schedule.id } }, body: { kind, block: block.scheduled_start } })
-    refuseUnreachable(error)
-  }
+  // A refusal, such as from a block that started or ended meanwhile, shows over the screen; the
+  // buttons have changed to what can be done now by the time it arrives.
+  const make = (kind: OverrideKind, block: Block) =>
+    write(api.POST('/api/v1/schedules/{id}/overrides', { params: { path: { id: schedule.id } }, body: { kind, block: block.scheduled_start } }))
   const offers: [string, OverrideKind, Block][] =
     running ? [['End now', 'end', running], ['+30 min online', 'delay', running]]
     : next ? [['Delay 30 min', 'delay', next], [`Skip ${when(next.start)}`, 'skip', next]]

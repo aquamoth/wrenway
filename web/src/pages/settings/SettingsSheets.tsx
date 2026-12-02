@@ -27,12 +27,14 @@
 //   (system/ShutDownPage.tsx).
 //
 // A button says what it still needs ("Download · needs the password"). A wrong password outlines its
-// field red and says so over the screen ("Incorrect admin password."), and the sheet stays open.
+// field red and says so over the screen ("Incorrect admin password."), as every refusal does
+// (api/write.ts), and the sheet stays open.
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, isUnreachable } from '../../api/client'
 import { useReachable } from '../../api/live'
+import { write, type Refusal } from '../../api/write'
 import { loadHome } from '../../daily/loadHome'
-import type { SheetProps } from '../../daily/sheets'
+import type { SheetProps } from '../../ui/sheets'
 import { download } from '../../system/configuration'
 import { DiskChoice } from '../../system/DiskChoice'
 import { install, setInstalling, type InstallDisk } from '../../system/install'
@@ -40,13 +42,10 @@ import { shutDown } from '../../system/shutDown'
 import { useRestore } from '../../system/useRestore'
 import type { Action } from '../../ui/ActionBar'
 import { BottomSheet } from '../../ui/BottomSheet'
-import { PasswordField } from '../../ui/PasswordField'
-import { refuse, refuseUnreachable } from '../../ui/Refusal'
+import { AccountName, PasswordField } from '../../ui/PasswordField'
 
 /** Each action's icon, on its row and at the head of its sheet. */
 export const ICON = { download: '💾', restart: '🔄', install: '💽', restore: '📥', factoryReset: '🗑️' }
-
-type Refusal = { code: string; message: string }
 
 /** A sheet's head (the action's icon and name), what the action does (unless its fields say it), and its fields. */
 function Sheet({ icon, label, says, actions, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; children?: ReactNode }) {
@@ -67,9 +66,9 @@ const CANCEL: Action = { label: 'Cancel', leaves: true }
 
 /**
  * The admin password a sheet asks for: its field, in a form with the id `form` that the sheet's
- * primary button submits, and that button's state. `send` sends what the password confirms, and
- * answers the appliance's refusal, if any: a wrong password outlines the field red, and every refusal
- * shows over the screen.
+ * primary button submits, and that button's state. `send` sends what the password confirms, through
+ * `write()`, which shows every refusal over the screen, and answers the refusal, if any: a wrong
+ * password outlines the field red as well.
  */
 function useAdminPassword(form: string, send: (password: string) => Promise<Refusal | undefined>) {
   const [password, setPassword] = useState('')
@@ -81,12 +80,8 @@ function useAdminPassword(form: string, send: (password: string) => Promise<Refu
     if (!password || pending) return
     setPending(true)
     try {
-      const error = await send(password)
-      if (!error) return
-      // A request that didn't get through says so over the screen: the password may be right.
-      if (refuseUnreachable(error)) return
-      if (error.code === 'wrong_password') setWrong(true)
-      refuse(error.message)
+      const refusal = await send(password)
+      if (refusal?.code === 'wrong_password') setWrong(true)
     } finally {
       setPending(false)
     }
@@ -108,7 +103,7 @@ function useAdminPassword(form: string, send: (password: string) => Promise<Refu
   /** The form around `fields`, which the password field ends. */
   const wrap = (fields?: ReactNode) => (
     <form id={form} onSubmit={submit} className="flex flex-col gap-3">
-      <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+      <AccountName />
       {fields}
       {field}
     </form>
@@ -120,9 +115,9 @@ function useAdminPassword(form: string, send: (password: string) => Promise<Refu
 
 export function DownloadSheet({ open, onClose }: SheetProps) {
   const admin = useAdminPassword('download', async (password) => {
-    const error = await download(password)
-    if (!error) onClose()
-    return error
+    const refusal = await download(password)
+    if (!refusal) onClose()
+    return refusal
   })
   const save: Action = { label: admin.needs('Download'), primary: true, disabled: !admin.ready, pending: admin.pending, form: 'download' }
   return (
@@ -159,8 +154,8 @@ export function RestartSheet({ live, open, onClose }: SheetProps & { live: boole
   // The answer may be lost as the box goes down, which is no refusal: the banner then says the page
   // can't reach the router, until it is back.
   const restart = async () => {
-    const { error } = await api.POST('/api/v1/system/restart')
-    if (error && !isUnreachable(error)) return refuse(error.message)
+    const { refusal } = await write(api.POST('/api/v1/system/restart'), { report: (refusal) => !isUnreachable(refusal) })
+    if (refusal && !isUnreachable(refusal)) return
     setRestarting(true)
   }
   const now: Action = { label: live ? 'Restart now · the session is lost' : 'Restart now', primary: true, onClick: restart }
@@ -180,9 +175,9 @@ export function InstallSheet({ disks, open, onClose }: SheetProps & { disks: Ins
   const disk = disks.length === 1 ? disks[0] : disks.find((d) => d.id === chosen)
   const admin = useAdminPassword('install', async (password) => {
     if (!disk) return undefined
-    const { data, error } = await install(disk.id, password)
+    const { data, refusal } = await write(install(disk.id, password))
     if (data) setInstalling({ job: data.id, disk: disk.name })
-    return data ? undefined : (error ?? { code: 'unknown', message: 'The router refused.' })
+    return refusal
   })
   const label = disk ? admin.needs('Erase and install') : 'Erase and install · choose a disk'
   const erase: Action = { label, primary: true, tone: 'danger', disabled: !disk || !admin.ready, pending: admin.pending, form: 'install' }
@@ -211,9 +206,9 @@ export function RestoreSheet({ live, open, onClose }: SheetProps & { live: boole
 
 export function FactoryResetSheet({ open, onClose }: SheetProps) {
   const admin = useAdminPassword('factory-reset', async (password) => {
-    const { response, error } = await api.POST('/api/v1/system/factory-reset', { body: { password } })
-    if (response.ok) shutDown()
-    return response.ok ? undefined : (error ?? { code: 'unknown', message: 'The router refused.' })
+    const { refusal } = await write(api.POST('/api/v1/system/factory-reset', { body: { password } }))
+    if (!refusal) shutDown()
+    return refusal
   })
   const erase: Action = { label: admin.needs('Erase and shut down'), primary: true, tone: 'danger', disabled: !admin.ready, pending: admin.pending, form: 'factory-reset' }
   return (

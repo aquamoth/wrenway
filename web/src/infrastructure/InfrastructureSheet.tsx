@@ -10,23 +10,20 @@
 import { useState } from 'react'
 import { api, MAX_NAME, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
-import type { SheetProps } from '../daily/sheets'
+import { IN_PLACE, write } from '../api/write'
+import type { SheetProps } from '../ui/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
-import { refuse, refuseUnreachable } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { ICON } from './InfrastructureRow'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
-  const { error } = await api.PATCH('/api/v1/infrastructure/{id}', { params: { path: { id: item.id } }, body: { spec } })
   // A control that makes the change at once has no room for the appliance's words; the name's field
   // shows a refusal itself.
-  if (error && spec.name === undefined) refuse(error.message)
-  // The client's words for a request that didn't get through are not about the name: they show too.
-  else refuseUnreachable(error)
-  return !error
+  const { refusal } = await write(api.PATCH('/api/v1/infrastructure/{id}', { params: { path: { id: item.id } }, body: { spec } }), spec.name === undefined ? {} : IN_PLACE)
+  return !refusal
 }
 
 export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: string }) {
@@ -37,9 +34,8 @@ export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: st
   const what = item.spec.kind === 'access_point' ? 'access point' : 'switch'
   const check = async () => {
     setChecking(true)
-    const { error } = await api.POST('/api/v1/infrastructure/{id}/check', { params: { path: { id: item.id } } })
+    await write(api.POST('/api/v1/infrastructure/{id}/check', { params: { path: { id: item.id } } }))
     setChecking(false)
-    if (error) refuse(error.message)
   }
   const done: Action = { label: 'Done', primary: true, leaves: true }
   const hole: Action = { label: 'Move to the Black hole', onClick: () => change(item, { group: 'black_hole' }) }

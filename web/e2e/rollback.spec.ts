@@ -417,6 +417,25 @@ test('a change made by a script is confirmed by any signed-in page that reaches 
   expect(await newest(testbed)).toBe('Rolled back to revision 1')
 })
 
+test('a confirm that doesn\'t get through is tried again while the window is open, and confirms the change', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  const page = await onHome(testbed)
+  // The page's first confirm is lost on the way, as when the link drops for a moment.
+  let tries = 0
+  await page.route('**/api/v1/changesets/pending/confirm', (route) => (++tries === 1 ? route.abort() : route.continue()))
+
+  await rollBackByScript(testbed, '1')
+
+  await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
+  expect(tries).toBe(2)
+  await testbed.sim('clock', '2030-01-07T12:10:00Z')
+  await testbed.device('02:00:00:00:00:02', 'laptop')
+  expect(await newest(testbed)).toBe('Rolled back to revision 1')
+})
+
 test('a page that can\'t reach the router at the deadline says, orange, that it reverts, until it is back: then it shows what happened', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
