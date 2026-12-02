@@ -363,7 +363,7 @@ export class Testbed {
 
   /**
    * Downloads the configuration file through the REST API with `password`, with the testbed's
-   * session, as the Router's sheet does.
+   * session, as the Settings tab does.
    */
   download(password = PASSWORD): Promise<Buffer> {
     const headers: Record<string, string> = { 'wrenway-anti-forgery': '1', 'content-type': 'application/json' }

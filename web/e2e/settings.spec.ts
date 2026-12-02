@@ -1,7 +1,7 @@
-// The Router's sheet at phone width, opened from its row on the Network tab: Restart, which asks once
-// and reboots the box keeping everything, and the factory reset in its danger zone, which says what
-// is lost, takes the admin password again, erases everything and powers the box off. On its next
-// start the appliance is at first boot, with a new certificate.
+// The Settings tab at phone width, last in the tab bar (the Network tab's Router row shows it too):
+// Restart, which asks once and reboots the box keeping everything, and the factory reset in its
+// danger zone, which says what is lost, takes the admin password again, erases everything and powers
+// the box off. On its next start the appliance is at first boot, with a new certificate.
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
@@ -9,30 +9,28 @@ import { expect, PASSWORD, test, type Testbed } from './testbed'
 
 const LOST = "Can't reach the router · reconnecting…"
 
-/** A signed-in phone on an activated appliance, with the Router's sheet open. */
-async function routerSheet(testbed: Testbed): Promise<Page> {
+/** A signed-in phone on the Settings tab. */
+async function settingsTab(testbed: Testbed): Promise<Page> {
   const page = await testbed.phone({ signedIn: true })
-  await page.goto('/#network')
-  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Router/ }).click()
-  await expect(page.getByRole('dialog', { name: 'Router' })).toBeVisible()
+  await page.goto('/#settings')
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
   return page
 }
 
 test('restart asks once, the box reboots, and the page carries on signed in once the router is back', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
-  const page = await routerSheet(testbed)
-  const sheet = page.getByRole('dialog', { name: 'Router' })
+  const page = await settingsTab(testbed)
 
-  await sheet.getByRole('button', { name: 'Restart', exact: true }).click()
-  await expect(sheet.getByRole('button', { name: 'Restart now' })).toBeVisible()
-  await sheet.getByRole('button', { name: 'Cancel' }).click()
-  await expect(sheet.getByRole('button', { name: 'Restart now' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Restart', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Restart now' })).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByRole('button', { name: 'Restart now' })).toHaveCount(0)
   expect(JSON.parse(await testbed.sim('show')).reboots, 'Cancel restarts nothing').toBe(0)
-  await sheet.getByRole('button', { name: 'Restart', exact: true }).click()
-  await sheet.getByRole('button', { name: 'Restart now' }).click()
+  await page.getByRole('button', { name: 'Restart', exact: true }).click()
+  await page.getByRole('button', { name: 'Restart now' }).click()
 
-  await expect(sheet, 'restarting leaves the sheet').toBeHidden()
+  await expect(page.getByRole('button', { name: 'Restart', exact: true }), 'the bar is as it was once the router answered').toBeVisible()
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reboots).toBe(1)
   // The simulated box's HAL started afresh, and the core handed it everything again.
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reachability).not.toBeNull()
@@ -42,7 +40,7 @@ test('restart asks once, the box reboots, and the page carries on signed in once
   await expect(status).toHaveText(LOST, { timeout: 5_000 })
   await testbed.startCore()
   await expect(status).toHaveText('✅ Connected again')
-  await expect(page.getByRole('heading', { name: 'Network', level: 1 }), 'still signed in, on the same tab').toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 }), 'still signed in, on the same tab').toBeVisible()
   const { status: history } = await testbed.get('/api/v1/revisions')
   expect(history).toBe(200)
   const revisions = ((await testbed.get('/api/v1/revisions')).body as { items: unknown[] }).items
@@ -54,14 +52,13 @@ test('a factory reset says what is lost, takes the password again, erases everyt
   await testbed.activate()
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
   const certificate = testbed.certificate()
-  const page = await routerSheet(testbed)
-  const sheet = page.getByRole('dialog', { name: 'Router' })
-  const zone = sheet.getByRole('region', { name: 'Danger zone' })
+  const page = await settingsTab(testbed)
+  const zone = page.getByRole('region', { name: 'Danger zone' })
   await expect(zone).toContainText('configuration, accounts, sessions, agent grants, certificate, logs and statistics')
   await expect(zone).toContainText('Only its installed version stays')
 
   await zone.getByRole('button', { name: 'Factory reset' }).click()
-  const erase = sheet.getByRole('button', { name: /^Erase and shut down/ })
+  const erase = page.getByRole('button', { name: /^Erase and shut down/ })
   await expect(erase).toHaveText('Erase and shut down · needs the password')
   await expect(erase).toBeDisabled()
   const field = zone.getByLabel('Admin password')

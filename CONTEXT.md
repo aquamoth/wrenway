@@ -233,7 +233,7 @@ Returning the appliance to the system version it ran before an update: automatic
 _Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade
 
 **Factory reset**:
-Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on: from the Router's sheet with the admin password, or without it during a recovery. A power cut in the middle never leaves it half done: the box finishes it at its next start.
+Returning the appliance to first boot: its configuration, accounts, sessions, agent grants, certificate, logs and statistics are wiped, and so are the leases the DHCP server handed out; the installed system version is kept. Nothing is routed again until the owner activates it. From the web UI it ends by shutting the box down, ready to hand on: from the Settings tab with the admin password, or without it during a recovery. A power cut in the middle never leaves it half done: the box finishes it at its next start.
 _Avoid_: reset (alone), wipe, reinstall, fallback
 
 **Recovery**:
@@ -241,7 +241,7 @@ Regaining access with proof that someone is at the box: for the first 10 minutes
 _Avoid_: rescue mode, password reset, recovery mode
 
 **Configuration file**:
-The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), the certificate and its private key, and the box it was made on. The owner downloads it from the Router's sheet, and restores it in the danger zone, at first boot, or during a recovery. A restore replaces everything, warns first when the file comes from another box, and is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
+The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), the certificate and its private key, and the box it was made on. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore replaces everything, warns first when the file comes from another box, and is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
 _Avoid_: backup (alone), export, config
 
 **Restore**:

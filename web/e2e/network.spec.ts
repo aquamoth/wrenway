@@ -1,8 +1,8 @@
 // The Network tab of the daily view at phone width: the internet, the router and every trusted switch
 // and access point, each with a dot that says whether it is reachable, live; and the household's
 // Wi-Fi, its name and password with a QR code to join it, to share with a visitor. In this build
-// switches and access points show only as reachable: no speed test, no links. The Router's row opens
-// its sheet, tested in router.spec.ts.
+// switches and access points show only as reachable: no speed test, no links. The Router's row shows
+// the Settings tab, tested in settings.spec.ts.
 import type { Page } from '@playwright/test'
 import { qrCode } from '../src/pages/network/wifiCode'
 import { expect, test, type Testbed } from './testbed'
@@ -58,8 +58,8 @@ test('the tab lists the internet, the router and each trusted switch and access 
   await expect(rows(page).nth(0)).toHaveText(/Internet/)
   await expect(rows(page).nth(1)).toHaveText(/Router/)
   for (const name of ['Internet', 'Router', 'hall-switch', 'attic-ap']) await expect(reachable(page, name)).toBeVisible()
-  // Only the Router's row opens something (its sheet: router.spec.ts), and nothing is tested: no
-  // chevron on the others, no speed, no links.
+  // Only the Router's row opens something (the Settings tab: settings.spec.ts), and nothing is
+  // tested: no chevron on the others, no speed, no links.
   await expect(rows(page).getByRole('button')).toHaveCount(1)
   await expect(row(page, 'Router').getByRole('button')).toBeVisible()
   await expect(page.getByText(/Mbps|speed|link/i)).toHaveCount(0)
@@ -100,6 +100,17 @@ test('the router row is reachable while the page reaches the appliance, and noth
   await testbed.startCore()
   await expect(reachable(page, 'Router')).toBeVisible()
   await expect(reachable(page, 'Internet')).toBeVisible()
+})
+
+test('the Router row shows the Settings tab', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const page = await networkTab(testbed)
+
+  await row(page, 'Router').getByRole('button').click()
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
+  await expect(page).toHaveURL(/#settings$/)
 })
 
 test('with no Wi-Fi there is no Wi-Fi section', async ({ testbed }) => {

@@ -1,22 +1,24 @@
-// The daily view at phone width: once the appliance is activated, the web UI opens on four tabs,
-// Home, Family, Network and Devices, grown from variant A of prototype/daily-phone-ui. Everything on
-// them comes from the live subscription, so a device the simulator reports shows up with no reload.
+// The daily view at phone width: once the appliance is activated, the web UI opens on five tabs,
+// Home, Family, Network, Devices and Settings (⚙️, last), grown from variant A of
+// prototype/daily-phone-ui. Everything on them comes from the live subscription, so a device the
+// simulator reports shows up with no reload.
 import type { Page } from '@playwright/test'
 import { expect, test } from './testbed'
 
 const tabs = (page: Page) => page.getByRole('navigation', { name: 'Tabs' })
 
-test('after Activate the web UI opens on the Home tab of the four, and each tab opens its page', async ({ testbed }) => {
+test('after Activate the web UI opens on the Home tab of the five, and each tab opens its page', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
 
   const names = tabs(page).getByRole('button')
-  await expect(names).toHaveText(['Home', 'Family', 'Network', 'Devices'].map((t) => new RegExp(t)))
+  await expect(names).toHaveText(['Home', 'Family', 'Network', 'Devices', 'Settings'].map((t) => new RegExp(t)))
+  await expect(names.last(), 'the gear, bottom right').toHaveText('⚙️Settings')
   await expect(tabs(page).getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
 
-  for (const [tab, heading] of [['Family', 'Family'], ['Network', 'Network'], ['Devices', 'Devices'], ['Home', 'Home']]) {
+  for (const [tab, heading] of [['Family', 'Family'], ['Network', 'Network'], ['Devices', 'Devices'], ['Settings', 'Settings'], ['Home', 'Home']]) {
     await tabs(page).getByRole('button', { name: tab }).click()
     await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible()
     await expect(tabs(page).getByRole('button', { name: tab })).toHaveAttribute('aria-current', 'page')

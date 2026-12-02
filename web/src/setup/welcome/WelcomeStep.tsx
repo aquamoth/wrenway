@@ -7,7 +7,7 @@
 //   password, once one is saved and this browser is signed in), and the bar turns into Restore and
 //   Cancel.
 // - **Live, from the install stick** (the stick's first page): "You're running Wrenway from a USB
-//   stick.", with two choices, each said in a line:
+//   stick.", with three choices, each said in a line, in this order (the owner's, #125):
 //   - **Install on this box**, first, only when a disk can take it (left out entirely when none can:
 //     the page offers only what the box can do): it confirms in place, in a danger zone card that
 //     names the disk, or lists them to pick one (system/DiskChoice.tsx), and the bar turns into a red
@@ -16,9 +16,11 @@
 //     the installed router then starts from the file, not from what the live one has. Once the
 //     router accepts it, the page follows the install to "Remove the USB stick to finish"
 //     (system/InstallPage.tsx).
-//   - **Try it first** goes on to the check, running from the stick. "Start from a saved
-//     configuration" restores a file for this session only, confirmed in place as the installed
-//     router's restore is.
+//   - **Try it first** goes on to the check, running from the stick.
+//   - **Run from live USB with a saved configuration** restores a file for this session only,
+//     confirmed in place as the installed router's restore is.
+//   The action bar holds them in that order too, though Try it first moves on: they are the page's
+//   three choices, read as the lines above them name them.
 //
 // A restore the router accepts makes it start again on the file, the banner covers the gap, and the
 // page signs in with that password and reloads onto the restored router (system/useRestore.tsx).
@@ -64,7 +66,7 @@ function InstalledWelcome(props: StepProps) {
   )
 }
 
-/** What the stick's first page shows: the two choices, or one of them being confirmed. */
+/** What the stick's first page shows: the three choices, or one of them being confirmed. */
 type Choosing = 'install' | 'restore' | null
 
 function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] }) {
@@ -191,14 +193,19 @@ function StickWelcome({ disks, ...props }: StepProps & { disks: InstallDisk[] })
         )}
         <div>
           <dt className="font-semibold">Try it first</dt>
-          <dd className="mt-1 text-slate-700">Runs from the stick. Nothing is kept after you power off, unless you download your configuration.</dd>
+          <dd className="mt-1 text-slate-700">Runs from the stick without changing anything on this box. You can install it later, with what you set up.</dd>
+        </div>
+        <div>
+          <dt className="font-semibold">Run from live USB with a saved configuration</dt>
+          <dd className="mt-1 text-slate-700">Runs from the stick as a configuration you downloaded has it, until you power off.</dd>
         </div>
       </dl>
       <StepActions
         actions={[
           ...(installable ? [{ label: 'Install on this box', primary: true, local: true, onClick: () => setChoosing('install') }] : []),
-          { label: 'Start from a saved configuration', local: true, onClick: () => setChoosing('restore') },
-          { label: 'Try it first', primary: !installable, leaves: true, onClick: props.next },
+          // Not marked as leaving, so the bar keeps the order of the lines.
+          { label: 'Try it first', primary: !installable, onClick: props.next },
+          { label: 'Run from live USB with a saved configuration', local: true, onClick: () => setChoosing('restore') },
         ]}
       />
     </div>

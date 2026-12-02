@@ -1,13 +1,14 @@
-// The Router's bottom sheet, opened from its row on the Network tab: the appliance itself, which the
-// owner restarts, saves, restores or returns to first boot here (docs/design/first-boot.md: Factory
-// reset, and The configuration file).
+// The Settings tab, last in the tab bar (⚙️): the appliance itself, which the owner restarts, saves,
+// restores or returns to first boot here (docs/design/first-boot.md: Factory reset, and The
+// configuration file). The Network tab's Router row shows it too.
 //
-// - **Download configuration** and **Restart** are in the action bar, outside the danger zone. Each
-//   confirms in place (docs/design/interaction.md: Confirm in place). Download asks for the admin
-//   password, since the file is encrypted with it, and the bar turns into Download and Cancel; the
-//   browser then saves the file, and the sheet is as it was. Restart's bar turns into Cancel and
-//   "Restart now". Restarting leaves the sheet; while the box is down, the banner says the page can't
-//   reach the router, and "Connected again" once it is back, with everything kept, the session too.
+// - **Download configuration** and **Restart** are in the action bar, pinned above the tab bar,
+//   outside the danger zone. Each confirms in place (docs/design/interaction.md: Confirm in place).
+//   Download asks for the admin password, since the file is encrypted with it, and the bar turns into
+//   Download and Cancel; the browser then saves the file, and the page is as it was. Restart's bar
+//   turns into Cancel and "Restart now", and is as it was once the router has answered; while the box
+//   is down, the banner says the page can't reach the router, and "Connected again" once it is back,
+//   with everything kept, the session too.
 // - **The danger zone**, a card outlined red, says what restoring and a factory reset replace or
 //   erase before anything is tapped, and holds both buttons. Each confirms in place too:
 //   - **Restore a configuration**: the card asks for the file and the admin password (and the file's
@@ -31,22 +32,18 @@
 // None is in History but the restore, which is pending until a page confirms it: a restart changes
 // nothing, a download neither, and a factory reset erases History too.
 import { useId, useState, type FormEvent } from 'react'
-import { api, isUnreachable } from '../api/client'
-import type { SheetProps } from '../daily/sheets'
-import type { Action } from '../ui/ActionBar'
-import { BottomSheet } from '../ui/BottomSheet'
-import { PasswordField } from '../ui/PasswordField'
-import { refuse, refuseUnreachable } from '../ui/Refusal'
-import { download } from './configuration'
-import { DiskChoice } from './DiskChoice'
-import { install, setInstalling, useSystem } from './install'
-import { shutDown } from './shutDown'
-import { useRestore } from './useRestore'
+import { api, isUnreachable } from '../../api/client'
+import { TabActions } from '../../daily/tab'
+import { download } from '../../system/configuration'
+import { DiskChoice } from '../../system/DiskChoice'
+import { install, setInstalling, useSystem } from '../../system/install'
+import { shutDown } from '../../system/shutDown'
+import { useRestore } from '../../system/useRestore'
+import type { Action } from '../../ui/ActionBar'
+import { PasswordField } from '../../ui/PasswordField'
+import { refuse, refuseUnreachable } from '../../ui/Refusal'
 
-/** The router's icon: its row's on the Network tab, and its sheet's. */
-export const ROUTER_ICON = '📦'
-
-/** What the sheet asks to be confirmed, if anything. */
+/** What the page asks to be confirmed, if anything. */
 type Confirming = 'download' | 'restart' | 'restore' | 'factory-reset' | 'install' | null
 
 /**
@@ -74,7 +71,7 @@ function DangerButton({ label, onClick }: { label: string; onClick: () => void }
   )
 }
 
-export function RouterSheet({ open, onClose }: SheetProps) {
+export function SettingsTab() {
   const [confirming, setConfirming] = useState<Confirming>(null)
   const [password, setPassword] = useState('')
   const [wrong, setWrong] = useState(false)
@@ -141,8 +138,13 @@ export function RouterSheet({ open, onClose }: SheetProps) {
 
   const needs = (label: string) => (password ? label : `${label} · needs the password`)
   let actions: Action[]
-  if (confirming === 'restart') actions = [cancel, { label: live ? 'Restart now · the session is lost' : 'Restart now', primary: true, leaves: true, onClick: restart }]
-  else if (confirming === 'install') {
+  if (confirming === 'restart') {
+    const restartNow = async () => {
+      await restart()
+      setConfirming(null)
+    }
+    actions = [cancel, { label: live ? 'Restart now · the session is lost' : 'Restart now', primary: true, onClick: restartNow }]
+  } else if (confirming === 'install') {
     const label = !disk ? 'Erase and install · choose a disk' : needs('Erase and install')
     actions = [{ label, primary: true, tone: 'danger', disabled: !disk || !password, pending: busy, form: 'install' }, cancel]
   }
@@ -155,7 +157,6 @@ export function RouterSheet({ open, onClose }: SheetProps) {
     actions = [
       { label: 'Download configuration', local: true, onClick: () => setConfirming('download') },
       { label: 'Restart', local: true, onClick: () => setConfirming('restart') },
-      { label: 'Done', primary: true, leaves: true },
     ]
   }
 
@@ -174,11 +175,8 @@ export function RouterSheet({ open, onClose }: SheetProps) {
   )
 
   return (
-    <BottomSheet open={open} onClose={onClose} label="Router" actions={actions}>
-      <div className="flex items-center gap-3">
-        <span className="text-4xl" aria-hidden="true">{ROUTER_ICON}</span>
-        <h2 className="text-xl font-semibold">Router</h2>
-      </div>
+    <div>
+      <h1 className="mt-6 text-2xl font-bold">Settings</h1>
       {confirming === 'download' && (
         <form id="download" onSubmit={save} aria-label="Download configuration" className="mt-6 rounded-2xl bg-white p-4 shadow-sm">
           <p className="mb-3 text-slate-700">The file holds everything the router keeps, and it is locked with the admin password: you need it to restore the file.</p>
@@ -187,7 +185,7 @@ export function RouterSheet({ open, onClose }: SheetProps) {
         </form>
       )}
       <section aria-labelledby={heading} className="mt-6 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">
-        <h3 id={heading} className="text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h3>
+        <h2 id={heading} className="text-xs font-bold tracking-wide text-red-700 uppercase">Danger zone</h2>
         {live && disks.length > 0 && (
           <p className="mt-2 text-slate-700">
             Installing on this box erases {disks.length === 1 ? disks[0].name : 'the disk you choose'} and installs Wrenway on it. Your current setup is kept: the router starts from its disk as it is now.
@@ -220,6 +218,7 @@ export function RouterSheet({ open, onClose }: SheetProps) {
           </div>
         )}
       </section>
-    </BottomSheet>
+      <TabActions actions={actions} />
+    </div>
   )
 }

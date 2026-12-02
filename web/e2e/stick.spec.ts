@@ -1,9 +1,10 @@
 // The stick's first page at phone width (docs/design/first-boot.md: The stick's first page): a box
 // running live from its USB stick (`wrenway-sim run --live`), at first boot, welcomes with "You're
-// running Wrenway from a USB stick." and offers Install on this box, naming the disk, and Try it first,
-// each with an optional saved configuration. An install goes through the danger zone, to "Remove the
-// USB stick to finish"; once the stick is out (`wrenway-sim stick out`) the box restarts from its disk:
-// the simulator's core starts again on what the install carried, as the installed box's does.
+// running Wrenway from a USB stick." and offers, in this order, Install on this box, naming the disk
+// (with an optional saved configuration), Try it first, and Run from live USB with a saved
+// configuration. An install goes through the danger zone, to "Remove the USB stick to finish"; once
+// the stick is out (`wrenway-sim stick out`) the box restarts from its disk: the simulator's core
+// starts again on what the install carried, as the installed box's does.
 import fs from 'node:fs'
 import type { Page } from '@playwright/test'
 import { expect, PASSWORD, test, type Testbed } from './testbed'
@@ -15,6 +16,9 @@ type Device = { spec: { name: string; group: string } }
 async function screenshot(page: Page, name: string) {
   await page.screenshot({ path: test.info().outputPath(`${name}.png`) })
 }
+
+/** The buttons of the first page: only its action bar's, since it has no Back. */
+const choices = (page: Page) => page.getByRole('button')
 
 /** A fresh box running live from its stick, with `disks` put in it. */
 async function liveBox(testbed: Testbed, disks: [string, string][]) {
@@ -74,7 +78,9 @@ test('the stick names the disk, installs on it, and the box from its disk goes o
   await liveBox(testbed, [['Example NVMe', '500GB']])
   const page = await firstPage(testbed)
   await expect(page.getByText('Erases Example NVMe 500 GB and installs Wrenway on it.')).toBeVisible()
-  await expect(page.getByText('Runs from the stick. Nothing is kept after you power off, unless you download your configuration.')).toBeVisible()
+  await expect(page.getByText('Runs from the stick without changing anything on this box. You can install it later, with what you set up.')).toBeVisible()
+  await expect(page.locator('dt'), 'the lines name the three choices in order').toHaveText(['Install on this box', 'Try it first', 'Run from live USB with a saved configuration'])
+  await expect(choices(page), 'the bar holds them in the same order').toHaveText(['Install on this box', 'Try it first', 'Run from live USB with a saved configuration'])
   await expect(page.getByRole('button', { name: 'Back' }), 'the first page').toHaveCount(0)
   await screenshot(page, 'stick-first-page')
 
@@ -160,9 +166,10 @@ test('with no disk to take it, Try it first from a saved configuration runs the 
   await expect(page.getByText("You're running Wrenway from a USB stick.")).toBeVisible()
   await expect(page.getByText('Install on this box'), 'not offered at all').toHaveCount(0)
   await expect(page.getByText('Try it first', { exact: true }).first()).toBeVisible()
+  await expect(choices(page), 'Try it first comes first').toHaveText(['Try it first', 'Run from live USB with a saved configuration'])
   await screenshot(page, 'stick-no-disk')
 
-  await page.getByRole('button', { name: 'Start from a saved configuration' }).click()
+  await page.getByRole('button', { name: 'Run from live USB with a saved configuration' }).click()
   await expect(page.getByText('For this session only')).toBeVisible()
   const restore = page.getByRole('button', { name: /^Restore/ })
   await expect(restore).toHaveText('Restore · needs the file')

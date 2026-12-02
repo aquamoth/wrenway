@@ -1,5 +1,5 @@
 // Restoring a configuration file, wherever it is offered (docs/design/first-boot.md: The configuration
-// file): the Router sheet's danger zone, the first page of a router at first boot, and the sign-in
+// file): the Settings tab's danger zone, the first page of a router at first boot, and the sign-in
 // page during the recovery; and the stick's first page, for an install that brings a file, which it
 // sends its own way (`send`). Each puts the fields where it shows them and the primary button in its
 // own action bar; this hook keeps what they share:

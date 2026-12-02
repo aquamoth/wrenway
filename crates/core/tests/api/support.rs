@@ -342,7 +342,7 @@ impl Client {
         answer(response).await
     }
 
-    /// Downloads the configuration file with `password`, as the Router's sheet does: the status, the
+    /// Downloads the configuration file with `password`, as the Settings tab does: the status, the
     /// file, and the name the answer gives it (from `Content-Disposition`).
     pub async fn download(&self, password: &str) -> (u16, Vec<u8>, Option<String>) {
         let response = self
@@ -382,7 +382,7 @@ impl Client {
         answer(self.write(Method::POST, path).multipart(form).send().await.unwrap()).await
     }
 
-    /// Installs onto `disk`, as the Router's sheet does: a form with the disk and the admin password.
+    /// Installs onto `disk`, as the Settings tab does: a form with the disk and the admin password.
     pub async fn install(&self, disk: &str, password: &str) -> (u16, Value) {
         let form = reqwest::multipart::Form::new().text("disk", disk.to_owned()).text("password", password.to_owned());
         answer(self.write(Method::POST, "/api/v1/system/install").multipart(form).send().await.unwrap()).await

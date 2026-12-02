@@ -1,7 +1,7 @@
 // One row of the Network tab: something the household's network depends on, its icon and name, and a
 // dot at the end that says whether it is reachable: green, red, or grey while nobody can tell. The
-// dot is its state, so there is no status line. A row that opens something (the Router, its sheet)
-// has a chevron after the dot; one that opens nothing has none.
+// dot is its state, so there is no status line. A row that opens something (the Router, which shows
+// the Settings tab) has a chevron after the dot; one that opens nothing has none.
 import { cx } from '../../ui/cx'
 
 /** Whether something is reachable now, or `unknown` while this page can't tell. */

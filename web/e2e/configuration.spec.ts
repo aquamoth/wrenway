@@ -1,5 +1,5 @@
 // The configuration file at phone width (docs/design/first-boot.md: The configuration file):
-// Download configuration in the Router's sheet, which takes the admin password; restoring it at first
+// Download configuration on the Settings tab, which takes the admin password; restoring it at first
 // boot after a factory reset, in the danger zone, and from the recovery; and the confirm window a
 // restore goes through. A restore makes the core exit with 4, and the testbed starts it again, as its
 // unit does on the box. The browser trusts every certificate the core has had, as an owner's browser
@@ -16,12 +16,11 @@ async function screenshot(page: Page, name: string) {
   await page.screenshot({ path: test.info().outputPath(`${name}.png`) })
 }
 
-/** A signed-in phone on the Network tab, with the Router's sheet open. */
-async function routerSheet(testbed: Testbed): Promise<Page> {
+/** A signed-in phone on the Settings tab. */
+async function settingsTab(testbed: Testbed): Promise<Page> {
   const page = await testbed.phone({ signedIn: true })
-  await page.goto('/#network')
-  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Router/ }).click()
-  await expect(page.getByRole('dialog', { name: 'Router' })).toBeVisible()
+  await page.goto('/#settings')
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
   return page
 }
 
@@ -46,16 +45,15 @@ test('download, factory reset, and restore at first boot bring the router back a
   await testbed.activate()
   const tablet = await testbed.device(TABLET, 'tablet', 'home')
   const certificate = testbed.certificate()
-  const page = await routerSheet(testbed)
-  const sheet = page.getByRole('dialog', { name: 'Router' })
+  const page = await settingsTab(testbed)
 
-  await sheet.getByRole('button', { name: 'Download configuration' }).click()
-  const save = sheet.getByRole('button', { name: /^Download/ })
+  await page.getByRole('button', { name: 'Download configuration' }).click()
+  const save = page.getByRole('button', { name: /^Download/ })
   await expect(save).toHaveText('Download · needs the password')
-  await sheet.getByLabel('Admin password').fill('not-the-password')
+  await page.getByLabel('Admin password').fill('not-the-password')
   await save.click()
-  await expect(sheet.getByLabel('Admin password'), 'a wrong password outlines the field red').toHaveAttribute('aria-invalid', 'true')
-  await sheet.getByLabel('Admin password').fill(PASSWORD)
+  await expect(page.getByLabel('Admin password'), 'a wrong password outlines the field red').toHaveAttribute('aria-invalid', 'true')
+  await page.getByLabel('Admin password').fill(PASSWORD)
   await screenshot(page, 'download')
   const downloading = page.waitForEvent('download')
   await save.click()
@@ -63,7 +61,7 @@ test('download, factory reset, and restore at first boot bring the router back a
   expect(download.suggestedFilename()).toMatch(/^wrenway-configuration-\d{4}-\d{2}-\d{2}\.age$/)
   const file = test.info().outputPath('configuration.age')
   await download.saveAs(file)
-  await expect(sheet.getByRole('button', { name: 'Download configuration' }), 'the sheet is as it was').toBeVisible()
+  await expect(page.getByRole('button', { name: 'Download configuration' }), 'the page is as it was').toBeVisible()
 
   expect((await testbed.request('POST', '/api/v1/system/factory-reset', { password: PASSWORD })).status).toBe(202)
   await testbed.simulatorStopped()
@@ -105,13 +103,12 @@ test('restore in the danger zone takes the admin password, replaces everything, 
   const file = test.info().outputPath('configuration.age')
   fs.writeFileSync(file, await testbed.download())
   await testbed.request('PATCH', `/api/v1/devices/${tablet}`, { spec: { name: 'Kitchen tablet' } })
-  const page = await routerSheet(testbed)
-  const sheet = page.getByRole('dialog', { name: 'Router' })
-  const zone = sheet.getByRole('region', { name: 'Danger zone' })
+  const page = await settingsTab(testbed)
+  const zone = page.getByRole('region', { name: 'Danger zone' })
   await expect(zone).toContainText('Restoring a configuration replaces everything on the router')
 
   await zone.getByRole('button', { name: 'Restore a configuration' }).click()
-  const restore = sheet.getByRole('button', { name: /^Erase and restore/ })
+  const restore = page.getByRole('button', { name: /^Erase and restore/ })
   await expect(restore).toHaveText('Erase and restore · needs the file')
   await zone.getByLabel('Configuration file').setInputFiles(file)
   await zone.getByLabel('Admin password').fill('not-the-password')
@@ -122,8 +119,8 @@ test('restore in the danger zone takes the admin password, replaces everything, 
   await restore.click()
 
   // The page reloads onto the restored router, on the tab it was on.
-  await expect(page.getByRole('dialog', { name: 'Router' })).toBeHidden({ timeout: 20_000 })
-  await expect(page.getByRole('heading', { name: 'Network', level: 1 })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Download configuration' }), 'reloaded: the bar is as it was').toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
   expect((await device(testbed, tablet)).spec.name, 'back as it was in the file').toBe('tablet')
   await expect.poll(() => pending(testbed), { timeout: 10_000 }).toBe(404)
 })
@@ -156,8 +153,8 @@ test('a file from another box says so before anything changes, and restores once
   await testbed.request('PATCH', `/api/v1/devices/${tablet}`, { spec: { name: 'Kitchen tablet' } })
   // The router now runs on another box.
   await testbed.restartSimulator(['--box-id', 'fedcba9876543210fedcba9876543210'])
-  const page = await routerSheet(testbed)
-  const zone = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Danger zone' })
+  const page = await settingsTab(testbed)
+  const zone = page.getByRole('region', { name: 'Danger zone' })
   await zone.getByRole('button', { name: 'Restore a configuration' }).click()
   await zone.getByLabel('Configuration file').setInputFiles(file)
   await zone.getByLabel('Admin password').fill(PASSWORD)
@@ -168,7 +165,7 @@ test('a file from another box says so before anything changes, and restores once
   await screenshot(page, 'another-box')
   await page.getByRole('button', { name: 'Erase and restore anyway' }).click()
 
-  await expect(page.getByRole('dialog', { name: 'Router' })).toBeHidden({ timeout: 20_000 })
+  await expect(page.getByRole('button', { name: 'Download configuration' }), 'reloaded: the bar is as it was').toBeVisible({ timeout: 20_000 })
   await expect.poll(async () => (await device(testbed, tablet)).spec.name, { timeout: 20_000 }).toBe('tablet')
 })
 

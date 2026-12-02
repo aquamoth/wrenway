@@ -10,7 +10,7 @@ Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.
 
 **Wizard**: a fixed sequence of pages, such as first boot. Each page is a **step**.
 
-**Action bar**: the strip pinned to the bottom of a page or bottom sheet that holds its buttons.
+**Action bar**: the strip pinned to the bottom of a page or bottom sheet that holds its buttons. On a tab of the daily view with buttons of its own (Settings), it sits just above the tab bar.
 
 **Primary button**: the one filled button on a screen, for the action recommended right now. _Avoid_: CTA (marketing term), default button (in desktop dialogs that means the button Enter triggers).
 
@@ -60,13 +60,13 @@ Every action has two separate properties, and each decides one thing:
 | Switch or access point, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
 | Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
-| Router, confirm restart | Cancel (stays) | **Restart now** (leaves, primary) | Restarting leaves the sheet; the banner covers the gap |
-| Router, confirm factory reset | **Erase and shut down** (stays, primary, red), Cancel (stays) | | It waits for the password to be checked; once accepted the page shows only the factory reset |
-| Router, confirm download | **Download** (stays, primary), Cancel (stays) | | It asks for the admin password, which the file is locked with; once saved the sheet is as it was |
-| Router, confirm restore | **Erase and restore** (stays, primary, red), Cancel (stays) | | It asks for the file and the admin password (and the file's own only when the admin password doesn't open it); a file from another box says so in the danger zone, and the button then says "Erase and restore anyway" |
+| Settings, confirm restart | **Restart now** (stays, primary), Cancel (stays) | | The bar is as it was once the router answered; the banner covers the gap |
+| Settings, confirm factory reset | **Erase and shut down** (stays, primary, red), Cancel (stays) | | It waits for the password to be checked; once accepted the page shows only the factory reset |
+| Settings, confirm download | **Download** (stays, primary), Cancel (stays) | | It asks for the admin password, which the file is locked with; once saved the page is as it was |
+| Settings, confirm restore | **Erase and restore** (stays, primary, red), Cancel (stays) | | It asks for the file and the admin password (and the file's own only when the admin password doesn't open it); a file from another box says so in the danger zone, and the button then says "Erase and restore anyway" |
 | Welcome, at first boot | Restore a saved configuration (stays) | **Set up** (leaves, primary) | Restoring asks for the file and its password in place, and the bar turns into **Restore** and Cancel |
-| Welcome, on the install stick | **Install on this box** (stays, primary), Start from a saved configuration (stays) | Try it first (leaves) | Install confirms in place in a danger zone card, and the bar turns into a red **Erase and install** and Cancel; the saved configuration asks for the file and its password in place, and the bar turns into **Restore** and Cancel. With no disk to install on, Try it first is the primary |
-| Router, confirm install | **Erase and install** (stays, primary, red), Cancel (stays) | | It names the disk, or lists them to pick one, and asks for the admin password |
+| Welcome, on the install stick | **Install on this box** (stays, primary), Try it first, Run from live USB with a saved configuration (stays) | | Install confirms in place in a danger zone card, and the bar turns into a red **Erase and install** and Cancel; the saved configuration asks for the file and its password in place, and the bar turns into **Restore** and Cancel. With no disk to install on, Try it first is the primary. Try it first moves on, but sits where the page's lines name it: the three are the page's choices, in the owner's order (#125) |
+| Settings, confirm install | **Erase and install** (stays, primary, red), Cancel (stays) | | It names the disk, or lists them to pick one, and asks for the admin password |
 
 **A disabled primary button says what it needs** in its own label ("Activate · needs a password").
 
