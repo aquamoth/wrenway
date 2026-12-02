@@ -10,12 +10,17 @@
 // off can't get through, so it confirms nothing and tries again every few seconds; with no page
 // getting through, the change reverts. A change that joins the window moves its deadline, and every
 // page proves it again, so a confirm never keeps a change no new connection has come through since.
-// The first confirm closes the window; the others are too late, which is fine.
+// The first confirm closes the window; the others are too late, which is fine, and say nothing.
+//
+// A confirm that doesn't get through, or isn't answered in time (api/client.ts), is tried again in a
+// few seconds, proved afresh, for as long as the page still sees the window open: one lost request
+// must not let a change revert that this page could have confirmed.
 import { useEffect } from 'react'
-import { api } from '../api/client'
+import { api, isUnreachable } from '../api/client'
 import { probe, useLive } from '../api/live'
+import { SILENT, write } from '../api/write'
 
-/** How long a page that couldn't get through waits before it tries again. */
+/** How long a page that couldn't get through, or whose confirm didn't, waits before it tries again. */
 const RETRY_AFTER = 2000
 
 /** On every signed-in page: confirms the open confirm window once this browser gets through to the appliance. */
@@ -33,8 +38,11 @@ export function ConfirmWhenReached() {
         const fresh = await probe('confirm_window')
         if (stopped) return
         if (fresh) {
-          if (fresh.some((w) => w.id === id)) await api.POST('/api/v1/changesets/pending/confirm', { body: { id } })
-          return
+          // Closed meanwhile, or another window: nothing for this page to confirm.
+          if (!fresh.some((w) => w.id === id)) return
+          // No control waits for it: a refusal (too late, another page was first) says nothing.
+          const { refusal } = await write(api.POST('/api/v1/changesets/pending/confirm', { body: { id } }), SILENT)
+          if (!refusal || !isUnreachable(refusal)) return
         }
         await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER))
       }
