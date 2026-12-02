@@ -542,7 +542,7 @@ impl World {
         self.lock().areas.clone()
     }
 
-    /// The simulated HAL found drift in `area`, as a real one does when it reads an area back and
+    /// The hardware simulator found drift in `area`, as a real HAL does when it reads an area back and
     /// the OS no longer matches, and repaired it or not: the cores observing now hear it, stamped
     /// with the simulated clock. Nothing in the world changes, and a core that observes later
     /// doesn't hear it.
