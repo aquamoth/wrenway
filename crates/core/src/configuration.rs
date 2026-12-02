@@ -35,7 +35,8 @@ pub const FORMAT: u32 = 1;
 pub const WORK_FACTOR: u8 = 18;
 
 const MANIFEST: &str = "manifest.json";
-const STORE: &str = "store.sqlite";
+/// The store's file name, in a configuration file and next to the core's own.
+pub const STORE: &str = "store.sqlite";
 
 /// What the manifest of a file says.
 #[derive(Debug, Serialize, Deserialize)]

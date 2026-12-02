@@ -137,14 +137,10 @@ pub enum Placed {
 /// the next start. A snapshot without its marker is thrown away, and the core starts as it was.
 pub fn put_in_place(files: &Files) -> io::Result<Placed> {
     let (dir, before) = (snapshot_dir(files), files.dir().join(BEFORE));
-    let names = [store_name(files)].into_iter().chain(certificate::FILES.map(String::from));
+    let names: Vec<String> = [store_name(files)].into_iter().chain(certificate::FILES.map(String::from)).collect();
     if before.join(REVERT).exists() {
         remove_dir(&dir)?;
-        sidecars_away(files)?;
-        for name in names {
-            move_if_there(&before.join(&name), &files.dir().join(&name))?;
-        }
-        files.sync_dir()?;
+        move_in(files, &before, &names)?;
         remove_dir(&before)?;
         files.sync_dir()?;
         return Ok(Placed::Reverted);
@@ -154,41 +150,37 @@ pub fn put_in_place(files: &Files) -> io::Result<Placed> {
         return Ok(Placed::Nothing);
     }
     // A carried snapshot: nothing of the core's own to keep, and no restore to confirm.
-    if dir.join(CARRIED).exists() {
+    let carried = dir.join(CARRIED).exists();
+    if !carried && !before.join(KEPT).exists() {
+        // A journal of the old store would be played back into the new one: it goes first.
         sidecars_away(files)?;
-        for name in names {
-            move_if_there(&dir.join(&name), &files.dir().join(&name))?;
-        }
-        files.sync_dir()?;
-        remove(&dir.join(MARKER))?;
-        sync(&dir)?;
-        remove_dir(&dir)?;
-        files.sync_dir()?;
-        return Ok(Placed::Carried);
-    }
-    // A journal of the old store would be played back into the new one: it goes first.
-    sidecars_away(files)?;
-    if !before.join(KEPT).exists() {
         std::fs::create_dir_all(&before)?;
         // Each of the core's files that the snapshot still holds one for is the core's own: kept.
-        for name in names.clone() {
-            if dir.join(&name).exists() {
-                move_if_there(&files.dir().join(&name), &before.join(&name))?;
+        for name in &names {
+            if dir.join(name).exists() {
+                move_if_there(&files.dir().join(name), &before.join(name))?;
             }
         }
         sync(&before)?;
         std::fs::File::create(before.join(KEPT))?.sync_all()?;
         sync(&before)?;
     }
-    for name in names {
-        move_if_there(&dir.join(&name), &files.dir().join(&name))?;
-    }
-    files.sync_dir()?;
+    move_in(files, &dir, &names)?;
     remove(&dir.join(MARKER))?;
     sync(&dir)?;
     remove_dir(&dir)?;
     files.sync_dir()?;
-    Ok(Placed::Restored)
+    Ok(if carried { Placed::Carried } else { Placed::Restored })
+}
+
+/// Moves each of `names` that `from` still holds in place of the core's own, the journal of the
+/// store it replaces gone first, and puts the moves on the disk.
+fn move_in(files: &Files, from: &std::path::Path, names: &[String]) -> io::Result<()> {
+    sidecars_away(files)?;
+    for name in names {
+        move_if_there(&from.join(name), &files.dir().join(name))?;
+    }
+    files.sync_dir()
 }
 
 /// Whether a restore is pending: it is in place, and what the core had before it is kept, until it
@@ -254,7 +246,11 @@ fn snapshot_dir(files: &Files) -> PathBuf {
 
 /// The store's file name, which its copy in the snapshot has too.
 fn store_name(files: &Files) -> String {
-    files.store().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "store.sqlite".into())
+    files
+        .store()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| crate::configuration::STORE.into())
 }
 
 /// The files SQLite may keep beside the store: its journal, or its write-ahead log.

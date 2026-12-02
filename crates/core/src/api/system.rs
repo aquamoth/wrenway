@@ -208,6 +208,51 @@ pub struct RestoreAlone {
     another_box: Option<bool>,
 }
 
+/// The fields of a restore's or an install's form, as sent: each form says which it needs.
+#[derive(Default)]
+struct Fields {
+    disk: Option<String>,
+    file: Option<Vec<u8>>,
+    password: Option<String>,
+    file_password: Option<String>,
+    another_box: bool,
+}
+
+impl Fields {
+    /// The fields of `what`'s form ("a restore"), which takes a `disk` too when `takes_disk`.
+    async fn read(
+        multipart: Result<Multipart, MultipartRejection>,
+        what: &str,
+        takes_disk: bool,
+    ) -> Result<Fields, Rejection> {
+        let mut multipart = multipart.map_err(|e| invalid(e.body_text()))?;
+        let mut fields = Fields::default();
+        while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
+            let name = field.name().map(str::to_owned);
+            match name.as_deref() {
+                Some("file") => fields.file = Some(field.bytes().await.map_err(|e| invalid(e.body_text()))?.to_vec()),
+                Some("disk") if takes_disk => fields.disk = Some(text(field).await?),
+                Some("password") => fields.password = Some(text(field).await?),
+                Some("file_password") => fields.file_password = Some(text(field).await?).filter(|p| !p.is_empty()),
+                Some("another_box") => fields.another_box = text(field).await? == "true",
+                Some(other) => return Err(invalid(format!("There is no field {other:?} in {what}."))),
+                None => return Err(invalid(format!("A field of {what} has no name."))),
+            }
+        }
+        Ok(fields)
+    }
+}
+
+/// A field's text.
+async fn text(field: axum::extract::multipart::Field<'_>) -> Result<String, Rejection> {
+    field.text().await.map_err(|e| invalid(e.body_text()))
+}
+
+/// A form that can't be read, or lacks a field it needs.
+fn invalid(message: String) -> Rejection {
+    Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message)
+}
+
 /// The fields of a restore's form: the file, and the passwords.
 struct Form {
     file: Vec<u8>,
@@ -218,23 +263,12 @@ struct Form {
 
 impl Form {
     async fn read(multipart: Result<Multipart, MultipartRejection>) -> Result<Form, Rejection> {
-        let invalid = |message: String| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message);
-        let mut multipart = multipart.map_err(|e| invalid(e.body_text()))?;
-        let (mut file, mut password, mut file_password, mut another_box) = (None, None, None, false);
-        while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
-            match field.name() {
-                Some("file") => file = Some(field.bytes().await.map_err(|e| invalid(e.body_text()))?.to_vec()),
-                Some("password") => password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
-                Some("file_password") => file_password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
-                Some("another_box") => another_box = field.text().await.map_err(|e| invalid(e.body_text()))? == "true",
-                Some(other) => return Err(invalid(format!("There is no field {other:?} in a restore."))),
-                None => return Err(invalid("A field of a restore has no name.".into())),
-            }
-        }
+        let Fields { file, password, file_password, another_box, .. } =
+            Fields::read(multipart, "a restore", false).await?;
         let file = file.ok_or_else(|| invalid("A restore needs its file, in the field `file`.".into()))?;
         let password =
             password.ok_or_else(|| invalid("A restore needs a password, in the field `password`.".into()))?;
-        Ok(Form { file, password, file_password: file_password.filter(|p| !p.is_empty()), another_box })
+        Ok(Form { file, password, file_password, another_box })
     }
 }
 
@@ -346,24 +380,10 @@ async fn install(
     by: Option<Extension<Author>>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<(StatusCode, Json<Job>), Rejection> {
-    let invalid = |message: String| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message);
-    let mut multipart = multipart.map_err(|e| invalid(e.body_text()))?;
-    let (mut disk, mut password, mut file, mut file_password, mut another_box) =
-        (None, String::new(), None, None, false);
-    while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
-        match field.name() {
-            Some("disk") => disk = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
-            Some("password") => password = field.text().await.map_err(|e| invalid(e.body_text()))?,
-            Some("file") => file = Some(field.bytes().await.map_err(|e| invalid(e.body_text()))?.to_vec()),
-            Some("file_password") => file_password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
-            Some("another_box") => another_box = field.text().await.map_err(|e| invalid(e.body_text()))? == "true",
-            Some(other) => return Err(invalid(format!("There is no field {other:?} in an install."))),
-            None => return Err(invalid("A field of an install has no name.".into())),
-        }
-    }
+    let Fields { disk, password, file, file_password, another_box } =
+        Fields::read(multipart, "an install", true).await?;
     let disk = disk.ok_or_else(|| invalid("An install needs its disk, in the field `disk`.".into()))?;
-    let brought =
-        file.map(|file| Brought { file, file_password: file_password.filter(|p| !p.is_empty()), another_box });
-    let job = engine.install(&disk, &password, brought, by.map(|Extension(author)| author)).await?;
+    let brought = file.map(|file| Brought { file, file_password, another_box });
+    let job = engine.install(&disk, &password.unwrap_or_default(), brought, by.map(|Extension(author)| author)).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
