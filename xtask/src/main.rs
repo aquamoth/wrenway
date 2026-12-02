@@ -1,7 +1,9 @@
 //! `cargo xtask`: the project's own task runner, in Rust so that it runs wherever cargo does.
 //!
-//! `cargo xtask test [SUITE ...]` runs the test suites (all of them when none is named), in the
-//! order lint, rust, behaviour (on Linux only), web, e2e. Each suite's output goes to the terminal
+//! `cargo xtask test [--full] [SUITE ...]` runs the test suites, in the order lint, rust, behaviour
+//! (on Linux only), web, e2e: the quick ones (lint, rust, web) when none is named, every one with
+//! `--full`, which a branch passes before it is merged into `development`, or the ones named.
+//! Each suite's output goes to the terminal
 //! and to `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It exits 0
 //! only when every suite passed.
 //!
@@ -31,6 +33,9 @@ struct Suite {
     commands: &'static [&'static [&'static str]],
     /// Whether it runs on this platform. One that doesn't is neither run nor named here.
     here: bool,
+    /// Whether the quick run (`cargo xtask test` with no suite named) leaves it out: it takes
+    /// minutes, so it runs with `--full`, before a branch is merged, or when named.
+    heavy: bool,
 }
 
 const PNPM: &str = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
@@ -44,18 +49,21 @@ const SUITES: &[Suite] = &[
             &["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
         ],
         here: true,
+        heavy: false,
     },
     Suite {
         name: "rust",
         about: "every Rust test but the behaviour suite: unit tests with the mock HAL, store tests, API tests",
         commands: &[&["cargo", "test", "--workspace", "--exclude", "wrenway-behaviour"]],
         here: true,
+        heavy: false,
     },
     Suite {
         name: "behaviour",
         about: "the Debian HAL in rootless podman containers, played by the core over its socket",
         commands: &[&["cargo", "test", "-p", "wrenway-behaviour"]],
         here: cfg!(target_os = "linux"),
+        heavy: true,
     },
     Suite {
         name: "web",
@@ -67,12 +75,14 @@ const SUITES: &[Suite] = &[
             &[PNPM, "--dir", "web", "build"],
         ],
         here: true,
+        heavy: false,
     },
     Suite {
         name: "e2e",
         about: "Playwright at phone width against the real core on the hardware simulator",
         commands: &[&[PNPM, "--dir", "web", "test:e2e"]],
         here: true,
+        heavy: true,
     },
 ];
 
@@ -90,18 +100,25 @@ fn main() -> ExitCode {
         Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | screen | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites, run in this order (all when none is named):"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | screen | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites, run in this order (the quick ones when none is named, every one with --full):"
             );
             for s in here() {
-                eprintln!("  {:<9} {}", s.name, s.about);
+                let heavy = if s.heavy { " (--full)" } else { "" };
+                eprintln!("  {:<9} {}{heavy}", s.name, s.about);
             }
             ExitCode::from(2)
         }
     }
 }
 
-fn test(names: &[String]) -> ExitCode {
-    let unknown: Vec<&String> = names.iter().filter(|n| !here().any(|s| s.name == n.as_str())).collect();
+fn test(args: &[String]) -> ExitCode {
+    let full = args.iter().any(|a| a == "--full");
+    let names: Vec<&String> = args.iter().filter(|a| *a != "--full").collect();
+    if full && !names.is_empty() {
+        eprintln!("xtask: --full runs every suite; name suites, or give --full, not both");
+        return ExitCode::from(2);
+    }
+    let unknown: Vec<&&String> = names.iter().filter(|n| !here().any(|s| s.name == n.as_str())).collect();
     if !unknown.is_empty() {
         let suites: Vec<&str> = here().map(|s| s.name).collect();
         eprintln!("xtask: no such suite: {unknown:?}; the suites are {}", suites.join(", "));
@@ -111,7 +128,12 @@ fn test(names: &[String]) -> ExitCode {
     let results = root.join("test-results");
     std::fs::create_dir_all(&results).expect("test-results/ can be made");
 
-    let chosen: Vec<&Suite> = here().filter(|s| names.is_empty() || names.iter().any(|n| n == s.name)).collect();
+    let chosen: Vec<&Suite> = here()
+        .filter(|s| match names.is_empty() {
+            true => full || !s.heavy,
+            false => names.iter().any(|n| *n == s.name),
+        })
+        .collect();
     let mut summary = Vec::new();
     let mut all_passed = true;
     for suite in chosen {
