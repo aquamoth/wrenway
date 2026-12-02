@@ -83,7 +83,7 @@ fn build(debug: bool) -> Result<PathBuf, String> {
     let profile = if debug { "debug" } else { "shipped" };
     for tool in ["podman", "git", "curl", "tar", "python3"] {
         if Command::new(tool).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
-            return Err(format!("{tool} is missing; see \"The image\" in docs/development.md"));
+            return Err(format!("{tool} is missing; see docs/development/image.md"));
         }
     }
 

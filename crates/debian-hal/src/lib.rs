@@ -1,5 +1,5 @@
 //! The Debian HAL: the HAL of the first platform, a Debian 13 image on an x86 box. See
-//! `docs/design/hal.md`, and "Where the Debian HAL's parts go" in `docs/development.md`.
+//! `docs/design/hal.md`, and "Where the Debian HAL's parts go" in `docs/development/hal.md`.
 //!
 //! It is a program of its own (`main.rs`), which systemd starts on the core's first connection to
 //! the HAL's socket. It holds no business logic and keeps nothing between boots. When it starts it

@@ -164,7 +164,7 @@ The image ([#101](https://github.com/aquamoth/wrenway/issues/101)), both profile
 
 ## Checked by hand in the hands-on lab
 
-The lab ([#102](https://github.com/aquamoth/wrenway/issues/102)), as "The hands-on lab" in [`development.md`](../development.md) runs it, on the developer's computer (Ubuntu 24.04, kernel 7.0, QEMU 8.2.2, passt 2024-02), with both profiles:
+The lab ([#102](https://github.com/aquamoth/wrenway/issues/102)), as [`development/lab.md`](../development/lab.md) runs it, on the developer's computer (Ubuntu 24.04, kernel 7.0, QEMU 8.2.2, passt 2024-02), with both profiles:
 
 - **No root:** pasta's namespace, the bridges and taps in it, the ISP's NAT and dnsmasq, and both QEMUs with KVM run as the developer's user.
 - **The ports:** the HAL finds `1 = enp1s0, 2 = enp2s0`, port 1 on the ISP's bridge, as one PCIe root port per NIC gives.
@@ -212,7 +212,7 @@ The owner tried the alpha by hand ([#104](https://github.com/aquamoth/wrenway/is
 - **Since then** ([#106](https://github.com/aquamoth/wrenway/issues/106)): a write the page gave up, whose bytes reached the core later (a Skip that moved the saved wizard step on once the cable was back), is refused as too late and does nothing: each write carries a deadline by the core's own clock, which the heartbeat says. The "can't reach the router" banner is dark gray with a spinner, and after about 30 seconds offers Reload, as a page left open across a reset never gets its socket back on the box's new certificate.
 ## The alpha on its box
 
-The owner ran the alpha on its box ([#105](https://github.com/aquamoth/wrenway/issues/105)) from a USB stick, as "Running it on the box from a USB stick" in [`development.md`](../development.md) shows: the debug image built from `e445630`, on a NUC-class box with trixie's 6.12. Port 2 was a monitor's USB dock Ethernet, and the owner's Windows 11 laptop was behind it on a USB adapter. Still to do: HTB's CPU cost, and the USB NIC soak test on the adapter the alpha ships with.
+The owner ran the alpha on its box ([#105](https://github.com/aquamoth/wrenway/issues/105)) from a USB stick, as "Running it on the box from a USB stick" in [`development/image.md`](../development/image.md) shows: the debug image built from `e445630`, on a NUC-class box with trixie's 6.12. Port 2 was a monitor's USB dock Ethernet, and the owner's Windows 11 laptop was behind it on a USB adapter. Still to do: HTB's CPU cost, and the USB NIC soak test on the adapter the alpha ships with.
 
 - **First boot to Activate works on the real box**, from Edge on Windows 11. The built-in port took its lease from the home network and became the WAN; the LAN got its own subnet; the laptop got its lease, and after Activate it had internet through the box.
 - **Port 2 was the monitor's dock at first**, an accidental setup: with the monitor's USB on the box, its dock's Ethernet was a USB NIC like any other, and the general rule numbered it port 2. The real USB NIC appeared minutes later, after the HAL had numbered its ports, so it was never made a port and served nothing. That is the general rule working as designed on a box with three NICs plugged in; with the intended two, port 2 was right.
