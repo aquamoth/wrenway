@@ -32,7 +32,9 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::{caller::Caller, deadline, session};
 use crate::{
     engine::{Changed, Engine},
-    resources::{ConfirmWindow, Device, Group, Infrastructure, Job, Revision, Schedule, Setup, Wan, Wifi},
+    resources::{
+        ConfirmWindow, Device, Group, Infrastructure, Job, RevertNotice, Revision, Schedule, Setup, Wan, Wifi,
+    },
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -76,6 +78,11 @@ pub enum Topic {
     /// none before. The item has no id, so the topic sends its `snapshot` again with every change (its
     /// name or password changed, an access point that serves it came or went).
     Wifi,
+    /// The revert notice: a list of one item once a confirm window reverted because nobody confirmed
+    /// it in time, and of none once someone dismissed it (`DELETE /api/v1/changesets/reverted`). The
+    /// item has no id, so the topic sends its `snapshot` again with every change: a newer revert, or
+    /// the notice dismissed.
+    RevertNotice,
 }
 
 /// What a client sends on the socket.
@@ -103,6 +110,7 @@ pub enum ServerMessage {
     Infrastructure(CollectionEvent<Infrastructure>),
     Jobs(CollectionEvent<Job>),
     Wifi(CollectionEvent<Wifi>),
+    RevertNotice(CollectionEvent<RevertNotice>),
     /// The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,
     /// subscribed or not. It is no topic: nobody subscribes to it.
     Heartbeat {
@@ -227,6 +235,9 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::Infrastructure => engine.infrastructure().map(|items| ServerMessage::Infrastructure(Snapshot { items })),
         Topic::Jobs => Ok(ServerMessage::Jobs(Snapshot { items: engine.jobs() })),
         Topic::Wifi => engine.wifi().map(|wifi| ServerMessage::Wifi(Snapshot { items: wifi.into_iter().collect() })),
+        Topic::RevertNotice => {
+            Ok(ServerMessage::RevertNotice(Snapshot { items: engine.revert_notice().into_iter().collect() }))
+        }
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -259,6 +270,11 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
         Changed::Wifi(wifi) => {
             (Topic::Wifi, ServerMessage::Wifi(CollectionEvent::Snapshot { items: wifi.into_iter().collect() }))
         }
+        // It has no id either: one item, or none once it is dismissed.
+        Changed::RevertNotice(notice) => (
+            Topic::RevertNotice,
+            ServerMessage::RevertNotice(CollectionEvent::Snapshot { items: notice.into_iter().collect() }),
+        ),
     };
     topics.contains(&topic).then_some(message)
 }

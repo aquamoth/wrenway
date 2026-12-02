@@ -27,8 +27,8 @@ use crate::web::certificate;
 pub const MARKER: &str = "factory-reset";
 
 /// The core's files a factory reset erases: the store, with the files SQLite keeps beside it, and
-/// the certificate and its private key, which are kept next to it too. Anything else in the
-/// directory (a log, say) is left alone.
+/// the certificate and its private key, which are kept next to it too, and the revert notice
+/// ([`crate::revert_notice`]). Anything else in the directory (a log, say) is left alone.
 #[derive(Debug, Clone)]
 pub struct Files {
     store: PathBuf,
@@ -71,7 +71,9 @@ impl Files {
     pub fn erase(&self) -> io::Result<()> {
         let store = self.store.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let sqlite = ["", "-wal", "-shm", "-journal"].map(|suffix| format!("{store}{suffix}"));
-        for name in sqlite.iter().map(String::as_str).chain(certificate::FILES) {
+        // The revert notice is of the old owner's setup too.
+        let others = certificate::FILES.into_iter().chain([crate::revert_notice::FILE]);
+        for name in sqlite.iter().map(String::as_str).chain(others) {
             match std::fs::remove_file(self.dir().join(name)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -160,10 +162,12 @@ mod tests {
 
     use super::*;
 
-    /// A store's directory with a store, SQLite's files, the certificate and its key, and a log.
+    /// A store's directory with a store, SQLite's files, the certificate and its key, a revert notice,
+    /// and a log.
     fn place() -> (tempfile::TempDir, Files) {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "certificate.pem", "private-key.pem"] {
+        let files = ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "certificate.pem", "private-key.pem"];
+        for name in files.into_iter().chain([crate::revert_notice::FILE]) {
             std::fs::write(dir.path().join(name), "of the old owner").unwrap();
         }
         std::fs::write(dir.path().join("core.log"), "a log").unwrap();

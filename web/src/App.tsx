@@ -15,13 +15,15 @@
 // router back from its disk.
 //
 // On first boot and in the daily view the page follows the appliance live, and the banner at the top
-// (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. The sign-in page
-// follows nothing, and has no banner.
+// (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. A change the router
+// reverted because nobody confirmed it in time shows on them too, red, until someone taps OK
+// (confirm/RevertNotice.tsx). The sign-in page follows nothing, and has no banner.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api, type Setup } from './api/client'
 import { onSignedOut } from './api/live'
 import { Unreachable, useLost } from './api/reach'
 import { ConfirmBanner } from './confirm/ConfirmBanner'
+import { RevertNotice } from './confirm/RevertNotice'
 import { Daily } from './daily/Daily'
 import { FirstBoot } from './setup/FirstBoot'
 import { TakeOverPage } from './setup/takeover/TakeOverPage'
@@ -100,6 +102,7 @@ function Followed({ children }: { children: ReactNode }) {
   return (
     <Unreachable.Provider value={reach.lost}>
       <ConfirmBanner reach={reach} />
+      <RevertNotice />
       {children}
     </Unreachable.Provider>
   )

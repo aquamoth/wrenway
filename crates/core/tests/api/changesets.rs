@@ -128,6 +128,37 @@ async fn with_no_confirm_it_reverts_at_its_deadline_by_the_hals_clock_and_every_
 }
 
 #[tokio::test]
+async fn a_revert_leaves_a_notice_that_every_client_hears_until_one_dismisses_it_signed_in() {
+    let core = TestCore::activated().await;
+    with_the_tablet_at_home(&core).await;
+    assert_eq!(core.get("/api/v1/changesets/reverted").await.0, 404, "nothing reverted yet");
+    core.post("/api/v1/revisions/1/rollback", json!({})).await;
+    let (mut first, mut second) = (core.live().await, core.live().await);
+    for live in [&mut first, &mut second] {
+        live.subscribe("revert_notice").await;
+        assert_eq!(live.next().await, json!({ "topic": "revert_notice", "kind": "snapshot", "items": [] }));
+    }
+
+    core.mock.jump_to("2030-01-01T00:01:30Z".parse().unwrap());
+
+    let notice = json!({ "status": { "summary": "Rolled back to revision 1", "reverted_at": "2030-01-01T00:01:30Z" } });
+    for live in [&mut first, &mut second] {
+        assert_eq!(live.next().await, json!({ "topic": "revert_notice", "kind": "snapshot", "items": [notice] }));
+    }
+    assert_eq!(core.get("/api/v1/changesets/reverted").await, (200, notice));
+    let (status, refused) = core.anonymous().delete("/api/v1/changesets/reverted").await;
+    assert_eq!((status, refused["code"].as_str()), (401, Some("not_signed_in")), "only someone signed in");
+
+    assert_eq!(core.delete("/api/v1/changesets/reverted").await.0, 204);
+
+    for live in [&mut first, &mut second] {
+        assert_eq!(live.next().await, json!({ "topic": "revert_notice", "kind": "snapshot", "items": [] }));
+    }
+    assert_eq!(core.get("/api/v1/changesets/reverted").await.0, 404);
+    assert_eq!(core.delete("/api/v1/changesets/reverted").await.0, 204, "dismissed twice, as by two pages at once");
+}
+
+#[tokio::test]
 async fn a_change_to_the_wan_or_to_a_groups_management_access_goes_through_the_window_too() {
     let core = TestCore::activated().await;
 
@@ -313,6 +344,8 @@ async fn a_change_pending_when_the_core_stops_is_reverted_when_it_starts() {
         revisions["items"][0]["status"]["summary"],
         "Reverted revision 3: the appliance restarted before it was confirmed"
     );
+    let (_, notice) = core.get("/api/v1/changesets/reverted").await;
+    assert_eq!(notice["status"]["summary"], "Rolled back to revision 1", "{notice}");
 }
 
 // ---- changesets: several operations at once, and their preview ----

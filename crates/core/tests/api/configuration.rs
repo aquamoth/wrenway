@@ -261,6 +261,8 @@ async fn before_activate_a_restore_nobody_confirms_in_time_goes_back_to_what_the
     assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
     assert!(!dir.path().join("before-restore").exists());
     assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
+    let (_, notice) = core.get("/api/v1/changesets/reverted").await;
+    assert_eq!(notice["status"]["summary"], "Restored a configuration", "noted, though the store went back: {notice}");
 }
 
 #[tokio::test]
@@ -281,6 +283,8 @@ async fn a_core_that_starts_again_before_the_whole_store_restore_is_confirmed_go
     eventually("the restore to be reverted", || reverted(dir.path())).await;
     let core = started_again(core, dir.path(), PASSWORD).await;
     assert_eq!(names(&core.get("/api/v1/devices").await.1), ["tablet"]);
+    let (_, notice) = core.get("/api/v1/changesets/reverted").await;
+    assert_eq!(notice["status"]["summary"], "Restored a configuration", "{notice}");
 }
 
 #[tokio::test]
@@ -359,6 +363,16 @@ async fn before_the_admin_password_anyone_restores_with_the_files_password_and_a
     let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
     assert_eq!(core.get("/api/v1/setup").await.1["status"]["activated"], false, "first boot again");
     assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
+    let (status, notice) = core.get("/api/v1/changesets/reverted").await;
+    assert_eq!((status, &notice["status"]["summary"]), (200, &json!("Restored a configuration")), "first boot says so");
+    assert_eq!(
+        core.delete("/api/v1/changesets/reverted").await.0,
+        204,
+        "anyone dismisses it before the admin password"
+    );
+    drop(core);
+    let core = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    assert_eq!(core.get("/api/v1/changesets/reverted").await.0, 404, "dismissed for good");
 }
 
 #[tokio::test]

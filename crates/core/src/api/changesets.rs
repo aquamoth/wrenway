@@ -1,7 +1,8 @@
 //! `/api/v1/changesets`: changes as clients apply them. A changeset applies several operations at
 //! once, all or none, as one revision (`POST /changesets`), and can be previewed first
 //! (`POST /changesets/preview`), which keeps nothing on the appliance. The confirm window is here too:
-//! the window that is open (`/changesets/pending`) and its confirm.
+//! the window that is open (`/changesets/pending`) and its confirm, and the notice of the latest one
+//! that reverted, until it is dismissed (`/changesets/reverted`).
 
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::{
     engine::Engine,
-    resources::{AppliedChangeset, Author, ChangesetSpec, ConfirmWindow, Preview, RevisionId},
+    resources::{AppliedChangeset, Author, ChangesetSpec, ConfirmWindow, Preview, RevertNotice, RevisionId},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -24,6 +25,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(preview))
         .routes(routes!(get_pending))
         .routes(routes!(confirm))
+        .routes(routes!(get_reverted, dismiss_reverted))
 }
 
 /// A changeset, as a client sends it.
@@ -143,5 +145,43 @@ async fn confirm(
     Json(confirm): Json<Confirm>,
 ) -> Result<StatusCode, Rejection> {
     engine.confirm(confirm.id, by.map(|Extension(author)| author)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Read the revert notice: the latest confirm window that reverted because nobody confirmed it in
+/// time, by its changes' summaries and when it reverted. It stays until someone dismisses it, after
+/// a restart of the appliance too, and a newer revert takes its place, so every client can show it
+/// until then. A whole-store restore that went back leaves one too ("Restored a configuration"). The
+/// live topic `revert_notice` follows it.
+#[utoipa::path(
+    get,
+    path = "/changesets/reverted",
+    tag = "changesets",
+    responses(
+        (status = 200, body = RevertNotice),
+        (status = 404, description = "No revert waits to be dismissed (`no_revert_notice`)", body = ApiError)
+    )
+)]
+async fn get_reverted(State(engine): State<Arc<Engine>>) -> Result<Json<RevertNotice>, Rejection> {
+    let notice = engine.revert_notice().ok_or_else(|| {
+        Rejection::from(crate::refusal::Refusal::not_found("no_revert_notice", "No revert waits to be dismissed."))
+    })?;
+    Ok(Json(notice))
+}
+
+/// Dismiss the revert notice, for every client: each hears it gone. With none, it does nothing, so
+/// two clients that dismiss it at once both succeed. Like every write, it needs a session once the
+/// admin password exists; before that, anyone who reaches the setup may.
+#[utoipa::path(
+    delete,
+    path = "/changesets/reverted",
+    tag = "changesets",
+    responses(
+        (status = 204, description = "Dismissed, or there was none"),
+        (status = 401, description = "Nobody is signed in, once the admin password exists (`not_signed_in`)", body = ApiError)
+    )
+)]
+async fn dismiss_reverted(State(engine): State<Arc<Engine>>) -> Result<StatusCode, Rejection> {
+    engine.dismiss_revert_notice()?;
     Ok(StatusCode::NO_CONTENT)
 }

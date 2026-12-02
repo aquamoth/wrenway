@@ -32,7 +32,9 @@
 //! - `jobs` (a plain lock) guards the jobs, held only to read or change them, never with another;
 //! - `checks` (a plain lock) guards how the latest check of each switch and access point went, live
 //!   state kept in memory (see [`Checks`]). When `store` is needed too, it is taken first; it is never
-//!   held with `ports`, `online`, `clock` or `jobs`.
+//!   held with `ports`, `online`, `clock` or `jobs`;
+//! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
+//!   beside the store included, never with another.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -67,9 +69,10 @@ use crate::{
     resources::{
         Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
         InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress,
-        REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId,
-        Wifi,
+        REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, ScanResult,
+        Schedule, Setup, System, Via, Wan, WanId, Wifi,
     },
+    revert_notice,
     rules::{self, Verdict},
     scan::{Found, Range, Scanner},
     snapshot::{self, Snapshot},
@@ -117,6 +120,9 @@ pub enum Changed {
     /// The household's Wi-Fi as it is now: people changed it, the first trusted access point brought
     /// it in, an access point that serves it came or went, or `None` once a rollback took it away.
     Wifi(Option<Wifi>),
+    /// The revert notice as it is now: a confirm window reverted since nobody confirmed it in time, or
+    /// `None` once someone dismissed it.
+    RevertNotice(Option<RevertNotice>),
 }
 
 /// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
@@ -172,6 +178,9 @@ pub struct Engine {
     runs_live: std::sync::atomic::AtomicBool,
     /// Whether an install runs: one at a time.
     installing: std::sync::atomic::AtomicBool,
+    /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
+    /// read from there once the core names its files.
+    revert_notice: Mutex<Option<RevertNotice>>,
 }
 
 /// Where a restore stands in this run of the core.
@@ -287,6 +296,7 @@ impl Engine {
             restoring: Mutex::new(Restoring::default()),
             runs_live: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
+            revert_notice: Mutex::new(None),
         })
     }
 
@@ -302,7 +312,10 @@ impl Engine {
 
     /// Names the core's files that a factory reset erases. Only the first naming counts.
     pub fn erases(&self, files: factory_reset::Files) {
-        let _ = self.files.set(files);
+        let notice = revert_notice::read(&files);
+        if self.files.set(files).is_ok() {
+            *self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = notice;
+        }
     }
 
     /// Every change from now on. Subscribe before reading the current state, so nothing falls in
@@ -2022,17 +2035,21 @@ impl Engine {
     /// state again, as a new revision that the appliance makes by itself, with no author. Every
     /// change in the window is taken back at once, by this one revision. It is stamped `at`, a
     /// reading of the HAL's clock, and its summary says which revisions it reverted, and `why`.
-    /// Gives what clients must hear: the revert, the window gone, and every item it changed. The
-    /// caller hands the HAL what follows.
+    /// It leaves the revert notice ([`Engine::revert_notice`]). Gives what clients must hear: the
+    /// revert, its notice, the window gone, and every item it changed. The caller hands the HAL what
+    /// follows.
     fn revert(&self, at: jiff::Timestamp, why: Unconfirmed) -> Result<Vec<Changed>, Error> {
-        // A restore's window goes back to what the core had before the restore, files and all.
+        // A restore's window goes back to what the core had before the restore, files and all. Its
+        // notice is kept first, beside the store, so it is still there once the core starts again.
         if self.restoring().window {
+            let notice = self.note_revert(self.window_summary()?, at);
             self.revert_restore("since nobody confirmed it in time");
-            return Ok(vec![]);
+            return Ok(vec![notice]);
         }
-        let (before, after, revision) = {
+        let (before, after, revision, what) = {
             let mut store = self.store();
             let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };
+            let what = summaries(&window);
             let reverts_to = window.status.reverts_to;
             let after = store
                 .revision_state(reverts_to)?
@@ -2040,9 +2057,10 @@ impl Engine {
             let last = window.status.revisions.last().map_or(window.id, |revision| revision.id);
             let summary = revert_summary(window.id, last, why);
             let made = RevisionStatus { made_at: at, made_by: None, summary, same_as_now: true };
-            (store.state()?, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?)
+            (store.state()?, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?, what)
         };
-        let mut changed = vec![Changed::Revision(revision), Changed::ConfirmWindow(None)];
+        let notice = self.note_revert(what, at);
+        let mut changed = vec![Changed::Revision(revision), notice, Changed::ConfirmWindow(None)];
         changed.extend(self.state_changed(&before, &after)?);
         Ok(changed)
     }
@@ -2050,6 +2068,55 @@ impl Engine {
     /// The confirm window, while one is open.
     pub fn confirm_window(&self) -> Result<Option<ConfirmWindow>, Error> {
         confirm_window_in(&**self.store(), self.now().as_ref())
+    }
+
+    /// The revert notice: the latest confirm window that reverted because nobody confirmed it in
+    /// time, until someone dismisses it ([`Engine::dismiss_revert_notice`]). It survives a restart
+    /// of the core, and a whole-store restore going back, since it is kept beside the store
+    /// ([`crate::revert_notice`]).
+    pub fn revert_notice(&self) -> Option<RevertNotice> {
+        self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Dismisses the revert notice, for every client: they hear it gone. Nothing to dismiss, nothing
+    /// to do, so two clients that dismiss it at once both succeed.
+    pub fn dismiss_revert_notice(&self) -> Result<(), Error> {
+        let mut notice = self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if notice.is_none() {
+            return Ok(());
+        }
+        if let Some(files) = self.files.get() {
+            revert_notice::remove(files)
+                .map_err(|e| StoreError::new(format!("the revert notice couldn't be removed: {e}")))?;
+        }
+        *notice = None;
+        drop(notice);
+        self.announce(Changed::RevertNotice(None));
+        Ok(())
+    }
+
+    /// Keeps the notice of a revert made `at`, by the HAL's clock, of the changes `summary` names, in
+    /// place of any before it: beside the store and on the disk before the core goes on, so it
+    /// survives a restart that follows at once. Gives what clients must hear. One that can't be
+    /// written is logged, and kept in memory still.
+    fn note_revert(&self, summary: String, at: jiff::Timestamp) -> Changed {
+        let notice = RevertNotice { status: RevertNoticeStatus { summary, reverted_at: at } };
+        // Held while the file is written, so a dismiss never comes in between.
+        let mut kept = self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(files) = self.files.get()
+            && let Err(e) = revert_notice::write(files, &notice)
+        {
+            tracing::error!("the revert notice couldn't be kept: {e}");
+        }
+        *kept = Some(notice.clone());
+        Changed::RevertNotice(Some(notice))
+    }
+
+    /// What the open confirm window holds, as its revert notice says it ([`summaries`]). A
+    /// restore's window always holds its revision; should it not, the notice says what it was.
+    fn window_summary(&self) -> Result<String, Error> {
+        Ok(confirm_window_in(&**self.store(), None)?
+            .map_or_else(|| "Restored a configuration".to_owned(), |window| summaries(&window)))
     }
 
     /// What clients must hear when the whole state changed from `before` to `after` at once, as with
@@ -2130,9 +2197,10 @@ impl Engine {
         match (conn.connected_since_start, reading.map(|r| r.now.timestamp())) {
             (true, Some(now)) => changed.extend(self.check_window(now)?),
             (true, None) => {}
-            (false, Some(_)) if self.restore_unconfirmed_at_start() => {
+            (false, Some(now)) if self.restore_unconfirmed_at_start() => {
                 // The core starts again on what it had before. Meanwhile the HAL is handed what it
-                // has had since the restore anyway.
+                // has had since the restore anyway. The notice is kept first, beside the store.
+                changed.push(self.note_revert(self.window_summary()?, now));
                 self.revert_restore("since the appliance restarted before it was confirmed");
             }
             (false, Some(now)) => {
@@ -2655,6 +2723,14 @@ fn confirm_window_in(store: &dyn Store, now: Option<&Zoned>) -> Result<Option<Co
     let Some(window) = store.window()? else { return Ok(None) };
     let revisions = store.revisions_after(window.reverts_to)?;
     Ok(Some(derive::confirm_window(&window, revisions, now)))
+}
+
+/// What a confirm window holds, as its revert notice says it: the History summary of each change in
+/// it, oldest first, joined with commas, as the confirm window's banner names them.
+fn summaries(window: &ConfirmWindow) -> String {
+    let summaries: Vec<&str> =
+        window.status.revisions.iter().map(|revision| revision.status.summary.as_str()).collect();
+    summaries.join(", ")
 }
 
 /// Why a confirm window reverted, as the revert's summary tells it.
@@ -5004,9 +5080,17 @@ mod tests {
             same_as_now: true,
         };
         assert_eq!(revert, Revision { id: RevisionId(5), status: by_itself });
+        let notice = RevertNotice {
+            status: RevertNoticeStatus {
+                summary: "Rolled back to revision 1".into(),
+                reverted_at: utc("2030-01-07T12:01:30Z"),
+            },
+        };
+        assert_eq!(engine.revert_notice(), Some(notice.clone()), "every client is to see it");
         let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
         for heard in [
             Changed::Revision(revert),
+            Changed::RevertNotice(Some(notice)),
             Changed::ConfirmWindow(None),
             Changed::Device(engine.device(&tablet).unwrap()),
             Changed::Group(engine.group(&GroupId::home()).unwrap()),
@@ -5088,6 +5172,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_revert_notice_stays_across_restarts_until_it_is_dismissed_and_then_every_client_hears_it_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let started = || async {
+            let engine = Engine::new(SqliteStore::open(&path).unwrap());
+            engine.erases(factory_reset::Files::beside(&path));
+            let mock = MockHal::new();
+            mock.set_time(utc("2030-01-07T12:00:10Z"));
+            engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+            engine
+        };
+        {
+            let engine = started().await;
+            engine.save_password(PASSWORD, None, None).await.unwrap();
+            engine.activate(root_on_the_web()).await.unwrap();
+            assert_eq!(engine.revert_notice(), None, "nothing reverted yet");
+            engine.update_group(&GroupId::home(), &rename_group("Family"), root_on_the_web(), None).await.unwrap();
+            engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
+        }
+        // The core started again before anyone confirmed it: reverted, and noted.
+        let engine = started().await;
+        let reverted = engine.revert_notice().expect("noted");
+        assert_eq!(reverted.status.summary, "Rolled back to revision 1");
+        assert_eq!(reverted.status.reverted_at, utc("2030-01-07T12:00:10Z"));
+        drop(engine);
+
+        let engine = started().await;
+        assert_eq!(engine.revert_notice(), Some(reverted), "it stays until it is dismissed");
+        let mut live = engine.subscribe();
+        engine.dismiss_revert_notice().unwrap();
+
+        assert_eq!(engine.revert_notice(), None);
+        assert_eq!(live.try_recv().ok(), Some(Changed::RevertNotice(None)));
+        engine.dismiss_revert_notice().unwrap();
+        assert!(live.try_recv().is_err(), "dismissed again, nothing changes");
+        drop(engine);
+        assert_eq!(started().await.revert_notice(), None, "and it doesn't come back");
+    }
+
+    #[tokio::test]
     async fn changes_pending_together_when_the_core_stops_are_reverted_together_when_it_starts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.sqlite");
@@ -5118,6 +5242,8 @@ mod tests {
             summaries(&engine)[5..],
             ["Reverted revisions 3 to 5: the appliance restarted before they were confirmed"]
         );
+        let reverted = summaries(&engine)[2..5].join(", ");
+        assert_eq!(engine.revert_notice().unwrap().status.summary, reverted, "the summary of each, oldest first");
     }
 
     #[tokio::test]

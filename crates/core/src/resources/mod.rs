@@ -18,7 +18,7 @@ mod wifi;
 pub use accounts::{Account, AccountSpec, AccountStatus};
 pub use changesets::{
     AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
-    PreviewStatus, Warning,
+    PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};

@@ -31,6 +31,26 @@ pub struct ConfirmWindowStatus {
     pub deadline: Moment,
 }
 
+/// The revert notice: the latest confirm window that reverted because nobody confirmed it in time,
+/// kept until someone dismisses it, so that every client shows it, after a restart of the core too.
+/// A newer revert takes its place.
+///
+/// It has no `spec`: nobody sets it, a revert leaves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RevertNotice {
+    pub status: RevertNoticeStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RevertNoticeStatus {
+    /// What was reverted: the History summary of each change in the window, oldest first, joined
+    /// with commas.
+    #[schema(example = "Restored a configuration")]
+    pub summary: String,
+    /// When it reverted, by the appliance's clock.
+    pub reverted_at: jiff::Timestamp,
+}
+
 /// A changeset: several operations, made in order, all or none, and saved as one revision. A
 /// single write is a changeset with one operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]

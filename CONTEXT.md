@@ -228,6 +228,10 @@ _Avoid_: dangerous change, unsafe change
 The time, 90 seconds by the appliance's clock, during which a risky change is pending. Any client that reaches the appliance under the new state confirms it by itself, whichever device made the change: it is enough that some device can still manage the appliance; if nobody confirms, the change reverts, and the revert is a revision of its own. Every change made while it is open joins it, whoever makes it and whether or not it is risky, and restarts the 90 seconds; the changes in it are confirmed or reverted together, all or none. Every client shows a warning banner while it is open.
 _Avoid_: grace period, timeout, trial
 
+**Revert notice**:
+What the appliance keeps of the latest confirm window that reverted because nobody confirmed it in time: what it held and when. Every page shows it, red, until someone dismisses it, which clears it for every page; it survives a restart, and a whole-store restore going back. A newer revert takes its place.
+_Avoid_: revert alert, rollback notice
+
 **Fallback**:
 Returning the appliance to the system version it ran before an update: automatically, when the new version doesn't prove healthy within its first boots, or because the owner chooses it. The appliance comes back with the configuration it had before that update; changes made since are lost, and the owner is told.
 _Avoid_: rollback (kept for returning to an earlier revision), revert, downgrade

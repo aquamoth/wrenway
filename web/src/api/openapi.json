@@ -398,6 +398,58 @@
         }
       }
     },
+    "/api/v1/changesets/reverted": {
+      "get": {
+        "tags": [
+          "changesets"
+        ],
+        "summary": "Read the revert notice: the latest confirm window that reverted because nobody confirmed it in\ntime, by its changes' summaries and when it reverted. It stays until someone dismisses it, after\na restart of the appliance too, and a newer revert takes its place, so every client can show it\nuntil then. A whole-store restore that went back leaves one too (\"Restored a configuration\"). The\nlive topic `revert_notice` follows it.",
+        "operationId": "get_reverted",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevertNotice"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No revert waits to be dismissed (`no_revert_notice`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "changesets"
+        ],
+        "summary": "Dismiss the revert notice, for every client: each hears it gone. With none, it does nothing, so\ntwo clients that dismiss it at once both succeed. Like every write, it needs a session once the\nadmin password exists; before that, anyone who reaches the setup may.",
+        "operationId": "dismiss_reverted",
+        "responses": {
+          "204": {
+            "description": "Dismissed, or there was none"
+          },
+          "401": {
+            "description": "Nobody is signed in, once the admin password exists (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/devices": {
       "get": {
         "tags": [
@@ -2700,6 +2752,70 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_RevertNotice": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "The revert notice: the latest confirm window that reverted because nobody confirmed it in time,\nkept until someone dismisses it, so that every client shows it, after a restart of the core too.\nA newer revert takes its place.\n\nIt has no `spec`: nobody sets it, a revert leaves it.",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "$ref": "#/components/schemas/RevertNoticeStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "The revert notice: the latest confirm window that reverted because nobody confirmed it in time,\nkept until someone dismisses it, so that every client shows it, after a restart of the core too.\nA newer revert takes its place.\n\nIt has no `spec`: nobody sets it, a revert leaves it.",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "$ref": "#/components/schemas/RevertNoticeStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Revision": {
         "oneOf": [
           {
@@ -4526,6 +4642,37 @@
           }
         }
       },
+      "RevertNotice": {
+        "type": "object",
+        "description": "The revert notice: the latest confirm window that reverted because nobody confirmed it in time,\nkept until someone dismisses it, so that every client shows it, after a restart of the core too.\nA newer revert takes its place.\n\nIt has no `spec`: nobody sets it, a revert leaves it.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/RevertNoticeStatus"
+          }
+        }
+      },
+      "RevertNoticeStatus": {
+        "type": "object",
+        "required": [
+          "summary",
+          "reverted_at"
+        ],
+        "properties": {
+          "reverted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it reverted, by the appliance's clock."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What was reverted: the History summary of each change in the window, oldest first, joined\nwith commas.",
+            "example": "Restored a configuration"
+          }
+        }
+      },
       "Revision": {
         "type": "object",
         "description": "A revision: the appliance's whole state as anyone set it, saved when a change was applied, with\nwhen, who and a summary. History starts at Activate, which makes revision 1. The state it holds\nstays in the store (a rollback returns to it); clients see what happened.\n\nIt has no `spec`: nobody sets a revision, the appliance records it.",
@@ -5083,6 +5230,27 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_RevertNotice"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "revert_notice"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -5294,7 +5462,8 @@
           "setup",
           "infrastructure",
           "jobs",
-          "wifi"
+          "wifi",
+          "revert_notice"
         ]
       },
       "Via": {

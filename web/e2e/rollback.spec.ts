@@ -157,7 +157,10 @@ test('with reduced motion the confirm window\'s outcome goes by itself, without 
   await expect(outcome).toBeEmpty({ timeout: 7_000 })
 })
 
-test('while a change is pending every signed-in page shows the banner without moving anything, and with no confirm it reverts and every page is told',async ({ testbed }) => {
+/** The revert notice on `page`: red, in the notification bar, until someone taps its OK. */
+const notice = (page: Page) => page.getByRole('alert').filter({ hasText: /^Reverted:/ })
+
+test('while a change is pending every signed-in page shows the banner without moving anything, and with no confirm it reverts and every page shows the revert notice until one taps OK', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
@@ -180,16 +183,34 @@ test('while a change is pending every signed-in page shows the banner without mo
   await testbed.sim('clock', deadline)
 
   for (const p of [page, other]) {
-    await expect(p.getByRole('alert')).toBeHidden()
-    await expect(p.getByRole('status')).toHaveText('↩️ Reverted: Rolled back to revision 1')
+    await expect(p.getByRole('alert')).toHaveText("Reverted: Rolled back to revision 1. It wasn't confirmed within 90 seconds.OK")
+    await expect(p.getByRole('status'), 'no outcome beside it').toBeEmpty()
     const rows = await openHistory(p)
     await expect(rows.first()).toHaveText(/^Revision 4 Reverted revision 3: nobody confirmed it.* · the appliance$/)
   }
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
   expect(await throttled(testbed)).toEqual([])
+
+  // It stays: it doesn't fade, and needs no hover.
+  await page.waitForTimeout(7_000)
+  await expect(notice(page)).toBeVisible()
+  // A page that loads afterwards shows it too.
+  const later = await onHome(testbed)
+  await expect(notice(later)).toHaveText("Reverted: Rolled back to revision 1. It wasn't confirmed within 90 seconds.OK")
+  await later.screenshot({ path: test.info().outputPath('revert-notice.png') })
+
+  // OK on one page clears it on every page, for good.
+  await notice(other).getByRole('button', { name: 'OK' }).tap()
+
+  for (const p of [page, other, later]) await expect(notice(p)).toHaveCount(0)
+  expect((await testbed.get('/api/v1/changesets/reverted')).status).toBe(404)
+  await later.reload()
+  await expect(later.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  await later.waitForTimeout(1_000)
+  await expect(notice(later), 'it doesn\'t come back on a reload').toHaveCount(0)
 })
 
-test('a change pending when the core stops is reverted when it starts', async ({ testbed }) => {
+test('a change pending when the core stops is reverted when it starts, and the revert notice stays across restarts until OK', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
@@ -203,8 +224,18 @@ test('a change pending when the core stops is reverted when it starts', async ({
 
   const rows = await openHistory(page)
   await expect(rows.first()).toHaveText(/^Revision 4 Reverted revision 3: the appliance restarted before it was confirmed/)
-  await expect(page.getByRole('alert')).toBeHidden()
+  await expect(page.getByRole('alert')).toHaveText("Reverted: Rolled back to revision 1. It wasn't confirmed within 90 seconds.OK")
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
+
+  // The core starts again: the notice is still there.
+  await testbed.restartCore()
+  await page.reload()
+  await expect(notice(page)).toBeVisible()
+
+  await notice(page).getByRole('button', { name: 'OK' }).tap()
+  await expect(notice(page)).toHaveCount(0)
+  await testbed.restartCore()
+  expect((await testbed.get('/api/v1/changesets/reverted')).status, 'gone for good').toBe(404)
 })
 
 test('when the simulator reconnects it is handed the running revision again, and the open window keeps its time', async ({ testbed }) => {
@@ -226,7 +257,7 @@ test('when the simulator reconnects it is handed the running revision again, and
 
   await testbed.sim('clock', deadline)
 
-  await expect(page.getByRole('alert')).toBeHidden()
+  await expect(page.getByRole('alert'), 'the banner gives way to the revert notice').toHaveText(/^Reverted: Rolled back to revision 1\. /)
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
 })
 
@@ -340,8 +371,9 @@ test('a change made on a page while one is pending joins it: every page\'s banne
   // Nobody confirms: the simulator's clock reaches the later deadline.
   await testbed.sim('clock', window.status.deadline)
 
-  await expect(other.getByRole('alert')).toBeHidden()
-  await expect(page.getByRole('alert')).toBeHidden()
+  for (const p of [page, other]) {
+    await expect(p.getByRole('alert'), 'both, in one notice').toHaveText(/^Reverted: Rolled back to revision 1, .+\. It wasn't confirmed within 90 seconds\.OK$/)
+  }
   const rows = await openHistory(other)
   await expect(rows.first()).toHaveText(/^Revision 5 Reverted revisions 3 and 4: nobody confirmed them.* · the appliance$/)
   expect(await device(testbed, tablet)).toEqual(['tablet', 'home'])

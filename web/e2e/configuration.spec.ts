@@ -162,6 +162,50 @@ test('a restore nobody confirms within 90 seconds goes back to what the router h
   expect(await pending(testbed)).toBe(404)
 })
 
+test('a restore at first boot that nobody confirms goes back to first boot, and its page says so until OK', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const file = await testbed.download()
+  expect((await testbed.request('POST', '/api/v1/system/factory-reset', { password: PASSWORD })).status).toBe(202)
+  await testbed.simulatorStopped()
+  await testbed.coreStopped()
+  await testbed.start()
+  testbed.signOut()
+
+  expect((await testbed.upload('/api/v1/system/restore', file, { password: PASSWORD })).status).toBe(202)
+  // The core starts again on the file, pending in the confirm window; no page confirms it.
+  let deadline = ''
+  await expect.poll(async () => {
+    try {
+      await testbed.signIn()
+      const { status, body } = await testbed.get('/api/v1/changesets/pending')
+      if (status === 200) deadline = (body as { status: { deadline: string } }).status.deadline
+      return status
+    } catch {
+      return 0
+    }
+  }, { timeout: 20_000 }).toBe(200)
+  await testbed.sim('clock', deadline)
+
+  // The core starts again on what it had: first boot.
+  testbed.signOut()
+  await expect.poll(async () => (await testbed.get('/api/v1/setup').catch(() => ({ status: 0, body: null }))).body, { timeout: 20_000 })
+    .toMatchObject({ status: { activated: false } })
+  const page = await testbed.phone()
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Welcome to Wrenway', level: 1 })).toBeVisible()
+  const notice = page.getByRole('alert')
+  await expect(notice).toHaveText("Reverted: Restored a configuration. It wasn't confirmed within 90 seconds.OK")
+  await screenshot(page, 'revert-notice-first-boot')
+
+  await notice.getByRole('button', { name: 'OK' }).tap()
+  await expect(notice).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Welcome to Wrenway', level: 1 })).toBeVisible()
+  await page.waitForTimeout(1_000)
+  await expect(page.getByRole('alert'), 'dismissed for good').toHaveCount(0)
+})
+
 test('a file from another box says so before anything changes, and restores once the owner goes on', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()

@@ -7,12 +7,13 @@
 // revert at …"), names them oldest first, the one that opened the window leading, and stays until
 // the window closes, confirmed or reverted.
 //
-// Once the window closes, the banner says how it ended, in the same place, for about five seconds,
-// and then fades out (ui/Lingering.tsx): "Confirmed: …" or, when the page heard the appliance revert
-// it, "Reverted: …". A revert is a revision of its own, made by nobody, numbered right after the
-// window's last; the appliance sends it before it says the window is gone, so the page knows it by
-// the time the window closes. The pointer over it or keyboard focus on it keeps it; a tap dismisses
-// it. Screen readers hear it as a status.
+// Once the window closes confirmed, the banner says so, in the same place, for about five seconds,
+// and then fades out (ui/Lingering.tsx): "Confirmed: …". The pointer over it or keyboard focus on it
+// keeps it; a tap dismisses it. Screen readers hear it as a status. A window that reverted says
+// nothing here: the revert notice says it instead, red, until someone taps OK (./RevertNotice.tsx),
+// on every page, those that load later too. The page tells a revert by the revision right after the
+// window's last, which nobody makes, or by the revert notice, which a whole-store restore that went
+// back leaves with no such revision; the appliance sends both before it says the window is gone.
 //
 // It is a slim strip over the very top of the screen, over any open sheet's backdrop too, and takes
 // no room in the page: nothing under it moves when it comes or goes. It fits above every tab's
@@ -66,6 +67,7 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
   const windows = useLive('confirm_window')
   const open = windows?.[0]
   const revisions = useLive('revisions')
+  const notice = useLive('revert_notice')?.[0]
   // The window last seen open, and the one that closed while this page looked on.
   const seen = useRef<Window | undefined>(undefined)
   const [ended, setEnded] = useState<Window | null>(null)
@@ -85,7 +87,7 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
   const said = back && !!(open || ended)
   useEffect(() => void (said && settled()), [said, settled])
 
-  const reverted = ended && endedAs(ended, revisions) === 'reverted'
+  const reverted = !!ended && endedAs(ended, revisions, notice) === 'reverted'
   // The status is always there, empty but for a note, so screen readers hear what comes into it.
   return (
     <>
@@ -116,11 +118,11 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
             </span>
           </Lingering>
         )}
-        {!lost && !open && ended && (
-          <Lingering key={ended.id} shownFor={ENDED_FOR} onGone={() => setEnded(null)} className={`${STRIP} w-full ${reverted ? AMBER : GREEN}`}>
+        {!lost && !open && ended && !reverted && (
+          <Lingering key={ended.id} shownFor={ENDED_FOR} onGone={() => setEnded(null)} className={`${STRIP} w-full ${GREEN}`}>
             <span className={LINE}>
-              <span aria-hidden="true">{reverted ? '↩️ ' : '✅ '}</span>
-              <span className="font-semibold">{reverted ? 'Reverted:' : 'Confirmed:'}</span> {summaries(ended.status.revisions)}
+              <span aria-hidden="true">✅ </span>
+              <span className="font-semibold">Confirmed:</span> {summaries(ended.status.revisions)}
             </span>
           </Lingering>
         )}
@@ -147,12 +149,16 @@ function Open({ window }: { window: Window }) {
 
 /**
  * How a window that closed ended, as far as this page heard: reverted when the revision right after
- * its last is the appliance's own (a revert, which nobody makes), else confirmed.
+ * its last is the appliance's own (a revert, which nobody makes), or when the revert notice is from
+ * after its last change; else confirmed.
  */
-function endedAs(window: Window, revisions: Schemas['Revision'][] | undefined): 'confirmed' | 'reverted' {
-  const last = Number(window.status.revisions.at(-1)?.id ?? window.id)
+function endedAs(window: Window, revisions: Schemas['Revision'][] | undefined, notice: Schemas['RevertNotice'] | undefined): 'confirmed' | 'reverted' {
+  const latest = window.status.revisions.at(-1)
+  const last = Number(latest?.id ?? window.id)
   const revert = revisions?.find((r) => r.id === String(last + 1))
-  return revert && !revert.status.made_by ? 'reverted' : 'confirmed'
+  if (revert && !revert.status.made_by) return 'reverted'
+  const noted = notice && latest && Date.parse(notice.status.reverted_at) >= Date.parse(latest.status.made_at)
+  return noted ? 'reverted' : 'confirmed'
 }
 
 const summaries = (revisions: Window['status']['revisions']) => revisions.map((r) => r.status.summary).join(', ')

@@ -158,6 +158,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/changesets/reverted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the revert notice: the latest confirm window that reverted because nobody confirmed it in
+         *     time, by its changes' summaries and when it reverted. It stays until someone dismisses it, after
+         *     a restart of the appliance too, and a newer revert takes its place, so every client can show it
+         *     until then. A whole-store restore that went back leaves one too ("Restored a configuration"). The
+         *     live topic `revert_notice` follows it.
+         */
+        get: operations["get_reverted"];
+        put?: never;
+        post?: never;
+        /**
+         * Dismiss the revert notice, for every client: each hears it gone. With none, it does nothing, so
+         *     two clients that dismiss it at once both succeed. Like every write, it needs a session once the
+         *     admin password exists; before that, anyone who reaches the setup may.
+         */
+        delete: operations["dismiss_reverted"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices": {
         parameters: {
             query?: never;
@@ -1118,6 +1146,27 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_RevertNotice: {
+            items: {
+                status: components["schemas"]["RevertNoticeStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description The revert notice: the latest confirm window that reverted because nobody confirmed it in time,
+             *     kept until someone dismisses it, so that every client shows it, after a restart of the core too.
+             *     A newer revert takes its place.
+             *
+             *     It has no `spec`: nobody sets it, a revert leaves it.
+             */
+            item: {
+                status: components["schemas"]["RevertNoticeStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_Revision: {
             items: {
                 id: components["schemas"]["RevisionId"];
@@ -1909,6 +1958,29 @@ export interface components {
             password: string;
         };
         /**
+         * @description The revert notice: the latest confirm window that reverted because nobody confirmed it in time,
+         *     kept until someone dismisses it, so that every client shows it, after a restart of the core too.
+         *     A newer revert takes its place.
+         *
+         *     It has no `spec`: nobody sets it, a revert leaves it.
+         */
+        RevertNotice: {
+            status: components["schemas"]["RevertNoticeStatus"];
+        };
+        RevertNoticeStatus: {
+            /**
+             * Format: date-time
+             * @description When it reverted, by the appliance's clock.
+             */
+            reverted_at: string;
+            /**
+             * @description What was reverted: the History summary of each change in the window, oldest first, joined
+             *     with commas.
+             * @example Restored a configuration
+             */
+            summary: string;
+        };
+        /**
          * @description A revision: the appliance's whole state as anyone set it, saved when a change was applied, with
          *     when, who and a summary. History starts at Activate, which makes revision 1. The state it holds
          *     stays in the store (a rollback returns to it); clients see what happened.
@@ -2091,6 +2163,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Wifi"] & {
             /** @enum {string} */
             topic: "wifi";
+        }) | (components["schemas"]["CollectionEvent_RevertNotice"] & {
+            /** @enum {string} */
+            topic: "revert_notice";
         }) | {
             /**
              * Format: int64
@@ -2194,7 +2269,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "jobs" | "wifi";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "jobs" | "wifi" | "revert_notice";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -2677,6 +2752,61 @@ export interface operations {
             };
             /** @description An operation can't be made; the refusal says which */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_reverted: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevertNotice"];
+                };
+            };
+            /** @description No revert waits to be dismissed (`no_revert_notice`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    dismiss_reverted: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dismissed, or there was none */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in, once the admin password exists (`not_signed_in`) */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

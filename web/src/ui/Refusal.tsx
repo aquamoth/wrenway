@@ -15,7 +15,11 @@
 // A request that didn't get through in time (api/client.ts) shows here too, in the client's words:
 // "Couldn't reach the router. Try again."
 //
-// `refuse(message)` shows one; `<RefusalNote />` is drawn once, by the app.
+// The same bar holds the sticky notes, above the refusal: a note that stays until someone taps its
+// OK, such as the revert notice (confirm/RevertNotice.tsx). A page draws one into the bar's slot
+// (`useStickySlot()`), so a refusal that comes meanwhile goes under it, never over it.
+//
+// `refuse(message)` shows one; `<RefusalNote />`, the notification bar, is drawn once, by the app.
 import { useSyncExternalStore } from 'react'
 import { isUnreachable, UNREACHABLE } from '../api/client'
 import { Lingering } from './Lingering'
@@ -54,21 +58,53 @@ function subscribe(listener: () => void) {
   return () => void listeners.delete(listener)
 }
 
+/** Where a sticky note goes in the notification bar, once the bar is drawn; who hears when it is. */
+let slot: HTMLElement | null = null
+const slotListeners = new Set<() => void>()
+
+function placeSlot(element: HTMLElement | null) {
+  if (slot === element) return
+  slot = element
+  for (const listener of slotListeners) listener()
+}
+
+/**
+ * Where a sticky note is drawn, with `createPortal`, above any refusal: in the notification bar,
+ * once the app has drawn it. A note drawn there keeps the context of the page that draws it, such as
+ * whether it reaches the router.
+ */
+export function useStickySlot(): HTMLElement | null {
+  return useSyncExternalStore(
+    (listener) => {
+      slotListeners.add(listener)
+      return () => void slotListeners.delete(listener)
+    },
+    () => slot,
+  )
+}
+
+/** The notification bar: the sticky notes first, then the refusal, if any. */
 export function RefusalNote() {
   const refusal = useSyncExternalStore(subscribe, () => shown)
-  if (!refusal) return null
-  // Only the strip itself takes taps, and a tap on it only dismisses it: it is drawn outside every
-  // sheet, so the tap never reaches a sheet's backdrop.
+  // Only the notes themselves take taps, and a tap on a refusal only dismisses it: the bar is drawn
+  // outside every sheet, so the tap never reaches a sheet's backdrop.
   return (
-    <div role="alert" className="pt-safe pointer-events-none fixed inset-x-0 top-0 z-50 px-4">
-      <Lingering
-        key={refusal.n}
-        shownFor={SHOWN_FOR}
-        onGone={() => shown === refusal && show(null)}
-        className="mx-auto mt-8 w-full max-w-lg rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-950 shadow-lg"
-      >
-        {refusal.message}
-      </Lingering>
+    <div className="pt-safe pointer-events-none fixed inset-x-0 top-0 z-50 px-4">
+      <div className="mx-auto mt-8 flex w-full max-w-lg flex-col gap-2">
+        <div ref={placeSlot} className="flex flex-col gap-2 empty:hidden" />
+        {refusal && (
+          <div role="alert">
+            <Lingering
+              key={refusal.n}
+              shownFor={SHOWN_FOR}
+              onGone={() => shown === refusal && show(null)}
+              className="w-full rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-950 shadow-lg"
+            >
+              {refusal.message}
+            </Lingering>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
