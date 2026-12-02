@@ -63,12 +63,12 @@ impl TestCore {
     /// A fresh appliance: a core connected to a fresh mock HAL, with an in-memory store, serving
     /// on a free port.
     pub async fn start() -> Self {
-        Self::with_store(SqliteStore::open_in_memory().unwrap(), None, false, wrenway_hal::mock::MOCK_BOX, false).await
+        Self::with_store(SqliteStore::open_in_memory().unwrap(), None, wrenway_hal::mock::MOCK_BOX, false).await
     }
 
     /// A fresh appliance that runs live, from the install stick: its mock HAL says so.
     pub async fn running_live() -> Self {
-        Self::with_store(SqliteStore::open_in_memory().unwrap(), None, false, wrenway_hal::mock::MOCK_BOX, true).await
+        Self::with_store(SqliteStore::open_in_memory().unwrap(), None, wrenway_hal::mock::MOCK_BOX, true).await
     }
 
     /// A core whose store is the file at `db`, with its certificate next to it, as the program keeps
@@ -92,9 +92,9 @@ impl TestCore {
 
     async fn on_file(db: &Path, box_id: &str, live: bool) -> Self {
         let files = Files::beside(db);
-        let restored = snapshot::put_in_place(&files).unwrap() == snapshot::Placed::Restored;
+        snapshot::put_in_place(&files).unwrap();
         Certificate::load_or_create(db.parent().unwrap()).unwrap();
-        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), restored, box_id, live).await
+        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), box_id, live).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -116,15 +116,12 @@ impl TestCore {
         core
     }
 
-    async fn with_store(store: SqliteStore, files: Option<Files>, restored: bool, box_id: &str, live: bool) -> Self {
+    async fn with_store(store: SqliteStore, files: Option<Files>, box_id: &str, live: bool) -> Self {
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let scanner = Scanner::snmp(Some(SCAN_RANGE.parse().unwrap()), snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_scanner(store, scanner);
         if let Some(files) = files {
             engine.erases(files);
-        }
-        if restored {
-            engine.started_on_a_restore();
         }
         let mock = MockHal::new();
         mock.set_box_id(box_id);

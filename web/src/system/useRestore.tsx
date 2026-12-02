@@ -14,13 +14,25 @@
 // A wrong password outlines its field red and says so over the screen, in the appliance's words
 // ("Incorrect admin password." or "Incorrect file password."); a file that isn't one, or is from a
 // newer Wrenway, outlines the file's control red and says why over the screen. Once accepted, the
-// button stays pending, and the page signs in and loads afresh onto the Home tab, once the router is
-// back when it starts again on the file (system/configuration.ts).
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+// button stays pending ("Restoring…" with a spinner), and the page signs in and loads afresh onto the
+// Home tab, once the router is back when it starts again on the file (system/configuration.ts). Should
+// the router not answer within 15 seconds, one line appears under the fields, and nothing else moves:
+// "If this page doesn't continue, unplug this device's network cable and plug it back in." (#132)
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { refuse, refuseUnreachable } from '../ui/Refusal'
 import { cx } from '../ui/cx'
 import { PasswordField } from '../ui/PasswordField'
-import { restore, signInOnceBack, type RestorePath, type RestoreRequest } from './configuration'
+import { restore, revertNoticeAt, signInOnceBack, type RestorePath, type RestoreRequest } from './configuration'
+
+/** How long the page waits for the router after a restore before it says what may help, in milliseconds. */
+const REPLUG_AFTER = 15_000
+
+/**
+ * What may help when the router doesn't answer after a restore: a device behind a switch, or one that
+ * missed the router dropping its LAN ports, keeps its old address on a restored LAN subnet until its
+ * link goes down and up.
+ */
+const REPLUG = "If this page doesn't continue, unplug this device's network cable and plug it back in."
 
 export type Restore = {
   /** The fields, in a form with the id `form`, which the primary button submits. */
@@ -52,7 +64,16 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
   const [anotherBox, setAnotherBox] = useState<string | null>(null)
   const [wrong, setWrong] = useState<'password' | 'file-password' | 'file' | null>(null)
   const [pending, setPending] = useState(false)
+  // Accepted: the page waits for the router, and after `REPLUG_AFTER` says what may help.
+  const [waiting, setWaiting] = useState(false)
+  const [replug, setReplug] = useState(false)
   const fileId = useId()
+
+  useEffect(() => {
+    if (!waiting) return
+    const t = setTimeout(() => setReplug(true), REPLUG_AFTER)
+    return () => clearTimeout(t)
+  }, [waiting])
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -66,9 +87,11 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
       error = await send(request, opens)
       if (!error) return
     } else {
+      const noticeBefore = await revertNoticeAt()
       const sent = await restore(path, request)
       if (sent.response.ok) {
-        await signInOnceBack(opens, sent.response.status === 202)
+        setWaiting(true)
+        await signInOnceBack(opens, sent.response.status === 202, noticeBefore)
         return
       }
       error = sent.error
@@ -154,6 +177,7 @@ export function useRestore({ path, form, passwordLabel, action, send }: {
         />
       )}
       {anotherBox && <p className="font-semibold text-amber-800">{anotherBox}</p>}
+      {replug && <p className="px-1 text-slate-700">{REPLUG}</p>}
     </form>
   )
   return { fields, label: pending ? 'Restoring…' : label, ready, pending }

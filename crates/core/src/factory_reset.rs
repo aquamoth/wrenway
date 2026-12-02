@@ -80,13 +80,10 @@ impl Files {
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{name}: {e}"))),
             }
         }
-        // A restore's snapshot that wasn't put in place yet, and what the core had before a restore
-        // that isn't confirmed yet, hold the old owner's setup too.
-        for dir in [crate::snapshot::DIR, crate::snapshot::BEFORE] {
-            match std::fs::remove_dir_all(self.dir().join(dir)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+        // A restore's snapshot that wasn't put in place yet holds the old owner's setup too.
+        match std::fs::remove_dir_all(self.dir().join(crate::snapshot::DIR)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
         self.sync_dir()
     }

@@ -2,11 +2,9 @@
 //! survives a restart of the core until someone dismisses it (`docs/design/interaction.md`: Revert
 //! notice).
 //!
-//! **Beside the store, not in it.** A whole-store restore that nobody confirms goes back to the store
-//! the core had before ([`crate::snapshot`]): the core writes the notice, then starts again, and the
-//! old store comes back in place of the restored one. The notice is in no store, so it is still there
-//! then. Nor is it in the configuration file, which holds the store: a file downloaded while a notice
-//! waits doesn't bring a stale one back with a restore. A factory reset erases it with the store.
+//! **Beside the store, not in it.** It is this router's news, not its configuration: the configuration
+//! file holds the store, and a file downloaded while a notice waits doesn't bring a stale one back
+//! with a restore. A factory reset erases it with the store.
 //!
 //! The file is written whole and on the disk before the core goes on, so a power cut right after a
 //! revert keeps it. A file that doesn't read is taken for none, and logged.

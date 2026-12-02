@@ -8,7 +8,7 @@
 // (`cutOff`): their live sockets stay, but no new connection gets through.
 //
 // 2030-01-07 is a Monday. A fresh simulator tells UTC (the testbed starts it so).
-import type { Page } from '@playwright/test'
+import type { Page, WebSocketRoute } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
 const TABLET = '02:00:00:00:00:01'
@@ -414,5 +414,46 @@ test('a change made by a script is confirmed by any signed-in page that reaches 
   await expect(page.getByRole('alert')).toBeHidden()
   await testbed.sim('clock', '2030-01-07T12:10:00Z')
   await testbed.device('02:00:00:00:00:02', 'laptop')
+  expect(await newest(testbed)).toBe('Rolled back to revision 1')
+})
+
+test('a page that can\'t reach the router at the deadline says, orange, that it reverts, until it is back: then it shows what happened', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  const page = await testbed.phone({ signedIn: true })
+  const link = { through: true, socket: undefined as WebSocketRoute | undefined }
+  await page.routeWebSocket(/\/api\/v1\/events$/, (socket) => {
+    if (!link.through) return void socket.close()
+    link.socket = socket
+    socket.connectToServer()
+  })
+  // The page's clock is the test's, so the 90 seconds pass at once.
+  await page.clock.install()
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  link.through = false
+  const window = await rollBackByScript(testbed, '1')
+  await expect(page.getByRole('alert')).toContainText('Rolled back to revision 1')
+
+  // The page loses the router: nobody confirms from here.
+  await link.socket?.close()
+  await expect(page.getByRole('status')).toContainText("Can't reach the router")
+  const expected = page.getByRole('alert').filter({ hasText: 'Not confirmed within 90 seconds.' })
+  await page.clock.fastForward(85_000)
+  await expect(expected, 'not before the deadline').toHaveCount(0)
+  await page.clock.fastForward(5_000)
+  await expect(expected).toHaveText('Not confirmed within 90 seconds. The router reverts the change.')
+  await expect(notice(page), 'the router hasn\'t said so').toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('overdue-notice.png') })
+
+  // Another page confirmed it after all, before the router's deadline.
+  expect((await testbed.request('POST', '/api/v1/changesets/pending/confirm', { id: window.id })).status).toBe(204)
+  link.through = true
+
+  await expect(page.getByRole('status')).not.toContainText("Can't reach the router", { timeout: 15_000 })
+  await expect(expected, 'gone once the page is back').toHaveCount(0)
+  await expect(notice(page), 'nothing reverted').toHaveCount(0)
   expect(await newest(testbed)).toBe('Rolled back to revision 1')
 })

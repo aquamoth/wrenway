@@ -164,15 +164,13 @@ pub struct Engine {
     /// Whether a factory reset was asked for: the core then stops serving and finishes it
     /// ([`Engine::factory_reset_asked`]).
     factory_reset: tokio::sync::watch::Sender<bool>,
-    /// Whether a restore was asked for: the core then stops serving, and starts again on what was
-    /// restored ([`Engine::restore_asked`]).
+    /// Whether a restore was asked for, or an install is done: the core then stops serving, and starts
+    /// again on what was restored or carried ([`Engine::restore_asked`]).
     restore: tokio::sync::watch::Sender<bool>,
     /// How many files are encrypted or opened at once: one (see [`Engine::with_scrypt`]).
     scrypt: tokio::sync::Semaphore,
     /// The box the connected HAL named in its handshake, which a configuration file records.
     on_box: Mutex<Option<Origin>>,
-    /// Where a restore stands in this run of the core.
-    restoring: Mutex<Restoring>,
     /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
     /// last handshake. False until a HAL has connected. The box decides it once, at boot.
     runs_live: std::sync::atomic::AtomicBool,
@@ -181,17 +179,6 @@ pub struct Engine {
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
     /// read from there once the core names its files.
     revert_notice: Mutex<Option<RevertNotice>>,
-}
-
-/// Where a restore stands in this run of the core.
-#[derive(Debug, Default)]
-struct Restoring {
-    /// The core started on a configuration just restored: the first HAL to connect opens its
-    /// confirm window.
-    started_on: bool,
-    /// The open confirm window is the restore's: unless it is confirmed, the core goes back to what
-    /// it had before the restore, files and all, not to a revision.
-    window: bool,
 }
 
 /// The jobs the engine keeps: the newest, at most [`MOST_JOBS`], oldest first.
@@ -293,7 +280,6 @@ impl Engine {
             restore: tokio::sync::watch::channel(false).0,
             scrypt: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
-            restoring: Mutex::new(Restoring::default()),
             runs_live: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
@@ -1275,7 +1261,13 @@ impl Engine {
         brought: Option<Vec<u8>>,
         by: Option<Author>,
     ) -> Result<Job, Error> {
-        let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't install"))?;
+        let (hal, at) = {
+            let conn = self.connection.lock().await;
+            let hal = conn.hal.clone().ok_or_else(|| no_hal("it can't install"))?;
+            // A fresh reading: the last one may be minutes old.
+            let at = self.read_clock(&conn).await.map(|r| r.now).or_else(|| self.now());
+            (hal, at.ok_or_else(|| no_hal("it can't install"))?.timestamp())
+        };
         let offered = disks::offered(&hal.disks().await?);
         let named = offered.into_iter().find(|d| d.id == disk).ok_or_else(|| {
             Refusal::invalid(
@@ -1283,7 +1275,6 @@ impl Engine {
                 format!("There is no disk {disk:?} to install onto: choose one the router offers."),
             )
         })?;
-        let at = self.now().ok_or_else(|| no_hal("it can't install"))?.timestamp();
         let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no files to carry"))?;
         let what = if brought.is_some() { "the configuration file brought" } else { "the setup" };
         // Either way with the live box's certificate: a file holds none, and the box keeps its own.
@@ -1412,8 +1403,7 @@ impl Engine {
         self.on_box.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// Restores the configuration file `file`. Both ways are risky changes: they open the confirm
-    /// window, and unless a client confirms it in time, the router goes back to what it had.
+    /// Restores the configuration file `file`, one of two ways:
     ///
     /// - **On a router with History** (activated), the file's state (what a revision holds: names,
     ///   groups, pauses, schedules, the WAN, the LAN, the accounts with their passwords) is put in
@@ -1425,9 +1415,9 @@ impl Engine {
     /// - **On a router without History yet** (first boot, live before Activate), the file replaces
     ///   the whole store, History included: from now on its snapshot is put in place at the core's
     ///   next start, even after a power cut ([`crate::snapshot`]), and the core stops serving to start
-    ///   again on it ([`Engine::restore_asked`]). Once it has, a file with History opens its confirm
-    ///   window, and unless a client confirms it in time, the core goes back to the store it had
-    ///   before.
+    ///   again on it ([`Engine::restore_asked`]). It is kept at once, with no confirm window, whether
+    ///   the file has History or not: there is nothing to protect, since the only way back would be
+    ///   the empty first boot.
     ///
     /// Either way the box keeps its own certificate: a file holds none (one made before files held
     /// none has it ignored), so a browser that trusts the router now trusts it after the restore.
@@ -1582,7 +1572,9 @@ impl Engine {
 
     /// Begins a restore: the snapshot is written next to the store, with its marker, so it is put in
     /// place at the core's next start even after a power cut, and the core stops serving to start
-    /// again on it ([`Engine::restore_asked`]). `how` says how it was asked for, in the journal.
+    /// again on it ([`Engine::restore_asked`]). It is kept at once: there is no confirm window to
+    /// open, since the only way back is the empty first boot. `how` says how it was asked for, in the
+    /// journal.
     fn begin_restore(&self, store: &[u8], how: &str) -> Result<(), Error> {
         if let Some(files) = self.files.get() {
             Snapshot::restoring(store.to_vec())
@@ -1594,73 +1586,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Says that the core started on a configuration just restored ([`crate::snapshot::put_in_place`]):
-    /// the first HAL to connect opens its confirm window.
-    pub fn started_on_a_restore(&self) {
-        self.restoring.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).started_on = true;
-    }
-
-    fn restoring(&self) -> MutexGuard<'_, Restoring> {
-        self.restoring.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Whether a restore made before this start is still unconfirmed: the core restarted (a power cut,
-    /// a crash) before anyone confirmed it, so it goes back to what it had before, as any change
-    /// pending at a start is reverted.
-    fn restore_unconfirmed_at_start(&self) -> bool {
-        !self.restoring().started_on && self.files.get().is_some_and(snapshot::pending)
-    }
-
-    /// Opens the confirm window of the restore the core just started on, `now` by the HAL's clock: a
-    /// revision of the restored state as it is, by the root account, pending for [`CONFIRM_WITHIN`].
-    /// A configuration from before Activate opens none: then every device reaches the setup anyway,
-    /// so nobody can be cut off, and the restore is kept at once.
-    fn open_restore_window(&self, now: jiff::Timestamp) -> Result<Vec<Changed>, Error> {
-        let mut store = self.store();
-        let state = store.state()?;
-        if !state.activated {
-            drop(store);
-            self.keep_restore();
-            return Ok(vec![]);
-        }
-        let made = RevisionStatus {
-            made_at: now,
-            made_by: Some(Author { account: AccountId::root(), via: Via::Web }),
-            summary: "Restored a configuration".into(),
-            same_as_now: true,
-        };
-        let revision = store.save_revision(&state, &made, WindowAfter::Pending { deadline: now + CONFIRM_WITHIN })?;
-        self.restoring().window = true;
-        tracing::warn!("the restored configuration is pending until it is confirmed");
-        Ok(vec![Changed::Revision(revision), Changed::ConfirmWindow(confirm_window_in(&**store, self.now().as_ref())?)])
-    }
-
-    /// The restore is confirmed (or there is nothing to confirm): what the core had before it goes.
-    fn keep_restore(&self) {
-        self.restoring().window = false;
-        if let Some(files) = self.files.get()
-            && let Err(e) = snapshot::keep(files)
-        {
-            tracing::error!("what the router had before the restore couldn't be removed: {e}");
-        }
-    }
-
-    /// The restore wasn't confirmed: the core stops, and starts again on what it had before it
-    /// ([`crate::snapshot::revert`]), as a box that restarts. `why` is for the journal.
-    fn revert_restore(&self, why: &str) {
-        self.restoring().window = false;
-        if let Some(files) = self.files.get()
-            && let Err(e) = snapshot::revert(files)
-        {
-            tracing::error!("the restore couldn't be reverted: {e}");
-            return;
-        }
-        tracing::warn!("the restored configuration is reverted, {why}: the core starts again on what it had before");
-        self.restore.send_replace(true);
-    }
-
-    /// Resolves once a restore was asked for ([`Engine::restore`]), or reverted: the core then stops,
-    /// and starts again on what was restored, or on what it had before.
+    /// Resolves once a restore was asked for ([`Engine::restore`]), or an install is done: the core
+    /// then stops, and starts again on what was restored or carried.
     pub async fn restore_asked(&self) {
         let mut asked = self.restore.subscribe();
         let _ = asked.wait_for(|asked| *asked).await;
@@ -1987,10 +1914,6 @@ impl Engine {
         }
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
-        if self.restoring().window {
-            tracing::info!("the restored configuration is confirmed");
-            self.keep_restore();
-        }
         // The alarm no longer needs to wake the core for the deadline.
         hand_over_saved(&mut conn, self.desired()?).await;
         Ok(())
@@ -2039,13 +1962,6 @@ impl Engine {
     /// revert, its notice, the window gone, and every item it changed. The caller hands the HAL what
     /// follows.
     fn revert(&self, at: jiff::Timestamp, why: Unconfirmed) -> Result<Vec<Changed>, Error> {
-        // A restore's window goes back to what the core had before the restore, files and all. Its
-        // notice is kept first, beside the store, so it is still there once the core starts again.
-        if self.restoring().window {
-            let notice = self.note_revert(self.window_summary()?, at);
-            self.revert_restore("since nobody confirmed it in time");
-            return Ok(vec![notice]);
-        }
         let (before, after, revision, what) = {
             let mut store = self.store();
             let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };
@@ -2072,8 +1988,7 @@ impl Engine {
 
     /// The revert notice: the latest confirm window that reverted because nobody confirmed it in
     /// time, until someone dismisses it ([`Engine::dismiss_revert_notice`]). It survives a restart
-    /// of the core, and a whole-store restore going back, since it is kept beside the store
-    /// ([`crate::revert_notice`]).
+    /// of the core, since it is kept beside the store ([`crate::revert_notice`]).
     pub fn revert_notice(&self) -> Option<RevertNotice> {
         self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
@@ -2110,13 +2025,6 @@ impl Engine {
         }
         *kept = Some(notice.clone());
         Changed::RevertNotice(Some(notice))
-    }
-
-    /// What the open confirm window holds, as its revert notice says it ([`summaries`]). A
-    /// restore's window always holds its revision; should it not, the notice says what it was.
-    fn window_summary(&self) -> Result<String, Error> {
-        Ok(confirm_window_in(&**self.store(), None)?
-            .map_or_else(|| "Restored a configuration".to_owned(), |window| summaries(&window)))
     }
 
     /// What clients must hear when the whole state changed from `before` to `after` at once, as with
@@ -2197,23 +2105,8 @@ impl Engine {
         match (conn.connected_since_start, reading.map(|r| r.now.timestamp())) {
             (true, Some(now)) => changed.extend(self.check_window(now)?),
             (true, None) => {}
-            (false, Some(now)) if self.restore_unconfirmed_at_start() => {
-                // The core starts again on what it had before. Meanwhile the HAL is handed what it
-                // has had since the restore anyway. The notice is kept first, beside the store.
-                changed.push(self.note_revert(self.window_summary()?, now));
-                self.revert_restore("since the appliance restarted before it was confirmed");
-            }
-            (false, Some(now)) => {
-                changed.extend(self.revert(now, Unconfirmed::Restart)?);
-                if self.restoring().started_on {
-                    changed.extend(self.open_restore_window(now)?);
-                }
-            }
-            (false, None)
-                if self.store().window()?.is_some()
-                    || self.restoring().started_on
-                    || self.restore_unconfirmed_at_start() =>
-            {
+            (false, Some(now)) => changed.extend(self.revert(now, Unconfirmed::Restart)?),
+            (false, None) if self.store().window()?.is_some() => {
                 self.announce_all(changed);
                 conn.hal = None;
                 return Err(HalError::Failed(
