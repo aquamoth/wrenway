@@ -135,7 +135,11 @@ async fn on_a_router_with_history_a_restore_is_a_revision_pending_until_it_is_co
     assert_eq!(devices["items"][0]["spec"]["group"], "home");
     let (_, now) = core.get("/api/v1/revisions").await;
     assert_eq!(now["items"][0]["status"]["summary"], "Restored a configuration");
-    assert_eq!(now["items"].as_array().unwrap()[1..], history["items"].as_array().unwrap()[..], "History is kept");
+    // History is kept; the router is set up as at revision 2 again, as the file was saved then (#127).
+    let mut kept = history["items"].clone();
+    kept[0]["status"]["same_as_now"] = json!(false);
+    kept[1]["status"]["same_as_now"] = json!(true);
+    assert_eq!(now["items"].as_array().unwrap()[1..], kept.as_array().unwrap()[..], "History is kept");
     assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
     assert_eq!(core.get("/api/v1/changesets/pending").await.0, 200, "signed in still: the session is kept");
 
