@@ -1349,20 +1349,28 @@ impl Engine {
         password: &str,
         another_box: bool,
     ) -> Result<Restored, Error> {
-        if !self.recovery_open(caller).await? {
-            return Err(Refusal::invalid(
-                "not_alone",
-                "Restoring without the router's password needs this device alone with the router, within 10 \
-                 minutes of starting it: unplug everything else, restart the router, and connect only this device \
-                 by cable.",
-            )
-            .into());
-        }
+        self.admit_restore_alone(caller).await?;
         let imported = self.import(file, password).await?;
         self.check_box(&imported, another_box)?;
         let root = Author { account: AccountId::root(), via: Via::Web };
         let how = ", without the router's password, from the one device alone with the box";
         self.put_in_place(&imported.store, Some(root), caller, how).await
+    }
+
+    /// Refuses a restore without the router's password (422 `not_alone`) unless the recovery is open
+    /// to `caller` ([`Engine::recovery_open`]). The API asks it before it reads the file sent, so a
+    /// device that may not restore never has its upload held in memory; [`Engine::restore_alone`]
+    /// asks it again.
+    pub async fn admit_restore_alone(&self, caller: Option<&DeviceId>) -> Result<(), Error> {
+        if self.recovery_open(caller).await? {
+            return Ok(());
+        }
+        Err(Refusal::invalid(
+            "not_alone",
+            "Restoring without the router's password needs this device alone with the router, within 10 minutes \
+             of starting it: unplug everything else, restart the router, and connect only this device by cable.",
+        )
+        .into())
     }
 
     /// Refuses a file made on another box than this one (409 `another_box`), unless the owner said to

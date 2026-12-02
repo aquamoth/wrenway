@@ -182,12 +182,15 @@ pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
     for entry in archive.entries().map_err(|_| Refused::NotAConfiguration)? {
         let mut entry = entry.map_err(|_| Refused::NotAConfiguration)?;
         let name = entry.path().map_err(|_| Refused::NotAConfiguration)?.to_string_lossy().into_owned();
+        // Only what it keeps is read: anything else is skipped unread, so it takes no memory.
+        if name != MANIFEST && name != STORE {
+            continue;
+        }
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).map_err(|_| Refused::NotAConfiguration)?;
         match name.as_str() {
             MANIFEST => manifest = Some(serde_json::from_slice(&bytes).map_err(|_| Refused::NotAConfiguration)?),
-            STORE => store = Some(bytes),
-            _ => {}
+            _ => store = Some(bytes),
         }
     }
     let manifest = manifest.ok_or(Refused::NotAConfiguration)?;

@@ -343,6 +343,21 @@ async fn a_file_made_by_a_newer_wrenway_is_refused() {
 }
 
 #[tokio::test]
+async fn the_recovery_refuses_a_device_not_alone_before_it_reads_the_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = activated_on(dir.path()).await;
+    // A form a restore couldn't read: it has no password. Refused for who sends it, it is never read.
+    let file = reqwest::multipart::Part::bytes(vec![0; 1024]).file_name("wrenway-configuration.age");
+    let form = reqwest::multipart::Form::new().part("file", file);
+
+    let answer = core.anonymous().write(reqwest::Method::POST, RESTORE_ALONE).multipart(form).send().await.unwrap();
+
+    assert_eq!(answer.status(), 422);
+    let refused: Value = answer.json().await.unwrap();
+    assert_eq!(refused["code"], "not_alone");
+}
+
+#[tokio::test]
 async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_the_device_alone() {
     let dir = tempfile::tempdir().unwrap();
     let core = activated_on(dir.path()).await;
