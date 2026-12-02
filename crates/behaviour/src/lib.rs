@@ -14,7 +14,8 @@
 //!
 //! - [`preflight`]: once per run, the prerequisites, the HAL's build and the container's image.
 //! - [`testbed`]: one container per test, its ports and namespaces, and the evidence it leaves. Its
-//!   `debian_hal` part alone knows the Debian HAL's OS: what a test does behind the HAL's back.
+//!   `debian_hal` part alone knows the Debian HAL's OS: its unit, how its box boots, what a test
+//!   does behind its back, and what its OS leaves as evidence.
 //! - [`core_end`]: the core's end of the socket, recording every call and observation.
 //! - `dns`: just enough DNS for a client to look a name up, over plain DNS or mDNS.
 //! - [`certificates`]: the fake internet's certificates, from a test CA each box trusts.

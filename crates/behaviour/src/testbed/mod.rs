@@ -1,0 +1,261 @@
+//! One test's box: a container of its own, its ports, and what is plugged into them.
+//!
+//! The container's own network namespace is the box, where the HAL runs under its units. Each port
+//! is a veth, `wp1` to `wp3` (the suite's port table names them, `container/ports.conf`). Its far
+//! end, `cable1` to `cable3`, waits unplugged in the namespace `unplugged` until something is
+//! plugged in: then it moves into that thing's namespace. Namespaces are entered with `nsenter`,
+//! never `ip netns exec` or `ip -n`, which can't remount `/sys` in a rootless container.
+//!
+//! Its parts: this module starts the box and leaves the evidence of a failing test; [`lan`] plugs
+//! clients, switches and another router into the ports; [`upstream`] plugs in the ISP, the fake
+//! internet beyond it, and a dead modem; [`traffic`] has the clients ping, look names up, connect
+//! and measure throughput; and [`debian_hal`] alone knows the Debian HAL's OS: its units, how its
+//! box boots, what a test does behind its back, and what its OS leaves as evidence.
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use wrenway_hal::varlink::Endpoint;
+
+mod debian_hal;
+mod lan;
+mod traffic;
+mod upstream;
+
+use lan::FOREIGN_LEASES;
+
+pub use lan::{Client, FOREIGN_ROUTER, Switch};
+pub use traffic::{Direction, Flow, IPERF, Probe};
+pub use upstream::{DEAD_MODEM, EXAMPLE_AT, Https, INTERNET, ISP_DNS, ISP_ROUTER};
+
+use crate::{
+    core_end::{Core, Record},
+    podman::{exec, exec_blocking, podman},
+    preflight::{self, RUN_LABEL},
+};
+
+/// The box's ports, by number. Port N is the veth `wpN`.
+pub const PORTS: [u32; 3] = [1, 2, 3];
+
+/// Where, inside the container, the evidence of a failing test is gathered.
+const EVIDENCE: &str = "/var/tmp/wrenway-evidence";
+
+/// The testbed's own files inside the container.
+const TESTBED: &str = "/run/wrenway-testbed";
+
+/// The script busybox's DHCP client runs with each lease.
+const UDHCPC_SCRIPT: &str = "/run/wrenway-testbed/udhcpc";
+
+/// Set to `1`, a failing test's container is kept running for a look, and its name printed.
+pub const KEEP: &str = "WRENWAY_BEHAVIOUR_KEEP";
+
+/// The directory on the host that is the HAL's socket directory (`/run/wrenway`) in `container`.
+pub fn socket_dir(container: &str) -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    runtime.join("wrenway-behaviour").join(container)
+}
+
+/// One test's box. Dropped at the end of the test, it removes its container; when the test failed,
+/// it first leaves its evidence in `test-results/behaviour/<test>/`.
+pub struct Testbed {
+    container: String,
+    test: String,
+    record: Arc<Record>,
+    /// The port the ISP is plugged into, if it is.
+    isp: Mutex<Option<u32>>,
+    /// How many iperf3 servers the fake internet runs, from port [`IPERF`] up.
+    iperf_servers: tokio::sync::Mutex<usize>,
+    /// Its turn among the containers that may run at once, given back once it is removed.
+    _turn: OwnedSemaphorePermit,
+}
+
+impl Testbed {
+    /// Starts the box: its container, booted, with its ports unplugged. The HAL starts on the
+    /// core's first connection, as on the appliance. Panics when the box can't be made.
+    pub async fn start() -> Self {
+        Self::start_with_var(false).await
+    }
+
+    /// Starts a box that runs live, as from the install stick: its `/var` an empty RAM drive (a
+    /// tmpfs), as the image's generator mounts it when the disk `/usr` came from has no `/var`.
+    pub async fn start_live() -> Self {
+        Self::start_with_var(true).await
+    }
+
+    async fn start_with_var(in_memory: bool) -> Self {
+        let prepared = preflight::prepared();
+        // Only so many containers at once: the rest of the tests wait their turn.
+        static AT_ONCE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+        let turn = AT_ONCE.get_or_init(|| Arc::new(Semaphore::new(prepared.containers))).clone();
+        let turn = turn.acquire_owned().await.expect("the semaphore is never closed");
+        static STARTED: AtomicU32 = AtomicU32::new(0);
+        let run = std::process::id();
+        let container = format!("wrenway-behaviour-{run}-{}", STARTED.fetch_add(1, Ordering::Relaxed));
+        let sockets = socket_dir(&container);
+        std::fs::create_dir_all(&sockets).unwrap_or_else(|e| panic!("{}: {e}", sockets.display()));
+
+        let label = format!("{RUN_LABEL}={run}");
+        let sockets_mount = format!("{}:/run/wrenway", sockets.display());
+        let hal_mount = format!("{}:{}:ro", prepared.hal.display(), debian_hal::HAL_PROGRAM);
+        #[rustfmt::skip]
+        let run = [
+            "run", "--detach", "--name", &container, "--label", &label, "--hostname", "router",
+            // A network namespace of its own with only `lo`: no outside network, and no clash
+            // with any other test or checkout.
+            "--network", "none",
+            // The HAL's powers, SYS_ADMIN for the testbed's namespaces, and SYS_BOOT, with which the
+            // container's systemd ends it as it ends a box (`Testbed::went_down`). Each is held in the
+            // container's user namespace only, so none of them reaches the host: SYS_BOOT there ends
+            // only the container's own processes.
+            "--cap-add", "NET_ADMIN,NET_RAW,SYS_ADMIN,SYS_BOOT",
+            // Network sysctls are per namespace; podman mounts /proc/sys read-only by default.
+            "--security-opt", "unmask=/proc/sys",
+            "--systemd", "always",
+            "--volume", &sockets_mount,
+            "--volume", &hal_mount,
+        ];
+        // An empty /var in memory, for a box that runs live.
+        let var: &[&str] = if in_memory { &["--tmpfs", "/var:mode=0755"] } else { &[] };
+        let run = [&run[..], var, &[&prepared.image, debian_hal::INIT]].concat();
+        podman(&run).unwrap_or_else(|e| panic!("the container didn't start: {e}"));
+
+        let test = std::thread::current().name().unwrap_or("unnamed").to_string();
+        let bed = Testbed {
+            container,
+            test,
+            record: Record::new(),
+            isp: Mutex::default(),
+            iperf_servers: tokio::sync::Mutex::default(),
+            _turn: turn,
+        };
+        bed.booted().await;
+        // The box sends every ICMP error it makes, unthrottled: a probe the box refuses (a UDP
+        // "port unreachable") is then always seen as refused, never as silence.
+        let mut script = String::from("set -e\necho 0 > /proc/sys/net/ipv4/icmp_ratelimit\nip netns add unplugged\n");
+        for n in PORTS {
+            script.push_str(&format!("ip link add wp{n} type veth peer name cable{n} netns unplugged\n"));
+        }
+        // One pcap of the box's every interface, ports included: evidence, never a check.
+        script.push_str(&format!(
+            "mkdir -p {EVIDENCE}\n\
+             systemd-run --quiet --unit=wrenway-pcap tcpdump -Z root -U -n -i any -w {EVIDENCE}/box.pcap\n"
+        ));
+        // What a client's DHCP client does with a lease: it takes the address, and the router it names
+        // as its default route, and says which address.
+        script.push_str(&format!(
+            "mkdir -p {TESTBED}\n\
+             cat > {UDHCPC_SCRIPT} <<'EOF'\n\
+             #!/bin/sh\n\
+             case \"$1\" in\n\
+               deconfig) ip address flush dev \"$interface\" ;;\n\
+               bound|renew) ip address flush dev \"$interface\"\n\
+                 ip address add \"$ip/$mask\" dev \"$interface\"\n\
+                 [ -z \"$router\" ] || ip route replace default via \"${{router%% *}}\" dev \"$interface\"\n\
+                 echo \"leased $ip\" ;;\n\
+             esac\n\
+             EOF\n\
+             chmod +x {UDHCPC_SCRIPT}\n"
+        ));
+        bed.run(&script).await;
+        bed
+    }
+
+    /// The core, playing it over the HAL's socket. Every call and observation is recorded.
+    pub fn core(&self) -> Core {
+        Core::new(Endpoint::Unix(socket_dir(&self.container).join("hal.sock")), self.record.clone())
+    }
+
+    /// Waits for the box to go down, up to 30 seconds, and says how: turned off, or restarting.
+    /// systemd ends the container as it ends a box, with `reboot(2)`, which in a container ends its
+    /// init with SIGINT for a power off and SIGHUP for a reboot; podman tells which by the exit code
+    /// (128 and the signal). A container can't start again by itself, so a reboot ends there.
+    pub async fn went_down(&self) -> Down {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = podman(&["inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", &self.container])
+                .unwrap_or_else(|e| panic!("the container is gone: {e}"));
+            match state.split_whitespace().collect::<Vec<_>>()[..] {
+                ["exited", "130"] => return Down::PoweredOff,
+                ["exited", "129"] => return Down::Rebooted,
+                ["exited", code] => return Down::Otherwise(code.parse().unwrap_or(-1)),
+                _ if Instant::now() > deadline => panic!("the box didn't go down within 30 s: {}", state.trim()),
+                _ => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+    }
+
+    /// Runs a shell script in the box; panics when it fails.
+    async fn run(&self, script: &str) -> String {
+        exec(&self.container, script).await.unwrap_or_else(|e| panic!("the testbed failed: {e}"))
+    }
+
+    /// What a failing test leaves for whoever looks into it: the calls and observations, the
+    /// container's journal, the listings of every namespace (never read to pass a check), the
+    /// lease file and the pcap.
+    fn leave_evidence(&self) -> PathBuf {
+        let dir = preflight::prepared().results.join(self.test.replace("::", "/"));
+        let _ = std::fs::create_dir_all(&dir);
+        let jsonl = |entries: &[serde_json::Value]| entries.iter().map(|e| format!("{e}\n")).collect::<String>();
+        let _ = std::fs::write(dir.join("hal-calls.jsonl"), jsonl(&self.record.calls.lock().unwrap()));
+        let _ = std::fs::write(dir.join("observations.jsonl"), jsonl(&self.record.observations.lock().unwrap()));
+
+        let script = format!(
+            "mkdir -p {EVIDENCE}\n\
+             {}\
+             cd {EVIDENCE}\n\
+             listings() {{\n\
+               for what in link address rule neighbour; do $2 ip -j $what show > $1.ip-$what.json 2>&1; done\n\
+               $2 ip -j route show table all > $1.ip-route.json 2>&1\n\
+             }}\n\
+             listings box ''\n\
+             for ns in $(ls /run/netns 2>/dev/null); do listings $ns \"nsenter --net=/run/netns/$ns\"; done\n\
+             cp {FOREIGN_LEASES} . 2>/dev/null || true\n",
+            Self::os_evidence()
+        );
+        if let Err(e) = exec_blocking(&self.container, &script) {
+            let _ = std::fs::write(dir.join("evidence-failed.txt"), e);
+        }
+        let from = format!("{}:{EVIDENCE}/.", self.container);
+        if let Err(e) = podman(&["cp", &from, &dir.to_string_lossy()]) {
+            let _ = std::fs::write(dir.join("evidence-failed.txt"), e);
+        }
+        dir
+    }
+}
+
+impl Drop for Testbed {
+    fn drop(&mut self) {
+        let failed = std::thread::panicking();
+        if failed {
+            let dir = self.leave_evidence();
+            eprintln!("behaviour: the evidence of {} is in {}", self.test, dir.display());
+        }
+        if failed && std::env::var_os(KEEP).is_some_and(|v| v == "1") {
+            eprintln!(
+                "behaviour: kept the container {0} ({KEEP}=1): look in with `podman exec -it {0} bash`, \
+                 and namespaces with `nsenter --net=/run/netns/NAME`. The suite's next run removes it, \
+                 or `podman rm -f {0}`.",
+                self.container
+            );
+            return;
+        }
+        let _ = podman(&["rm", "--force", "--time", "0", &self.container]);
+        let _ = std::fs::remove_dir_all(socket_dir(&self.container));
+    }
+}
+
+/// How the box went down ([`Testbed::went_down`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Down {
+    PoweredOff,
+    Rebooted,
+    /// Some other way, with the container's exit code: a crash, or a box that only stopped.
+    Otherwise(i32),
+}

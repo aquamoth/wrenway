@@ -1,15 +1,74 @@
-//! The part of the testbed that knows the Debian HAL's OS: what a test does to the box behind the
-//! HAL's back (a hand edit of the firewall, a daemon killed or stopped), how the HAL is told to read
-//! back sooner, what the box logs, and what the box's LAN bridge is called. Everything else in the
+//! The part of the testbed that knows the Debian HAL's OS: where its program goes in the box and how
+//! the box boots, its unit (restarted, or killed as a crash would), what a test does to the box
+//! behind the HAL's back (a hand edit of the firewall, a daemon killed or stopped), how the HAL is
+//! told to read back sooner, what the box logs, what its OS leaves as a failing test's evidence, and
+//! what the box's LAN bridge is called. Everything else in the
 //! suite speaks only the contract, and checks only real traffic and what the HAL observes.
 //!
 //! A third-party HAL that runs this suite supplies its own version of this file, with the same
 //! methods doing the same thing to its own OS: a test only says what happens ("someone flushes the
 //! firewall by hand"), never how.
 
-use super::Testbed;
+use std::time::{Duration, Instant};
+
+use super::{EVIDENCE, PORTS, Testbed};
+use crate::podman::exec;
+
+/// Where the HAL's program goes in the box, as the image installs it, which its unit starts.
+pub(super) const HAL_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-debian-hal";
+
+/// The box's init, which the container runs: systemd, as on the appliance.
+pub(super) const INIT: &str = "/sbin/init";
 
 impl Testbed {
+    /// Restarts the HAL under systemd, as an update of it or `systemctl restart` would: it stops,
+    /// and starts again. The core connects again by itself on its next call.
+    pub async fn restart_hal(&self) {
+        self.run("systemctl restart wrenway-hal.service").await;
+    }
+
+    /// Kills the HAL, as a crash would. systemd starts it again.
+    pub async fn crash_hal(&self) {
+        self.run("systemctl kill --signal=KILL wrenway-hal.service").await;
+    }
+
+    /// Waits until systemd has booted the container.
+    pub(super) async fn booted(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = exec(&self.container, "systemctl is-system-running --wait || true").await;
+            match state.as_deref().map(str::trim) {
+                Ok("running" | "degraded") => return,
+                _ if Instant::now() > deadline => panic!("the container didn't boot within 30 s: {state:?}"),
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    /// What the box's OS leaves as a failing test's evidence, as a script run in `EVIDENCE`: the
+    /// journal, the units, the firewall, the shaping, networkd's state and files, the resolver's
+    /// forwarders and local data, the DHCP server's leases, and the HAL's runtime files.
+    pub(super) fn os_evidence() -> String {
+        let ports = PORTS.map(|n| format!("wp{n}")).join(" ");
+        format!(
+            "cd {EVIDENCE}\n\
+             journalctl -b --no-pager -o short-precise > journal.txt 2>&1\n\
+             systemctl list-units --all --no-pager > units.txt 2>&1\n\
+             nft -j list ruleset > box.nft.json 2>&1\n\
+             tc -j -s qdisc show > box.tc-qdisc.json 2>&1\n\
+             for p in {ports} lan; do\n\
+               tc -j -s class show dev $p > box.tc-class.$p.json 2>&1\n\
+               tc -j filter show dev $p > box.tc-filter.$p.json 2>&1\n\
+             done\n\
+             networkctl --json=short status > box.networkd.json 2>&1\n\
+             cp -r /run/systemd/network networkd 2>/dev/null || true\n\
+             unbound-control -c /run/wrenway-hal/unbound.conf forward > unbound-forward.txt 2>&1\n\
+             unbound-control -c /run/wrenway-hal/unbound.conf list_local_data > unbound-local-data.txt 2>&1\n\
+             unbound-control -c /run/wrenway-hal/unbound.conf view_list_local_data captive > unbound-captive.txt 2>&1\n\
+             cp /var/lib/misc/dnsmasq.leases . 2>/dev/null || true\n\
+             cp -r /run/wrenway-hal hal-run 2>/dev/null || true\n"
+        )
+    }
     /// Has the HAL read every area back each `seconds`, not each 30 s, so a test of drift doesn't
     /// wait so long. Before the core's first connection, which starts the HAL.
     pub async fn read_back_every(&self, seconds: u64) {
