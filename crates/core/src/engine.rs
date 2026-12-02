@@ -3932,11 +3932,6 @@ mod tests {
 
         engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
         engine.update_group(&GroupId::home(), &rename_group("Home"), root_on_the_web(), None).await.unwrap();
-        eprintln!("NOW {}", serde_json::to_string(&engine.store().state().unwrap()).unwrap());
-        eprintln!(
-            "TWO {}",
-            serde_json::to_string(&engine.store().revision_state(RevisionId(2)).unwrap().unwrap()).unwrap()
-        );
 
         assert_eq!(summaries(&engine), ["Activated"]);
     }

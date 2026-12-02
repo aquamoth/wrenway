@@ -899,7 +899,7 @@ mod tests {
         store.save_revision(&back, &made("2030-01-01T12:00:00Z", "WAN on port 2"), WindowAfter::Unchanged).unwrap();
 
         assert_eq!(same(&store), [(3, true), (2, false), (1, true)]);
-        assert_eq!(store.revisions_after(RevisionId(1)).unwrap()[0].status.same_as_now, false, "every list says it");
+        assert!(!store.revisions_after(RevisionId(1)).unwrap()[0].status.same_as_now, "every list says it");
     }
 
     #[test]
