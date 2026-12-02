@@ -5,7 +5,7 @@
 //! The HAL writes the request ([`Request`], at [`REQUEST`]) and starts the image's [`UNIT`] through
 //! PID 1, as it starts the factory reset's unit (ADR 0002: the unit is the HAL's own, with the
 //! privileges partitioning needs). The program says each phase as the unit's status text
-//! (`sd_notify` `STATUS=`, [`status`]), which the HAL follows over the system bus and streams
+//! (`sd_notify` `STATUS=`, [`Status`]), which the HAL follows over the system bus and streams
 //! ([`seen`]). The program:
 //!
 //! 1. checks the box runs live and the disk can still take an install;
@@ -101,19 +101,46 @@ pub fn staged(carry: &Path) -> Option<PathBuf> {
     Some(Path::new(STAGING).join(on_var))
 }
 
-/// The unit's status text for a phase, as the program says it.
-pub fn status(phase: InstallPhase) -> &'static str {
+/// What the program says as the unit's status text, which the HAL reads back: a phase, or that the
+/// install failed, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Phase(InstallPhase),
+    Failed(String),
+}
+
+/// Each phase, in order.
+const PHASES: [InstallPhase; 4] =
+    [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia];
+
+/// What a failure's status text starts with; why follows.
+const FAILED: &str = "failed: ";
+
+impl Status {
+    /// The unit's status text: the phase's name as the contract spells it, or `failed: ` and why.
+    pub fn text(&self) -> String {
+        match self {
+            Status::Phase(phase) => phase_name(*phase).into(),
+            Status::Failed(why) => format!("{FAILED}{why}"),
+        }
+    }
+
+    /// What a status text says, or `None` when it says neither a phase nor a failure (no status yet).
+    pub fn read(text: &str) -> Option<Status> {
+        if let Some(why) = text.strip_prefix(FAILED) {
+            return Some(Status::Failed(why.to_owned()));
+        }
+        PHASES.into_iter().find(|phase| phase_name(*phase) == text).map(Status::Phase)
+    }
+}
+
+fn phase_name(phase: InstallPhase) -> &'static str {
     match phase {
         InstallPhase::Erasing => "erasing",
         InstallPhase::Copying => "copying",
         InstallPhase::Finishing => "finishing",
         InstallPhase::RemoveMedia => "remove_media",
     }
-}
-
-/// The status text of a failed install: `failed: ` and why.
-pub fn failed(why: &str) -> String {
-    format!("failed: {why}")
 }
 
 /// What the HAL sees of the unit: a phase, a failure, or nothing yet.
@@ -128,12 +155,11 @@ pub enum Seen {
 /// What the unit's `ActiveState` and `StatusText` say, once it was seen running (`started`): a unit
 /// that failed or stopped before it said "remove the stick" failed, with its last words.
 pub fn seen(active_state: &str, status_text: &str, started: bool) -> Seen {
-    if let Some(why) = status_text.strip_prefix("failed: ") {
-        return Seen::Failed(why.to_owned());
-    }
-    let phase = [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia]
-        .into_iter()
-        .find(|p| status(*p) == status_text);
+    let phase = match Status::read(status_text) {
+        Some(Status::Failed(why)) => return Seen::Failed(why),
+        Some(Status::Phase(phase)) => Some(phase),
+        None => None,
+    };
     match active_state {
         "failed" => Seen::Failed(format!(
             "the install stopped, at {:?}",
@@ -204,16 +230,26 @@ mod tests {
         assert_eq!(seen("active", "erasing", true), Seen::Phase(InstallPhase::Erasing));
         assert_eq!(seen("active", "copying", true), Seen::Phase(InstallPhase::Copying));
         assert_eq!(seen("active", "remove_media", true), Seen::Phase(InstallPhase::RemoveMedia));
-        for phase in [InstallPhase::Erasing, InstallPhase::Copying, InstallPhase::Finishing, InstallPhase::RemoveMedia]
-        {
-            assert_eq!(seen("active", status(phase), true), Seen::Phase(phase));
+        for phase in PHASES {
+            assert_eq!(seen("active", &Status::Phase(phase).text(), true), Seen::Phase(phase));
         }
+    }
+
+    #[test]
+    fn a_status_reads_back_as_it_was_said() {
+        assert_eq!(Status::Phase(InstallPhase::RemoveMedia).text(), "remove_media", "as the contract spells it");
+        assert_eq!(Status::Failed("no disk".into()).text(), "failed: no disk");
+        for status in PHASES.map(Status::Phase).into_iter().chain([Status::Failed("why: and more".into())]) {
+            assert_eq!(Status::read(&status.text()), Some(status));
+        }
+        assert_eq!(Status::read(""), None);
+        assert_eq!(Status::read("something else"), None);
     }
 
     #[test]
     fn a_unit_that_says_it_failed_or_stops_before_the_disk_is_ready_failed() {
         assert_eq!(
-            seen("failed", &failed("systemd-repart failed: no space"), true),
+            seen("failed", &Status::Failed("systemd-repart failed: no space".into()).text(), true),
             Seen::Failed("systemd-repart failed: no space".into())
         );
         assert!(matches!(seen("failed", "copying", true), Seen::Failed(why) if why.contains("copying")));

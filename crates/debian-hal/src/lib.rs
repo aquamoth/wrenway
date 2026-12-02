@@ -52,6 +52,7 @@
 //! - [`live`]: whether the box runs live, from the file system on `/var`, read once at the start.
 //! - [`power`]: turning the box off and restarting it, and the OS's part of a factory reset, through
 //!   PID 1.
+//! - [`staging`]: copying the carried snapshot into the install's staging tree, as it is, links too.
 //! - The install program, `wrenway-install` (`src/bin/`): the install itself, in the image's unit.
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
@@ -85,6 +86,8 @@ pub mod presence;
 pub mod probe;
 pub mod readback;
 pub mod render;
+#[cfg(unix)]
+pub mod staging;
 #[cfg(unix)]
 pub mod systemd;
 #[cfg(target_os = "linux")]

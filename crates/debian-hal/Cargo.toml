@@ -31,10 +31,11 @@ sd-notify.workspace = true
 
 # The clock's timer: a timerfd with cancel-on-set; the system bus, for dnsmasq's lease signals;
 # the internet check's HTTPS, verified against the OS trust store; the probe's packet socket;
-# rtnetlink, for the neighbour table; and statfs, for whether the box runs live.
+# rtnetlink, for the neighbour table; statfs, for whether the box runs live; and mlockall and
+# reboot, for the install program.
 [target.'cfg(target_os = "linux")'.dependencies]
 rtnetlink.workspace = true
-rustix = { workspace = true, features = ["fs", "time"] }
+rustix = { workspace = true, features = ["fs", "mm", "system", "time"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true
 tokio-rustls.workspace = true

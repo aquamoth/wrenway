@@ -18,41 +18,51 @@ fn main() -> std::process::ExitCode {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
-        os::unix::fs::{MetadataExt, PermissionsExt},
         path::{Path, PathBuf},
         process::ExitCode,
         time::Duration,
     };
 
     use wrenway_debian_hal::{
-        install::{self, Request},
-        live, tools,
+        install::{self, Request, Status},
+        live,
+        staging::{copy_tree, make_like},
+        tools,
     };
     use wrenway_hal::InstallPhase;
 
     pub fn main() -> ExitCode {
         tracing_subscriber::fmt().without_time().with_writer(std::io::stderr).with_ansi(false).init();
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
+        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(e) => return failed(format!("can't start the install's runtime: {e}")),
+        };
         let stick = match runtime.block_on(prepare()) {
             Ok(stick) => stick,
-            Err(why) => {
-                tracing::error!("the install failed: {why}");
-                notify(&install::failed(&why));
-                return ExitCode::FAILURE;
-            }
+            Err(why) => return failed(why),
         };
+        runtime.block_on(screen("remove-stick"));
         drop(runtime);
         finish(&stick)
     }
 
+    /// Says the install failed, and why, as the unit's status, which the HAL streams as the install's
+    /// error; the unit fails with it.
+    fn failed(why: String) -> ExitCode {
+        tracing::error!("the install failed: {why}");
+        notify(&Status::Failed(why));
+        ExitCode::FAILURE
+    }
+
     /// Says `status` as the unit's status text, which the HAL follows.
-    fn notify(status: &str) {
-        let _ = sd_notify::notify(&[sd_notify::NotifyState::Status(status)]);
+    fn notify(status: &Status) {
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Status(&status.text())]);
     }
 
     fn phase(phase: InstallPhase) {
-        tracing::info!("{}", install::status(phase));
-        notify(install::status(phase));
+        let status = Status::Phase(phase);
+        tracing::info!("{}", status.text());
+        notify(&status);
     }
 
     /// Tells the box's screen, through Plymouth: `installing` or `remove-stick`.
@@ -126,39 +136,6 @@ mod linux {
         Ok(())
     }
 
-    /// Makes the directory `to` with `from`'s owner and mode.
-    fn make_like(from: &Path, to: &Path) -> Result<(), String> {
-        let meta = std::fs::metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
-        match std::fs::create_dir(to) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(format!("{}: {e}", to.display())),
-            _ => {}
-        }
-        std::os::unix::fs::chown(to, Some(meta.uid()), Some(meta.gid()))
-            .map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(meta.mode() & 0o7777))
-            .map_err(|e| format!("{}: {e}", to.display()))
-    }
-
-    /// Copies the directory `from` to `to`, files and directories, with their owners and modes.
-    fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-        make_like(from, to)?;
-        for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let (source, target) = (entry.path(), to.join(entry.file_name()));
-            let meta = entry.metadata().map_err(|e| format!("{}: {e}", source.display()))?;
-            if meta.is_dir() {
-                copy_tree(&source, &target)?;
-            } else if meta.is_file() {
-                std::fs::copy(&source, &target).map_err(|e| format!("{}: {e}", source.display()))?;
-                std::os::unix::fs::chown(&target, Some(meta.uid()), Some(meta.gid()))
-                    .map_err(|e| format!("{}: {e}", target.display()))?;
-                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(meta.mode() & 0o7777))
-                    .map_err(|e| format!("{}: {e}", target.display()))?;
-            }
-        }
-        Ok(())
-    }
-
     /// Registers the new disk in the firmware's boot menu: its ESP mounted, `bootctl install`. A
     /// firmware that refuses is only logged: the fallback path boots the disk anyway.
     async fn register(disk: &str) {
@@ -211,17 +188,14 @@ mod linux {
             .ok_or_else(|| format!("no EFI system partition on {disk}"))
     }
 
-    /// The disk is ready: says so, locks the program in memory, waits for the stick to go and restarts
-    /// the box at once. Nothing is loaded from /usr from here on, since the stick holds it.
+    /// The disk is ready, and the screen says to remove the stick: says so as the status too, locks
+    /// the program in memory, waits for the stick to go and restarts the box at once. Nothing is
+    /// loaded from /usr from here on, since the stick holds it.
     fn finish(stick: &[String]) -> ExitCode {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
-        runtime.block_on(screen("remove-stick"));
-        drop(runtime);
         phase(InstallPhase::RemoveMedia);
-        // SAFETY: mlockall only changes how the kernel keeps this process's pages: every page mapped
-        // now and later stays in memory.
-        if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) } != 0 {
-            tracing::warn!("can't lock the install in memory: {}", std::io::Error::last_os_error());
+        // Every page mapped now and later stays in memory.
+        if let Err(e) = rustix::mm::mlockall(rustix::mm::MlockAllFlags::CURRENT | rustix::mm::MlockAllFlags::FUTURE) {
+            tracing::warn!("can't lock the install in memory: {e}");
         }
         let present: Vec<PathBuf> = stick.iter().map(|id| Path::new("/sys/block").join(id)).collect();
         install::wait_until_gone(
@@ -229,8 +203,11 @@ mod linux {
             || std::thread::sleep(Duration::from_millis(100)),
         );
         rustix::fs::sync();
-        // SAFETY: reboot(2) restarts the box at once; the disks are synced, and /var was in memory.
-        unsafe { libc::reboot(libc::RB_AUTOBOOT) };
+        // The disks are synced, and /var was in memory.
+        let restarted = rustix::system::reboot(rustix::system::RebootCommand::Restart);
+        if let Err(e) = restarted {
+            tracing::error!("can't restart the box: {e}");
+        }
         ExitCode::FAILURE
     }
 }
