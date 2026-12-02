@@ -25,7 +25,10 @@ mod tests {
 
     fn revision(id: u64) -> Revision {
         let made_at = "2030-01-07T12:00:00Z".parse().unwrap();
-        Revision { id: RevisionId(id), status: RevisionStatus { made_at, made_by: None, summary: format!("{id}") } }
+        Revision {
+            id: RevisionId(id),
+            status: RevisionStatus { made_at, made_by: None, summary: format!("{id}"), same_as_now: false },
+        }
     }
 
     #[test]

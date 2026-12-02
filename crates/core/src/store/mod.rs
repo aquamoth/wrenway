@@ -81,6 +81,7 @@ pub trait Store: Send {
     /// Saves `state` as the current state and as the next revision, with when, who and a summary
     /// (`made`), and does `window` to the confirm window, in one transaction: the state never becomes
     /// current without its revision, nor a risky one without its window, nor the other way round.
+    /// The revision it answers is the state now, whatever `made.same_as_now` says.
     /// Answers the revision, numbered: the first is revision 1. This is how every change that becomes
     /// a revision is saved, Activate's first.
     fn save_revision(
@@ -92,7 +93,8 @@ pub trait Store: Send {
     /// Every revision, oldest first. Empty until Activate.
     fn revisions(&self) -> Result<Vec<Revision>, StoreError>;
     /// The newest revisions, newest first: at most `limit`, and with `before`, only those older than
-    /// that one. Each comes with when, who and its summary, without the state it holds.
+    /// that one. Each comes with when, who, its summary and whether the appliance is as at
+    /// it now, without the state it holds.
     fn latest_revisions(&self, before: Option<RevisionId>, limit: usize) -> Result<Vec<Revision>, StoreError>;
     /// Every revision after `id`, oldest first, each without the state it holds: those in a confirm
     /// window that reverts to `id`.

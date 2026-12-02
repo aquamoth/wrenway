@@ -54,8 +54,8 @@ pub enum Topic {
     Groups,
     /// Every WAN.
     Wans,
-    /// The revisions: the newest, newest first, as `GET /api/v1/revisions` lists them, then each new
-    /// one as it is made.
+    /// The revisions: the newest, newest first, as `GET /api/v1/revisions` lists them, and again with
+    /// every new one, which changes which of them the appliance is as at now (`same_as_now`).
     Revisions,
     /// Every schedule.
     Schedules,
@@ -172,7 +172,7 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
                 Some(Ok(_)) => continue,
             },
             change = changes.recv() => match change {
-                Ok(change) => relevant(&topics, change).into_iter().map(Some).collect(),
+                Ok(change) => relevant(&engine, &topics, change).into_iter().map(Some).collect(),
                 // This client fell behind and missed changes: send each topic whole again.
                 Err(RecvError::Lagged(_)) => topics.iter().map(|t| snapshot(&engine, *t)).collect(),
                 Err(RecvError::Closed) => return,
@@ -232,15 +232,19 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
 }
 
 /// What a client subscribed to `topics` hears of a change: the item as it is now (every item, after
-/// one is gone), or nothing when it isn't subscribed to the item's topic.
-fn relevant(topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> {
+/// one is gone, or after a new revision), or nothing when it isn't subscribed to the item's topic.
+fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Option<ServerMessage> {
     use CollectionEvent::Changed as Item;
     let (topic, message) = match change {
+        // A new revision changes which of the others the appliance is as at now (`same_as_now`), so
+        // the newest are sent again, as read now: read only for a client that follows them.
+        Changed::Revision(_) => {
+            return topics.contains(&Topic::Revisions).then(|| snapshot(engine, Topic::Revisions)).flatten();
+        }
         Changed::Device(item) => (Topic::Devices, ServerMessage::Devices(Item { item })),
         Changed::Devices(items) => (Topic::Devices, ServerMessage::Devices(CollectionEvent::Snapshot { items })),
         Changed::Group(item) => (Topic::Groups, ServerMessage::Groups(Item { item })),
         Changed::Wan(item) => (Topic::Wans, ServerMessage::Wans(Item { item })),
-        Changed::Revision(item) => (Topic::Revisions, ServerMessage::Revisions(Item { item })),
         Changed::Schedule(item) => (Topic::Schedules, ServerMessage::Schedules(Item { item })),
         Changed::Schedules(items) => (Topic::Schedules, ServerMessage::Schedules(CollectionEvent::Snapshot { items })),
         Changed::ConfirmWindow(Some(item)) => (Topic::ConfirmWindow, ServerMessage::ConfirmWindow(Item { item })),

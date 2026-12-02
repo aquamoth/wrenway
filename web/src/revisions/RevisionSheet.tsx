@@ -7,6 +7,11 @@
 // another change is pending, the rollback joins its confirm window. Rolling back leaves the sheet, and
 // the history under it shows the rollback at its top; a rollback the appliance refuses (with no
 // hardware to hand it to, say) shows why.
+//
+// When the router is already set up as at this revision (the appliance says so, `same_as_now`: a
+// later change was undone by hand, say), a rollback would change nothing, so it is ruled out: Roll
+// back is grayed out with the reason as its tooltip and accessible description, and the sheet says
+// the reason in place of what a rollback does, so it reads the same on a phone, with no hover.
 import { api } from '../api/client'
 import { useLive } from '../api/live'
 import type { SheetProps } from '../daily/sheets'
@@ -14,6 +19,9 @@ import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
 import { refuse } from '../ui/Refusal'
 import { madeWhenBy } from './RevisionRow'
+
+/** Why Roll back is ruled out, in the words the appliance refuses it with. */
+const ALREADY = 'Nothing would change: the router is already set up as at this revision.'
 
 async function rollBack(id: string) {
   const { error } = await api.POST('/api/v1/revisions/{id}/rollback', { params: { path: { id } } })
@@ -23,7 +31,8 @@ async function rollBack(id: string) {
 export function RevisionSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const revision = useLive('revisions')?.find((r) => r.id === id)
   if (!revision) return null
-  const action: Action = { label: `Roll back to revision ${id}`, primary: true, leaves: true, onClick: () => void rollBack(id) }
+  const ruledOut = revision.status.same_as_now ? ALREADY : undefined
+  const action: Action = { label: `Roll back to revision ${id}`, primary: true, leaves: true, ruledOut, onClick: () => void rollBack(id) }
   return (
     <BottomSheet open={open} onClose={onClose} label={`Revision ${id}`} actions={[action]}>
       <div className="flex items-center gap-3">
@@ -33,7 +42,7 @@ export function RevisionSheet({ id, open, onClose }: SheetProps & { id: string }
           <p className="text-xs text-slate-500">{madeWhenBy(revision)}</p>
         </div>
       </div>
-      <p className="mt-4 px-1 text-sm text-slate-600">Everything set since then goes back to how it was right after this change.</p>
+      <p className="mt-4 px-1 text-sm text-slate-600">{ruledOut ?? 'Everything set since then goes back to how it was right after this change.'}</p>
     </BottomSheet>
   )
 }

@@ -145,15 +145,24 @@ impl SqliteStore {
     }
 
     /// The revisions whose rows match `tail`, the end of the query (`WHERE …`, `ORDER BY …`), with
-    /// when, who and the summary: never the state they hold, which only a rollback needs.
+    /// when, who and the summary, and whether the appliance is as at each now: never the state they
+    /// hold, which only a rollback needs.
+    ///
+    /// Whether it is as at a revision now is told by the saved state's text, which is the same as the
+    /// revision's exactly when the states are: `serde_json` writes a `State` the same way every time,
+    /// and `save_revision` saves the one text as both. SQLite compares them where they lie, row by row
+    /// of those listed (a page at most), reading the current state's text once; no state is parsed.
     fn select_revisions(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<Revision>, StoreError> {
-        let sql = format!("SELECT id, made_at, account, via, summary FROM revisions {tail}");
+        let sql = format!(
+            "SELECT id, made_at, account, via, summary, document = (SELECT document FROM state WHERE id = 1)
+             FROM revisions {tail}"
+        );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
-            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-            .collect::<Result<Vec<(i64, String, Option<String>, Option<String>, String)>, _>>()?;
+            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            .collect::<Result<Vec<(i64, String, Option<String>, Option<String>, String, Option<bool>)>, _>>()?;
         rows.into_iter()
-            .map(|(id, made_at, account, via, summary)| {
+            .map(|(id, made_at, account, via, summary, same_as_now)| {
                 // Both are null for a revision the appliance made by itself.
                 let made_by = match (account, via) {
                     (Some(account), Some(via)) => {
@@ -163,7 +172,9 @@ impl SqliteStore {
                     }
                     _ => None,
                 };
-                let status = RevisionStatus { made_at: timestamp(&made_at)?, made_by, summary };
+                // Null with no state saved, which a store with revisions always has.
+                let same_as_now = same_as_now.unwrap_or(false);
+                let status = RevisionStatus { made_at: timestamp(&made_at)?, made_by, summary, same_as_now };
                 Ok(Revision { id: revision_id(id)?, status })
             })
             .collect()
@@ -292,7 +303,8 @@ impl Store for SqliteStore {
             }
         }
         tx.commit()?;
-        Ok(Revision { id: revision_id(id)?, status: made.clone() })
+        // Its state is the current one now, whatever `made` says.
+        Ok(Revision { id: revision_id(id)?, status: RevisionStatus { same_as_now: true, ..made.clone() } })
     }
 
     fn revisions(&self) -> Result<Vec<Revision>, StoreError> {
@@ -789,7 +801,12 @@ mod tests {
 
     /// A revision's when, who and summary: made at `at` by root through the web UI.
     fn made(at_text: &str, summary: &str) -> RevisionStatus {
-        RevisionStatus { made_at: at(at_text), made_by: Some(root_on_the_web()), summary: summary.into() }
+        RevisionStatus {
+            made_at: at(at_text),
+            made_by: Some(root_on_the_web()),
+            summary: summary.into(),
+            same_as_now: true,
+        }
     }
 
     fn activated() -> State {
@@ -830,12 +847,14 @@ mod tests {
                 status: RevisionStatus {
                     made_at: at("2030-01-01T10:00:00Z"),
                     made_by: Some(root_on_the_web()),
-                    summary: "Activated".into()
+                    summary: "Activated".into(),
+                    same_as_now: true,
                 },
             }
         );
         assert_eq!(two.id, RevisionId(2));
-        assert_eq!(store.revisions().unwrap(), vec![one, two]);
+        let one_now = Revision { status: RevisionStatus { same_as_now: false, ..one.status.clone() }, ..one };
+        assert_eq!(store.revisions().unwrap(), vec![one_now, two], "the appliance is no longer as at revision 1");
         assert_eq!(store.state().unwrap(), second);
         assert_eq!(store.revision_state(RevisionId(1)).unwrap(), Some(first), "each revision holds the whole state");
         assert_eq!(store.revision_state(RevisionId(2)).unwrap(), Some(second));
@@ -855,6 +874,32 @@ mod tests {
         assert_eq!(ids(store.latest_revisions(None, 10).unwrap()), [3, 2, 1]);
         let newest = &store.latest_revisions(None, 1).unwrap()[0];
         assert_eq!(newest.status, made("2030-01-01T10:00:00Z", "WAN on port 1"), "with when, who and the summary");
+    }
+
+    #[test]
+    fn a_listed_revision_says_whether_the_appliance_is_as_at_it_now() {
+        let mut store = SqliteStore::open_in_memory().unwrap();
+        let first = activated();
+        let mut moved = first.clone();
+        moved.wan_port = Some(4);
+        store.save_revision(&first, &made("2030-01-01T10:00:00Z", "Activated"), WindowAfter::Unchanged).unwrap();
+        store.save_revision(&moved, &made("2030-01-01T11:00:00Z", "WAN on port 4"), WindowAfter::Unchanged).unwrap();
+        let same = |store: &SqliteStore| {
+            store
+                .latest_revisions(None, 10)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.id.0, r.status.same_as_now))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(same(&store), [(2, true), (1, false)]);
+
+        // Moved back by hand: a new revision, whose state is revision 1's again, as read back from it.
+        let back = store.revision_state(RevisionId(1)).unwrap().unwrap();
+        store.save_revision(&back, &made("2030-01-01T12:00:00Z", "WAN on port 2"), WindowAfter::Unchanged).unwrap();
+
+        assert_eq!(same(&store), [(3, true), (2, false), (1, true)]);
+        assert_eq!(store.revisions_after(RevisionId(1)).unwrap()[0].status.same_as_now, false, "every list says it");
     }
 
     #[test]
@@ -1001,6 +1046,7 @@ mod tests {
             made_at: at("2030-01-01T11:01:30Z"),
             made_by: None,
             summary: "Reverted revision 2: nobody confirmed it".into(),
+            same_as_now: true,
         };
 
         let revert = store.save_revision(&activated(), &by_itself, WindowAfter::Closed).unwrap();

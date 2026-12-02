@@ -9,7 +9,9 @@
 // An action that sends a request (ui/send.ts) is grayed out and does nothing while the page can't
 // reach the router; once tapped, a spinner after its label says its request is pending, and the bar
 // takes no other tap that sends until it is answered or has failed. An action that sends nothing,
-// such as Done or Cancel, is `local`, as is any without `onClick`.
+// such as Done or Cancel, is `local`, as is any without `onClick`. An action the appliance would
+// refuse is `ruledOut` (docs/design/interaction.md: Ruled out, not refused): grayed out the same
+// way, doing nothing, with the reason as its tooltip and accessible description.
 import { Spinner } from './Spinner'
 import { blocked, useSend } from './send'
 import { cx } from './cx'
@@ -26,6 +28,8 @@ export type Action = {
   form?: string
   /** Its request is pending: for a button that submits a form, whose request the form sends. */
   pending?: boolean
+  /** Why a tap is ruled out, in the appliance's words: it is grayed out and does nothing; `undefined` while it isn't. */
+  ruledOut?: string
   /** It sends nothing to the appliance, so it works while the router can't be reached. */
   local?: boolean
   /** `go`: filled green, which only the final Activate is; `danger`: filled red, which only the last step of a factory reset or a restore is. */
@@ -39,7 +43,7 @@ export function ActionBar({ actions }: { actions: Action[] }) {
     <div className="flex flex-col gap-2">
       {[...group(false), ...group(true)].map((a) => {
         const sends = !a.local && (!!a.onClick || !!a.form)
-        const why = sends ? hint : undefined
+        const why = a.ruledOut ?? (sends ? hint : undefined)
         const busy = a.pending || pending === a.label
         return (
           <button

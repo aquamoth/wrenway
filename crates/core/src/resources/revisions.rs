@@ -47,6 +47,10 @@ pub struct RevisionStatus {
     /// What changed, in a few words, as the list of revisions shows it.
     #[schema(example = "Activated")]
     pub summary: String,
+    /// Whether the appliance is set up now exactly as at this revision: everything anyone set is as
+    /// it was then. Rolling back to it would change nothing, so it is refused. Always true of the
+    /// newest, and of an older one whose state a later change brought back.
+    pub same_as_now: bool,
 }
 
 /// Who made a change: the account, and the kind of client it came through.

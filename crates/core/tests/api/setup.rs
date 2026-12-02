@@ -114,7 +114,8 @@ async fn activate_with_no_wan_and_no_internet_makes_revision_1_with_when_who_and
         "status": {
             "made_at": "2030-01-01T00:00:00Z",
             "made_by": { "account": "root", "via": "web" },
-            "summary": "Activated"
+            "summary": "Activated",
+            "same_as_now": true
         }
     });
     assert_eq!(answer, (201, revision));

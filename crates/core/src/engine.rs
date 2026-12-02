@@ -1006,7 +1006,8 @@ impl Engine {
             // First boot is over: nobody drives setup, and the device that did is routed as its
             // group says, in Home unless someone moved it.
             state.driving_setup = None;
-            let made = RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into() };
+            let made =
+                RevisionStatus { made_at, made_by: Some(made_by), summary: "Activated".into(), same_as_now: true };
             let revision = store.save_revision(&state, &made, WindowAfter::Unchanged)?;
             // Announced once saved, as `commit` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
@@ -1610,6 +1611,7 @@ impl Engine {
             made_at: now,
             made_by: Some(Author { account: AccountId::root(), via: Via::Web }),
             summary: "Restored a configuration".into(),
+            same_as_now: true,
         };
         let revision = store.save_revision(&state, &made, WindowAfter::Pending { deadline: now + CONFIRM_WITHIN })?;
         self.restoring().window = true;
@@ -1875,7 +1877,7 @@ impl Engine {
         match stamp {
             None => store.save_state(state)?,
             Some(Stamp { made_at, made_by }) => {
-                let made = RevisionStatus { made_at, made_by: Some(made_by), summary };
+                let made = RevisionStatus { made_at, made_by: Some(made_by), summary, same_as_now: true };
                 // A risky change opens the window. While one is open, every change joins it, risky
                 // or not: a revert returns to the last confirmed revision, so it takes back every
                 // change made since, and each one gets the full 90 seconds to be confirmed.
@@ -1931,8 +1933,8 @@ impl Engine {
             (store.state()?, store.revision_state(to)?.ok_or_else(|| no_revision(to))?)
         };
         if state == before {
-            let message =
-                format!("The appliance is as it was at revision {} already: there is nothing to roll back.", to.0);
+            // The page rules it out, by the revision's `same_as_now`; this is the backstop.
+            let message = format!("Nothing would change: the router is already set up as at revision {}.", to.0);
             return Err(Refusal::invalid("already_there", message).into());
         }
         let summary = format!("Rolled back to revision {}", to.0);
@@ -2034,7 +2036,7 @@ impl Engine {
                 .ok_or_else(|| StoreError::new(format!("revision {} to revert to is gone", reverts_to.0)))?;
             let last = window.status.revisions.last().map_or(window.id, |revision| revision.id);
             let summary = revert_summary(window.id, last, why);
-            let made = RevisionStatus { made_at: at, made_by: None, summary };
+            let made = RevisionStatus { made_at: at, made_by: None, summary, same_as_now: true };
             (store.state()?, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?)
         };
         let mut changed = vec![Changed::Revision(revision), Changed::ConfirmWindow(None)];
@@ -3678,6 +3680,7 @@ mod tests {
                 made_at: "2031-06-07T08:09:10Z".parse().unwrap(),
                 made_by: Some(Author { account: AccountId::root(), via: Via::Web }),
                 summary: "Activated".into(),
+                same_as_now: true,
             },
         };
         assert_eq!(revision, expected);
@@ -3929,6 +3932,11 @@ mod tests {
 
         engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
         engine.update_group(&GroupId::home(), &rename_group("Home"), root_on_the_web(), None).await.unwrap();
+        eprintln!("NOW {}", serde_json::to_string(&engine.store().state().unwrap()).unwrap());
+        eprintln!(
+            "TWO {}",
+            serde_json::to_string(&engine.store().revision_state(RevisionId(2)).unwrap().unwrap()).unwrap()
+        );
 
         assert_eq!(summaries(&engine), ["Activated"]);
     }
@@ -4995,6 +5003,7 @@ mod tests {
             made_at: utc("2030-01-07T12:01:30Z"),
             made_by: None,
             summary: "Reverted revision 4: nobody confirmed it".into(),
+            same_as_now: true,
         };
         assert_eq!(revert, Revision { id: RevisionId(5), status: by_itself });
         let announced: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
@@ -5075,6 +5084,7 @@ mod tests {
             made_at: utc("2030-01-07T12:00:10Z"),
             made_by: None,
             summary: "Reverted revision 3: the appliance restarted before it was confirmed".into(),
+            same_as_now: true,
         };
         assert_eq!(revert, Revision { id: RevisionId(4), status: by_itself });
     }
@@ -5184,8 +5194,32 @@ mod tests {
 
         assert_eq!((missing.kind, missing.code()), (RefusalKind::NotFound, "no_such_revision"));
         assert_eq!((there.kind, there.code()), (RefusalKind::Invalid, "already_there"));
+        assert_eq!(there.message(), "Nothing would change: the router is already set up as at revision 3.");
         assert_eq!(summaries(&engine).len(), 3);
         assert_eq!(engine.confirm_window().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_change_undone_by_hand_leaves_the_appliance_as_at_the_revision_before_it_which_is_listed_so() {
+        let (engine, _mock, tablet) = with_three_revisions().await;
+        let same = |engine: &Engine| {
+            engine
+                .latest_revisions(None)
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.id.0, r.status.same_as_now))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(same(&engine), [(3, true), (2, false), (1, false)]);
+
+        engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
+        engine.update_device(&tablet, &rename("tablet"), root_on_the_web(), None).await.unwrap();
+
+        assert_eq!(same(&engine), [(5, true), (4, false), (3, true), (2, false), (1, false)]);
+        let Err(Error::Refused(there)) = engine.roll_back(RevisionId(3), root_on_the_web(), None).await else {
+            panic!("rolled back to where it is")
+        };
+        assert_eq!(there.message(), "Nothing would change: the router is already set up as at revision 3.");
     }
 
     #[tokio::test]
@@ -5372,6 +5406,7 @@ mod tests {
             made_at: utc("2030-01-07T12:02:30Z"),
             made_by: None,
             summary: "Reverted revisions 4 and 5: nobody confirmed them".into(),
+            same_as_now: true,
         };
         assert_eq!(revert, Revision { id: RevisionId(6), status: by_itself });
     }

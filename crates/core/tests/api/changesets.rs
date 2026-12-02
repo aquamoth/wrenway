@@ -19,9 +19,18 @@ async fn with_the_tablet_at_home(core: &TestCore) -> String {
     path
 }
 
-/// A revision as clients see it, made by root through the web UI at `made_at`.
-fn by_root(id: &str, made_at: &str, summary: &str) -> Value {
-    json!({ "id": id, "status": { "made_at": made_at, "made_by": { "account": "root", "via": "web" }, "summary": summary } })
+/// A revision as clients see it, made by root through the web UI at `made_at`; `same_as_now` when the
+/// appliance is as at it now, as at the newest.
+fn by_root(id: &str, made_at: &str, summary: &str, same_as_now: bool) -> Value {
+    let made_by = json!({ "account": "root", "via": "web" });
+    json!({ "id": id, "status": { "made_at": made_at, "made_by": made_by, "summary": summary, "same_as_now": same_as_now } })
+}
+
+/// The newest revision the `revisions` topic sent among `heard`: it sends them all again with each new one.
+fn newest_heard(heard: &[Value]) -> &Value {
+    let sent =
+        heard.iter().find(|m| m["topic"] == "revisions" && m["kind"] == "snapshot").expect("the revisions were sent");
+    &sent["items"][0]
 }
 
 /// The window the rollback to revision 1 opens, as revision 3.
@@ -29,7 +38,7 @@ fn rollback_window() -> Value {
     json!({
         "id": "3",
         "status": {
-            "revisions": [by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1")],
+            "revisions": [by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1", true)],
             "reverts_to": "2",
             "deadline": "2030-01-01T00:01:30+00:00"
         }
@@ -107,11 +116,11 @@ async fn with_no_confirm_it_reverts_at_its_deadline_by_the_hals_clock_and_every_
 
     let revert = json!({
         "id": "4",
-        "status": { "made_at": "2030-01-01T00:01:30Z", "made_by": null, "summary": "Reverted revision 3: nobody confirmed it" }
+        "status": { "made_at": "2030-01-01T00:01:30Z", "made_by": null, "summary": "Reverted revision 3: nobody confirmed it", "same_as_now": true }
     });
     for live in [&mut first, &mut second] {
         let heard = [live.next().await, live.next().await];
-        assert!(heard.contains(&json!({ "topic": "revisions", "kind": "changed", "item": revert })), "{heard:?}");
+        assert_eq!(newest_heard(&heard), &revert, "{heard:?}");
         assert!(heard.contains(&json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] })), "{heard:?}");
     }
     assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
@@ -183,8 +192,8 @@ fn joined_window() -> Value {
         "id": "3",
         "status": {
             "revisions": [
-                by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1"),
-                by_root("4", "2030-01-01T00:01:00Z", "Renamed access group \"Home\" to \"Family\"")
+                by_root("3", "2030-01-01T00:00:00Z", "Rolled back to revision 1", false),
+                by_root("4", "2030-01-01T00:01:00Z", "Renamed access group \"Home\" to \"Family\"", true)
             ],
             "reverts_to": "2",
             "deadline": "2030-01-01T00:02:30+00:00"
@@ -248,12 +257,13 @@ async fn with_no_confirm_every_change_in_the_window_reverts_together_at_its_last
         "status": {
             "made_at": "2030-01-01T00:02:30Z",
             "made_by": null,
-            "summary": "Reverted revisions 3 and 4: nobody confirmed them"
+            "summary": "Reverted revisions 3 and 4: nobody confirmed them",
+            "same_as_now": true
         }
     });
     for live in [&mut first, &mut second] {
         let heard = [live.next().await, live.next().await];
-        assert!(heard.contains(&json!({ "topic": "revisions", "kind": "changed", "item": revert })), "{heard:?}");
+        assert_eq!(newest_heard(&heard), &revert, "{heard:?}");
         assert!(heard.contains(&json!({ "topic": "confirm_window", "kind": "snapshot", "items": [] })), "{heard:?}");
         assert!(live.is_quiet().await, "one revert, for both changes");
     }
@@ -336,7 +346,7 @@ async fn a_changeset_applies_all_its_operations_as_one_revision_and_every_subscr
 
     let summary = "Renamed device \"tablet\" to \"Kitchen tablet\" and moved it to Home; \
                    Paused access group \"Visitors\"; Created schedule \"Lunch\"";
-    let revision = by_root("2", "2030-01-01T00:00:00Z", summary);
+    let revision = by_root("2", "2030-01-01T00:00:00Z", summary, true);
     assert_eq!((status, &applied["status"]), (201, &json!({ "revision": revision, "pending": null })));
     let (_, revisions) = core.get("/api/v1/revisions").await;
     assert_eq!(revisions["items"].as_array().unwrap().len(), 2, "one revision for them all");
@@ -547,7 +557,7 @@ async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_
     let window = json!({
         "id": "2",
         "status": {
-            "revisions": [by_root("2", "2030-01-01T00:00:00Z", summary)],
+            "revisions": [by_root("2", "2030-01-01T00:00:00Z", summary, true)],
             "reverts_to": "1",
             "deadline": "2030-01-01T00:01:30+00:00"
         }

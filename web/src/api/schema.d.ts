@@ -1936,6 +1936,12 @@ export interface components {
             made_at: string;
             made_by?: components["schemas"]["Author"] | null;
             /**
+             * @description Whether the appliance is set up now exactly as at this revision: everything anyone set is as
+             *     it was then. Rolling back to it would change nothing, so it is refused. Always true of the
+             *     newest, and of an older one whose state a later change brought back.
+             */
+            same_as_now: boolean;
+            /**
              * @description What changed, in a few words, as the list of revisions shows it.
              * @example Activated
              */

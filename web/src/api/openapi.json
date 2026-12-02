@@ -4566,7 +4566,8 @@
         "type": "object",
         "required": [
           "made_at",
-          "summary"
+          "summary",
+          "same_as_now"
         ],
         "properties": {
           "made_at": {
@@ -4584,6 +4585,10 @@
                 "type": "null"
               }
             ]
+          },
+          "same_as_now": {
+            "type": "boolean",
+            "description": "Whether the appliance is set up now exactly as at this revision: everything anyone set is as\nit was then. Rolling back to it would change nothing, so it is refused. Always true of the\nnewest, and of an older one whose state a later change brought back."
           },
           "summary": {
             "type": "string",

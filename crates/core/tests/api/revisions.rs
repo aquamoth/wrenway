@@ -3,16 +3,25 @@ use serde_json::{Value, json};
 use crate::support::{PASSWORD, TestCore};
 
 /// A revision as the list has it: when (the mock HAL's clock stands at 2030-01-01T00:00:00Z), who
-/// (root, through the web UI) and what changed. Never the whole state it holds.
+/// (root, through the web UI) and what changed, and that the appliance is no longer as at it. Never
+/// the whole state it holds.
 fn revision(id: &str, summary: &str) -> Value {
     json!({
         "id": id,
         "status": {
             "made_at": "2030-01-01T00:00:00Z",
             "made_by": { "account": "root", "via": "web" },
-            "summary": summary
+            "summary": summary,
+            "same_as_now": false
         }
     })
+}
+
+/// [`revision`] of one the appliance is as at now, such as the newest.
+fn as_now(id: &str, summary: &str) -> Value {
+    let mut revision = revision(id, summary);
+    revision["status"]["same_as_now"] = json!(true);
+    revision
 }
 
 /// An activated appliance with a device, `tablet`, renamed, and Home renamed: three revisions.
@@ -25,7 +34,7 @@ async fn with_three_revisions(core: &TestCore) {
 
 fn three_revisions_newest_first() -> Vec<Value> {
     vec![
-        revision("3", "Renamed access group \"Home\" to \"Family\""),
+        as_now("3", "Renamed access group \"Home\" to \"Family\""),
         revision("2", "Renamed device \"tablet\" to \"Kitchen tablet\""),
         revision("1", "Activated"),
     ]
@@ -96,7 +105,7 @@ async fn the_revisions_survive_a_restart_of_the_core() {
 }
 
 #[tokio::test]
-async fn a_subscription_sends_the_revisions_newest_first_and_then_each_new_one() {
+async fn a_subscription_sends_the_revisions_newest_first_and_all_of_them_again_with_each_new_one() {
     let core = TestCore::activated().await;
     let tablet = core.report_lease("02:00:00:00:00:01", "tablet").await;
     let mut live = core.live().await;
@@ -104,13 +113,42 @@ async fn a_subscription_sends_the_revisions_newest_first_and_then_each_new_one()
     live.subscribe("revisions").await;
     assert_eq!(
         live.next().await,
-        json!({ "topic": "revisions", "kind": "snapshot", "items": [revision("1", "Activated")] })
+        json!({ "topic": "revisions", "kind": "snapshot", "items": [as_now("1", "Activated")] })
     );
 
     let path = format!("/api/v1/devices/{}", tablet["id"].as_str().unwrap());
     core.patch(&path, json!({ "spec": { "group": "home" } })).await;
 
-    let new = revision("2", "Moved device \"tablet\" to Home");
-    assert_eq!(live.next().await, json!({ "topic": "revisions", "kind": "changed", "item": new }));
+    // Revision 1 is no longer how the appliance is: the client hears it, with the new one.
+    let items = [as_now("2", "Moved device \"tablet\" to Home"), revision("1", "Activated")];
+    assert_eq!(live.next().await, json!({ "topic": "revisions", "kind": "snapshot", "items": items }));
     assert!(live.is_quiet().await, "nothing else for this topic");
+}
+
+#[tokio::test]
+async fn a_change_undone_by_hand_lists_the_revision_before_it_as_how_the_appliance_is_and_a_rollback_to_it_is_refused()
+{
+    let core = TestCore::activated().await;
+    with_three_revisions(&core).await;
+    assert_eq!(core.patch("/api/v1/groups/home", json!({ "spec": { "name": "Ash" } })).await.0, 200);
+    assert_eq!(core.patch("/api/v1/groups/home", json!({ "spec": { "name": "Family" } })).await.0, 200);
+
+    let (_, list) = core.get("/api/v1/revisions").await;
+    let (status, error) = core.post("/api/v1/revisions/3/rollback", json!({})).await;
+
+    let same: Vec<_> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["id"].clone(), r["status"]["same_as_now"].clone()))
+        .collect();
+    assert_eq!(
+        same,
+        [("5", true), ("4", false), ("3", true), ("2", false), ("1", false)].map(|(id, same)| (json!(id), json!(same)))
+    );
+    let refusal = json!({
+        "code": "already_there",
+        "message": "Nothing would change: the router is already set up as at revision 3."
+    });
+    assert_eq!((status, error), (422, refusal));
 }

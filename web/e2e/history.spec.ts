@@ -93,3 +93,53 @@ test('a change made on the phone is in its history, and the history survives a r
   const rows = await openHistory(page)
   await expect(rows).toHaveText([/^Revision 2 Renamed device "tablet" to "Kitchen tablet"/, /^Revision 1 Activated/])
 })
+
+/** What a sheet says, and Roll back's tooltip, when the router is already as at its revision. */
+const ALREADY = 'Nothing would change: the router is already set up as at this revision.'
+
+test('Roll back is ruled out for a revision the router is already set up as, such as after a change undone by hand', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
+  // Revisions 3 to 5: Home renamed "Family", then "Ash", then "Family" again, which undoes 4 by hand.
+  for (const name of ['Family', 'Ash', 'Family']) {
+    await testbed.request('PATCH', '/api/v1/groups/home', { spec: { name } })
+  }
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  const rows = await openHistory(page)
+  await expect(rows).toHaveCount(5)
+  const sheet = (id: string) => page.getByRole('dialog', { name: `Revision ${id}` })
+  const rollBack = (id: string) => sheet(id).getByRole('button', { name: `Roll back to revision ${id}` })
+  const open = (id: string) => rows.filter({ has: page.getByText(new RegExp(`^Revision ${id}$`)) }).getByRole('button').click()
+
+  await open('3')
+
+  // Once the sheet is up: it slides up from below the screen.
+  await expect(rollBack('3')).toBeInViewport()
+  await expect(rollBack('3')).toHaveAttribute('aria-disabled', 'true')
+  await expect(rollBack('3')).toHaveAccessibleDescription(ALREADY)
+  await expect(sheet('3'), 'said in the sheet too, for a phone, which has no hover').toContainText(ALREADY)
+  await page.screenshot({ path: test.info().outputPath('rollback-ruled-out.png') })
+  // Forced: Playwright waits for a control that is aria-disabled to be enabled before it taps it, as
+  // lockout.spec.ts does.
+  await rollBack('3').click({ force: true })
+  await expect(sheet('3'), 'a tap does nothing').toBeVisible()
+  await expect(rows).toHaveCount(5)
+  await page.keyboard.press('Escape')
+  await expect(sheet('3')).toBeHidden()
+
+  await open('4')
+  await expect(rollBack('4')).not.toHaveAttribute('aria-disabled')
+  await expect(sheet('4')).toContainText('Everything set since then goes back to how it was right after this change.')
+  await rollBack('4').click()
+  await expect(rows.first()).toHaveText(/^Revision 6 Rolled back to revision 4/)
+
+  // The history heard which revisions the router is as at now.
+  await open('4')
+  await expect(rollBack('4')).toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Escape')
+  await expect(sheet('4')).toBeHidden()
+  await open('3')
+  await expect(rollBack('3')).not.toHaveAttribute('aria-disabled')
+})

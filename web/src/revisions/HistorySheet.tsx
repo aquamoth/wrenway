@@ -2,7 +2,8 @@
 // a revision; the list of them is the appliance's activity log, and there is no other. Each but the
 // newest opens its own sheet over this one, which rolls back to it.
 //
-// It shows what the `revisions` topic sends: the newest page of them, and each new one as it is made.
+// It shows what the `revisions` topic sends: the newest page of them, sent again with each new one, which
+// changes which of them the router is set up as now (`same_as_now`: such a one's sheet rules out Roll back).
 import { useLive } from '../api/live'
 import { useOpenSheet, type SheetProps } from '../daily/sheets'
 import { BottomSheet } from '../ui/BottomSheet'
