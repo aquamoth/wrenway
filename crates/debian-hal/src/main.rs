@@ -95,8 +95,8 @@ mod linux {
         let ports = runtime.as_ref().map(|dir| dir.join("ports.conf"));
         let hal = DebianHal::new(table(&cli.ports, ports.as_deref())?, interfaces::SYSFS);
         let hal = {
-            let box_id = this_box(&hal.ports());
-            hal.on_box(box_id)
+            let (box_id, model) = this_box(&hal.ports());
+            hal.on_box(box_id, model)
         };
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&hal.ports()));
 
@@ -164,21 +164,31 @@ mod linux {
         }
     }
 
-    /// Which box this is ([`box_id`]): from its machine ID, which the image takes from the firmware's
-    /// UUID, or else from the hardware address of its first built-in NIC; empty when neither tells.
-    fn this_box(ports: &[Port]) -> String {
-        let machine = std::fs::read_to_string("/etc/machine-id").ok().and_then(|text| box_id::from_machine_id(&text));
-        let nic = || {
-            ports.iter().filter(|p| matches!(p.nic, Nic::Pci(_))).find_map(|p| {
-                let interface = p.interface.as_deref()?;
-                let path = Path::new(interfaces::SYSFS).join("class/net").join(interface).join("address");
-                box_id::from_hardware_address(&std::fs::read_to_string(path).ok()?)
-            })
-        };
-        machine.or_else(nic).unwrap_or_else(|| {
-            tracing::warn!("neither a machine ID nor a built-in NIC tells which box this is");
+    /// Which box this is ([`box_id`]): its id, from the firmware's UUID, else the hardware address of
+    /// its first built-in NIC, else its machine ID (empty when none tells), and its model, as the
+    /// firmware names it.
+    fn this_box(ports: &[Port]) -> (String, String) {
+        let sysfs = Path::new(interfaces::SYSFS);
+        let read = |path: &Path| std::fs::read_to_string(path).ok();
+        let nics: Vec<String> = ports
+            .iter()
+            .filter(|p| matches!(p.nic, Nic::Pci(_)))
+            .filter_map(|p| read(&sysfs.join("class/net").join(p.interface.as_deref()?).join("address")))
+            .collect();
+        let id = box_id::choose(
+            read(&sysfs.join(box_id::PRODUCT_UUID)).as_deref(),
+            &nics,
+            read(Path::new("/etc/machine-id")).as_deref(),
+        )
+        .unwrap_or_else(|| {
+            tracing::warn!("neither the firmware, a built-in NIC nor a machine ID tells which box this is");
             String::new()
-        })
+        });
+        let model = box_id::model(
+            read(&sysfs.join(box_id::SYS_VENDOR)).as_deref(),
+            read(&sysfs.join(box_id::PRODUCT_NAME)).as_deref(),
+        );
+        (id, model)
     }
 
     fn describe(ports: &[Port]) -> String {

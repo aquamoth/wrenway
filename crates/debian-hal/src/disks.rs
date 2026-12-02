@@ -16,7 +16,7 @@
 use std::path::Path;
 
 use serde::Deserialize;
-use wrenway_hal::Disk;
+use wrenway_hal::{Disk, Transport};
 
 /// `lsblk`'s arguments: every block device as a tree, sizes in bytes, the columns read here.
 pub const LSBLK: [&str; 5] = [
@@ -109,7 +109,7 @@ pub fn listed(
                 model: d.model.clone().unwrap_or_default().trim().to_owned(),
                 size_bytes: d.size,
                 serial: d.serial.clone().unwrap_or_default().trim().to_owned(),
-                transport: d.tran.clone().unwrap_or_default(),
+                transport: transport(d.tran.as_deref()),
                 bus_position: d.maj_min.as_deref().and_then(&bus_position).unwrap_or_default(),
                 device_path: d.path.clone().unwrap_or_else(|| format!("/dev/{}", d.name)),
                 removable: d.rm,
@@ -118,6 +118,20 @@ pub fn listed(
             }
         })
         .collect()
+}
+
+/// How a disk is attached, from `lsblk`'s `TRAN`: `nvme`, `sata` or `ata`, `scsi` or `sas`, `usb`, `mmc`,
+/// `virtio`, or another.
+pub fn transport(tran: Option<&str>) -> Transport {
+    match tran.unwrap_or_default() {
+        "nvme" => Transport::Nvme,
+        "sata" | "ata" => Transport::Sata,
+        "scsi" | "sas" => Transport::Scsi,
+        "usb" => Transport::Usb,
+        "mmc" => Transport::Mmc,
+        "virtio" => Transport::Virtio,
+        _ => Transport::Other,
+    }
 }
 
 /// The disk `/usr` is on, by its kernel name, through sysfs (`sys`, normally `/sys`), as the image's
@@ -243,7 +257,7 @@ mod tests {
                 model: "Example NVMe 500GB".into(),
                 size_bytes: 500_107_862_016,
                 serial: "EXN123".into(),
-                transport: "nvme".into(),
+                transport: Transport::Nvme,
                 bus_position: "pci-0000:01:00.0-nvme-1".into(),
                 device_path: "/dev/nvme0n1".into(),
                 removable: false,
@@ -252,7 +266,7 @@ mod tests {
             }
         );
         assert!(disks[0].boot, "/usr is on the stick, which a live box made read-only");
-        assert!(disks[0].removable && disks[0].transport == "usb");
+        assert!(disks[0].removable && disks[0].transport == Transport::Usb);
         let offered: Vec<&str> = disks.iter().filter(|d| d.can_take_an_install()).map(|d| d.id.as_str()).collect();
         assert_eq!(offered, ["nvme0n1"], "not the stick, not the small eMMC");
     }
@@ -300,6 +314,15 @@ mod tests {
 
         assert_eq!(installed.blockdevices[0].esp().as_deref(), Some("/dev/sda1"));
         assert_eq!(installed.blockdevices[1].esp(), None);
+    }
+
+    #[test]
+    fn the_transport_is_lsblks_with_older_names_folded_in() {
+        assert_eq!(transport(Some("ata")), Transport::Sata);
+        assert_eq!(transport(Some("sas")), Transport::Scsi);
+        assert_eq!(transport(Some("usb")), Transport::Usb);
+        assert_eq!(transport(Some("iscsi")), Transport::Other);
+        assert_eq!(transport(None), Transport::Other, "lsblk can't tell");
     }
 
     #[test]

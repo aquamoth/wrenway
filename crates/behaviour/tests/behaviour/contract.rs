@@ -13,7 +13,11 @@ async fn the_handshake_names_this_contract_the_ports_1_to_3_and_the_box() {
 
     assert_eq!(handshake.contract_version, CONTRACT_VERSION);
     assert_eq!(handshake.ports, [1, 2, 3]);
-    assert_eq!(handshake.box_id.len(), 32, "an id of 128 bits, from the container's machine ID or its NIC");
+    assert_eq!(
+        handshake.box_id.len(),
+        32,
+        "an id of 128 bits, from the firmware UUID, a built-in NIC or the container's machine ID"
+    );
 }
 
 #[tokio::test]

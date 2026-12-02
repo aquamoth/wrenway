@@ -12,7 +12,7 @@
 
 use std::cmp::Ordering;
 
-use wrenway_hal::Disk;
+use wrenway_hal::{Disk, Transport};
 
 use crate::resources::InstallDisk;
 
@@ -40,19 +40,19 @@ pub fn offered(disks: &[Disk]) -> Vec<InstallDisk> {
 /// The model and the size, or how it is attached and the size when it reports no model.
 fn plain_name(disk: &Disk) -> String {
     let model = disk.model.trim();
-    let what = if model.is_empty() { attached(&disk.transport) } else { model };
+    let what = if model.is_empty() { attached(disk.transport) } else { model };
     format!("{what} {}", size(disk.size_bytes))
 }
 
 /// What a disk with no model is called, by how it is attached.
-fn attached(transport: &str) -> &'static str {
+fn attached(transport: Transport) -> &'static str {
     match transport {
-        "nvme" => "NVMe disk",
-        "sata" | "ata" => "SATA disk",
-        "mmc" => "eMMC disk",
-        "virtio" => "Virtual disk",
-        "scsi" | "sas" => "SCSI disk",
-        _ => "Disk",
+        Transport::Nvme => "NVMe disk",
+        Transport::Sata => "SATA disk",
+        Transport::Mmc => "eMMC disk",
+        Transport::Virtio => "Virtual disk",
+        Transport::Scsi => "SCSI disk",
+        Transport::Usb | Transport::Other => "Disk",
     }
 }
 
@@ -128,7 +128,7 @@ mod tests {
             model: model.into(),
             size_bytes,
             serial: format!("SN-{id}"),
-            transport: "nvme".into(),
+            transport: Transport::Nvme,
             bus_position: bus_position.into(),
             device_path: format!("/dev/{id}"),
             removable: false,
@@ -144,7 +144,7 @@ mod tests {
     /// The install stick the box runs from, on USB.
     fn stick() -> Disk {
         Disk {
-            transport: "usb".into(),
+            transport: Transport::Usb,
             boot: true,
             removable: true,
             ..disk("sda", "Example Stick", 1_000_000_000, "pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0")
@@ -210,8 +210,9 @@ mod tests {
     #[test]
     fn a_disk_with_no_model_is_named_by_how_it_is_attached() {
         let nvme = disk("nvme0n1", "  ", 500_107_862_016, "");
-        let virtio = Disk { transport: "virtio".into(), ..disk("vda", "", 34_359_738_368, "pci-0000:00:04.0") };
-        let unknown = Disk { transport: String::new(), serial: String::new(), ..disk("sdx", "", 64_000_000_000, "") };
+        let virtio = Disk { transport: Transport::Virtio, ..disk("vda", "", 34_359_738_368, "pci-0000:00:04.0") };
+        let unknown =
+            Disk { transport: Transport::Other, serial: String::new(), ..disk("sdx", "", 64_000_000_000, "") };
 
         assert_eq!(names(&[nvme, virtio.clone()]), ["NVMe disk 500 GB", "Virtual disk 34 GB"]);
         assert_eq!(offered(&[unknown])[0].name, "Disk 64 GB");
@@ -228,7 +229,7 @@ mod tests {
 
         assert_eq!(names(&[stick(), internal]), ["Example NVMe 500 GB"]);
         assert_eq!(
-            names(&[Disk { transport: "nvme".into(), removable: false, ..stick() }]),
+            names(&[Disk { transport: Transport::Nvme, removable: false, ..stick() }]),
             Vec::<String>::new(),
             "booted from, whatever the bus"
         );
@@ -236,8 +237,8 @@ mod tests {
 
     #[test]
     fn a_usb_disk_or_a_removable_one_is_never_offered_however_big() {
-        let usb = Disk { transport: "usb".into(), ..disk("sdb", "Example Portable", 2_000_398_934_016, "") };
-        let card = Disk { transport: "mmc".into(), removable: true, ..disk("mmcblk1", "SD64G", 64_000_000_000, "") };
+        let usb = Disk { transport: Transport::Usb, ..disk("sdb", "Example Portable", 2_000_398_934_016, "") };
+        let card = Disk { transport: Transport::Mmc, removable: true, ..disk("mmcblk1", "SD64G", 64_000_000_000, "") };
 
         assert_eq!(names(&[usb, card]), Vec::<String>::new());
     }

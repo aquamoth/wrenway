@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use wrenway_hal::{Disk, mock::Call};
+use wrenway_hal::{Disk, Transport, mock::Call};
 
 use crate::support::{PASSWORD, TestCore};
 
@@ -16,7 +16,7 @@ fn disk(id: &str, model: &str, bus_position: &str) -> Disk {
         model: model.into(),
         size_bytes: 500_107_862_016,
         serial: format!("SN-{id}"),
-        transport: "nvme".into(),
+        transport: Transport::Nvme,
         bus_position: bus_position.into(),
         device_path: format!("/dev/{id}"),
         removable: false,
@@ -27,7 +27,7 @@ fn disk(id: &str, model: &str, bus_position: &str) -> Disk {
 
 /// The install stick the box runs from.
 fn stick() -> Disk {
-    Disk { transport: "usb".into(), boot: true, size_bytes: 1_000_000_000, ..disk("sda", "Example Stick", "usb") }
+    Disk { transport: Transport::Usb, boot: true, size_bytes: 1_000_000_000, ..disk("sda", "Example Stick", "usb") }
 }
 
 /// The box's own disk.

@@ -65,7 +65,7 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
     let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
     engine.is_on_box(Origin {
         id: handshake.box_id.clone(),
-        product: handshake.product.clone(),
+        model: handshake.model.clone(),
         ports: handshake.ports.clone(),
     });
     engine.connected(hal, handshake.ports.clone()).await.map_err(ConnectError::Failed)?;

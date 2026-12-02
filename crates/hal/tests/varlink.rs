@@ -84,6 +84,7 @@ async fn eventually<F: Fn() -> bool>(what: &str, f: F) {
 async fn the_handshake_tells_the_contract_version_the_product_and_the_box() {
     let mock = MockHal::new();
     mock.set_box_id("fedcba9876543210fedcba9876543210");
+    mock.set_model("Example Corp Example Box");
     let served = Served::start(mock);
 
     let handshake = served.client().handshake().await.unwrap();
@@ -91,6 +92,7 @@ async fn the_handshake_tells_the_contract_version_the_product_and_the_box() {
     assert_eq!(handshake.contract_version, CONTRACT_VERSION);
     assert_eq!(handshake.product, "mock HAL");
     assert_eq!(handshake.box_id, "fedcba9876543210fedcba9876543210");
+    assert_eq!(handshake.model, "Example Corp Example Box");
 }
 
 #[tokio::test]
@@ -652,7 +654,7 @@ fn disk(id: &str, boot: bool) -> Disk {
         model: "Example NVMe".into(),
         size_bytes: 500_107_862_016,
         serial: "EX123".into(),
-        transport: if boot { "usb".into() } else { "nvme".into() },
+        transport: if boot { wrenway_hal::Transport::Usb } else { wrenway_hal::Transport::Nvme },
         bus_position: "pci-0000:01:00.0-nvme-1".into(),
         device_path: format!("/dev/{id}"),
         removable: false,

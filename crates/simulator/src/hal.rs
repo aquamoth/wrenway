@@ -13,6 +13,9 @@ use wrenway_hal::{
 
 use crate::world::{self, Power, World};
 
+/// The box's model, as the simulator's handshake names it: a configuration file made on it records it.
+pub const MODEL: &str = "Simulated box";
+
 pub struct SimHal {
     pub world: Arc<World>,
     pub contract_version: u32,
@@ -29,6 +32,7 @@ impl Hal for SimHal {
             product: "wrenway-simulator".into(),
             ports: world::PORTS.collect(),
             box_id: self.box_id.clone(),
+            model: MODEL.into(),
             live: self.world.live(),
         })
     }

@@ -22,10 +22,9 @@ pub struct Disk {
     // Its serial number; empty when it reports none.
     #[serde(default)]
     pub serial: String,
-    // How it is attached, as the OS names it: `nvme`, `sata`, `usb`, `mmc`, `virtio`, …; empty
-    // when the OS can't tell.
+    // How it is attached; `other` when the OS can't tell, or names a way this contract doesn't.
     #[serde(default)]
-    pub transport: String,
+    pub transport: Transport,
     // Where it is on the board: the path of buses to it, such as `pci-0000:01:00.0-nvme-1`. Two
     // disks sort by it in the order of their places on the board.
     #[serde(default)]
@@ -45,12 +44,35 @@ pub struct Disk {
     pub boot: bool,
 }
 
+/// How a disk is attached to the box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum Transport {
+    /// NVMe, on PCI Express.
+    Nvme,
+    /// SATA, or older ATA.
+    Sata,
+    /// SCSI or SAS.
+    Scsi,
+    /// USB: never offered for an install.
+    Usb,
+    /// An SD card or eMMC.
+    Mmc,
+    /// A virtual machine's disk.
+    Virtio,
+    /// Any other way, or one the OS can't tell.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 impl Disk {
     /// Whether an install may use it: never the disk the box runs from, nor a USB disk or one that
     /// says it is removable, nor one smaller than [`SMALLEST_DISK_BYTES`]. The core offers only
     /// these, and a HAL installs onto no other.
     pub fn can_take_an_install(&self) -> bool {
-        !self.boot && !self.removable && self.transport != "usb" && self.size_bytes >= SMALLEST_DISK_BYTES
+        !self.boot && !self.removable && self.transport != Transport::Usb && self.size_bytes >= SMALLEST_DISK_BYTES
     }
 }
 
@@ -86,7 +108,7 @@ mod tests {
             model: "Example NVMe".into(),
             size_bytes: 500_107_862_016,
             serial: "EX123".into(),
-            transport: "nvme".into(),
+            transport: Transport::Nvme,
             bus_position: "pci-0000:01:00.0-nvme-1".into(),
             device_path: "/dev/nvme0n1".into(),
             removable: false,
@@ -105,9 +127,16 @@ mod tests {
     #[test]
     fn the_disk_the_box_runs_from_a_usb_or_removable_disk_and_a_small_one_never_do() {
         assert!(!Disk { boot: true, ..disk() }.can_take_an_install());
-        assert!(!Disk { transport: "usb".into(), ..disk() }.can_take_an_install());
+        assert!(!Disk { transport: Transport::Usb, ..disk() }.can_take_an_install());
         assert!(!Disk { removable: true, ..disk() }.can_take_an_install());
         assert!(!Disk { size_bytes: SMALLEST_DISK_BYTES - 1, ..disk() }.can_take_an_install());
+    }
+
+    #[test]
+    fn a_transport_reads_in_snake_case_and_one_this_contract_doesnt_name_as_other() {
+        assert_eq!(serde_json::to_value(Transport::Nvme).unwrap(), "nvme");
+        assert_eq!(serde_json::from_value::<Transport>(serde_json::json!("usb")).unwrap(), Transport::Usb);
+        assert_eq!(serde_json::from_value::<Transport>(serde_json::json!("fc")).unwrap(), Transport::Other);
     }
 
     #[test]

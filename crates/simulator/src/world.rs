@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, Presence,
-    RateLimits, Reachability, Time, Upstream, UpstreamLease,
+    RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -436,7 +436,7 @@ impl World {
             model,
             size_bytes,
             serial: serial.unwrap_or_else(|| format!("SIM{:04}", n + 1)),
-            transport: "nvme".into(),
+            transport: Transport::Nvme,
             bus_position: format!("pci-0000:{:02x}:00.0-nvme-1", n + 1),
             device_path: format!("/dev/nvme{n}n1"),
             removable: false,
@@ -605,7 +605,7 @@ fn stick() -> Disk {
         model: "Example USB Stick".into(),
         size_bytes: 1_000_000_000,
         serial: "SIMSTICK".into(),
-        transport: "usb".into(),
+        transport: Transport::Usb,
         bus_position: "pci-0000:00:14.0-usb-0:1:1.0-scsi-0:0:0:0".into(),
         device_path: "/dev/sda".into(),
         removable: true,

@@ -82,6 +82,8 @@ pub struct DebianHal {
     table: PortTable,
     /// Which box this is, as the handshake names it ([`crate::box_id`]); empty when nobody can tell.
     box_id: String,
+    /// The box's model, as the handshake names it ([`crate::box_id::model`]); empty when nobody can tell.
+    model: String,
     /// Where the HAL finds the interfaces on the box now: normally `/sys`.
     sysfs: PathBuf,
     /// The ports as the HAL last found them, each with the name its interface last had.
@@ -143,6 +145,7 @@ impl DebianHal {
         DebianHal {
             table,
             box_id: String::new(),
+            model: String::new(),
             sysfs,
             ports: std::sync::Mutex::new(ports),
             clock: Clock::default(),
@@ -158,9 +161,9 @@ impl DebianHal {
         }
     }
 
-    /// The same HAL, naming the box `box_id` in its handshake.
-    pub fn on_box(self, box_id: String) -> Self {
-        DebianHal { box_id, ..self }
+    /// The same HAL, naming the box `box_id` and its `model` in its handshake.
+    pub fn on_box(self, box_id: String, model: String) -> Self {
+        DebianHal { box_id, model, ..self }
     }
 
     /// The same HAL, letting the LAN bridge reach sshd too: the debug profile's, whose HAL is
@@ -829,6 +832,7 @@ impl Hal for DebianHal {
             product: PRODUCT.into(),
             ports: self.table.numbers(),
             box_id: self.box_id.clone(),
+            model: self.model.clone(),
             live: self.live,
         })
     }
@@ -983,6 +987,7 @@ mod tests {
                 product: PRODUCT.into(),
                 ports: vec![1, 2],
                 box_id: String::new(),
+                model: String::new(),
                 live: false,
             }
         );

@@ -59,7 +59,7 @@ pub use areas::{
     AccessGroup, Alarm, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Networks, RateLimits, Reachability,
 };
 pub use error::HalError;
-pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES};
+pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{Drift, Heard, HeardAddress, Lease, Observation, Presence, Upstream, UpstreamLease};
 pub use time::{ClockReading, Time};
 
@@ -68,7 +68,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 15;
+pub const CONTRACT_VERSION: u32 = 16;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -86,10 +86,15 @@ pub struct Handshake {
     #[serde(default)]
     pub ports: Vec<u32>,
     // Which box this is, the same on every boot and every install on it, and on no other box: an id
-    // of the HAL's own, derived from the box's firmware (its machine ID), never the firmware's id
+    // of the HAL's own, derived from the box's firmware (its UUID), never the firmware's id
     // itself. A configuration file records it, so a restore can tell a file from another box.
     #[serde(default)]
     pub box_id: String,
+    // The box's model, as a person reads it on the box: its maker and product name, as its firmware
+    // says them ("Example Corp Example Box"); empty when nobody can tell. A configuration file
+    // records it, so a restore from another box can say which box the file came from.
+    #[serde(default)]
+    pub model: String,
     // Whether the box runs live: from install media (the install stick), its state in memory, so
     // nothing it keeps outlives a power off. False on a box installed on its disk.
     #[serde(default)]

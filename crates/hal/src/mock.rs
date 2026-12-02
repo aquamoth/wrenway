@@ -28,6 +28,9 @@ use crate::{
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
 pub const MOCK_BOX: &str = "0123456789abcdef0123456789abcdef";
 
+/// The box's model, as the mock HAL names it, unless a test sets another (`set_model`).
+pub const MOCK_MODEL: &str = "Example Box";
+
 /// One call the core made, as the mock recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
@@ -62,6 +65,7 @@ struct Inner {
     ports: Vec<u32>,
     /// Which box it is, as the handshake names it.
     box_id: String,
+    model: String,
     /// Whether the handshake says the box runs live.
     live: bool,
     disks: Vec<Disk>,
@@ -86,6 +90,7 @@ impl MockHal {
                 contract_version: CONTRACT_VERSION,
                 ports: vec![1, 2, 3, 4],
                 box_id: MOCK_BOX.into(),
+                model: MOCK_MODEL.into(),
                 live: false,
                 disks: Vec::new(),
                 now: "2030-01-01T00:00:00Z".parse().expect("a valid timestamp"),
@@ -107,6 +112,11 @@ impl MockHal {
     /// Which box it is, as the handshake names it from now on: another box.
     pub fn set_box_id(&self, box_id: &str) {
         self.lock().box_id = box_id.into();
+    }
+
+    /// The box's model, as the handshake names it from now on.
+    pub fn set_model(&self, model: &str) {
+        self.lock().model = model.into();
     }
 
     /// The ports of the box, as the handshake names them from now on.
@@ -263,6 +273,7 @@ impl Hal for MockHal {
             product: "mock HAL".into(),
             ports: inner.ports.clone(),
             box_id: inner.box_id.clone(),
+            model: inner.model.clone(),
             live: inner.live,
         })
     }

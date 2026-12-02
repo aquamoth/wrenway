@@ -87,8 +87,8 @@ async fn the_download_takes_the_admin_password_and_answers_the_file_named_for_th
     assert_eq!(imported.snapshot.private_key, read("private-key.pem"));
     let from = imported.from.unwrap();
     assert_eq!(
-        (from.id.as_str(), from.product.as_str(), from.ports),
-        (wrenway_hal::mock::MOCK_BOX, "mock HAL", vec![1, 2, 3, 4])
+        (from.id.as_str(), from.model.as_str(), from.ports),
+        (wrenway_hal::mock::MOCK_BOX, wrenway_hal::mock::MOCK_MODEL, vec![1, 2, 3, 4])
     );
     assert!(!under_way(dir.path()), "a download changes nothing");
 }
@@ -220,7 +220,11 @@ async fn a_file_from_another_box_is_refused_until_the_owner_says_to_go_on() {
     let (status, refused) = core.client.restore(RESTORE, &other, PASSWORD, None).await;
 
     assert_eq!((status, refused["code"].as_str()), (409, Some("another_box")));
-    assert_eq!(refused["message"], "This configuration comes from another box: ports and devices may not match.");
+    assert_eq!(
+        refused["message"],
+        "This configuration comes from another box (Example Box, 4 ports): ports and devices may not match.",
+        "the box the file says"
+    );
     assert!(!under_way(dir.path()), "nothing changed");
     assert_eq!(core.client.restore(RESTORE, &same, PASSWORD, None).await.0, 202, "a file from this box goes on");
     let answer = core.client.restore_from_another_box(RESTORE, &other, PASSWORD, None, true).await;

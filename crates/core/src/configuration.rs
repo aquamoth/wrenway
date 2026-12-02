@@ -52,16 +52,40 @@ struct Manifest {
 }
 
 /// The box a file was made on, as its HAL named it in its handshake: a restore onto another box warns
-/// first, since the ports and the devices may not match. Only the id tells boxes apart; the product
-/// and the ports are for the warning's words.
+/// first, since the ports and the devices may not match. Only the id tells boxes apart; the model
+/// and the ports are for the warning's words ([`Origin::another_box`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
     /// The box's id, of the HAL's own: the same on every boot and install, and on no other box.
     pub id: String,
-    /// What its HAL is, such as `wrenway-debian-hal`.
-    pub product: String,
+    /// Its model, as its HAL named it from the firmware ("Example Corp Example Box"); empty when its
+    /// HAL couldn't tell, or in a file made before models were recorded, whose box named its HAL
+    /// instead (`product`, now ignored).
+    #[serde(default)]
+    pub model: String,
     /// Its Ethernet ports, by the numbers printed on it.
     pub ports: Vec<u32>,
+}
+
+impl Origin {
+    /// What a restore of a file made on this box says, onto another: "This configuration comes from
+    /// another box (Example Box, 2 ports): ports and devices may not match.", with what the file says
+    /// of its box.
+    pub fn another_box(&self) -> String {
+        let model = self.model.trim();
+        let ports = match self.ports.len() {
+            0 => String::new(),
+            1 => "1 port".into(),
+            n => format!("{n} ports"),
+        };
+        let which = match (model.is_empty(), ports.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => format!(" ({model})"),
+            (true, false) => format!(" ({ports})"),
+            (false, false) => format!(" ({model}, {ports})"),
+        };
+        format!("This configuration comes from another box{which}: ports and devices may not match.")
+    }
 }
 
 /// What a configuration file holds, read back: the snapshot to restore, and the box it was made on.
@@ -206,11 +230,7 @@ mod tests {
 
     /// The box the files are made on.
     fn box_a() -> Origin {
-        Origin {
-            id: "5133a5f1b7e04c9e8d6f2a0c3b4e5d61".into(),
-            product: "wrenway-simulator".into(),
-            ports: vec![1, 2, 3, 4],
-        }
+        Origin { id: "5133a5f1b7e04c9e8d6f2a0c3b4e5d61".into(), model: "Simulated box".into(), ports: vec![1, 2, 3, 4] }
     }
 
     /// The same store image, but saying it has had `schema` migrations.
@@ -297,10 +317,36 @@ mod tests {
                 "format": 1,
                 "wrenway": env!("CARGO_PKG_VERSION"),
                 "schema": SCHEMA_VERSION,
-                "box": { "id": "5133a5f1b7e04c9e8d6f2a0c3b4e5d61", "product": "wrenway-simulator", "ports": [1, 2, 3, 4] }
+                "box": { "id": "5133a5f1b7e04c9e8d6f2a0c3b4e5d61", "model": "Simulated box", "ports": [1, 2, 3, 4] }
             })
         );
         assert_eq!(entries[1].1, snapshot.store);
+    }
+
+    #[test]
+    fn a_file_from_another_box_says_its_model_and_how_many_ports_it_has() {
+        let said = |model: &str, ports: Vec<u32>| Origin { id: "a".into(), model: model.into(), ports }.another_box();
+        assert_eq!(
+            said("Example Box", vec![1, 2]),
+            "This configuration comes from another box (Example Box, 2 ports): ports and devices may not match."
+        );
+        assert_eq!(
+            said("Example Box", vec![1]),
+            "This configuration comes from another box (Example Box, 1 port): ports and devices may not match."
+        );
+        assert_eq!(
+            said("", vec![1, 2, 3, 4]),
+            "This configuration comes from another box (4 ports): ports and devices may not match."
+        );
+        assert_eq!(said("", vec![]), "This configuration comes from another box: ports and devices may not match.");
+    }
+
+    #[test]
+    fn a_box_recorded_before_models_were_reads_with_none() {
+        let older = serde_json::json!({ "id": "5133a5f1b7e04c9e8d6f2a0c3b4e5d61", "product": "wrenway-simulator", "ports": [1, 2] });
+        let origin: Origin = serde_json::from_value(older).unwrap();
+        assert_eq!(origin.model, "");
+        assert_eq!(origin.ports, [1, 2]);
     }
 
     #[test]

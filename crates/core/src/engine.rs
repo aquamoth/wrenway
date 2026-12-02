@@ -1492,11 +1492,7 @@ impl Engine {
         if another_box || from.id.is_empty() || here.id.is_empty() || from.id == here.id {
             return Ok(());
         }
-        Err(Refusal::conflict(
-            "another_box",
-            "This configuration comes from another box: ports and devices may not match.",
-        )
-        .into())
+        Err(Refusal::conflict("another_box", from.another_box()).into())
     }
 
     /// What the configuration file `file` holds, opened with `password`, or why it can't be restored.

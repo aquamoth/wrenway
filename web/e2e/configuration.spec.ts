@@ -163,7 +163,7 @@ test('a file from another box says so before anything changes, and restores once
   await zone.getByLabel('Admin password').fill(PASSWORD)
   await page.getByRole('button', { name: 'Erase and restore' }).click()
 
-  await expect(zone).toContainText('This configuration comes from another box: ports and devices may not match.')
+  await expect(zone).toContainText('This configuration comes from another box (Simulated box, 4 ports): ports and devices may not match.')
   expect((await device(testbed, tablet)).spec.name, 'nothing changed').toBe('Kitchen tablet')
   await screenshot(page, 'another-box')
   await page.getByRole('button', { name: 'Erase and restore anyway' }).click()
