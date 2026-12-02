@@ -80,9 +80,11 @@ mod linux {
             return Err("the disk the box runs from can't be found".into());
         }
         stage(&request.carry)?;
-        let stick_esp = esp_of(&stick[0]).await?;
-        std::fs::create_dir_all(install::STICK_ESP).map_err(|e| format!("{}: {e}", install::STICK_ESP))?;
-        tools::run("mount", &["-o", "ro", "-t", "vfat", &stick_esp, install::STICK_ESP]).await?;
+        // Looking into the stick's ESP mounts it, read-only: /boot is an automount.
+        let loader = Path::new(install::STICK_ESP).join("loader");
+        if !loader.is_dir() {
+            return Err(format!("{} isn't there: the stick's ESP isn't mounted", loader.display()));
+        }
 
         phase(InstallPhase::Copying);
         let copied = tools::run("systemd-repart", &install::repart(&disk.device_path)).await;

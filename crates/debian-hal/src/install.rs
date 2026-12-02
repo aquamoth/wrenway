@@ -10,8 +10,10 @@
 //!
 //! 1. checks the box runs live and the disk can still take an install;
 //! 2. copies the core's carried snapshot into a staging tree for the new `/var` ([`staged`]);
-//! 3. mounts the stick's ESP read-only ([`STICK_ESP`]) and runs `systemd-repart` with the image's
-//!    definitions ([`repart`]): a fresh ESP with the stick ESP's files, slot A copied from the stick, an empty slot B, and `/var` from the staging tree;
+//! 3. runs `systemd-repart` with the image's definitions ([`repart`]): a fresh ESP with the files of
+//!    the stick's ESP (the live box's `/boot`, [`STICK_ESP`], mounted read-only), slot A copied from
+//!    the stick, an empty slot B, and `/var` from the staging tree; then unmounts `/boot`, so the
+//!    stick can go;
 //! 4. registers the disk in the firmware's boot menu ([`bootctl`]; a firmware that refuses is only
 //!    logged, since the fallback path boots the disk anyway);
 //! 5. syncs, says "remove the stick" on the page and the screen, locks itself in memory, and waits
@@ -40,13 +42,13 @@ pub const STAGING: &str = "/run/wrenway-install/var";
 pub const ESP_MOUNT: &str = "/run/wrenway-install/esp";
 
 /// What `bootctl` is run with: `--boot-path` names the new ESP, whose partition type is the ESP's,
-/// not XBOOTLDR's, which `bootctl` checks otherwise. (The live box's `/boot` is the stick's
-/// automount, which fails on the read-only stick, and `bootctl` looks there unless told.)
+/// not XBOOTLDR's, which `bootctl` checks otherwise. (The live box's `/boot` is the stick's ESP, and
+/// `bootctl` looks there unless told.)
 pub const BOOTCTL_ENV: &str = "SYSTEMD_RELAX_XBOOTLDR_CHECKS";
 
-/// Where the stick's ESP is mounted, read-only, for the new ESP to copy its files from. Not `/boot`:
-/// the live box's automount there checks the file system first, which fails on a read-only stick.
-pub const STICK_ESP: &str = "/run/wrenway-install/stick-esp";
+/// The stick's ESP, which the new ESP copies its files from: the live box's `/boot`, which
+/// `wrenway-var-generator` mounts read-only (on first access: it is an automount).
+pub const STICK_ESP: &str = "/boot";
 
 /// The installed disk's layout: where `systemd-sysinstall` looks for it too.
 pub const DEFINITIONS: &str = "/usr/lib/repart.sysinstall.d";
@@ -72,7 +74,7 @@ pub fn repart(device: &str) -> Vec<String> {
 /// `bootctl`'s arguments: systemd-boot onto the new ESP, and a boot entry for it at the top of the
 /// firmware's boot menu. No entry directory and the machine ID as the entry token, so it
 /// writes nothing to `/etc`, which is read-only (it would keep the token in `/etc/kernel/` otherwise);
-/// and the new ESP as `$BOOT` too, since the live box's `/boot` is the stick's automount, which fails.
+/// and the new ESP as `$BOOT` too, since the live box's `/boot` is the stick's ESP.
 pub fn bootctl() -> Vec<String> {
     [
         "install",

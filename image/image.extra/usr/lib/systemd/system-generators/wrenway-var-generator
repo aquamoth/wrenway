@@ -13,7 +13,9 @@
 #   (Storage=volatile, at most 64 MB, the oldest lines going first), and the disk /usr came from is
 #   made read-only, so nothing is ever written to the stick: not the EFI system partition either,
 #   which a read-write mount would mark as in use, nor the boot loader's random seed on it
-#   (systemd-boot-random-seed.service is masked).
+#   (systemd-boot-random-seed.service is masked). /boot, the stick's EFI system partition, is
+#   mounted read-only, without the file system check that would fail on the read-only stick. An
+#   installed box's /boot is gpt-auto's as it is: read-write, checked first.
 #
 # Everything else reads the one fact this leaves: /var is a tmpfs on a box that runs live. The HAL
 # says so in its handshake, and wrenway-screen shows "Running from the USB stick".
@@ -92,6 +94,28 @@ EOF
     # So the boot loader's random seed isn't refreshed on the stick either: it would fail.
     mkdir -p "$early"
     ln -sf /dev/null "$early/systemd-boot-random-seed.service"
+    # /boot is the stick's EFI system partition, read-only, with no file system check: it can't run
+    # on a read-only stick, and its failure would fail the mount. systemd-gpt-auto-generator makes
+    # /boot's automount, and a mount unit with the check; this one, in the directory that overrides
+    # it, takes that mount's place. It is the partition the boot loader says it booted from, as
+    # gpt-auto's is (its EFI variable holds the partition's UUID, in UTF-16, after 4 bytes of
+    # attributes; efivarfs files can't seek, hence cat).
+    esp=$(cat /sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f 2>/dev/null \
+        | tail -c +5 | tr -d '\0' | tr 'A-F' 'a-f')
+    if [ -n "$esp" ]; then
+        cat > "$early/boot.mount" <<EOF
+# Made by wrenway-var-generator: the box runs live, and /boot is the stick's EFI system partition,
+# read-only, with no file system check.
+[Unit]
+Description=EFI System Partition, read-only: the box runs live
+
+[Mount]
+What=/dev/disk/by-partuuid/$esp
+Where=/boot
+Type=vfat
+Options=ro,umask=0077
+EOF
+    fi
 fi
 ln -sf ../var.mount "$normal/local-fs.target.requires/var.mount"
 exit 0
