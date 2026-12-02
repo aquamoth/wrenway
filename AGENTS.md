@@ -14,13 +14,14 @@ Use roles (owner, household member, child) and generic examples (`example.com`, 
 
 ## Branches
 
-- `development` is the working branch and the default branch. Work is merged into it directly, without pull requests.
+- `development` is the working branch and the default branch. Nothing is committed on it directly: every piece of work (an issue, or a few small ones together) gets a branch of its own, `feature/<issue>-<slug>`, cut from `development`. Commit and push the branch as often as you like.
+- **Merging**: bring the branch up to date (`git fetch origin && git merge origin/development`), run `cargo xtask test --full` on it, and only when that exits 0, merge it without a fast-forward and push: `git switch --detach origin/development && git merge --no-ff feature/<issue>-<slug> && git push origin HEAD:development` (this works in any worktree, even while another one has `development` checked out). Then delete the branch, locally and on `origin`. Should the push be refused because `development` moved meanwhile, go back to the branch, merge `origin/development` into it again, and run `--full` again before merging. No pull requests.
 - `main` receives nothing until a first stable version, which is merged into it by pull request. The policy after that is still open.
 - Research findings go on throwaway `research/<slug>` branches cut from `development` and are never merged.
 
 ## Development
 
-How to build, run and test, and the conventions every slice follows (where a resource, HAL area, simulator command or page goes): [`docs/development.md`](docs/development.md). Before calling a change done, run `cargo xtask test`; it exits 0 only when everything passed and leaves its results in `test-results/`.
+How to build, run and test, and the conventions every slice follows (where a resource, HAL area, simulator command or page goes): [`docs/development.md`](docs/development.md). While working, run `cargo xtask test`: the quick suites (lint, the Rust tests, the web UI's checks), well under a minute. Before merging into `development`, run `cargo xtask test --full`: every suite, the behaviour suite and the end-to-end tests too, several minutes. Both exit 0 only when everything they ran passed, and leave their results in `test-results/`.
 
 ## Agent skills
 
