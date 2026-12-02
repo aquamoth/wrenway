@@ -9,6 +9,8 @@
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_live`] makes it run live, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
+//! [`MockHal::end_observations`] ends every observation stream open now, as a HAL does when an
+//! observer fell behind,
 //! [`MockHal::set_failing`] makes it fail every area it is handed and every system call (factory
 //! reset, power off, reboot; an install fails after it started erasing), and
 //! [`MockHal::set_panicking`] makes it panic on each, as a HAL with a bug.
@@ -18,7 +20,6 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
 
 use crate::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
@@ -56,6 +57,8 @@ pub struct MockHal {
     live: broadcast::Sender<Observation>,
     /// Whether the install media were pulled, which ends an install: the box restarts.
     media_out: tokio::sync::watch::Sender<bool>,
+    /// Bumped to end every observation stream open then.
+    ended: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Debug)]
@@ -102,6 +105,7 @@ impl MockHal {
             }),
             live: broadcast::channel(64).0,
             media_out: tokio::sync::watch::channel(false).0,
+            ended: tokio::sync::watch::channel(0).0,
         })
     }
 
@@ -179,6 +183,12 @@ impl MockHal {
         }
         // Sent under the lock, so that a new observer sees each observation exactly once.
         let _ = self.live.send(observation);
+    }
+
+    /// Ends every observation stream open now, as a HAL does when an observer fell behind: the core
+    /// observes again. Later streams run on.
+    pub fn end_observations(&self) {
+        self.ended.send_modify(|n| *n += 1);
     }
 
     /// How many observation streams are open right now.
@@ -288,8 +298,12 @@ impl Hal for MockHal {
         let mut inner = self.lock();
         inner.calls.push(Call::Observe);
         let known = futures_util::stream::iter(inner.reported.clone());
-        let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
-        Ok(known.chain(live).boxed())
+        let live = crate::live_until_behind(self.live.subscribe());
+        let mut ended = self.ended.subscribe();
+        let ending = async move {
+            let _ = ended.changed().await;
+        };
+        Ok(known.chain(live).take_until(ending).boxed())
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
@@ -442,5 +456,28 @@ impl Served {
 impl Drop for Served {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Presence;
+
+    fn presence(online: bool) -> Observation {
+        Observation::presence(Presence { hardware_address: "02:00:00:00:00:01".into(), online })
+    }
+
+    #[tokio::test]
+    async fn an_observer_that_falls_behind_sees_its_stream_end_so_it_observes_again() {
+        let mock = MockHal::new();
+        let mut stream = mock.observe().await.unwrap();
+
+        // More than the mock keeps for a slow observer, with nobody reading.
+        for n in 0..100 {
+            mock.report(presence(n % 2 == 0));
+        }
+
+        assert_eq!(stream.next().await, None);
     }
 }

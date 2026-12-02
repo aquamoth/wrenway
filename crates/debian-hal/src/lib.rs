@@ -25,7 +25,7 @@
 //!   to make managed or forget.
 //! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
 //!   lets the HAL hear only someone new.
-//! - [`drift`]: when the drift loop reads which areas back, which area a difference belongs to, and
+//! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their

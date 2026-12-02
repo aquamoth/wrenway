@@ -54,6 +54,7 @@ use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
 use super::{BRIDGE, unbound::CAPTIVE_PORT};
+use crate::drift::Area;
 
 /// The name of each of the HAL's tables.
 pub const TABLE: &str = "wrenway";
@@ -144,6 +145,8 @@ pub struct Hook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Set {
     pub name: String,
+    /// The area a difference in it is reported in: the one that renders it.
+    pub area: Area,
     /// The type of its keys: [`HARDWARE_ADDRESS`] or [`MARK`].
     pub key: &'static str,
     pub map: Option<&'static str>,
@@ -258,9 +261,14 @@ impl Ruleset {
 
     /// The elements of each set.
     pub fn elements(&self) -> BTreeMap<SetKey, &BTreeSet<Element>> {
+        self.sets().into_iter().map(|(key, set)| (key, &set.elements)).collect()
+    }
+
+    /// Every set and map, by its key.
+    pub fn sets(&self) -> BTreeMap<SetKey, &Set> {
         self.tables
             .iter()
-            .flat_map(|t| t.sets.iter().map(move |s| ((t.family, TABLE.to_string(), s.name.clone()), &s.elements)))
+            .flat_map(|t| t.sets.iter().map(move |s| ((t.family, TABLE.to_string(), s.name.clone()), s)))
             .collect()
     }
 }
@@ -429,6 +437,7 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         family: Family::Inet,
         sets: vec![Set {
             name: "groups".into(),
+            area: Area::Reachability,
             key: HARDWARE_ADDRESS,
             map: Some("verdict"),
             elements: elements(&group_chain),
@@ -489,18 +498,21 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         sets: vec![
             Set {
                 name: "groups".into(),
+                area: Area::Reachability,
                 key: HARDWARE_ADDRESS,
                 map: Some("verdict"),
                 elements: elements(&group_chain),
             },
             Set {
                 name: "destinations".into(),
+                area: Area::Reachability,
                 key: HARDWARE_ADDRESS,
                 map: Some("verdict"),
                 elements: elements(&to_chain),
             },
             Set {
                 name: "paused".into(),
+                area: Area::Reachability,
                 key: HARDWARE_ADDRESS,
                 map: None,
                 elements: paused.into_iter().map(|address| Element { address, data: None }).collect(),

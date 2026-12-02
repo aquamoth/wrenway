@@ -11,8 +11,7 @@ use std::{
 
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
-use tokio_stream::wrappers::BroadcastStream;
-use wrenway_hal::{Drift, Heard, Lease, Observation, Presence, Upstream};
+use wrenway_hal::{ClockReading, Drift, Heard, Lease, Observation, Presence, Upstream, live_until_behind};
 
 /// How long a core that starts observing waits for the HAL's first look at its ports, at the
 /// lease file and at the neighbour table, so that it never hears "nothing upstream", "no leases"
@@ -154,9 +153,10 @@ impl Observations {
 
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
     /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, and
-    /// what it heard on the ports, once it listens),
-    /// then each new thing it sees.
-    pub async fn observe(&self) -> BoxStream<'static, Observation> {
+    /// what it heard on the ports, once it listens), then each new thing it sees, and each reading
+    /// of the clock from `clock` (subscribed by the caller, so a reading is heard only by those
+    /// observing then). It ends when the core falls behind either: it then observes again.
+    pub async fn observe(&self, clock: broadcast::Receiver<ClockReading>) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
         let mut neighbours = self.read_neighbours.subscribe();
         let first_look = async {
@@ -174,8 +174,15 @@ impl Observations {
             known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
         let heard = known.heard.clone().map(Observation::heard);
         let first: Vec<Observation> = leases.chain(online).chain(upstream).chain(heard).collect();
-        let live = BroadcastStream::new(self.live.subscribe()).filter_map(|o| async { o.ok() });
-        futures_util::stream::iter(first).chain(live).boxed()
+        let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));
+        drop(known);
+        let readings = live_until_behind(clock).map(Observation::clock);
+        // Either part ending ends the whole stream, so a core that missed something observes again.
+        let end = || futures_util::stream::once(std::future::ready(None));
+        futures_util::stream::select(known_then_live.map(Some).chain(end()), readings.map(Some).chain(end()))
+            .take_while(|observation| std::future::ready(observation.is_some()))
+            .filter_map(std::future::ready)
+            .boxed()
     }
 
     fn lock(&self) -> MutexGuard<'_, Known> {
@@ -185,9 +192,74 @@ impl Observations {
 
 #[cfg(test)]
 mod tests {
-    use wrenway_hal::{Time, UpstreamLease};
+    use wrenway_hal::{ClockReading, Time, UpstreamLease};
 
     use super::*;
+
+    /// A clock that sends no reading, and stays, as the HAL's does.
+    fn no_clock() -> broadcast::Receiver<ClockReading> {
+        let (clock, readings) = broadcast::channel(1);
+        std::mem::forget(clock);
+        readings
+    }
+
+    fn presence(n: u8, online: bool) -> Presence {
+        Presence { hardware_address: format!("02:00:00:00:00:{n:02x}"), online }
+    }
+
+    /// Observations that have looked at everything once, with nothing to tell.
+    fn looked() -> Observations {
+        let observations = Observations::default();
+        observations.upstreams(vec![]);
+        observations.leases_in_file(vec![]);
+        observations.read_neighbours();
+        observations
+    }
+
+    #[tokio::test]
+    async fn a_core_that_falls_behind_sees_its_stream_end_so_it_observes_again() {
+        let observations = looked();
+        let mut stream = observations.observe(no_clock()).await;
+
+        // More than the HAL keeps for a slow observer, with nobody reading: a device that went
+        // offline among them would be lost.
+        for n in 0..300 {
+            observations.presence(presence(1, n % 2 == 0));
+        }
+
+        assert_eq!(stream.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_core_that_falls_behind_the_clocks_readings_sees_its_stream_end_too() {
+        let observations = looked();
+        let (clock, readings) = broadcast::channel(2);
+        let mut stream = observations.observe(readings).await;
+
+        // A missed reading may be the alarm that wakes the core.
+        for hours in 1..=3 {
+            let reading =
+                ClockReading::new("2030-01-01T00:00:00Z".parse().unwrap(), jiff::SignedDuration::from_hours(hours));
+            clock.send(reading).unwrap();
+        }
+
+        assert_eq!(stream.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_core_hears_the_clocks_readings_beside_what_the_hal_sees() {
+        let observations = looked();
+        let (clock, readings) = broadcast::channel(2);
+        let mut stream = observations.observe(readings).await;
+        let reading = ClockReading::new("2030-01-01T00:00:00Z".parse().unwrap(), jiff::SignedDuration::from_hours(1));
+
+        clock.send(reading.clone()).unwrap();
+        observations.presence(presence(1, true));
+
+        let mut heard = vec![stream.next().await, stream.next().await];
+        heard.sort_by_key(|o| o.as_ref().is_some_and(|o| o.clock.is_none()));
+        assert_eq!(heard, vec![Some(Observation::clock(reading)), Some(Observation::presence(presence(1, true)))]);
+    }
 
     fn leased(port: u32) -> Upstream {
         let lease = UpstreamLease {
@@ -215,7 +287,7 @@ mod tests {
         observations.read_neighbours();
         observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None, listened: false }]);
 
-        let mut stream = observations.observe().await;
+        let mut stream = observations.observe(no_clock()).await;
         observations.upstreams(vec![leased(1), Upstream { port: 2, lease: None, listened: false }]);
         observations.upstreams(vec![
             Upstream { port: 1, lease: None, listened: true },
@@ -234,7 +306,7 @@ mod tests {
         let quiet = Upstream { port: 2, lease: None, listened: true };
         observations.upstreams(vec![Upstream { port: 1, lease: None, listened: false }, quiet.clone()]);
 
-        let mut stream = observations.observe().await;
+        let mut stream = observations.observe(no_clock()).await;
         observations.upstreams(vec![leased(1)]);
 
         assert_eq!(stream.next().await, Some(Observation::upstream(quiet)), "port 2 can be served");
@@ -245,7 +317,7 @@ mod tests {
     async fn a_core_waits_for_the_first_look_but_not_for_ever() {
         let observations = Observations::default();
 
-        let mut stream = observations.observe().await;
+        let mut stream = observations.observe(no_clock()).await;
         observations.upstreams(vec![leased(3)]);
 
         assert_eq!(stream.next().await, Some(Observation::upstream(leased(3))));
@@ -260,7 +332,7 @@ mod tests {
         observations.leased(lease(3, "192.168.37.12"));
         observations.lease_ended("02:00:00:00:00:02");
 
-        let mut stream = observations.observe().await;
+        let mut stream = observations.observe(no_clock()).await;
         observations.leased(lease(1, "192.168.37.10"));
 
         assert_eq!(stream.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))));
@@ -274,11 +346,11 @@ mod tests {
         observations.upstreams(vec![]);
         observations.read_neighbours();
         observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(2, "192.168.37.11")]);
-        let mut stream = observations.observe().await;
+        let mut stream = observations.observe(no_clock()).await;
         let _known_first = (stream.next().await, stream.next().await);
 
         observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(3, "192.168.37.12")]);
-        let mut later = observations.observe().await;
+        let mut later = observations.observe(no_clock()).await;
 
         assert_eq!(stream.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));
         assert_eq!(later.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))));
@@ -287,7 +359,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_core_that_starts_observing_hears_whos_online_first_then_each_change_once() {
-        let presence = |n: u8, online| Presence { hardware_address: format!("02:00:00:00:00:{n:02x}"), online };
         let observations = Observations::default();
         observations.upstreams(vec![]);
         observations.leases_in_file(vec![]);
@@ -296,7 +367,7 @@ mod tests {
         observations.presence(presence(2, false));
         observations.read_neighbours();
 
-        let mut stream = observations.observe().await;
+        let mut stream = observations.observe(no_clock()).await;
         observations.presence(presence(1, true));
         observations.presence(presence(1, false));
 

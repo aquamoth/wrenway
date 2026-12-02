@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use super::nftables::{
     Chain, Element, Family, HARDWARE_ADDRESS, Hook, Set, TABLE, Table, drop, ether, hardware_address, is,
 };
-use crate::ports::Port;
+use crate::{drift::Area, ports::Port};
 
 /// The prefix of each line the black hole logs: it names the group, as the core does.
 pub const LOG_PREFIX: &str = "wrenway black_hole: ";
@@ -68,7 +68,7 @@ pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, 
     }
     Ok(Table {
         family: Family::Netdev,
-        sets: vec![Set { name: SET.into(), key: HARDWARE_ADDRESS, map: None, elements }],
+        sets: vec![Set { name: SET.into(), area: Area::Reachability, key: HARDWARE_ADDRESS, map: None, elements }],
         chains,
     })
 }
