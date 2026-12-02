@@ -1,0 +1,251 @@
+//! The household's resources one at a time: devices, access groups, the WAN, schedules and their
+//! overrides, switches and access points, and the Wi-Fi. Each single write is a changeset of one
+//! ([`Engine::write`]).
+
+use super::*;
+
+impl Engine {
+    pub fn devices(&self) -> Result<Vec<Device>, Error> {
+        let store = self.store();
+        Ok(derive::devices(&store.state()?, &store.seen_devices()?, &self.online()))
+    }
+
+    /// The device a request from `address` comes from: the one whose latest lease has that address,
+    /// as the HAL reported it. `None` when no device's has, such as the appliance's own `127.0.0.1`.
+    /// This is the only way the core tells which device a client uses: by the source address of its
+    /// connection, never by anything the client says.
+    pub fn device_at(&self, address: IpAddr) -> Result<Option<DeviceId>, Error> {
+        // An IPv4 client of a listener on IPv6 shows as `::ffff:192.0.2.10`; leases are IPv4.
+        let seen = self.store().seen_device_at(&address.to_canonical().to_string())?;
+        Ok(seen.map(|d| d.id))
+    }
+
+    pub fn device(&self, id: &DeviceId) -> Result<Device, Error> {
+        let store = self.store();
+        let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
+        Ok(derive::device(&store.state()?, &seen, &self.online()))
+    }
+
+    /// The WANs: one, on the port set by hand, or else the one the WAN pick chose from what the
+    /// ports see upstream.
+    pub fn wans(&self) -> Result<Vec<Wan>, Error> {
+        let state = self.store().state()?;
+        Ok(derive::wans(&state, self.ports().as_ref()))
+    }
+
+    pub fn wan(&self, id: &WanId) -> Result<Wan, Error> {
+        Ok(find_wan(self.wans()?, id)?)
+    }
+
+    /// Changes what people set for a WAN: the owner makes a port the WAN by hand. From then on the
+    /// WAN stays on that port whatever the ports see, and the HAL is handed the new WAN at once. The
+    /// change is saved before this returns, so it survives a restart.
+    pub async fn update_wan(&self, id: &WanId, patch: &WanSpecPatch, by: Option<Author>) -> Result<Wan, Error> {
+        let operation = Operation::UpdateWan { id: id.clone(), spec: patch.clone() };
+        self.write(operation, by, None, |engine, _, state| {
+            Ok(find_wan(derive::wans(state, engine.ports().as_ref()), id)?)
+        })
+        .await
+    }
+
+    /// Changes what people set for a device. The change is saved before this returns. `caller` is the
+    /// device the request comes from, when the core can tell: the lockout rules keep it from pausing
+    /// or moving itself ([`rules::check`]).
+    pub async fn update_device(
+        &self,
+        id: &DeviceId,
+        patch: &DeviceSpecPatch,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Device, Error> {
+        let operation = Operation::UpdateDevice { id: id.clone(), spec: patch.clone() };
+        self.write(operation, by, caller, |engine, _, state| engine.device_in(state, id)).await
+    }
+
+    /// Device `id` as it is in `state`.
+    pub(super) fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
+        let seen = self.store().seen_device(id)?.ok_or_else(|| no_device(id))?;
+        Ok(derive::device(state, &seen, &self.online()))
+    }
+
+    /// Every access group, in the order they are offered.
+    pub fn groups(&self) -> Result<Vec<Group>, Error> {
+        Ok(derive::groups(&self.store().state()?, self.now().as_ref()))
+    }
+
+    pub fn group(&self, id: &GroupId) -> Result<Group, Error> {
+        Ok(derive::group(&self.store().state()?, id, self.now().as_ref()).ok_or_else(|| no_group(id))?)
+    }
+
+    /// Changes what people set for an access group, such as its name. The change is saved before
+    /// this returns. `caller` is the device the request comes from, when the core can tell: the
+    /// lockout rules keep it from pausing the group it is in ([`rules::check`]).
+    pub async fn update_group(
+        &self,
+        id: &GroupId,
+        patch: &GroupSpecPatch,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<Group, Error> {
+        let operation = Operation::UpdateGroup { id: id.clone(), spec: patch.clone() };
+        self.write(operation, by, caller, |engine, _, state| {
+            Ok(derive::group(state, id, engine.now().as_ref()).ok_or_else(|| no_group(id))?)
+        })
+        .await
+    }
+
+    /// Deletes an access group, or says why it can't be. A built-in group can't be deleted, and so
+    /// far every group is built in: owners create groups of their own, and delete them, in a later
+    /// build. Until then this only ever refuses.
+    pub fn delete_group(&self, id: &GroupId) -> Result<(), Error> {
+        let group = self.group(id)?;
+        Err(Refusal::invalid("built_in", format!("{} is built in: it can't be deleted.", group.spec.name)).into())
+    }
+
+    // ---- schedules ----
+
+    /// Every schedule, oldest first, with its running and next block by the HAL's clock.
+    pub fn schedules(&self) -> Result<Vec<Schedule>, Error> {
+        Ok(derive::schedules(&self.store().state()?, self.now().as_ref()))
+    }
+
+    pub fn schedule(&self, id: &ScheduleId) -> Result<Schedule, Error> {
+        Ok(derive::schedule(&self.store().state()?, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
+    }
+
+    /// Creates a schedule with this spec, under an id of the appliance's own. It is saved before this
+    /// returns, and its blocks take effect at once: when one runs now, its groups' internet goes off.
+    pub async fn create_schedule(&self, spec: &ScheduleSpec, by: Option<Author>) -> Result<Schedule, Error> {
+        let operation = Operation::CreateSchedule { spec: spec.clone() };
+        self.write(operation, by, None, |engine, before, state| {
+            let id = ScheduleId::next(before.schedules.keys());
+            Ok(derive::schedule(state, &id, engine.now().as_ref()).ok_or_else(|| no_schedule(&id))?)
+        })
+        .await
+    }
+
+    /// Schedule `id` as it is in `state`, by the last reading of the HAL's clock.
+    pub(super) fn schedule_in(&self, state: &state::State, id: &ScheduleId) -> Result<Schedule, Error> {
+        Ok(derive::schedule(state, id, self.now().as_ref()).ok_or_else(|| no_schedule(id))?)
+    }
+
+    /// Changes what people set for a schedule: its name, its groups, its blocks, or whether it is
+    /// active. A deactivated schedule turns nothing off until it is activated again.
+    pub async fn update_schedule(
+        &self,
+        id: &ScheduleId,
+        patch: &ScheduleSpecPatch,
+        by: Option<Author>,
+    ) -> Result<Schedule, Error> {
+        let operation = Operation::UpdateSchedule { id: id.clone(), spec: patch.clone() };
+        self.write(operation, by, None, |engine, _, state| engine.schedule_in(state, id)).await
+    }
+
+    /// Deletes a schedule: whatever it turned off comes back on at once.
+    pub async fn delete_schedule(&self, id: &ScheduleId, by: Option<Author>) -> Result<(), Error> {
+        self.write(Operation::DeleteSchedule { id: id.clone() }, by, None, |_, _, _| Ok(())).await
+    }
+
+    /// Makes an override on one block of a schedule, named by when it starts as scheduled: skips it,
+    /// delays it by 30 minutes, or ends it. It is a revision like any change, and takes effect at
+    /// once, as a change to the schedule would. Whether the block runs is decided by the HAL's clock
+    /// read now (the last reading, should it not answer).
+    pub async fn override_block(
+        &self,
+        id: &ScheduleId,
+        kind: OverrideKind,
+        block: jiff::Timestamp,
+        by: Option<Author>,
+    ) -> Result<Schedule, Error> {
+        let operation = Operation::OverrideBlock { id: id.clone(), kind, block };
+        self.write(operation, by, None, |engine, _, state| engine.schedule_in(state, id)).await
+    }
+
+    /// Every switch and access point a scan has found, in the order first found.
+    pub fn infrastructure(&self) -> Result<Vec<Infrastructure>, Error> {
+        let (state, seen) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure()?)
+        };
+        let (checks, online) = self.checks_and_online();
+        Ok(derive::infrastructure(&state, &seen, &checks, &online))
+    }
+
+    pub fn infrastructure_item(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
+        let (state, seen) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?)
+        };
+        let (checks, online) = self.checks_and_online();
+        Ok(derive::infrastructure_item(&state, &seen, &checks, &online))
+    }
+
+    /// Changes what people set for a switch or an access point: its name, its access group (the Black
+    /// hole, or out of it), and whether it is trusted, which is refused until its latest check has
+    /// passed ([`Engine::check`]). The change is saved before this returns, the HAL is handed what
+    /// follows (from Activate on, a switch in the Black hole is black-holed), and clients hear the
+    /// item as it is now, and the Wi-Fi when its access points changed: the first access point
+    /// trusted brings it in, with the wizard's Wi-Fi step, which they hear in `setup`.
+    pub async fn update_infrastructure(
+        &self,
+        id: &InfrastructureId,
+        patch: &InfrastructureSpecPatch,
+        by: Option<Author>,
+    ) -> Result<Infrastructure, Error> {
+        let operation = Operation::UpdateInfrastructure { id: id.clone(), spec: patch.clone() };
+        // It places no device, so it hands the rules no caller.
+        self.write(operation, by, None, |engine, _, state| {
+            let seen = engine.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
+            let (checks, online) = engine.checks_and_online();
+            Ok(derive::infrastructure_item(state, &seen, &checks, &online))
+        })
+        .await
+    }
+
+    // ---- the household's Wi-Fi ----
+
+    /// The household's Wi-Fi, or `None` while the appliance has none to configure.
+    pub fn wifi(&self) -> Result<Option<Wifi>, Error> {
+        let store = self.store();
+        Ok(derive::wifi(&store.state()?, &store.seen_infrastructure()?))
+    }
+
+    /// Changes the household's Wi-Fi: its name, its password, or both. Refused while there is none
+    /// (404 `no_wifi`). It is saved the one way every change is ([`Engine::make`]), a revision from
+    /// Activate on, and clients hear the Wi-Fi as it is now. Nothing reaches the HAL: the access points
+    /// that serve it are set up by hand, and the owner sets the same on each.
+    pub async fn update_wifi(&self, patch: &WifiSpecPatch, by: Option<Author>) -> Result<Wifi, Error> {
+        self.write(Operation::UpdateWifi { spec: patch.clone() }, by, None, |engine, _, state| {
+            derive::wifi(state, &engine.store().seen_infrastructure()?).ok_or_else(|| no_wifi().into())
+        })
+        .await
+    }
+
+    /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
+    /// address (where a scan found it, or its latest lease since), as the scan reads each address,
+    /// waiting as briefly for each answer. It passes when it answers with the hardware address the scan
+    /// found it by, so that it is that item and not something else that took its address. How it went is kept in memory (see
+    /// [`Checks`]), and clients hear the item with it. It needs no HAL and changes no state, so it is
+    /// a short request rather than a job: one address, read in a second or two at most.
+    pub async fn check(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
+        let seen = self.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
+        let passed = match (&self.scanner, seen.ip_address.parse()) {
+            (Some(scanner), Ok(address)) => {
+                scanner.read(address).await.is_some_and(|found| found.hardware_address == seen.hardware_address)
+            }
+            _ => false,
+        };
+        // Kept and told under the connection lock (not held for the read itself, which may take a
+        // second), so that clients never hear the item as it was before a change made meanwhile.
+        let _conn = self.connection.lock().await;
+        let seen = self.store().seen_infrastructure_item(id)?.unwrap_or(seen);
+        let state = self.store().state()?;
+        // Changed and read again in two steps, which is safe under the connection lock: nothing else
+        // changes the checks meanwhile.
+        self.checks().insert(id.clone(), passed);
+        let (checks, online) = self.checks_and_online();
+        let item = derive::infrastructure_item(&state, &seen, &checks, &online);
+        self.announce(Changed::Infrastructure(item.clone()));
+        Ok(item)
+    }
+}

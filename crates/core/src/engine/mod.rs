@@ -1,0 +1,449 @@
+//! The change engine: the one place where the state changes and observations land. After each
+//! change it derives the HAL's desired state, hands the HAL every area that changed, and tells
+//! every live subscriber what changed.
+//!
+//! History starts at Activate ([`Engine::activate`]), which saves revision 1. The wizard's saves
+//! before it are not revisions; from Activate on, every change people make is one, the way
+//! [`Engine::make`] says.
+//!
+//! **The confirm window.** A risky change (the rules decide which: a rollback, the WAN, a group's
+//! management access) is applied at once and stays pending for [`CONFIRM_WITHIN`], by the HAL's
+//! clock. The client that made it confirms it ([`Engine::confirm`]) once it reaches the appliance
+//! under the new state; otherwise it reverts, and the revert is a revision of its own. Every change
+//! made while the window is open joins it, risky or not, and restarts the 90 seconds: the changes
+//! in it are confirmed or reverted together, all or none. The window is a row of its own in the
+//! store, so it survives a HAL reconnect, and one still open when the core starts is reverted
+//! before the HAL is handed anything. Its deadline joins the alarm (below): the core keeps no timer
+//! of its own for it either.
+//!
+//! **Its parts**, each an `impl Engine` of its own: `write` (the one way every change people make is
+//! written, which every other part goes through), `resources` (the single writes and reads, one
+//! resource at a time), `changesets`, `window` (rollback, the confirm window and the revert notice),
+//! `setup` (first boot and Activate), `accounts` (sessions and passwords), `system` (restart, the
+//! factory reset, the recovery, install, and the configuration file), `jobs` (the scan) and `hal`
+//! (the HAL connecting, going away, and what it observes). This file keeps the engine's fields and
+//! locks, and what every part shares: the store, the clock, handing the HAL its areas, and telling
+//! clients.
+//!
+//! **The scan** ([`Engine::scan`]) is a job: it runs on by itself, and clients follow it on the
+//! `jobs` topic. What it finds is observed, not set: the switches and access points, and the devices
+//! with a fixed address, go in the store as observations, like a lease.
+//!
+//! Its locks, each for its own purpose:
+//! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
+//!   at a time and areas reach the HAL in the order they were decided;
+//! - `store` (a plain lock) is held only for quick, blocking database calls, never across a HAL
+//!   call, so reads such as `GET /api/v1/devices` never wait on a slow HAL;
+//! - `ports`, `online` and `clock` (plain locks) guard the box's ports, the hardware addresses on
+//!   the network and the last reading of the HAL's clock, which is live state kept in memory, never
+//!   in the store (see [`Ports`] and [`Online`]). When `store` is needed too, it is taken first;
+//!   these three are never held together;
+//! - `jobs` (a plain lock) guards the jobs, held only to read or change them, never with another;
+//! - `checks` (a plain lock) guards how the latest check of each switch and access point went, live
+//!   state kept in memory (see [`Checks`]). When `store` is needed too, it is taken first; it is never
+//!   held with `ports`, `online`, `clock` or `jobs`;
+//! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
+//!   beside the store included, never with another.
+//!
+//! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
+//! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
+//! at the next moment that changes anything (the alarm, worked out with the rest of the HAL's
+//! desired state), and the HAL then sends a fresh reading on the observation stream. It sends one
+//! too when its clock jumps. Each reading is handled like any other observation: everything is
+//! worked out again, the HAL is handed what changed, and clients hear of it. So between two readings
+//! nothing time-dependent can change, and the reading is right. The box runs on UTC: the time of day
+//! is told in the time zone in the store, saved with the admin password, and UTC until then.
+
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use futures_util::{StreamExt, stream::BoxStream};
+
+use jiff::Zoned;
+use tokio::sync::broadcast;
+use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observation};
+
+mod accounts;
+mod changesets;
+mod hal;
+mod jobs;
+mod resources;
+mod setup;
+mod system;
+#[cfg(test)]
+mod tests;
+mod window;
+mod write;
+
+pub use system::{Brought, Restored};
+pub(crate) use window::not_pending;
+// What the parts share with each other: each part takes everything here with `use super::*`.
+use {accounts::*, jobs::*, window::*, write::*};
+
+use crate::{
+    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
+    configuration::{self, Origin},
+    credentials,
+    derive::{self, Desired},
+    disks, factory_reset, lan_pick,
+    observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
+    random,
+    recovery::{self, Hearing},
+    refusal::Refusal,
+    resources::{
+        Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
+        InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress,
+        REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, ScanResult,
+        Schedule, Setup, System, Via, Wan, WanId, Wifi,
+    },
+    revert_notice,
+    rules::{self, Verdict},
+    scan::{Found, Range, Scanner},
+    snapshot::{self, Snapshot},
+    state::{
+        self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
+        OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
+    },
+    store::{SqliteStore, Store, StoreError, WindowAfter},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Hal(#[from] HalError),
+}
+
+/// Something that changed, as live subscribers hear it: the resource as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changed {
+    Device(Device),
+    /// Every device, as they are now: after one is gone, so that clients drop it (a scan found it as a
+    /// switch or an access point, which is no device).
+    Devices(Vec<Device>),
+    Group(Group),
+    Wan(Wan),
+    /// A new revision: every change people make from Activate on is one (see [`Engine::make`]).
+    Revision(Revision),
+    Schedule(Schedule),
+    /// Every schedule, as they are now: after one is deleted, so that clients drop it.
+    Schedules(Vec<Schedule>),
+    /// The confirm window as it is now: open, or `None` once it is confirmed or reverted.
+    ConfirmWindow(Option<ConfirmWindow>),
+    /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
+    /// appliance was activated.
+    Setup(Setup),
+    /// A switch or an access point as it is now: a scan found it, people changed it, or the appliance
+    /// checked it.
+    Infrastructure(Infrastructure),
+    /// A job as it is now: it started, went on, or ended.
+    Job(Job),
+    /// The household's Wi-Fi as it is now: people changed it, the first trusted access point brought
+    /// it in, an access point that serves it came or went, or `None` once a rollback took it away.
+    Wifi(Option<Wifi>),
+    /// The revert notice as it is now: a confirm window reverted since nobody confirmed it in time, or
+    /// `None` once someone dismissed it.
+    RevertNotice(Option<RevertNotice>),
+}
+
+/// How long a risky change stays pending, by the HAL's clock, before it reverts unless the client
+/// that made it confirms: 90 seconds, time enough for a client to reach the appliance again under the
+/// new state.
+pub const CONFIRM_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(90);
+
+pub struct Engine {
+    store: Mutex<Box<dyn Store>>,
+    connection: tokio::sync::Mutex<HalConnection>,
+    /// The box's ports and what each sees upstream, as the connected HAL named and reported them;
+    /// `None` while no HAL is connected, since then nobody can tell. Started afresh whenever a HAL
+    /// connects, so the WAN check runs again with each HAL connection: after a restart of the core
+    /// or the HAL, a cable that moved meanwhile is noticed.
+    ports: Mutex<Option<Ports>>,
+    /// The hardware addresses the connected HAL sees on the network now. Emptied whenever a HAL
+    /// connects or goes away, so a device is online, and a switch or an access point reachable, only
+    /// while a HAL says so.
+    online: Mutex<Online>,
+    /// The last reading of the HAL's clock, in the appliance's time zone; `None` until a HAL has
+    /// connected since the core started, since then nobody can tell the time. It is read when a HAL
+    /// connects, when a schedule changes, and whenever the HAL sends a reading (its alarm, a jump).
+    /// It is kept while the HAL is away, as the best there is, and read afresh when one connects.
+    clock: Mutex<Option<Reading>>,
+    live: broadcast::Sender<Changed>,
+    /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
+    hashing: tokio::sync::Semaphore,
+    /// How a scan reads the network; `None` for a core that scans no address.
+    scanner: Option<Scanner>,
+    /// The jobs since the core started: kept in memory only, since what a job did is kept where it
+    /// belongs (see [`MOST_JOBS`]).
+    jobs: Mutex<Jobs>,
+    /// How the latest check of each switch and access point went, since the core started: live state,
+    /// in memory only (see [`Checks`]).
+    checks: Mutex<Checks>,
+    /// The core's files that a factory reset erases, once the core named them ([`Engine::erases`]);
+    /// a core that names none, as in a test, only stops to finish one.
+    files: std::sync::OnceLock<factory_reset::Files>,
+    /// Whether a factory reset was asked for: the core then stops serving and finishes it
+    /// ([`Engine::factory_reset_asked`]).
+    factory_reset: tokio::sync::watch::Sender<bool>,
+    /// Whether a restore was asked for, or an install is done: the core then stops serving, and starts
+    /// again on what was restored or carried ([`Engine::restore_asked`]).
+    restore: tokio::sync::watch::Sender<bool>,
+    /// How many files are encrypted or opened at once: one (see [`Engine::with_scrypt`]).
+    scrypt: tokio::sync::Semaphore,
+    /// The box the connected HAL named in its handshake, which a configuration file records.
+    on_box: Mutex<Option<Origin>>,
+    /// Whether the box runs live, from the install stick, its state in memory: as the HAL said at its
+    /// last handshake. False until a HAL has connected. The box decides it once, at boot.
+    runs_live: std::sync::atomic::AtomicBool,
+    /// Whether an install runs: one at a time.
+    installing: std::sync::atomic::AtomicBool,
+    /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
+    /// read from there once the core names its files.
+    revert_notice: Mutex<Option<RevertNotice>>,
+}
+
+/// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
+/// how long ago the box booted then.
+#[derive(Debug, Clone)]
+struct Reading {
+    now: Zoned,
+    since_boot: jiff::SignedDuration,
+}
+
+/// The engine's side of the link to the HAL.
+struct HalConnection {
+    /// The HAL, while one is connected.
+    hal: Option<Arc<dyn Hal>>,
+    /// What the HAL was last handed, so that only the areas that changed are handed again. Empty
+    /// after a (re)connect, so a new connection gets every area.
+    handed: Option<Desired>,
+    /// Whether a HAL has connected since the core started. The first that does gets a confirm window
+    /// left open when the core stopped reverted before it is handed anything (see
+    /// [`Engine::connected`]).
+    connected_since_start: bool,
+}
+
+impl Engine {
+    /// An engine on `store` whose scan reads no address: for tests that don't scan.
+    pub fn new(store: impl Store + 'static) -> Arc<Self> {
+        Self::build(store, None)
+    }
+
+    /// An engine on `store` whose scan reads the network with `scanner`.
+    pub fn with_scanner(store: impl Store + 'static, scanner: Scanner) -> Arc<Self> {
+        Self::build(store, Some(scanner))
+    }
+
+    fn build(store: impl Store + 'static, scanner: Option<Scanner>) -> Arc<Self> {
+        Arc::new(Engine {
+            store: Mutex::new(Box::new(store)),
+            connection: tokio::sync::Mutex::new(HalConnection {
+                hal: None,
+                handed: None,
+                connected_since_start: false,
+            }),
+            ports: Mutex::new(None),
+            online: Mutex::new(Online::new()),
+            clock: Mutex::new(None),
+            live: broadcast::channel(256).0,
+            hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
+            scanner,
+            jobs: Mutex::new(Jobs::default()),
+            checks: Mutex::new(Checks::new()),
+            files: std::sync::OnceLock::new(),
+            factory_reset: tokio::sync::watch::channel(false).0,
+            restore: tokio::sync::watch::channel(false).0,
+            scrypt: tokio::sync::Semaphore::new(1),
+            on_box: Mutex::new(None),
+            runs_live: std::sync::atomic::AtomicBool::new(false),
+            installing: std::sync::atomic::AtomicBool::new(false),
+            revert_notice: Mutex::new(None),
+        })
+    }
+
+    /// Whether the box runs live, from the install stick, as the HAL said at its last handshake.
+    pub fn runs_live(&self) -> bool {
+        self.runs_live.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What the HAL said at its handshake: whether the box runs live.
+    pub fn handshake_says_live(&self, live: bool) {
+        self.runs_live.store(live, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Names the core's files that a factory reset erases. Only the first naming counts.
+    pub fn erases(&self, files: factory_reset::Files) {
+        let notice = revert_notice::read(&files);
+        if self.files.set(files).is_ok() {
+            *self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = notice;
+        }
+    }
+
+    /// Every change from now on. Subscribe before reading the current state, so nothing falls in
+    /// between.
+    pub fn subscribe(&self) -> broadcast::Receiver<Changed> {
+        self.live.subscribe()
+    }
+
+    fn desired(&self) -> Result<Desired, Error> {
+        let store = self.store();
+        let ports = self.ports().clone().unwrap_or_default();
+        let deadline = store.window()?.map(|w| w.deadline);
+        Ok(derive::desired(
+            &store.state()?,
+            &store.seen_devices()?,
+            &store.seen_infrastructure()?,
+            &ports,
+            self.now().as_ref(),
+            self.since_boot(),
+            deadline,
+        ))
+    }
+
+    /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
+    /// time zone. `None`, with a warning, when it can't tell: then the last reading stands, and
+    /// whatever asked goes on without a fresh one.
+    async fn read_clock(&self, conn: &HalConnection) -> Option<Reading> {
+        let hal = conn.hal.clone()?;
+        match hal.now().await {
+            Ok(reading) => {
+                Some(Reading { now: self.in_the_time_zone(reading.now.0), since_boot: reading.since_boot() })
+            }
+            Err(e) => {
+                tracing::warn!("the HAL's clock couldn't be read; the last reading stands: {e}");
+                None
+            }
+        }
+    }
+
+    /// `moment`, a reading of the HAL's clock, as the clocks at home tell it: in the time zone in
+    /// the store (see [`state::State::time_zone`]). The box runs on UTC; so does a store that can't
+    /// be read.
+    fn in_the_time_zone(&self, moment: jiff::Timestamp) -> Zoned {
+        let zone = match self.store().state() {
+            Ok(state) => state.time_zone(),
+            Err(e) => {
+                tracing::warn!("the store couldn't be read for the time zone; telling the time in UTC: {e}");
+                jiff::tz::TimeZone::UTC
+            }
+        };
+        moment.to_zoned(zone)
+    }
+
+    /// The last reading of the HAL's clock, in the appliance's time zone; `None` while nobody can
+    /// tell the time.
+    fn now(&self) -> Option<Zoned> {
+        self.clock().as_ref().map(|r| r.now.clone())
+    }
+
+    /// How long ago the box booted, by the last reading of the HAL's clock; `None` while nobody can
+    /// tell.
+    fn since_boot(&self) -> Option<jiff::SignedDuration> {
+        self.clock().as_ref().map(|r| r.since_boot)
+    }
+
+    fn clock(&self) -> MutexGuard<'_, Option<Reading>> {
+        // Every change to it is one whole assignment, so a poisoned lock is still safe to use.
+        self.clock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn announce(&self, changed: Changed) {
+        // Nobody listening is fine.
+        let _ = self.live.send(changed);
+    }
+
+    fn announce_all(&self, changed: Vec<Changed>) {
+        for change in changed {
+            self.announce(change);
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, Box<dyn Store>> {
+        // A panic while the lock was held can't leave the database half-written (each write is one
+        // statement or one transaction), so a poisoned lock is still safe to use.
+        self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn online(&self) -> MutexGuard<'_, Online> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.online.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn ports(&self) -> MutexGuard<'_, Option<Ports>> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn checks(&self) -> MutexGuard<'_, Checks> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.checks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// What a switch or an access point shows besides the state, as it is now: how the latest check
+    /// of each went, and who is on the network. Copied one after the other, since the two locks are
+    /// never held together.
+    fn checks_and_online(&self) -> (Checks, Online) {
+        let checks = self.checks().clone();
+        (checks, self.online().clone())
+    }
+}
+
+/// Refuses what can't be done while no HAL is connected. `what` ends the message, after "so": "it
+/// can't be activated".
+fn no_hal(what: &str) -> Refusal {
+    Refusal::invalid(
+        "no_hal",
+        format!("The appliance can't reach its hardware right now, so {what}. Try again in a moment."),
+    )
+}
+
+/// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
+/// first of the areas, since the others are about the networks they name.
+///
+/// The alarm goes before them all. Should an area fail, the HAL still wakes the core when the alarm
+/// goes off, and since nothing counts as handed after a failure, every area is handed again then.
+/// (The HAL's reading arrives on the observation stream, which the engine follows one observation
+/// at a time under the connection lock, so an alarm that goes off at once is handled after this.)
+async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), HalError> {
+    let Some(hal) = conn.hal.clone() else {
+        return Ok(());
+    };
+    let was = conn.handed.take();
+    let was = was.as_ref();
+    // Every area by name, so that an area added to `Desired` doesn't compile until it is handed over.
+    let Desired { alarm, networks, reachability, rate_limits, internet_off, dhcp } = &desired;
+    if was.map(|was| &was.alarm) != Some(alarm) {
+        hal.apply_alarm(alarm.clone()).await?;
+    }
+    if was.map(|was| &was.networks) != Some(networks) {
+        hal.apply_networks(networks.clone()).await?;
+    }
+    if was.map(|was| &was.reachability) != Some(reachability) {
+        hal.apply_reachability(reachability.clone()).await?;
+    }
+    if was.map(|was| &was.rate_limits) != Some(rate_limits) {
+        hal.apply_rate_limits(rate_limits.clone()).await?;
+    }
+    if was.map(|was| &was.internet_off) != Some(internet_off) {
+        hal.apply_internet_off(internet_off.clone()).await?;
+    }
+    if was.map(|was| &was.dhcp) != Some(dhcp) {
+        hal.apply_dhcp(dhcp.clone()).await?;
+    }
+    conn.handed = Some(desired);
+    Ok(())
+}
+
+/// Hands the HAL the areas a saved change made differ. The change is saved, which is what the
+/// client asked for, so a HAL that can't take it now only gets a warning: it gets every area again
+/// when it reconnects.
+async fn hand_over_saved(conn: &mut HalConnection, desired: Desired) {
+    if let Err(e) = hand_over(conn, desired).await {
+        tracing::warn!("the HAL didn't take the change yet: {e}");
+    }
+}
