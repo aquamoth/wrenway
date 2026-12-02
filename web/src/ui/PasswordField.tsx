@@ -27,7 +27,7 @@ export function PasswordField({ label, value, onChange, autoComplete, shown: sho
   const shown = shownByPage ?? shownHere
   const setShown = onShownChange ?? setShownHere
   const input = useRef<HTMLInputElement>(null)
-  useFitText(input, [value, shown])
+  useFitText(input, value, shown)
   return (
     <div className={cx('flex items-center gap-2 rounded-xl bg-white px-3 shadow-sm ring-2', invalid ? 'ring-red-500' : 'ring-transparent focus-within:ring-blue-500')}>
       <input

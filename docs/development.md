@@ -302,7 +302,7 @@ Every test command exits with 0 only when everything passed, and leaves its resu
 | `cargo xtask test lint` | `cargo fmt --check`, and clippy with warnings as errors | `test-results/lint.log` |
 | `cargo xtask test rust` | `cargo test --workspace --exclude wrenway-behaviour`: unit tests with the mock HAL, store tests on in-memory SQLite, socket tests, API tests, web server tests over HTTPS, and process tests of the `wrenway-core` and `wrenway-debian-hal` programs (their sockets and ports, from systemd or their own, and their exit codes) | `test-results/rust.log` |
 | `cargo xtask test behaviour` | Linux only: the behaviour suite, `cargo test -p wrenway-behaviour`. It checks podman and the rest first, builds the Debian HAL and the container image when they changed, then runs every test in a container of its own, in parallel (see "The behaviour suite" in `design/testing.md`) | `test-results/behaviour.log` (with the image's package versions and the host's kernel), and `test-results/behaviour/<module>/<test>/` for each failing test: `hal-calls.jsonl`, `observations.jsonl`, `journal.txt`, the `nft`, `tc` and `ip` listings of every namespace (`box.*` for the box), networkd's view of its links (`box.networkd.json`) and its files (`networkd/`), what Unbound reports (`unbound-forward.txt`, `unbound-local-data.txt`, `unbound-captive.txt`), `units.txt`, the lease file and `box.pcap` |
-| `cargo xtask test web` | `pnpm install`, `check:api`, `typecheck` and `build` of the web UI | `test-results/web.log` |
+| `cargo xtask test web` | `pnpm install`, `check:api`, `typecheck`, `lint` (eslint: the rules of hooks and effect dependencies), `test` (vitest: the unit tests of plain logic, `src/**/*.test.ts`) and `build` of the web UI | `test-results/web.log` |
 | `cargo xtask test e2e` | Playwright at phone width against the real core on the hardware simulator, serving the built web UI over HTTPS | `test-results/e2e.log`, and `test-results/e2e/`: `junit.xml`, `report/` (open `index.html`), `artifacts/` (each test's core and simulator logs, store and certificate, and a trace when it failed) |
 
 Several suites at once: `cargo xtask test lint rust`.
@@ -314,6 +314,7 @@ cargo test -p wrenway-core engine                    # tests whose name contains
 cargo test -p wrenway-core --test api devices        # the API tests of one resource
 cargo test -p wrenway-core --test web doorway        # the web server's tests of one concern
 pnpm --dir web typecheck
+pnpm --dir web test                                  # the web UI's unit tests (vitest); `pnpm --dir web lint` its lint
 pnpm --dir web test:e2e e2e/devices.spec.ts          # builds the Rust programs and the web UI first
 cargo test -p wrenway-debian-hal ports               # the Debian HAL's port table
 cargo test -p wrenway-debian-hal clock               # the Debian HAL's alarm and clock jumps, on a fake timer
