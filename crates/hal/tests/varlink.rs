@@ -759,3 +759,57 @@ async fn an_install_is_refused_unless_the_box_runs_live_and_onto_a_disk_that_can
     assert!(matches!(&not_live, Some(Err(HalError::Failed(m))) if m.contains("not_live")), "{not_live:?}");
     assert!(matches!(&the_stick, Some(Err(HalError::Failed(m))) if m.contains("no_such_disk")), "{the_stick:?}");
 }
+
+/// Calls `method` on `endpoint` with `parameters`, outside the contract, and gives its reply's
+/// parameters.
+async fn raw_call(endpoint: &Endpoint, method: &str, parameters: serde_json::Value) -> serde_json::Value {
+    #[derive(Debug, serde::Serialize)]
+    struct MethodCall<'a> {
+        method: &'a str,
+        parameters: serde_json::Value,
+    }
+    let mut conn = wrenway_hal::varlink::Connection::new(endpoint.connect().await.unwrap());
+    conn.send_call(&zlink::Call::new(MethodCall { method, parameters })).await.unwrap();
+    let reply = conn.receive_reply::<serde_json::Value, serde_json::Value>().await.unwrap();
+    reply.unwrap_or_else(|e| panic!("{method} failed: {e}")).into_parameters().unwrap()
+}
+
+/// Every interface's description, as `varlinkctl introspect` reads it, is valid Varlink: zlink
+/// generates them from the Rust types, and a doc comment in the wrong place or a type left out of
+/// an interface's `types` makes one that `varlinkctl` can't read. zlink's own parser accepts both,
+/// so the check is `varlinkctl validate-idl`, where systemd is installed.
+#[tokio::test]
+async fn every_interface_describes_itself_in_valid_varlink() {
+    let varlinkctl = std::path::Path::new("/usr/bin/varlinkctl");
+    if !varlinkctl.exists() {
+        eprintln!("skipped: no varlinkctl here to validate the descriptions with");
+        return;
+    }
+    let served = Served::start(MockHal::new());
+    let info = raw_call(&served.endpoint, "org.varlink.service.GetInfo", serde_json::json!({})).await;
+    let interfaces: Vec<String> = serde_json::from_value(info["interfaces"].clone()).unwrap();
+    assert!(interfaces.contains(&"org.wrenway.hal.Install".to_string()), "{interfaces:?}");
+
+    let mut invalid = Vec::new();
+    // zlink's own service interface puts field comments where varlinkctl can't read them either; it
+    // isn't ours to fix.
+    for interface in interfaces.iter().filter(|i| *i != "org.varlink.service") {
+        let parameters = serde_json::json!({ "interface": interface });
+        let reply = raw_call(&served.endpoint, "org.varlink.service.GetInterfaceDescription", parameters).await;
+        let description = reply["description"].as_str().unwrap().to_owned();
+        let mut validate = std::process::Command::new(varlinkctl)
+            .arg("validate-idl")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut validate.stdin.take().unwrap(), description.as_bytes()).unwrap();
+        let output = validate.wait_with_output().unwrap();
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            invalid.push(format!("{interface}: {}\n{description}", said.trim()));
+        }
+    }
+    assert!(invalid.is_empty(), "invalid descriptions:\n{}", invalid.join("\n\n"));
+}
