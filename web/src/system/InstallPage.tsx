@@ -1,15 +1,18 @@
 // The page while the router installs itself onto the box's disk, from the install stick: a full page
-// of its own, in place of the daily view, under the connection banner. It follows the install's job
-// live (the `jobs` topic) through its phases: erasing the disk, copying Wrenway onto it, finishing.
-// Then it says the one thing left to do: "Remove the USB stick to finish". The box restarts from its
-// disk once the stick is out, so the page loses the router and the banner covers the gap. The page
-// goes back to the daily view once the install is done, or once the router is back from its disk, a
-// new router whose jobs don't hold this one. A failed install says why, and Back returns to the
+// of its own, in place of the daily view or the wizard, under the connection banner. It follows the
+// install's job live (the `jobs` topic) through its phases: erasing the disk, copying Wrenway onto it,
+// finishing. Then it says the one thing left to do: "Remove the USB stick to finish". The box restarts
+// from its disk once the stick is out, so the page loses the router and the banner covers the gap.
+// The page goes on (`onOver`) once the router is back from its disk, a new router whose jobs don't
+// hold this one. An install that brought a configuration file comes back as that file's router, which
+// never had this page's session: once the page has lost the live router, it signs in with the file's
+// password and reloads (system/configuration.ts). A failed install says why, and Back returns to the
 // router, which goes on running from the stick.
-import { useEffect, useState } from 'react'
-import { useLive } from '../api/live'
+import { useEffect, useRef, useState } from 'react'
+import { useLive, useReachable } from '../api/live'
 import { ActionBar } from '../ui/ActionBar'
 import { Spinner } from '../ui/Spinner'
+import { signInOnceInstalled } from './configuration'
 import { setInstalling, type Installing } from './install'
 
 const PHASES = [
@@ -18,8 +21,9 @@ const PHASES = [
   { phase: 'finishing', label: 'Putting your setup on it' },
 ] as const
 
-export function InstallPage({ installing }: { installing: Installing }) {
+export function InstallPage({ installing, onOver }: { installing: Installing; onOver: () => void }) {
   const jobs = useLive('jobs')
+  const reachable = useReachable()
   const job = jobs?.find((j) => j.id === installing.job)
   const phase = job?.status.phase ?? null
   // The phase is kept once reached: a new router, back from its disk, no longer has the job.
@@ -29,11 +33,22 @@ export function InstallPage({ installing }: { installing: Installing }) {
     if (phase === 'remove_stick') setReachedStick(true)
   }, [phase])
 
-  // Over: done, or a new router (back from its disk) that never ran this install.
-  const over = job?.status.state === 'done' || (jobs !== undefined && !job && ready)
+  // Over once the router is back from its disk: a new router, which never ran this install. The live
+  // router's job is done as the box restarts, and the live router goes with it (in the simulator, its
+  // core starts again on what the install carried).
+  const over = jobs !== undefined && !job && ready
+  const signIn = installing.signIn
+  const signingIn = useRef(false)
   useEffect(() => {
-    if (over) setInstalling(null)
-  }, [over])
+    if (signIn) {
+      if (!ready || reachable || signingIn.current) return
+      signingIn.current = true
+      void signInOnceInstalled(signIn)
+    } else if (over) {
+      setInstalling(null)
+      onOver()
+    }
+  }, [over, ready, reachable, signIn, onOver])
 
   const failed = job?.status.state === 'failed'
   const reached = PHASES.findIndex((p) => p.phase === phase)
@@ -54,8 +69,10 @@ export function InstallPage({ installing }: { installing: Installing }) {
           </>
         ) : ready ? (
           <>
-            <p className="mt-8 text-slate-600">Wrenway is installed on {installing.disk}, with your setup.</p>
-            <p className="mt-4 text-slate-600">Pull the USB stick out of the router. It restarts from its disk by itself, as it is now, and this page reconnects.</p>
+            <p className="mt-8 text-slate-600">Wrenway is installed on {installing.disk}, with {signIn ? 'your saved configuration' : 'your setup'}.</p>
+            <p className="mt-4 text-slate-600">
+              Pull the USB stick out of the router. It restarts from its disk by itself, {signIn ? 'as the file has it' : 'as it is now'}, and this page reconnects.
+            </p>
           </>
         ) : (
           <>

@@ -58,3 +58,19 @@ export async function signInOnceBack(password: string): Promise<never> {
   location.reload()
   return new Promise<never>(() => {})
 }
+
+/**
+ * Once an install that brought a configuration file is done and the page has lost the live router:
+ * signs in to the installed router, back from its disk, with `password`, the file's, as soon as it
+ * takes it, and reloads the page. Only a sign-in that works counts: the live router, which never
+ * had that password, may still answer a moment. Never resolves.
+ */
+export async function signInOnceInstalled(password: string): Promise<never> {
+  for (;;) {
+    await wait(1000)
+    const { response } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
+    if (response.ok) break
+  }
+  location.reload()
+  return new Promise<never>(() => {})
+}

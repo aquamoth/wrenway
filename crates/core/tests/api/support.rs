@@ -56,6 +56,7 @@ pub struct TestCore {
     /// The port its scan reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs,
     /// so that tests running at once, each answering in [`SCAN_RANGE`], never meet.
     snmp_port: std::net::UdpSocket,
+    engine: Arc<Engine>,
 }
 
 impl TestCore {
@@ -144,9 +145,15 @@ impl TestCore {
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client { base, http: reqwest::Client::new(), session: None, from: None };
-        let core = TestCore { mock, client, tasks: vec![link, server], agents: vec![], snmp_port };
+        let core = TestCore { mock, client, tasks: vec![link, server], agents: vec![], snmp_port, engine };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
+    }
+
+    /// Whether the core stops to start again within a few seconds, as after a restore: the program then
+    /// exits with 4, and its unit starts it again. A test core goes on serving.
+    pub async fn starts_again(&self) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), self.engine.restore_asked()).await.is_ok()
     }
 
     /// Another browser, with no session.
@@ -378,6 +385,26 @@ impl Client {
     /// Installs onto `disk`, as the Router's sheet does: a form with the disk and the admin password.
     pub async fn install(&self, disk: &str, password: &str) -> (u16, Value) {
         let form = reqwest::multipart::Form::new().text("disk", disk.to_owned()).text("password", password.to_owned());
+        answer(self.write(Method::POST, "/api/v1/system/install").multipart(form).send().await.unwrap()).await
+    }
+
+    /// Installs onto `disk` bringing the configuration file `file`, as the stick's first page does: a form
+    /// with the disk, the file and its passwords (as a restore takes them).
+    pub async fn install_bringing(
+        &self,
+        disk: &str,
+        file: &[u8],
+        password: &str,
+        file_password: Option<&str>,
+    ) -> (u16, Value) {
+        let file = reqwest::multipart::Part::bytes(file.to_vec()).file_name("wrenway-configuration.age");
+        let mut form = reqwest::multipart::Form::new()
+            .text("disk", disk.to_owned())
+            .part("file", file)
+            .text("password", password.to_owned());
+        if let Some(file_password) = file_password {
+            form = form.text("file_password", file_password.to_owned());
+        }
         answer(self.write(Method::POST, "/api/v1/system/install").multipart(form).send().await.unwrap()).await
     }
 

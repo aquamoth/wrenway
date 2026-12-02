@@ -20,7 +20,7 @@ use super::{
     error::{ApiError, Json, Rejection},
 };
 use crate::{
-    engine::Engine,
+    engine::{Brought, Engine},
     resources::{Author, Job, Recovery, RecoveryStatus, System},
 };
 
@@ -32,9 +32,9 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(get_recovery))
         .routes(routes!(factory_reset_alone))
         .routes(routes!(download))
-        .routes(routes!(install))
         .merge(
             OpenApiRouter::new()
+                .routes(routes!(install))
                 .routes(routes!(restore))
                 .routes(routes!(restore_alone))
                 .layer(DefaultBodyLimit::max(MOST_UPLOADED)),
@@ -295,26 +295,40 @@ async fn restore_alone(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// Which disk to install onto, and the admin password, as a form.
+/// Which disk to install onto, the admin password, and a configuration file to bring, as a form.
 #[derive(utoipa::ToSchema)]
 #[allow(dead_code)]
 pub struct Install {
     /// The disk to erase and install onto: the `id` of one of `GET /system`'s `disks`.
     #[schema(example = "nvme0n1")]
     disk: String,
-    /// The admin password, typed again, once it exists; before it is saved, nothing.
+    /// Once the admin password is saved, the admin password, typed again. Before it is, nothing, or
+    /// the password of the `file` brought.
     #[schema(example = "otter-maple-canyon-ember-417")]
     password: Option<String>,
+    /// A configuration file, as downloaded, for the installed router to start from, in place of what
+    /// the router has now.
+    #[schema(value_type = Option<String>, format = Binary)]
+    file: Option<Vec<u8>>,
+    /// The password the `file` was downloaded with, only when the admin password doesn't open it.
+    file_password: Option<String>,
+    /// `true` to install a `file` made on another box all the same, once an install said so (409
+    /// `another_box`).
+    another_box: Option<bool>,
 }
 
 /// Install the router onto the box's disk, from the USB stick it runs live from, carrying everything
 /// it has now: the setup, accounts, sessions, History and certificate, so the installed router
-/// starts as this one, and a browser simply reconnects. The disk is erased whole first. It is a job:
-/// it answers at once, and the install runs on through its phases (`erasing`, `copying`,
-/// `finishing`, then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick,
-/// the box restarts from its disk as soon as the stick is pulled. An install that fails says so in
-/// its job, and the router goes on running from the stick. Once the admin password exists, the
-/// caller is signed in and sends it again.
+/// starts as this one, and a browser simply reconnects. Should the wizard be at its first page, the
+/// welcome, the installed router goes on at the check. With a configuration `file`, the installed
+/// router starts from the file instead, as a restore would bring it back, with nothing to confirm;
+/// the file opens as `POST /system/restore` opens it. The disk is erased whole first. It is a job: it
+/// answers at once, and the install runs on through its phases (`erasing`, `copying`, `finishing`,
+/// then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick, the box
+/// restarts from its disk as soon as the stick is pulled. An install that fails says so in its job,
+/// and the router goes on running from the stick. Once the admin password exists, the caller is
+/// signed in and sends it again; before, anyone may install, with the file's password when bringing
+/// one.
 #[utoipa::path(
     post,
     path = "/system/install",
@@ -322,9 +336,9 @@ pub struct Install {
     request_body(content = Install, content_type = "multipart/form-data"),
     responses(
         (status = 202, description = "The install, running", body = Job),
-        (status = 401, description = "That isn't the admin password (`wrong_password`)", body = ApiError),
-        (status = 409, description = "The router doesn't run from the USB stick (`not_live`), or an install runs already (`installing`)", body = ApiError),
-        (status = 422, description = "No such disk is offered (`no_such_disk`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 401, description = "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
+        (status = 409, description = "The router doesn't run from the USB stick (`not_live`), an install runs already (`installing`), or the file was made on another box (`another_box`)", body = ApiError),
+        (status = 422, description = "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`)", body = ApiError)
     )
 )]
 async fn install(
@@ -334,16 +348,22 @@ async fn install(
 ) -> Result<(StatusCode, Json<Job>), Rejection> {
     let invalid = |message: String| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message);
     let mut multipart = multipart.map_err(|e| invalid(e.body_text()))?;
-    let (mut disk, mut password) = (None, String::new());
+    let (mut disk, mut password, mut file, mut file_password, mut another_box) =
+        (None, String::new(), None, None, false);
     while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
         match field.name() {
             Some("disk") => disk = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
             Some("password") => password = field.text().await.map_err(|e| invalid(e.body_text()))?,
+            Some("file") => file = Some(field.bytes().await.map_err(|e| invalid(e.body_text()))?.to_vec()),
+            Some("file_password") => file_password = Some(field.text().await.map_err(|e| invalid(e.body_text()))?),
+            Some("another_box") => another_box = field.text().await.map_err(|e| invalid(e.body_text()))? == "true",
             Some(other) => return Err(invalid(format!("There is no field {other:?} in an install."))),
             None => return Err(invalid("A field of an install has no name.".into())),
         }
     }
     let disk = disk.ok_or_else(|| invalid("An install needs its disk, in the field `disk`.".into()))?;
-    let job = engine.install(&disk, &password, by.map(|Extension(author)| author)).await?;
+    let brought =
+        file.map(|file| Brought { file, file_password: file_password.filter(|p| !p.is_empty()), another_box });
+    let job = engine.install(&disk, &password, brought, by.map(|Extension(author)| author)).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }

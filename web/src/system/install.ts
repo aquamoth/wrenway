@@ -1,10 +1,12 @@
 // Installing onto the box's disk from the install stick (docs/design/first-boot.md: Install on this
 // box): what the router says of itself (live, and the disks it may be installed onto), sending the
 // install, and whether this page started one the router accepted. From then on the page shows only
-// the install (system/InstallPage.tsx), in place of the daily view, until it is over: done once the
-// stick is out and the router is back from its disk, or failed, when the router goes on live.
+// the install (system/InstallPage.tsx), in place of the daily view or the wizard, until it is over:
+// done once the stick is out and the router is back from its disk, or failed, when the router goes on
+// live.
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api, type Schemas } from '../api/client'
+import type { RestoreRequest } from './configuration'
 
 export type InstallDisk = Schemas['InstallDisk']
 
@@ -17,12 +19,12 @@ export function useSystem(): SystemNow | undefined {
   useEffect(() => {
     let current = true
     // Should the router not answer, nothing live is offered.
-    api.GET('/api/v1/system').then(
-      ({ data }) => {
-        if (current && data) setSystem({ live: data.status.live, disks: data.status.disks })
-      },
-      () => {},
-    )
+    const none = () => current && setSystem({ live: false, disks: [] })
+    api.GET('/api/v1/system').then(({ data }) => {
+      if (!current) return
+      if (data) setSystem({ live: data.status.live, disks: data.status.disks })
+      else none()
+    }, none)
     return () => {
       current = false
     }
@@ -30,16 +32,31 @@ export function useSystem(): SystemNow | undefined {
   return system
 }
 
-/** Sends the install onto `disk`, as a form with the admin password. */
-export async function install(disk: string, password: string) {
+/**
+ * Sends the install onto `disk`, as a form: with the admin password once it exists, or with a
+ * configuration file `brought`, to start the installed router from, and the passwords that open it,
+ * as a restore takes them.
+ */
+export async function install(disk: string, password: string, brought?: RestoreRequest) {
   const form = new FormData()
   form.append('disk', disk)
-  form.append('password', password)
+  if (brought) {
+    form.append('file', brought.file)
+    form.append('password', brought.password)
+    if (brought.filePassword) form.append('file_password', brought.filePassword)
+    if (brought.anotherBox) form.append('another_box', 'true')
+  } else {
+    form.append('password', password)
+  }
   return api.POST('/api/v1/system/install', { body: form as never, bodySerializer: (body: unknown) => body as FormData })
 }
 
-/** The install this page started, and the disk it erases. */
-export type Installing = { job: string; disk: string }
+/**
+ * The install this page started, the disk it erases, and, when it brought a configuration file, the
+ * password that opened it: the installed router's admin password, which the page signs in with once
+ * the router is back from its disk.
+ */
+export type Installing = { job: string; disk: string; signIn?: string }
 
 let installing: Installing | null = null
 const listeners = new Set<() => void>()

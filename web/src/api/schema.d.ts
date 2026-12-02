@@ -650,12 +650,16 @@ export interface paths {
         /**
          * Install the router onto the box's disk, from the USB stick it runs live from, carrying everything
          *     it has now: the setup, accounts, sessions, History and certificate, so the installed router
-         *     starts as this one, and a browser simply reconnects. The disk is erased whole first. It is a job:
-         *     it answers at once, and the install runs on through its phases (`erasing`, `copying`,
-         *     `finishing`, then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick,
-         *     the box restarts from its disk as soon as the stick is pulled. An install that fails says so in
-         *     its job, and the router goes on running from the stick. Once the admin password exists, the
-         *     caller is signed in and sends it again.
+         *     starts as this one, and a browser simply reconnects. Should the wizard be at its first page, the
+         *     welcome, the installed router goes on at the check. With a configuration `file`, the installed
+         *     router starts from the file instead, as a restore would bring it back, with nothing to confirm;
+         *     the file opens as `POST /system/restore` opens it. The disk is erased whole first. It is a job: it
+         *     answers at once, and the install runs on through its phases (`erasing`, `copying`, `finishing`,
+         *     then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick, the box
+         *     restarts from its disk as soon as the stick is pulled. An install that fails says so in its job,
+         *     and the router goes on running from the stick. Once the admin password exists, the caller is
+         *     signed in and sends it again; before, anyone may install, with the file's password when bringing
+         *     one.
          */
         post: operations["install"];
         delete?: never;
@@ -1587,15 +1591,29 @@ export interface components {
         InfrastructureUpdate: {
             spec: components["schemas"]["InfrastructureSpecPatch"];
         };
-        /** @description Which disk to install onto, and the admin password, as a form. */
+        /** @description Which disk to install onto, the admin password, and a configuration file to bring, as a form. */
         Install: {
+            /**
+             * @description `true` to install a `file` made on another box all the same, once an install said so (409
+             *     `another_box`).
+             */
+            another_box?: boolean | null;
             /**
              * @description The disk to erase and install onto: the `id` of one of `GET /system`'s `disks`.
              * @example nvme0n1
              */
             disk: string;
             /**
-             * @description The admin password, typed again, once it exists; before it is saved, nothing.
+             * Format: binary
+             * @description A configuration file, as downloaded, for the installed router to start from, in place of what
+             *     the router has now.
+             */
+            file?: string | null;
+            /** @description The password the `file` was downloaded with, only when the admin password doesn't open it. */
+            file_password?: string | null;
+            /**
+             * @description Once the admin password is saved, the admin password, typed again. Before it is, nothing, or
+             *     the password of the `file` brought.
              * @example otter-maple-canyon-ember-417
              */
             password?: string | null;
@@ -3616,7 +3634,7 @@ export interface operations {
                     "application/json": components["schemas"]["Job"];
                 };
             };
-            /** @description That isn't the admin password (`wrong_password`) */
+            /** @description That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`) */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3625,7 +3643,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The router doesn't run from the USB stick (`not_live`), or an install runs already (`installing`) */
+            /** @description The router doesn't run from the USB stick (`not_live`), an install runs already (`installing`), or the file was made on another box (`another_box`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3634,7 +3652,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description No such disk is offered (`no_such_disk`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`) */
             422: {
                 headers: {
                     [name: string]: unknown;

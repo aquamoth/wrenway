@@ -1197,18 +1197,31 @@ impl Engine {
     }
 
     /// Installs the system onto `disk` (an id of [`Engine::system`]'s disks), from the install stick
-    /// the box runs live from, carrying everything the router has now: the HAL erases the disk, copies
-    /// the system onto it and puts this core's snapshot ([`Snapshot::carry`]) on its new `/var`, so
-    /// the installed router starts on the same setup and certificate. It is a job: it answers at once,
-    /// and clients follow its phases on the `jobs` topic, up to "remove the stick", once the disk is
-    /// ready. Then the box restarts from its disk as soon as the stick is out, and the job is done.
-    /// A failure fails the job, and the live router goes on as it was.
+    /// the box runs live from, carrying everything the router has now, or the configuration file
+    /// `brought`: the HAL erases the disk, copies the system onto it and puts the carried snapshot
+    /// ([`Snapshot::carry`]) on its new `/var`, so the installed router starts on that setup and
+    /// certificate. It is a job: it answers at once, and clients follow its phases on the `jobs` topic,
+    /// up to "remove the stick", once the disk is ready. Then the box restarts from its disk as soon as
+    /// the stick is out, and the job is done. A failure fails the job, and the live router goes on as it
+    /// was.
+    ///
+    /// What the router has now is carried with the wizard past its first page, should it be there:
+    /// installing was the welcome's choice, so the installed router goes on at the check. A file brought
+    /// is carried as it is, and opens as a restore's does: before the admin password is saved,
+    /// `password` is the file's; once it is, `password` is the admin password, which opens the file too
+    /// unless `file_password` is needed ([`Engine::restore`]).
     ///
     /// Refused while the box doesn't run live (409 `not_live`), while an install runs (409
-    /// `installing`), with a wrong admin password once there is one (401 `wrong_password`), and for a
-    /// disk that isn't offered (422 `no_such_disk`). It is no revision: it changes nothing of the
-    /// setup.
-    pub async fn install(self: &Arc<Self>, disk: &str, password: &str, by: Option<Author>) -> Result<Job, Error> {
+    /// `installing`), with a wrong admin password once there is one (401 `wrong_password`), a file
+    /// that doesn't open or is from another box as a restore refuses it, and for a disk that isn't
+    /// offered (422 `no_such_disk`). It is no revision: it changes nothing of the live router's setup.
+    pub async fn install(
+        self: &Arc<Self>,
+        disk: &str,
+        password: &str,
+        brought: Option<Brought>,
+        by: Option<Author>,
+    ) -> Result<Job, Error> {
         if !self.runs_live() {
             return Err(Refusal::conflict(
                 "not_live",
@@ -1216,23 +1229,38 @@ impl Engine {
             )
             .into());
         }
-        let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
-        if let Some(hash) = hash
-            && !self.password_matches(password, &hash).await
-        {
-            return Err(Refusal::wrong_password().into());
-        }
+        let snapshot = match brought {
+            Some(brought) => {
+                let imported = self.open(brought.file, password, brought.file_password.as_deref()).await?;
+                self.check_box(&imported, brought.another_box)?;
+                Some(imported.snapshot)
+            }
+            None => {
+                let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
+                if let Some(hash) = hash
+                    && !self.password_matches(password, &hash).await
+                {
+                    return Err(Refusal::wrong_password().into());
+                }
+                None
+            }
+        };
         if self.installing.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err(Refusal::conflict("installing", "The router is installing already.").into());
         }
-        let started = self.start_install(disk, by).await;
+        let started = self.start_install(disk, snapshot, by).await;
         if started.is_err() {
             self.installing.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         started
     }
 
-    async fn start_install(self: &Arc<Self>, disk: &str, by: Option<Author>) -> Result<Job, Error> {
+    async fn start_install(
+        self: &Arc<Self>,
+        disk: &str,
+        brought: Option<Snapshot>,
+        by: Option<Author>,
+    ) -> Result<Job, Error> {
         let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't install"))?;
         let offered = disks::offered(&hal.disks().await?);
         let named = offered.into_iter().find(|d| d.id == disk).ok_or_else(|| {
@@ -1243,8 +1271,12 @@ impl Engine {
         })?;
         let at = self.now().ok_or_else(|| no_hal("it can't install"))?.timestamp();
         let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no files to carry"))?;
-        let image = self.store().image()?;
-        let carry = Snapshot::of(files, image)
+        let what = if brought.is_some() { "the configuration file brought" } else { "the setup" };
+        let snapshot = match brought {
+            Some(snapshot) => Ok(snapshot),
+            None => Snapshot::of(files, self.carried_image()?),
+        };
+        let carry = snapshot
             .and_then(|snapshot| snapshot.carry(files))
             .map_err(|e| StoreError::new(format!("the setup couldn't be written to carry onto the disk: {e}")))?;
         let stream = match hal.install(disk, &carry.to_string_lossy()).await {
@@ -1255,15 +1287,33 @@ impl Engine {
             }
         };
         let job = self.held_jobs().start(JobKind::Install, INSTALL_PHASES, by, at);
-        tracing::warn!("installing onto {} ({}), carrying the setup", named.name, named.technical);
+        tracing::warn!("installing onto {} ({}), carrying {what}", named.name, named.technical);
         self.announce(Changed::Job(job.clone()));
         tokio::spawn(self.clone().run_install(job.id.clone(), stream));
         Ok(job)
     }
 
+    /// The store as an install carries it: as it is, but with the wizard past its first page, the
+    /// welcome, should it be there, since installing was the welcome's choice. The live router's own
+    /// wizard stays where it is.
+    fn carried_image(&self) -> Result<Vec<u8>, Error> {
+        let mut store = self.store();
+        let place = store.wizard_place()?;
+        if place.step != state::Step::Welcome {
+            return Ok(store.image()?);
+        }
+        store.save_wizard_place(&place.started_again())?;
+        let image = store.image();
+        store.save_wizard_place(&place)?;
+        Ok(image?)
+    }
+
     /// Follows the install of job `id`, phase by phase, to its end: done once the disk is ready and
-    /// the HAL goes away as the box restarts, failed otherwise. The carried snapshot goes from the live
-    /// box either way: by then it is on the disk, or of no use.
+    /// the HAL goes away as the box restarts, failed otherwise. A failed install's carried snapshot
+    /// goes from the live box. Once done, the core stops to start again ([`Engine::restore_asked`]) on
+    /// what it carried, left in place: on a box the reboot is under way and the core never starts
+    /// again on the stick; the simulator's box keeps its core, which then starts as the installed
+    /// box's does.
     async fn run_install(self: Arc<Self>, id: JobId, mut phases: BoxStream<'static, Result<HalPhase, HalError>>) {
         let mut ready = false;
         let mut failed = None;
@@ -1294,11 +1344,14 @@ impl Engine {
         if failed.is_none() && !ready {
             failed = Some("The install stopped before the disk was ready: the router lost its hardware.".into());
         }
-        if let Some(files) = self.files.get() {
-            discard_carried(files);
-        }
+        let done = failed.is_none();
         match &failed {
-            Some(why) => tracing::error!("{why}"),
+            Some(why) => {
+                tracing::error!("{why}");
+                if let Some(files) = self.files.get() {
+                    discard_carried(files);
+                }
+            }
             None => tracing::info!("the stick is out: the box restarts from its disk"),
         }
         self.installing.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1307,6 +1360,10 @@ impl Engine {
             status.error = failed;
             true
         });
+        if done {
+            tracing::warn!("the core starts again on what the install carried, as the box does from its disk");
+            self.restore.send_replace(true);
+        }
     }
 
     /// The configuration file, encrypted with `password`, once it is the admin password: the whole
@@ -1363,34 +1420,39 @@ impl Engine {
         file_password: Option<&str>,
         another_box: bool,
     ) -> Result<(), Error> {
-        let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
-        let imported = match hash {
-            None => self.import(file, password).await?,
-            Some(hash) => {
-                if !self.password_matches(password, &hash).await {
-                    return Err(Refusal::wrong_password().into());
-                }
-                match (self.import(file, file_password.unwrap_or(password)).await, file_password) {
-                    (Err(Error::Refused(r)), None) if r.code() == "wrong_password" => {
-                        return Err(Refusal::invalid(
-                            "file_password_needed",
-                            "The admin password doesn't open this file: type the password it was downloaded with.",
-                        )
-                        .into());
-                    }
-                    (Err(Error::Refused(r)), Some(_)) if r.code() == "wrong_password" => {
-                        return Err(Refusal::wrong(
-                            "wrong_file_password",
-                            "That isn't the password this file was downloaded with.",
-                        )
-                        .into());
-                    }
-                    (imported, _) => imported?,
-                }
-            }
-        };
+        let imported = self.open(file, password, file_password).await?;
         self.check_box(&imported, another_box)?;
         self.begin_restore(&imported.snapshot, "")
+    }
+
+    /// What the configuration file `file` holds, opened as a restore or an install opens it: before
+    /// the admin password is saved, with `password`, the file's; once it is, `password` must be the
+    /// admin password (refused as at sign-in otherwise), which opens the file too, unless the file was
+    /// downloaded with another: then `file_password` opens it, and while there is none it is refused
+    /// with 422 `file_password_needed`.
+    async fn open(
+        &self,
+        file: Vec<u8>,
+        password: &str,
+        file_password: Option<&str>,
+    ) -> Result<configuration::Imported, Error> {
+        let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
+        let Some(hash) = hash else { return self.import(file, password).await };
+        if !self.password_matches(password, &hash).await {
+            return Err(Refusal::wrong_password().into());
+        }
+        match (self.import(file, file_password.unwrap_or(password)).await, file_password) {
+            (Err(Error::Refused(r)), None) if r.code() == "wrong_password" => Err(Refusal::invalid(
+                "file_password_needed",
+                "The admin password doesn't open this file: type the password it was downloaded with.",
+            )
+            .into()),
+            (Err(Error::Refused(r)), Some(_)) if r.code() == "wrong_password" => {
+                Err(Refusal::wrong("wrong_file_password", "That isn't the password this file was downloaded with.")
+                    .into())
+            }
+            (imported, _) => imported,
+        }
     }
 
     /// Restores the configuration file `file` without signing in, with the password it was downloaded
@@ -2430,18 +2492,28 @@ async fn stamp_revision(conn: &HalConnection, by: Option<Author>, what: &str) ->
     Ok(Stamp { made_at: hal.now().await?.now.0, made_by })
 }
 
-/// Refuses what can't be done while no HAL is connected. `what` ends the message, after "so": "it
-/// can't be activated".
 /// How many phases an install's job counts: erasing, copying, finishing, and the stick to remove.
 const INSTALL_PHASES: u32 = 4;
 
-/// Throws away the snapshot an install carried, on the live box: it failed, or the disk has it.
+/// A configuration file brought to an install ([`Engine::install`]), to carry in place of what the
+/// router has now.
+pub struct Brought {
+    pub file: Vec<u8>,
+    /// The password the file was downloaded with, only when the admin password doesn't open it.
+    pub file_password: Option<String>,
+    /// To install a file made on another box all the same, once an install said so.
+    pub another_box: bool,
+}
+
+/// Throws away the snapshot an install carried, on the live box, once the install failed.
 fn discard_carried(files: &factory_reset::Files) {
     if let Err(e) = snapshot::discard(files) {
         tracing::error!("the setup written for the install couldn't be removed: {e}");
     }
 }
 
+/// Refuses what can't be done while no HAL is connected. `what` ends the message, after "so": "it
+/// can't be activated".
 fn no_hal(what: &str) -> Refusal {
     Refusal::invalid(
         "no_hal",

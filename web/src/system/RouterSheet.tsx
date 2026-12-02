@@ -36,6 +36,7 @@ import { BottomSheet } from '../ui/BottomSheet'
 import { PasswordField } from '../ui/PasswordField'
 import { refuse, refuseUnreachable } from '../ui/Refusal'
 import { download } from './configuration'
+import { DiskChoice } from './DiskChoice'
 import { install, setInstalling, useSystem } from './install'
 import { shutDown } from './shutDown'
 import { useRestore } from './useRestore'
@@ -203,21 +204,7 @@ export function RouterSheet({ open, onClose }: SheetProps) {
           </form>
         ) : confirming === 'install' ? (
           <form id="install" onSubmit={erasing} aria-label="Install on this box" className="mt-4 flex flex-col gap-3">
-            {disks.length === 1 ? (
-              <p className="font-semibold" title={disks[0].technical}>
-                Erases {disks[0].name} and installs Wrenway on it.
-              </p>
-            ) : (
-              <fieldset className="flex flex-col gap-2">
-                <legend className="mb-2 font-semibold">Which disk to erase and install Wrenway on</legend>
-                {disks.map((d) => (
-                  <label key={d.id} title={d.technical} className="flex min-h-11 items-center gap-3 rounded-xl bg-white px-3 shadow-sm">
-                    <input type="radio" name="disk" value={d.id} checked={chosen === d.id} onChange={() => setChosen(d.id)} />
-                    {d.name}
-                  </label>
-                ))}
-              </fieldset>
-            )}
+            <DiskChoice disks={disks} chosen={chosen} onChoose={setChosen} />
             <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
             {passwordField}
           </form>

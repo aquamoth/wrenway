@@ -1,6 +1,7 @@
 // Restoring a configuration file, wherever it is offered (docs/design/first-boot.md: The configuration
 // file): the Router sheet's danger zone, the first page of a router at first boot, and the sign-in
-// page during the recovery. Each puts the fields where it shows them and the primary button in its
+// page during the recovery; and the stick's first page, for an install that brings a file, which it
+// sends its own way (`send`). Each puts the fields where it shows them and the primary button in its
 // own action bar; this hook keeps what they share:
 //
 // - the file, chosen with a control that then names it;
@@ -17,7 +18,7 @@ import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { refuse, refuseUnreachable } from '../ui/Refusal'
 import { cx } from '../ui/cx'
 import { PasswordField } from '../ui/PasswordField'
-import { restore, signInOnceBack, type RestorePath } from './configuration'
+import { restore, signInOnceBack, type RestorePath, type RestoreRequest } from './configuration'
 
 export type Restore = {
   /** The fields, in a form with the id `form`, which the primary button submits. */
@@ -28,8 +29,14 @@ export type Restore = {
   pending: boolean
 }
 
-export function useRestore({ path, form, passwordLabel, action }: {
+export function useRestore({ path, form, passwordLabel, action, send }: {
   path: RestorePath
+  /**
+   * Sends the file another way than as a restore to `path`, as an install that brings it does: it
+   * answers the appliance's refusal, if any, and takes it from there once accepted, with the password
+   * that opened the file.
+   */
+  send?: (request: RestoreRequest, opens: string) => Promise<{ code: string; message: string } | undefined>
   form: string
   /** "Admin password", or "The file's password" where there is no admin password to type. */
   passwordLabel: string
@@ -49,11 +56,20 @@ export function useRestore({ path, form, passwordLabel, action }: {
     event.preventDefault()
     if (!file || !password || (askFilePassword && !filePassword) || pending) return
     setPending(true)
-    const { response, error } = await restore(path, { file, password, filePassword: askFilePassword ? filePassword : undefined, anotherBox: anotherBox !== null })
-    if (response.ok) {
-      // The router's admin password is now the one that opened the file.
-      await signInOnceBack(askFilePassword ? filePassword : password)
-      return
+    const request = { file, password, filePassword: askFilePassword ? filePassword : undefined, anotherBox: anotherBox !== null }
+    // The router's admin password is the one that opened the file from now on.
+    const opens = askFilePassword ? filePassword : password
+    let error: { code: string; message: string } | undefined
+    if (send) {
+      error = await send(request, opens)
+      if (!error) return
+    } else {
+      const sent = await restore(path, request)
+      if (sent.response.ok) {
+        await signInOnceBack(opens)
+        return
+      }
+      error = sent.error
     }
     setPending(false)
     // A request that didn't get through says so over the screen: the password may be right.

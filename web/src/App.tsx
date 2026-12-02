@@ -11,7 +11,7 @@
 // of setup, it shows that at once. Once the appliance accepted a factory reset from this page, the page
 // shows only that the router is erasing everything and shutting down (system/ShutDownPage.tsx).
 // Once it accepted an install from this page, the page follows only the install, under the banner,
-// until it is over (system/InstallPage.tsx).
+// until it is over (system/InstallPage.tsx), even signed out meanwhile, and then asks afresh.
 //
 // On first boot and in the daily view the page follows the appliance live, and the banner at the top
 // (confirm/ConfirmBanner.tsx) says when it has lost it, as when a cable is pulled. The sign-in page
@@ -70,13 +70,29 @@ function Gated() {
 
   useEffect(() => onSignedOut(() => setGate({ kind: 'sign-in' })), [])
 
+  // Once the install is over the page asks afresh: the router back from its disk may be elsewhere in
+  // setup than the page last heard, past the welcome that offered the install.
+  const installed = useCallback(() => {
+    setGate({ kind: 'asking' })
+    void ask()
+  }, [ask])
+
   // Nothing until the appliance has answered, so the page never shows the wrong thing first.
   if (gate.kind === 'asking') return null
+  // An install this page started goes on to its end whatever else is said meanwhile: the router back
+  // from its disk with a configuration file brought never had this page's session.
+  if (installing) {
+    return (
+      <Followed>
+        <InstallPage installing={installing} onOver={installed} />
+      </Followed>
+    )
+  }
   if (gate.kind === 'sign-in') return drove ? <TakeOverPage moved signIn onTookOver={show} onRefused={ask} /> : <SignInPage onSignedIn={ask} />
   // The banner follows the appliance live, as both do: it says when this page has lost it.
   return (
     <Followed>
-      {installing ? <InstallPage installing={installing} /> : gate.setup.status.activated ? <Daily /> : <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />}
+      {gate.setup.status.activated ? <Daily /> : <FirstBoot setup={gate.setup} onChange={show} drove={drove} onDriving={driving} refresh={ask} />}
     </Followed>
   )
 }

@@ -1542,7 +1542,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Install the router onto the box's disk, from the USB stick it runs live from, carrying everything\nit has now: the setup, accounts, sessions, History and certificate, so the installed router\nstarts as this one, and a browser simply reconnects. The disk is erased whole first. It is a job:\nit answers at once, and the install runs on through its phases (`erasing`, `copying`,\n`finishing`, then `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick,\nthe box restarts from its disk as soon as the stick is pulled. An install that fails says so in\nits job, and the router goes on running from the stick. Once the admin password exists, the\ncaller is signed in and sends it again.",
+        "summary": "Install the router onto the box's disk, from the USB stick it runs live from, carrying everything\nit has now: the setup, accounts, sessions, History and certificate, so the installed router\nstarts as this one, and a browser simply reconnects. Should the wizard be at its first page, the\nwelcome, the installed router goes on at the check. With a configuration `file`, the installed\nrouter starts from the file instead, as a restore would bring it back, with nothing to confirm;\nthe file opens as `POST /system/restore` opens it. The disk is erased whole first. It is a job: it\nanswers at once, and the install runs on through its phases (`erasing`, `copying`, `finishing`,\nthen `remove_stick`): follow it on the `jobs` topic. Once it says to remove the stick, the box\nrestarts from its disk as soon as the stick is pulled. An install that fails says so in its job,\nand the router goes on running from the stick. Once the admin password exists, the caller is\nsigned in and sends it again; before, anyone may install, with the file's password when bringing\none.",
         "operationId": "install",
         "requestBody": {
           "content": {
@@ -1566,7 +1566,7 @@
             }
           },
           "401": {
-            "description": "That isn't the admin password (`wrong_password`)",
+            "description": "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1576,7 +1576,7 @@
             }
           },
           "409": {
-            "description": "The router doesn't run from the USB stick (`not_live`), or an install runs already (`installing`)",
+            "description": "The router doesn't run from the USB stick (`not_live`), an install runs already (`installing`), or the file was made on another box (`another_box`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1586,7 +1586,7 @@
             }
           },
           "422": {
-            "description": "No such disk is offered (`no_such_disk`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "description": "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3830,22 +3830,44 @@
       },
       "Install": {
         "type": "object",
-        "description": "Which disk to install onto, and the admin password, as a form.",
+        "description": "Which disk to install onto, the admin password, and a configuration file to bring, as a form.",
         "required": [
           "disk"
         ],
         "properties": {
+          "another_box": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` to install a `file` made on another box all the same, once an install said so (409\n`another_box`)."
+          },
           "disk": {
             "type": "string",
             "description": "The disk to erase and install onto: the `id` of one of `GET /system`'s `disks`.",
             "example": "nvme0n1"
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "binary",
+            "description": "A configuration file, as downloaded, for the installed router to start from, in place of what\nthe router has now."
+          },
+          "file_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The password the `file` was downloaded with, only when the admin password doesn't open it."
           },
           "password": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The admin password, typed again, once it exists; before it is saved, nothing.",
+            "description": "Once the admin password is saved, the admin password, typed again. Before it is, nothing, or\nthe password of the `file` brought.",
             "example": "otter-maple-canyon-ember-417"
           }
         }

@@ -134,7 +134,6 @@ async fn an_install_is_a_job_that_follows_the_phases_to_remove_the_stick_and_car
 
     let done = job_until(&core, &job, |job| job["status"]["state"] != "running").await;
     assert_eq!(done["status"]["state"], "done");
-    assert!(!carry.exists(), "the live box keeps no copy");
     drop(core);
     // The installed box's core starts on the carried snapshot, on an empty /var.
     let mut installed = TestCore::start_on(&disk.path().join("store.sqlite")).await;
@@ -191,4 +190,104 @@ async fn before_the_admin_password_anyone_may_install_with_none() {
 
     assert_eq!(status, 202, "{job}");
     assert_eq!(job["status"]["started_by"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_install_from_the_first_page_carries_the_wizard_on_to_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = TestCore::running_live_on(&dir.path().join("store.sqlite")).await;
+    core.mock.set_disks(vec![stick(), nvme()]);
+
+    let (status, job) = core.anonymous().install("nvme0n1", "").await;
+    job_until(&core, &job, |job| job["status"]["phase"] == "remove_stick").await;
+    core.mock.pull_media();
+    job_until(&core, &job, |job| job["status"]["state"] == "done").await;
+
+    assert_eq!(status, 202, "{job}");
+    let (_, live) = core.get("/api/v1/setup").await;
+    assert_eq!(live["spec"]["step"], "welcome", "the live router is where it was");
+    drop(core);
+    let installed = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    let (_, setup) = installed.get("/api/v1/setup").await;
+    assert_eq!(setup["spec"]["step"], "check", "the welcome's choice was made: installing");
+}
+
+#[tokio::test]
+async fn once_the_install_is_done_the_core_starts_again_on_what_it_carried_as_the_installed_box_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = live_and_activated(dir.path()).await;
+    let (_, job) = core.client.install("nvme0n1", PASSWORD).await;
+    job_until(&core, &job, |job| job["status"]["phase"] == "remove_stick").await;
+
+    core.mock.pull_media();
+    job_until(&core, &job, |job| job["status"]["state"] == "done").await;
+
+    // On a box the reboot is under way already; the simulator's box keeps its core, which starts again.
+    assert!(core.starts_again().await, "the core stops, to start again");
+    assert!(dir.path().join("snapshot").exists(), "what was carried waits to be put in place");
+}
+
+/// A configuration file downloaded from an activated router with the admin password [`PASSWORD`] and
+/// one device, "tablet", and that router's certificate.
+async fn saved_configuration() -> (Vec<u8>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut saved = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    saved.client.save_password(PASSWORD).await;
+    let (status, _) = saved.post("/api/v1/setup/activate", json!({})).await;
+    assert_eq!(status, 201);
+    saved.report_lease("02:00:00:00:00:01", "tablet").await;
+    let (status, file, _) = saved.client.download(PASSWORD).await;
+    assert_eq!(status, 200);
+    (file, std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap())
+}
+
+#[tokio::test]
+async fn a_fresh_live_router_installs_a_saved_configuration_with_the_files_password_and_carries_it_whole() {
+    let (file, certificate) = saved_configuration().await;
+    let dir = tempfile::tempdir().unwrap();
+    let core = TestCore::running_live_on(&dir.path().join("store.sqlite")).await;
+    core.mock.set_disks(vec![stick(), nvme()]);
+
+    let wrong = core.anonymous().install_bringing("nvme0n1", &file, "not-the-password", None).await;
+    assert_eq!((wrong.0, wrong.1["code"].as_str()), (401, Some("wrong_password")));
+    assert_eq!(installs(&core), vec![], "the HAL was asked nothing");
+    let (status, job) = core.anonymous().install_bringing("nvme0n1", &file, PASSWORD, None).await;
+    assert_eq!(status, 202, "{job}");
+    job_until(&core, &job, |job| job["status"]["phase"] == "remove_stick").await;
+    core.mock.pull_media();
+    job_until(&core, &job, |job| job["status"]["state"] == "done").await;
+    let (_, live) = core.get("/api/v1/setup").await;
+    assert_eq!(live["status"]["activated"], false, "the live router is as it was");
+    drop(core);
+
+    let mut installed = TestCore::start_on(&dir.path().join("store.sqlite")).await;
+    assert_eq!(installed.client.sign_in(PASSWORD).await.0, 204, "the file's admin password");
+    let (_, setup) = installed.get("/api/v1/setup").await;
+    assert_eq!(setup["status"]["activated"], true);
+    let (_, devices) = installed.get("/api/v1/devices").await;
+    assert_eq!(devices["items"][0]["spec"]["name"], "tablet");
+    assert_eq!(std::fs::read_to_string(dir.path().join("certificate.pem")).unwrap(), certificate);
+    assert_eq!(installed.get("/api/v1/changesets/pending").await.0, 404, "nothing to confirm: no restore");
+}
+
+#[tokio::test]
+async fn once_the_admin_password_exists_an_install_bringing_a_file_takes_it_and_the_files_own_only_when_needed() {
+    let (file, _) = saved_configuration().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = TestCore::running_live_on(&dir.path().join("store.sqlite")).await;
+    core.mock.set_disks(vec![stick(), nvme()]);
+    let admin = "heron-willow-basalt-quartz-208";
+    core.client.save_password(admin).await;
+
+    let not_signed_in = core.anonymous().install_bringing("nvme0n1", &file, admin, None).await;
+    let wrong = core.client.install_bringing("nvme0n1", &file, PASSWORD, None).await;
+    let needed = core.client.install_bringing("nvme0n1", &file, admin, None).await;
+    let wrong_file = core.client.install_bringing("nvme0n1", &file, admin, Some("not-the-password")).await;
+    let (status, job) = core.client.install_bringing("nvme0n1", &file, admin, Some(PASSWORD)).await;
+
+    assert_eq!((not_signed_in.0, not_signed_in.1["code"].as_str()), (401, Some("not_signed_in")));
+    assert_eq!((wrong.0, wrong.1["code"].as_str()), (401, Some("wrong_password")));
+    assert_eq!((needed.0, needed.1["code"].as_str()), (422, Some("file_password_needed")));
+    assert_eq!((wrong_file.0, wrong_file.1["code"].as_str()), (401, Some("wrong_file_password")));
+    assert_eq!(status, 202, "{job}");
 }
