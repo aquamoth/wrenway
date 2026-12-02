@@ -8,6 +8,7 @@
 // It starts masked and the icon button toggles it, unless the page decides when it shows by
 // passing `shown` and `onShownChange` (the admin password step shows its suggestion).
 import { useRef, useState } from 'react'
+import { ACCOUNT } from '../api/account'
 import { cx } from './cx'
 import { useFitText } from './fitText'
 
@@ -60,4 +61,12 @@ export function Eye({ open }: { open: boolean }) {
       {!open && <path d="M4 4l16 16" />}
     </svg>
   )
+}
+
+/**
+ * The account's name, hidden, in a form with a password field: a password manager saves and fills in
+ * the password for that account (api/account.ts).
+ */
+export function AccountName() {
+  return <input type="text" name="username" autoComplete="username" value={ACCOUNT} readOnly hidden />
 }

@@ -5,22 +5,24 @@
 // which asks again in place before it deletes.
 import { useState } from 'react'
 import { api, MAX_NAME, type Schedule, type ScheduleSpec } from '../api/client'
-import type { SheetProps } from '../daily/sheets'
+import { IN_PLACE, write } from '../api/write'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
-import { refuseUnreachable } from '../ui/Refusal'
+import type { SheetProps } from '../ui/sheets'
 import { Section } from '../ui/Section'
 import { BlockFields, GroupChips, toggled } from './fields'
 import { useSchedule } from './live'
 import { OverrideButtons } from './OverrideButtons'
 import { doing } from './words'
 
-/** Saves a change to a schedule's spec; resolves `false` when the appliance refused it. */
+/**
+ * Saves a change to a schedule's spec; resolves `false` when the appliance refused it. A refusal shows
+ * over the screen, but a name's: its field outlines red.
+ */
 async function change(id: string, spec: Partial<ScheduleSpec>): Promise<boolean> {
-  const { error } = await api.PATCH('/api/v1/schedules/{id}', { params: { path: { id } }, body: { spec } })
-  refuseUnreachable(error)
-  return !error
+  const { refusal } = await write(api.PATCH('/api/v1/schedules/{id}', { params: { path: { id } }, body: { spec } }), spec.name === undefined ? {} : IN_PLACE)
+  return !refusal
 }
 
 export function ScheduleSheet({ id, open, onClose }: SheetProps & { id: string }) {
@@ -31,7 +33,7 @@ export function ScheduleSheet({ id, open, onClose }: SheetProps & { id: string }
   const actions: Action[] = deleting
     ? [
         { label: 'Keep it', local: true, onClick: () => setDeleting(false) },
-        { label: `Delete ${name}`, primary: true, leaves: true, onClick: async () => void refuseUnreachable((await api.DELETE('/api/v1/schedules/{id}', { params: { path: { id } } })).error) },
+        { label: `Delete ${name}`, primary: true, leaves: true, onClick: () => write(api.DELETE('/api/v1/schedules/{id}', { params: { path: { id } } })) },
       ]
     : [
         { label: active ? 'Deactivate' : 'Activate', onClick: () => change(id, { active: !active }) },

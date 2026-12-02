@@ -1,6 +1,8 @@
-// The daily view's bottom sheets. Any part of it opens one with `useOpenSheet()`, handing over how to
-// draw it: `openSheet((sheet) => <DeviceSheet id={id} {...sheet} />)`. Sheets stack, so a device
-// opened from its group's sheet slides up over it, and dismissing it shows the group again.
+// The bottom sheets of a page, the wizard's steps and the daily view alike: each holds them in a
+// `SheetHost` (setup/Wizard.tsx, daily/Daily.tsx), so they go with the page that opened them. Any part
+// of the page opens one with `useOpenSheet()`, handing over how to draw it:
+// `openSheet((sheet) => <DeviceSheet id={id} {...sheet} />)`. Sheets stack, so a device opened from its
+// group's sheet slides up over it, and dismissing it shows the group again.
 //
 // A sheet is drawn by a component that takes `SheetProps` and puts a <BottomSheet> around its content.
 // It reads its item live by id, so it always shows the item as the appliance has it now.
@@ -15,7 +17,7 @@ type Draw = (sheet: SheetProps) => ReactNode
 // Outside a SheetHost nothing could draw the sheet, so opening one there is a mistake in the code, and
 // says so rather than doing nothing.
 const OpenSheet = createContext<(draw: Draw) => void>(() => {
-  throw new Error('A sheet was opened outside a SheetHost: the daily view (daily/Daily.tsx) holds one.')
+  throw new Error('A sheet was opened outside a SheetHost: the daily view and every step of the wizard hold one.')
 })
 
 /** Opens a sheet over everything on screen, the sheets already open included. */

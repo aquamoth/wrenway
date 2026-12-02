@@ -4,7 +4,7 @@
 import { api, type Job } from '../api/client'
 import type { Action } from '../ui/ActionBar'
 import { useLive } from '../api/live'
-import { refuse } from '../ui/Refusal'
+import { write } from '../api/write'
 
 export type Scan = {
   /** The latest scan since the appliance started, if there has been one. */
@@ -32,8 +32,7 @@ export function useScan(): Scan {
 }
 
 async function start() {
-  const { error } = await api.POST('/api/v1/infrastructure/scan')
-  if (error) refuse(error.message)
+  await write(api.POST('/api/v1/infrastructure/scan'))
 }
 
 /** The button that starts a scan, labelled `label`; while one runs it says so, and how far it has come, and can't be tapped. */

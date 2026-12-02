@@ -14,18 +14,17 @@
 // the reason in place of what a rollback does, so it reads the same on a phone, with no hover.
 import { api } from '../api/client'
 import { useLive } from '../api/live'
-import type { SheetProps } from '../daily/sheets'
+import { write } from '../api/write'
+import type { SheetProps } from '../ui/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet } from '../ui/BottomSheet'
-import { refuse } from '../ui/Refusal'
 import { madeWhenBy } from './RevisionRow'
 
 /** Why Roll back is ruled out, in the words the appliance refuses it with. */
 const ALREADY = 'Nothing would change: the router is already set up as at this revision.'
 
 async function rollBack(id: string) {
-  const { error } = await api.POST('/api/v1/revisions/{id}/rollback', { params: { path: { id } } })
-  if (error) refuse(error.message)
+  await write(api.POST('/api/v1/revisions/{id}/rollback', { params: { path: { id } } }))
 }
 
 export function RevisionSheet({ id, open, onClose }: SheetProps & { id: string }) {

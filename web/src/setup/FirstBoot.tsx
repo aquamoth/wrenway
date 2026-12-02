@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type Setup } from '../api/client'
 import { useLive } from '../api/live'
+import { SILENT, write } from '../api/write'
 import { TakeOverPage } from './takeover/TakeOverPage'
 import { Wizard } from './Wizard'
 
@@ -39,7 +40,8 @@ export function FirstBoot({ setup, onChange, drove, onDriving, refresh }: {
   useEffect(() => {
     if (claimed.current || drivenBy !== null) return
     claimed.current = true
-    void api.POST('/api/v1/setup/takeover').then(({ data }) => data && onChange(data))
+    // Nobody tapped anything: a claim that fails says nothing, and the page offers to take over.
+    void write(api.POST('/api/v1/setup/takeover'), SILENT).then(({ data }) => data && onChange(data))
   }, [drivenBy, onChange])
 
   if (!here && (drivenBy !== null || drove)) {

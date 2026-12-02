@@ -17,13 +17,18 @@
 // While the page waits, should the router revert the restore (a revision nobody confirmed in time,
 // as when this device can't reach the router on its new subnet), the page loads afresh as well, so
 // the red revert notice shows rather than a spinner that never ends.
+import { signIn } from '../api/account'
 import { api } from '../api/client'
+import { SILENT, write, type Refusal } from '../api/write'
 import { loadHome } from '../daily/loadHome'
 
-/** Downloads the configuration file, as the browser saves a file. Answers the appliance's refusal, if any. */
-export async function download(password: string): Promise<{ code: string; message: string } | undefined> {
-  const { data, error, response } = await api.POST('/api/v1/system/configuration', { body: { password }, parseAs: 'blob' })
-  if (!data) return error ?? { code: 'unknown', message: 'The router refused.' }
+/**
+ * Downloads the configuration file, as the browser saves a file. Answers the appliance's refusal, if
+ * any, which shows in the notification bar too.
+ */
+export async function download(password: string): Promise<Refusal | undefined> {
+  const { data, refusal, response } = await write(api.POST('/api/v1/system/configuration', { body: { password }, parseAs: 'blob' }))
+  if (refusal || !data) return refusal
   const disposition = response.headers.get('Content-Disposition') ?? ''
   const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'wrenway-configuration.age'
   const url = URL.createObjectURL(data as Blob)
@@ -72,7 +77,7 @@ export async function signInOnceBack(password: string, restarts: boolean, notice
   // The old core stops a moment after it answered: never sign in to it.
   if (restarts) await wait(1500)
   for (;;) {
-    const { response } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
+    const { response } = await write(signIn(password), SILENT)
     // Signed in, or the router answers but takes another password: either way the page starts again.
     if (response.ok || response.status === 401) break
     const notice = await revertNoticeAt()
@@ -92,7 +97,7 @@ export async function signInOnceBack(password: string, restarts: boolean, notice
 export async function signInOnceInstalled(password: string): Promise<never> {
   for (;;) {
     await wait(1000)
-    const { response } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
+    const { response } = await write(signIn(password), SILENT)
     if (response.ok) break
   }
   loadHome()

@@ -5,7 +5,7 @@
 // It shows what the `revisions` topic sends: the newest page of them, sent again with each new one, which
 // changes which of them the router is set up as now (`same_as_now`: such a one's sheet rules out Roll back).
 import { useLive } from '../api/live'
-import { useOpenSheet, type SheetProps } from '../daily/sheets'
+import { useOpenSheet, type SheetProps } from '../ui/sheets'
 import { BottomSheet } from '../ui/BottomSheet'
 import { RevisionRow } from './RevisionRow'
 import { RevisionSheet } from './RevisionSheet'

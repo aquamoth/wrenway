@@ -20,10 +20,11 @@
 // Both are gone again as soon as the recovery closes; a restore page already open stays, and the
 // router refuses it once the recovery is closed.
 import { useState, type FormEvent } from 'react'
-import { api } from '../api/client'
+import { signIn } from '../api/account'
+import { isUnreachable } from '../api/client'
+import { IN_PLACE, write } from '../api/write'
 import { ActionBar } from '../ui/ActionBar'
-import { PasswordField } from '../ui/PasswordField'
-import { refuseUnreachable } from '../ui/Refusal'
+import { AccountName, PasswordField } from '../ui/PasswordField'
 import { FactoryResetPage } from './FactoryResetPage'
 import { RestorePage } from './RestorePage'
 import { useRecoveryOpen } from './recovery'
@@ -45,24 +46,24 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
     if (!password || busy) return
     setBusy(true)
     try {
-      const { response, error } = await api.POST('/api/v1/accounts/{id}/sessions', { params: { path: { id: 'root' } }, body: { password } })
-      if (response.ok) onSignedIn()
+      const { refusal } = await write(signIn(password), IN_PLACE)
+      if (!refusal) onSignedIn()
       // A request that didn't get through says so over the screen: the password may be right.
-      else if (!refuseUnreachable(error)) setWrong(true)
+      else if (!isUnreachable(refusal)) setWrong(true)
     } finally {
       setBusy(false)
     }
   }
 
   // Without a password the label says only what it needs, on one line at phone width.
-  const signIn = alone ? 'Sign in and trust this device' : 'Sign in'
+  const label = alone ? 'Sign in and trust this device' : 'Sign in'
   return (
     <div className="pt-safe">
       <form id="sign-in" onSubmit={submit} className="mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pt-6">
         {/* As far down as a wizard step's title, under its row of Back and the progress bars (h-9, then mt-8). */}
         <h1 className="mt-17 text-center text-3xl font-bold">Sign in</h1>
         <div className="mt-8 flex-1 pb-8">
-          <input type="text" name="username" autoComplete="username" value="root" readOnly hidden />
+          <AccountName />
           <p className="mb-6 text-slate-600">Type the router's admin password.</p>
           <PasswordField
             label="Admin password"
@@ -100,7 +101,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
           )}
         </div>
         <div className="pb-safe sticky bottom-0 -mx-5 bg-slate-100/95 px-5 pt-3 pb-5 backdrop-blur">
-          <ActionBar actions={[{ label: password ? signIn : 'Sign in · needs the password', primary: true, leaves: true, disabled: !password, pending: busy, form: 'sign-in' }]} />
+          <ActionBar actions={[{ label: password ? label : 'Sign in · needs the password', primary: true, leaves: true, disabled: !password, pending: busy, form: 'sign-in' }]} />
         </div>
       </form>
     </div>
