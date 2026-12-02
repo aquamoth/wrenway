@@ -5,14 +5,17 @@
 //
 // - On a router with History (201), it is a new revision, pending in the confirm window, as a
 //   rollback is: the router goes on, with its own certificate and sessions. The page signs in with
-//   the password that opened the file (the admin password now) and reloads: the reloaded page then
-//   confirms it, as every signed-in page confirms a risky change (confirm/confirm.ts).
+//   the password that opened the file (the admin password now) and loads afresh onto the Home tab
+//   (#128): the loaded page then confirms it, as every signed-in page confirms a risky change
+//   (confirm/confirm.ts).
 // - On a router without History yet (202), the core starts again on the whole file, without a
 //   reboot, and it may come back with another certificate (the file's). So the page first waits a
-//   moment for the old core to stop, then signs in the same way until the new core answers. A
+//   moment for the old core to stop, then signs in the same way until the new core answers, and
+//   loads the Home tab the same way. A
 //   browser that never accepted the restored certificate gets no answer, and the banner's Reload
 //   shows the browser's warning for it.
 import { api } from '../api/client'
+import { loadHome } from '../daily/loadHome'
 
 /** Downloads the configuration file, as the browser saves a file. Answers the appliance's refusal, if any. */
 export async function download(password: string): Promise<{ code: string; message: string } | undefined> {
@@ -48,7 +51,8 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
  * Once a restore was accepted: signs in to the restored router with `password` as soon as it answers,
- * and reloads the page. `restarts` when the core starts again on the restore (202). Never resolves.
+ * and loads the page afresh onto the Home tab. `restarts` when the core starts again on the restore
+ * (202). Never resolves.
  */
 export async function signInOnceBack(password: string, restarts: boolean): Promise<never> {
   // The old core stops a moment after it answered: never sign in to it.
@@ -59,7 +63,7 @@ export async function signInOnceBack(password: string, restarts: boolean): Promi
     if (response.ok || response.status === 401) break
     await wait(1000)
   }
-  location.reload()
+  loadHome()
   return new Promise<never>(() => {})
 }
 

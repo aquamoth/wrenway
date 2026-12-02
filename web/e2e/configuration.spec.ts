@@ -134,9 +134,9 @@ test('restore in the danger zone takes the admin password, adds a revision, and 
   await screenshot(page, 'restore-sheet')
   await restore.click()
 
-  // The page signs in again, reloads on the tab it was on, and confirms the restore.
-  await expect(sheet, 'reloaded: the sheet is gone').toHaveCount(0, { timeout: 20_000 })
-  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
+  // The page signs in again, loads the Home tab afresh, and confirms the restore.
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 }), 'loaded afresh onto the Home tab').toBeVisible({ timeout: 20_000 })
+  await expect(page).toHaveURL(/#home$/)
   expect((await device(testbed, tablet)).spec.name, 'back as it was in the file').toBe('tablet')
   await expect.poll(() => pending(testbed), { timeout: 10_000 }).toBe(404)
   expect(await summaries(testbed), 'one revision more: History is kept').toEqual(['Restored a configuration', ...history])
@@ -183,7 +183,7 @@ test('a file from another box says so before anything changes, and restores once
   await screenshot(page, 'another-box')
   await sheet.getByRole('button', { name: 'Restore anyway' }).click()
 
-  await expect(sheet, 'reloaded: the sheet is gone').toHaveCount(0, { timeout: 20_000 })
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 }), 'loaded afresh onto the Home tab').toBeVisible({ timeout: 20_000 })
   await expect.poll(async () => (await device(testbed, tablet)).spec.name, { timeout: 20_000 }).toBe('tablet')
 })
 

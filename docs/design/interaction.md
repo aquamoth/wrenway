@@ -60,7 +60,7 @@ Every action has two separate properties, and each decides one thing:
 | Switch or access point, checked | Move to the Black hole (stays) | **Trust** (leaves, primary) | Trusting finishes and dismisses |
 | Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
-| Settings, Restart's sheet | **Restart now** (stays, primary) | Cancel (leaves) | The sheet closes once the router answered; the banner covers the gap |
+| Settings, Restart's sheet | **Restart now** (stays, primary) | Cancel (leaves) | Once the router answered, the sheet says "Restarting…" with a spinner and can't be dismissed; the banner covers the gap, and once the router answers again the page loads the Home tab afresh |
 | Settings, Factory reset's sheet | **Erase and shut down** (stays, primary, red) | Cancel (leaves) | It waits for the password to be checked; once accepted the page shows only the factory reset |
 | Settings, Download configuration's sheet | **Download** (stays, primary) | Cancel (leaves) | It asks for the admin password, which the file is locked with; once saved the sheet closes |
 | Settings, Restore a configuration's sheet | **Restore** (stays, primary) | Cancel (leaves) | It asks for the file and the admin password (and the file's own only when the admin password doesn't open it); a wrong password outlines its field red and says so as a refusal ("Incorrect admin password.", "Incorrect file password."); a file from another box says so in the sheet, and the button then says "Restore anyway" |

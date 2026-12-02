@@ -14,8 +14,8 @@
 // A wrong password outlines its field red and says so over the screen, in the appliance's words
 // ("Incorrect admin password." or "Incorrect file password."); a file that isn't one, or is from a
 // newer Wrenway, outlines the file's control red and says why over the screen. Once accepted, the
-// button stays pending, and the page signs in and reloads, once the router is back when it starts
-// again on the file (system/configuration.ts).
+// button stays pending, and the page signs in and loads afresh onto the Home tab, once the router is
+// back when it starts again on the file (system/configuration.ts).
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { refuse, refuseUnreachable } from '../ui/Refusal'
 import { cx } from '../ui/cx'

@@ -7,9 +7,11 @@
 // - **Download configuration** asks for the admin password, since the file is encrypted with it; the
 //   browser then saves the file, and the sheet closes.
 // - **Restart** asks nothing more: "Restart now" ("Restart now · the session is lost" on the stick,
-//   which keeps nothing in memory), and the sheet closes once the router has answered. While the box
-//   is down, the banner says the page can't reach the router, and "Connected again" once it is back,
-//   with everything kept, the session too.
+//   which keeps nothing in memory). Once the router has answered, the sheet says "Restarting…" with a
+//   spinner, and stays (there is nothing to cancel) while the box is down, as the banner says too.
+//   Once the router answers again, the page loads afresh onto the Home tab by itself, so it never
+//   looks stale; a router never lost within 10 seconds (the simulator, whose core goes on) answered
+//   all along, and the page loads the same way. Off the stick, everything is kept, the session too.
 // - **Install on this box** (only while the router runs live from the USB stick and a disk can take
 //   it) names the disk, or lists them to pick one (a long press or hover shows its technical line),
 //   says the current setup is kept, and asks for the admin password: a red "Erase and install". Once
@@ -18,15 +20,18 @@
 // - **Restore a configuration** asks for the file and the admin password (and the file's own password
 //   only when the admin password doesn't open it): "Restore", blue, since it erases nothing. Once the
 //   router accepts it, the file's configuration is a new entry in History, pending as a rollback is:
-//   the page signs in again and reloads, and the reloaded page confirms it (system/useRestore.tsx).
+//   the page signs in again and loads afresh onto the Home tab, which confirms it
+//   (system/useRestore.tsx).
 // - **Factory reset** asks for the admin password: a red "Erase and shut down". Once the appliance
 //   accepts it, the page shows only that the router is erasing everything and shutting down
 //   (system/ShutDownPage.tsx).
 //
 // A button says what it still needs ("Download · needs the password"). A wrong password outlines its
 // field red and says so over the screen ("Incorrect admin password."), and the sheet stays open.
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, isUnreachable } from '../../api/client'
+import { useReachable } from '../../api/live'
+import { loadHome } from '../../daily/loadHome'
 import type { SheetProps } from '../../daily/sheets'
 import { download } from '../../system/configuration'
 import { DiskChoice } from '../../system/DiskChoice'
@@ -128,19 +133,45 @@ export function DownloadSheet({ open, onClose }: SheetProps) {
   )
 }
 
+/**
+ * How long the page waits, once the router answered a restart, to lose it, in milliseconds. A box
+ * stops its core within a few seconds of being told to restart; one whose core goes on through the
+ * restart (the simulator, whose HAL alone starts again) has answered all along.
+ */
+const LOST_WITHIN = 10_000
+
 export function RestartSheet({ live, open, onClose }: SheetProps & { live: boolean }) {
+  const [restarting, setRestarting] = useState(false)
+  const reachable = useReachable()
+  const [lost, setLost] = useState(false)
+  if (restarting && !reachable && !lost) setLost(true)
+
+  // Once the router answers again, the page loads afresh onto the Home tab.
+  useEffect(() => {
+    if (restarting && lost && reachable) loadHome()
+  }, [restarting, lost, reachable])
+  useEffect(() => {
+    if (!restarting || lost) return
+    const t = setTimeout(loadHome, LOST_WITHIN)
+    return () => clearTimeout(t)
+  }, [restarting, lost])
+
   // The answer may be lost as the box goes down, which is no refusal: the banner then says the page
   // can't reach the router, until it is back.
   const restart = async () => {
     const { error } = await api.POST('/api/v1/system/restart')
     if (error && !isUnreachable(error)) return refuse(error.message)
-    onClose()
+    setRestarting(true)
   }
   const now: Action = { label: live ? 'Restart now · the session is lost' : 'Restart now', primary: true, onClick: restart }
+  // Restarting, it stays until the page loads afresh: there is nothing to cancel.
+  const waiting: Action = { label: 'Restarting…', primary: true, disabled: true, pending: true }
   const says = live
     ? 'The router runs from the USB stick and keeps nothing across a restart: download the configuration first to keep it.'
     : 'The router restarts, keeping everything. The network is down until it is back.'
-  return <Sheet open={open} onClose={onClose} icon={ICON.restart} label="Restart" says={says} actions={[now, CANCEL]} />
+  return (
+    <Sheet open={open} onClose={restarting ? () => {} : onClose} icon={ICON.restart} label="Restart" says={says} actions={restarting ? [waiting] : [now, CANCEL]} />
+  )
 }
 
 export function InstallSheet({ disks, open, onClose }: SheetProps & { disks: InstallDisk[] }) {

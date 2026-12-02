@@ -59,7 +59,11 @@ test('closing a sheet changes nothing, and opening it again starts afresh', asyn
   await expect(sheet).toHaveCount(0)
 })
 
-test('restart asks once, the box reboots, and the page carries on signed in once the router is back', async ({ testbed }) => {
+/** Whether the page was loaded afresh since `mark(page)`. */
+const mark = (page: Page) => page.evaluate(() => Object.assign(window, { notReloaded: true }))
+const loadedAfresh = (page: Page) => page.evaluate(() => !('notReloaded' in window))
+
+test('restart asks once, says Restarting… while the box is down, and loads the Home tab afresh once the router is back', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const page = await settingsTab(testbed)
@@ -72,23 +76,40 @@ test('restart asks once, the box reboots, and the page carries on signed in once
   await expect(sheet).toHaveCount(0)
   expect(JSON.parse(await testbed.sim('show')).reboots, 'Cancel restarts nothing').toBe(0)
   await page.getByRole('button', { name: 'Restart', exact: true }).click()
+  await mark(page)
   await sheet.getByRole('button', { name: 'Restart now' }).click()
 
-  await expect(sheet, 'the sheet closes once the router answered').toHaveCount(0)
+  await expect(sheet.getByRole('button', { name: 'Restarting…' }), 'once the router answered').toBeDisabled()
+  await expect(sheet.getByRole('button', { name: 'Cancel' }), 'nothing to cancel').toHaveCount(0)
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reboots).toBe(1)
   // The simulated box's HAL started afresh, and the core handed it everything again.
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reachability).not.toBeNull()
   // On a box the restart stops the core too, and it starts again with the box; here the test does it.
   await testbed.stopCore()
-  const status = page.getByRole('status')
-  await expect(status).toHaveText(LOST, { timeout: 5_000 })
+  await expect(page.getByRole('status')).toHaveText(LOST, { timeout: 5_000 })
+  await expect(sheet.getByRole('button', { name: 'Restarting…' }), 'while the box is down').toBeVisible()
+  await screenshot(page, 'restarting')
   await testbed.startCore()
-  await expect(status).toHaveText('✅ Connected again')
-  await expect(page.getByRole('heading', { name: 'Settings', level: 1 }), 'still signed in, on the same tab').toBeVisible()
-  const { status: history } = await testbed.get('/api/v1/revisions')
-  expect(history).toBe(200)
+
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 }), 'still signed in, on the Home tab').toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(/#home$/)
+  expect(await loadedAfresh(page), 'a real page load').toBe(true)
   const revisions = ((await testbed.get('/api/v1/revisions')).body as { items: unknown[] }).items
   expect(revisions, 'a restart is no revision: History has only Activate').toHaveLength(1)
+})
+
+test('a restart the router answers all along, as the simulator does, loads the Home tab afresh too', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const page = await settingsTab(testbed)
+
+  await page.getByRole('button', { name: 'Restart', exact: true }).click()
+  await mark(page)
+  await page.getByRole('dialog', { name: 'Restart' }).getByRole('button', { name: 'Restart now' }).click()
+
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(/#home$/)
+  expect(await loadedAfresh(page), 'a real page load').toBe(true)
 })
 
 test('a factory reset says what is lost, takes the password again, erases everything and powers the box off; it starts at first boot', async ({ testbed }) => {
