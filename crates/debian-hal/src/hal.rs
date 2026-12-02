@@ -846,7 +846,12 @@ impl Hal for DebianHal {
         Ok(self.observations.observe(self.clock.readings()).await)
     }
 
+    /// Converges the networks area, then the DHCP server, the firewall and the shaping as far as
+    /// the areas they wait for have been handed, and the resolver. A LAN the HAL can't carry is
+    /// refused, and the last networks area stands: an address that isn't an IPv4 address, or a
+    /// prefix length out of range.
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
+        render::lan(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.networks = Some(desired);
         self.converge(&mut areas).await?;
@@ -995,6 +1000,20 @@ mod tests {
         let handshake = hal().running_live(true).handshake().await.unwrap();
 
         assert!(handshake.live);
+    }
+
+    #[tokio::test]
+    async fn a_networks_area_the_hal_cant_carry_is_refused_and_the_last_one_stands() {
+        let hal = hal();
+        let bad = Networks { wan: None, lan_address: "192.168.37.1".into(), lan_prefix: 31 };
+
+        assert_eq!(
+            hal.apply_networks(bad).await,
+            Err(HalError::Failed("the LAN prefix length 31 isn't from 1 to 30".into()))
+        );
+        assert_eq!(hal.areas.lock().await.networks, None, "nothing is converged before a networks area");
+        // So the other areas still wait for one, rather than fail on the one refused.
+        assert_eq!(hal.apply_reachability(crate::render::nftables::tests::reachability()).await, Ok(()));
     }
 
     #[tokio::test]

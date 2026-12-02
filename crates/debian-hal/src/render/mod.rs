@@ -179,10 +179,9 @@ impl Sysctl {
     }
 }
 
-/// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
-/// LAN address isn't an IPv4 address with a prefix length from 1 to 30.
-pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
-    let networks = &desired.networks;
+/// The LAN a networks area holds. Refuses one whose LAN address isn't an IPv4 address with a prefix
+/// length from 1 to 30.
+pub fn lan(networks: &Networks) -> Result<networkd::Lan, String> {
     let address: Ipv4Addr = networks
         .lan_address
         .parse()
@@ -190,10 +189,18 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     if !(1..=30).contains(&networks.lan_prefix) {
         return Err(format!("the LAN prefix length {} isn't from 1 to 30", networks.lan_prefix));
     }
+    Ok(networkd::Lan { address, prefix: networks.lan_prefix })
+}
+
+/// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
+/// LAN address isn't an IPv4 address with a prefix length from 1 to 30 ([`lan`]).
+pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
+    let networks = &desired.networks;
+    let lan = lan(networks)?;
+    let address = lan.address;
     let wan = networks.wan.and_then(|wan| ports.iter().find(|p| p.number == wan));
     let served = |port: &Port| Some(port.number) != networks.wan && desired.dhcp.ports.contains(&port.number);
 
-    let lan = networkd::Lan { address, prefix: networks.lan_prefix };
     let networkd = networkd::files(&lan, ports, served);
     let members: BTreeSet<String> = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
 
