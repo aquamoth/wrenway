@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, io, net::Ipv4Addr, time::Duration, time::Instant};
 
-use wrenway_hal::{Dhcp, HalError, Networks, RateLimits, Reachability};
+use wrenway_hal::{Dhcp, HalError, Networks, Radius, RateLimits, Reachability};
 
 use super::{DebianHal, failed};
 use crate::{
@@ -50,6 +50,8 @@ pub(super) struct Areas {
     /// The internet off area, once handed, as the HAL keeps it: a group leaves it when its `until`
     /// comes. Until it is handed the firewall keeps the groups it has, as after a restart.
     pub(super) internet_off: Option<Off>,
+    /// The RADIUS area, once handed: FreeRADIUS answers nobody until then, and needs no other area.
+    pub(super) radius: Option<Radius>,
     pub(super) converged: Converged,
     /// The `InvocationID` of each daemon's unit when the HAL last converged it or read it back.
     pub(super) invocations: Invocations,
@@ -71,6 +73,8 @@ pub(super) enum Target<'a> {
     /// The names: Unbound on the LAN address, forwarding to the WAN lease's DNS servers, and
     /// avahi-daemon's file, answering `router.local` on the LAN side.
     Resolver(render::unbound::Unbound, String),
+    /// FreeRADIUS's files and unit.
+    Radius(render::radius::FreeRadius),
 }
 
 /// What `part` converges to in `os`, rendered for `areas`: none until the areas it needs have been
@@ -86,6 +90,7 @@ pub(super) fn target<'a>(part: Part, areas: &Areas, os: &'a Os) -> Result<Option
         // Rendered once the rate limits area has been handed.
         Part::Shaping => os.shaping.as_ref().map(Target::Shaping),
         Part::Resolver => resolver(areas)?.map(|(unbound, avahi)| Target::Resolver(unbound, avahi)),
+        Part::Radius => radius(areas)?.map(Target::Radius),
     })
 }
 
@@ -129,6 +134,11 @@ impl DebianHal {
                 note_invocation(&mut areas.invocations, render::avahi::UNIT).await;
                 converged.and(answering)
             }
+            Target::Radius(radius) => {
+                let converged = converge::radius::converge(radius).await.map_err(failed);
+                note_invocation(&mut areas.invocations, render::radius::UNIT).await;
+                converged
+            }
         }
     }
 
@@ -137,6 +147,14 @@ impl DebianHal {
     pub(super) async fn converge_resolver(&self, areas: &mut Areas) -> Result<(), HalError> {
         match resolver(areas)? {
             Some((unbound, avahi)) => self.converge_target(&Target::Resolver(unbound, avahi), areas).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Converges FreeRADIUS, once the RADIUS area has been handed. It needs no other area.
+    pub(super) async fn converge_radius(&self, areas: &mut Areas) -> Result<(), HalError> {
+        match radius(areas)? {
+            Some(radius) => self.converge_target(&Target::Radius(radius), areas).await,
             None => Ok(()),
         }
     }
@@ -215,6 +233,7 @@ impl DebianHal {
             reachability,
             rate_limits,
             internet_off,
+            radius: _,
             forwarders: _,
             converged: _,
             invocations: _,
@@ -289,6 +308,11 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let lan_side = render::nftables::LanSide::of(&vlans);
     let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
     Ok(Some((unbound, render::avahi::config(&lan_side.interfaces()))))
+}
+
+/// FreeRADIUS's files for the RADIUS area, once it has been handed.
+pub(super) fn radius(areas: &Areas) -> Result<Option<render::radius::FreeRadius>, HalError> {
+    areas.radius.as_ref().map(render::radius::render).transpose().map_err(HalError::Failed)
 }
 
 /// Remembers the run `unit` is in now, after the HAL converged it.

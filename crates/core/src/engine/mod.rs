@@ -67,7 +67,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 
 use jiff::Zoned;
 use tokio::sync::broadcast;
-use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observation};
+use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observation, RadiusRequest};
 
 mod accounts;
 mod changesets;
@@ -96,7 +96,7 @@ use crate::{
     disks, factory_reset, group_addressing, lan_pick,
     moves::{self, Bounce},
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
-    random,
+    radius, random,
     recovery::{self, Hearing},
     refusal::Refusal,
     resources::{
@@ -545,7 +545,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), Hal
     let was = conn.handed.take();
     let was = was.as_ref();
     // Every area by name, so that an area added to `Desired` doesn't compile until it is handed over.
-    let Desired { alarm, networks, reachability, rate_limits, internet_off, dhcp } = &desired;
+    let Desired { alarm, networks, reachability, rate_limits, internet_off, radius, dhcp } = &desired;
     if was.map(|was| &was.alarm) != Some(alarm) {
         hal.apply_alarm(alarm.clone()).await?;
     }
@@ -560,6 +560,10 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), Hal
     }
     if was.map(|was| &was.internet_off) != Some(internet_off) {
         hal.apply_internet_off(internet_off.clone()).await?;
+    }
+    // Before the DHCP area, so a device that moved finds its new VLAN answered when it asks again.
+    if was.map(|was| &was.radius) != Some(radius) {
+        hal.apply_radius(radius.clone()).await?;
     }
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;

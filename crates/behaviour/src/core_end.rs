@@ -14,7 +14,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
-    RateLimits, Reachability,
+    Radius, RateLimits, Reachability,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -182,6 +182,12 @@ impl Hal for Core {
         let handed = json!(desired);
         let result = self.hal.apply_internet_off(desired).await;
         self.recorded("apply_internet_off", Some(handed), result)
+    }
+
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_radius(desired).await;
+        self.recorded("apply_radius", Some(handed), result)
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

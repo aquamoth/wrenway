@@ -90,6 +90,7 @@ pub mod ports;
 pub mod power;
 pub mod presence;
 pub mod probe;
+pub mod radius_requests;
 pub mod readback;
 pub mod render;
 #[cfg(unix)]

@@ -124,5 +124,9 @@ async fn drifted(target: &Target<'_>, areas: &mut Areas, ports: &[Port]) -> Resu
             differences.extend(converge::avahi::drifted(avahi).await?);
             in_area(Area::Standing, differences)
         }
+        Target::Radius(radius) => {
+            restarted(&mut areas.invocations, render::radius::UNIT).await;
+            in_area(Area::Radius, converge::radius::drifted(radius).await?)
+        }
     })
 }

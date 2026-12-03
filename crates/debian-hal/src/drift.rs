@@ -55,6 +55,7 @@ pub enum Area {
     Reachability,
     InternetOff,
     RateLimits,
+    Radius,
 }
 
 impl Area {
@@ -66,6 +67,7 @@ impl Area {
             Area::Reachability => "reachability",
             Area::InternetOff => "internet_off",
             Area::RateLimits => "rate_limits",
+            Area::Radius => "radius",
         }
     }
 }
@@ -91,12 +93,15 @@ pub enum Part {
     Shaping,
     /// Unbound's file, unit, forwarders and local data: a standing rule.
     Resolver,
+    /// FreeRADIUS's files and unit: the RADIUS area.
+    Radius,
 }
 
 impl Part {
     /// Every part, in the order the HAL converges them: the networks first, which the others are
     /// on, and the resolver last, once the HAL knows the WAN lease's DNS servers.
-    pub const ALL: [Part; 5] = [Part::Networks, Part::Dhcp, Part::Firewall, Part::Shaping, Part::Resolver];
+    pub const ALL: [Part; 6] =
+        [Part::Networks, Part::Dhcp, Part::Firewall, Part::Shaping, Part::Resolver, Part::Radius];
 
     /// What it is, for the log.
     pub fn what(self) -> &'static str {
@@ -106,6 +111,7 @@ impl Part {
             Part::Firewall => "the firewall",
             Part::Shaping => "the rate limits",
             Part::Resolver => "the resolver",
+            Part::Radius => "the RADIUS server",
         }
     }
 }
@@ -123,16 +129,20 @@ pub struct Scope {
     pub firewall: bool,
     /// The HTBs.
     pub shaping: bool,
+    /// FreeRADIUS's files and unit.
+    pub radius: bool,
 }
 
 impl Scope {
     /// Everything: the timer's.
-    pub const ALL: Scope = Scope { networks: true, dhcp: true, resolver: true, firewall: true, shaping: true };
+    pub const ALL: Scope =
+        Scope { networks: true, dhcp: true, resolver: true, firewall: true, shaping: true, radius: true };
     /// A change to the ruleset's.
     pub const FIREWALL: Scope = Scope { firewall: true, ..Scope::NOTHING };
     /// A new link's.
     pub const NEW_LINK: Scope = Scope { networks: true, firewall: true, shaping: true, ..Scope::NOTHING };
-    const NOTHING: Scope = Scope { networks: false, dhcp: false, resolver: false, firewall: false, shaping: false };
+    const NOTHING: Scope =
+        Scope { networks: false, dhcp: false, resolver: false, firewall: false, shaping: false, radius: false };
 
     /// Whether it reads `part` back.
     pub fn covers(self, part: Part) -> bool {
@@ -142,6 +152,7 @@ impl Scope {
             Part::Firewall => self.firewall,
             Part::Shaping => self.shaping,
             Part::Resolver => self.resolver,
+            Part::Radius => self.radius,
         }
     }
 
@@ -152,6 +163,7 @@ impl Scope {
             resolver: self.resolver || other.resolver,
             firewall: self.firewall || other.firewall,
             shaping: self.shaping || other.shaping,
+            radius: self.radius || other.radius,
         }
     }
 }

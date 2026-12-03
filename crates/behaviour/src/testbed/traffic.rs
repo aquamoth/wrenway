@@ -307,3 +307,52 @@ impl Flow {
         }
     }
 }
+
+/// What the box's RADIUS server answered a switch that asked for a hardware address
+/// ([`Testbed::ask_radius`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RadiusAnswer {
+    /// Access-Accept, with the VLAN its tunnel attributes give (RFC 3580), or none.
+    Accepted { vlan: Option<u16> },
+    /// Access-Reject.
+    Rejected,
+}
+
+impl Testbed {
+    /// `switch` asks the box's RADIUS server at `server` for `hardware_address`, as a switch's MAC
+    /// authentication (MAB) does: `User-Name` and `User-Password` the address as 12 hex digits,
+    /// `Calling-Station-Id` in RFC 3580's upper case with dashes, and `NAS-Port` `port`, signed with
+    /// `secret` (radclient, from the testbed's freeradius-utils). Gives the answer, or `None` when
+    /// nothing answered within 2 seconds.
+    pub async fn ask_radius(
+        &self,
+        switch: &Client,
+        server: &str,
+        hardware_address: &str,
+        port: u32,
+        secret: &str,
+    ) -> Option<RadiusAnswer> {
+        let bare: String = hardware_address.chars().filter(|c| *c != ':').collect();
+        let dashed = hardware_address.to_ascii_uppercase().replace(':', "-");
+        let request = format!(
+            "User-Name = {bare}, User-Password = {bare}, Calling-Station-Id = \\\"{dashed}\\\", NAS-Port = {port}"
+        );
+        let out = self
+            .run(&format!(
+                "echo \"{request}\" | nsenter --net=/run/netns/{} radclient -x -r 1 -t 2 {server}:1812 auth {secret} 2>&1 || true\n",
+                switch.name
+            ))
+            .await;
+        if out.contains("Received Access-Reject") {
+            return Some(RadiusAnswer::Rejected);
+        }
+        if !out.contains("Received Access-Accept") {
+            return None;
+        }
+        let vlan = out
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Tunnel-Private-Group-Id:0 = "))
+            .and_then(|vlan| vlan.trim_matches('"').parse().ok());
+        Some(RadiusAnswer::Accepted { vlan })
+    }
+}

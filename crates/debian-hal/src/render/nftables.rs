@@ -10,8 +10,8 @@
 //!     group's. Every later check keys on the connection's mark, so replies, and a device that moved
 //!     to another group since, keep the group the connection was opened in.
 //!   - `input` (policy drop): the box's own traffic and the replies to it pass. From the LAN bridge,
-//!     DNS, DHCP, mDNS and ping always pass, and management ([`MANAGEMENT`]) only for a group that
-//!     has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
+//!     DNS, DHCP, mDNS and ping always pass, RADIUS ([`RADIUS`]) from the LAN untagged, and
+//!     management ([`MANAGEMENT`]) only for a group that has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
 //!     any other port nothing passes but the replies to the DHCP client there.
 //!   - `forward` (policy drop): replies pass; a new connection from the LAN goes out of the WAN port
 //!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
@@ -74,6 +74,10 @@ pub const DNS: u16 = 53;
 pub const DHCP_SERVER: u16 = 67;
 pub const MDNS: u16 = 5353;
 pub const DHCP_CLIENT: u16 = 68;
+
+/// The appliance's RADIUS server, which only the LAN untagged reaches: the switches and access points
+/// are there. FreeRADIUS answers only the RADIUS area's clients ([`super::radius`]).
+pub const RADIUS: u16 = super::radius::PORT;
 
 /// The debug profile's sshd, which only a HAL told so lets the LAN bridge reach ([`Ruleset::admit_ssh`]).
 pub const SSH: u16 = 22;
@@ -435,6 +439,8 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         vec![from_the_lan(), is(payload("udp", "dport"), set(&[DNS, DHCP_SERVER, MDNS])), accept()],
         vec![from_the_lan(), is(payload("tcp", "dport"), json!(DNS)), accept()],
         vec![from_the_lan(), is(payload("icmp", "type"), json!("echo-request")), accept()],
+        // RADIUS, from the LAN untagged only, where the switches and access points are.
+        vec![is(meta("iifname"), json!(BRIDGE)), is(payload("udp", "dport"), json!(RADIUS)), accept()],
     ];
     let management = marks_of(&|g| g.management);
     if !management.is_empty() {
@@ -834,11 +840,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn radius_reaches_the_box_from_the_lan_untagged_only_whatever_the_group() {
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
+        let input = &chain(table(&ruleset, Family::Inet), "input").rules;
+
+        let radius: Vec<_> =
+            input.iter().filter(|rule| rule.contains(&is(payload("udp", "dport"), json!(1812)))).collect();
+        assert_eq!(
+            radius,
+            [&vec![is(meta("iifname"), json!("lan")), is(payload("udp", "dport"), json!(1812)), accept()]]
+        );
+    }
+
+    #[test]
     fn management_and_the_internet_are_for_the_marks_of_the_groups_that_have_them() {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
-        let management = &chain(inet, "input").rules[5];
+        let management = &chain(inet, "input").rules[6];
         assert_eq!(management[1], is(payload("tcp", "dport"), json!({"set": [80, 443]})));
         assert_eq!(management[2], is(ct("mark"), json!(mark("home"))));
         let internet = &chain(inet, "forward").rules[2];

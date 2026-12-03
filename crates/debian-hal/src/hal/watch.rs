@@ -1,6 +1,7 @@
 //! What the HAL does on its own, for as long as it runs: it looks at what each port sees upstream
 //! and what it runs at, probes for another router, hears every hardware address on the ports, and follows the DHCP
-//! server's leases, the neighbour table and the WAN lease's DNS servers.
+//! server's leases, the neighbour table, the WAN lease's DNS servers and the RADIUS requests FreeRADIUS
+//! accepted.
 
 use std::{
     collections::BTreeMap,
@@ -9,6 +10,7 @@ use std::{
 };
 
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use wrenway_hal::RadiusRequest;
 
 use super::{DebianHal, LOOK_UPSTREAM_EVERY};
 use crate::{
@@ -18,7 +20,7 @@ use crate::{
     listening::{self, Listening},
     ports::Port,
     probe::{self, Heard},
-    readback, tools,
+    radius_requests, readback, tools,
     upstream::{self, Held, LeaseId, Obtained},
 };
 
@@ -247,6 +249,45 @@ impl DebianHal {
     #[cfg(target_os = "linux")]
     pub async fn follow_leases(&self) {
         crate::bus::follow_leases(&self.observations).await
+    }
+
+    /// Follows the journal of FreeRADIUS's unit, for as long as the HAL runs, and reports each request
+    /// it accepted ([`crate::radius_requests`]), as the HAL's clock tells when. `journalctl` is started
+    /// again a second after it ends.
+    #[cfg(target_os = "linux")]
+    pub async fn follow_radius(&self) {
+        use tokio::io::AsyncBufReadExt;
+
+        loop {
+            let started = tokio::process::Command::new("journalctl")
+                .args(radius_requests::JOURNALCTL)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn();
+            match started {
+                Ok(mut journal) => {
+                    if let Some(out) = journal.stdout.take() {
+                        let mut lines = tokio::io::BufReader::new(out).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let Some(request) = radius_requests::request(&line) else { continue };
+                            self.observations.radius(RadiusRequest {
+                                client: request.client.to_string(),
+                                hardware_address: request.hardware_address,
+                                port: request.port,
+                                port_id: request.port_id,
+                                seen: self.clock.now().now,
+                            });
+                        }
+                    }
+                    let _ = journal.wait().await;
+                    tracing::warn!("journalctl, following FreeRADIUS, ended");
+                }
+                Err(e) => tracing::warn!("can't follow FreeRADIUS's journal: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     /// Follows the neighbour table on the LAN, for as long as the HAL runs, and reports each

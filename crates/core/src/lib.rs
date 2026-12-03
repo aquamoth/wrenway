@@ -53,6 +53,7 @@ pub mod hal_link;
 pub mod lan_pick;
 pub mod moves;
 pub mod observations;
+pub mod radius;
 pub mod random;
 pub mod readings;
 pub mod recovery;

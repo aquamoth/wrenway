@@ -37,6 +37,7 @@ pub mod dnsmasq;
 pub mod internet_off;
 pub mod networkd;
 pub mod nftables;
+pub mod radius;
 pub mod rate_limits;
 pub mod unbound;
 

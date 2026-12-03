@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, PortSpeed,
-    Presence, RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
+    Presence, Radius, RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -170,6 +170,7 @@ pub struct Areas {
     pub rate_limits: Option<RateLimits>,
     pub dhcp: Option<Dhcp>,
     pub internet_off: Option<InternetOff>,
+    pub radius: Option<Radius>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
     pub alarm: Option<Alarm>,
 }
@@ -545,6 +546,10 @@ impl World {
 
     pub fn handed_internet_off(&self, desired: InternetOff) {
         self.lock().areas.internet_off = Some(desired);
+    }
+
+    pub fn handed_radius(&self, desired: Radius) {
+        self.lock().areas.radius = Some(desired);
     }
 
     // ---- the install stick, the box's disks, and installing ----

@@ -105,6 +105,11 @@ pub struct State {
     /// configuration UI.
     #[serde(default)]
     pub time_zone: Option<String>,
+    /// The secret the switches and access points the appliance knows share with its RADIUS server
+    /// ([`crate::radius`]): the appliance picks it when a HAL first connects, as it picks the LAN
+    /// subnet, and keeps it, so a switch set up by hand with it keeps working. `None` until then.
+    #[serde(default)]
+    pub radius_secret: Option<String>,
 }
 
 impl State {

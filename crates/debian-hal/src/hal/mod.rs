@@ -47,7 +47,7 @@ use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
-    Observation, RateLimits, Reachability,
+    Observation, Radius, RateLimits, Reachability,
 };
 
 use crate::{
@@ -284,6 +284,17 @@ impl Hal for DebianHal {
         areas.internet_off = Some(off);
         self.internet_off_handed.notify_one();
         self.converge(&mut areas, &TRAFFIC).await
+    }
+
+    /// Converges FreeRADIUS: its clients and their secret, and the VLAN for each hardware address. It
+    /// waits for no other area. A state FreeRADIUS can't carry is refused, and the last one stands: a
+    /// client that isn't an IPv4 address, a hardware address that isn't one or is listed twice, a VLAN
+    /// out of range, or a secret it can't read back as written.
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
+        render::radius::render(&desired).map_err(HalError::Failed)?;
+        let mut areas = self.areas.lock().await;
+        areas.radius = Some(desired);
+        self.converge_radius(&mut areas).await
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
