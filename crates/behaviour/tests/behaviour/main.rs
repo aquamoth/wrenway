@@ -12,6 +12,7 @@ mod dhcp;
 mod drift;
 mod first_boot;
 mod group_subnets;
+mod group_vlans;
 mod hearing;
 mod internet_off;
 mod live;

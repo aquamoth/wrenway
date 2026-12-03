@@ -177,6 +177,24 @@ pub fn vlans(os: &Os, seen: &Seen) -> Vec<(String, String)> {
     differences
 }
 
+/// The VLANs the bridge or a served port in it carries that `os` doesn't have it carry, by link:
+/// networkd adds a port's VLANs as its file says, but takes none away when the file no longer names
+/// it, so the HAL deletes these itself.
+pub fn extra_vlans(os: &Os, seen: &Seen) -> Vec<(String, u16)> {
+    let in_the_bridge = seen.links.iter().filter(|l| l.master.as_deref() == Some(BRIDGE)).map(|l| l.name.as_str());
+    let links = std::iter::once(BRIDGE).chain(in_the_bridge.filter(|name| os.bridge.members.contains(*name)));
+    links
+        .flat_map(|link| {
+            let expected = carries(os, link);
+            let carried = seen.vlans.get(link).cloned().unwrap_or_default();
+            carried
+                .into_iter()
+                .filter(move |v| v.vlan != 1 && !expected.iter().any(|e| e.vlan == v.vlan))
+                .map(move |v| (link.to_string(), v.vlan))
+        })
+        .collect()
+}
+
 /// The VLANs `link` should carry, the bridge or a served port in it: VLAN 1 untagged, and every
 /// group VLAN tagged on the bridge itself and on a trunk.
 fn carries(os: &Os, link: &str) -> Vec<ip::Membership> {
@@ -468,5 +486,17 @@ mod tests {
         networkd.network_file = Some(format!("{DIRECTORY}/11-wrenway-lan.10.network"));
         seen.networkd.push(networkd);
         assert_eq!(networks(&os, &seen), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_vlans_a_port_no_longer_carries_are_extra_and_vlan_1_never_is() {
+        let (os, mut seen) = recorded();
+        seen.vlans = ip::bridge_vlans(include_str!("../../testdata/bridge-vlan.json")).unwrap();
+
+        assert_eq!(
+            extra_vlans(&os, &seen),
+            [("lan".to_string(), 10), ("lan".to_string(), 20), ("wp2".to_string(), 10), ("wp2".to_string(), 20)],
+            "no group VLAN here, and wp3 isn't in the bridge"
+        );
     }
 }

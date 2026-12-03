@@ -343,7 +343,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 /// A new interface takes `default`'s values, and one that exists keeps its own, so each port, the
 /// bridge and each group VLAN's device get theirs too. A group VLAN's device also answers ARP for
 /// an address the box reaches through another interface (`proxy_arp`): a device on the VLAN
-/// reaches one of its group's on the untagged LAN through the box, in the subnet they share.
+/// reaches one of its group's on the untagged LAN through the box, in the subnet they share; and it
+/// takes a device's gratuitous ARP in its subnet into the neighbour table (`arp_accept`), so a device
+/// that announces its address as it comes up is routed there before its first packet ([`crate::host_routes`]).
 fn sysctls(ports: &[Port], lan: &nftables::LanSide) -> Vec<Sysctl> {
     let mut sysctls = vec![
         Sysctl::set("net/ipv4/ip_forward", "1"),
@@ -360,6 +362,7 @@ fn sysctls(ports: &[Port], lan: &nftables::LanSide) -> Vec<Sysctl> {
     sysctls.extend(interfaces.map(|i| skip(format!("net/ipv4/conf/{i}/rp_filter"), "0")));
     sysctls.extend(lan_side.iter().map(|i| skip(format!("net/ipv4/conf/{i}/send_redirects"), "0")));
     sysctls.extend(lan_side[1..].iter().map(|i| skip(format!("net/ipv4/conf/{i}/proxy_arp"), "1")));
+    sysctls.extend(lan_side[1..].iter().map(|i| skip(format!("net/ipv4/conf/{i}/arp_accept"), "2")));
     sysctls.extend([
         Sysctl::set("net/ipv6/conf/all/disable_ipv6", "1"),
         Sysctl::set("net/ipv6/conf/default/disable_ipv6", "1"),

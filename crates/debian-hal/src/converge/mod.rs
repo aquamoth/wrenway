@@ -147,6 +147,21 @@ async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
         if Instant::now() > deadline {
             return Err(format!("the networks area didn't converge: {}", differences.join("; ")));
         }
+        // A VLAN a port carries no more, which networkd leaves: deleted at once.
+        let extra = readback::extra_vlans(os, &seen);
+        if !extra.is_empty() {
+            let batch: String = extra
+                .iter()
+                .map(|(link, vlan)| match link.as_str() {
+                    crate::render::BRIDGE => format!("vlan del dev {link} vid {vlan} self\n"),
+                    _ => format!("vlan del dev {link} vid {vlan}\n"),
+                })
+                .collect();
+            tracing::info!("taking VLANs off the bridge's ports: {}", batch.trim().replace('\n', "; "));
+            tools::run_with_input("bridge", &["-force", "-batch", "-"], Some(&batch)).await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
         let mislaid = readback::vlans(os, &seen);
         let mut unmanaged: Vec<&str> = seen
             .networkd
