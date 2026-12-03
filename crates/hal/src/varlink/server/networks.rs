@@ -10,6 +10,12 @@ impl NetworksInterface {
     async fn apply(&self, desired: Networks) -> Result<(), NetworksError> {
         self.0.apply_networks(desired).await.map_err(Into::into)
     }
+
+    /// Drop the link of `port`, a port the DHCP server serves, for 2 seconds, so that the one device
+    /// cabled to it asks for an address again. It answers once the link is down.
+    async fn bounce_port(&self, port: u32) -> Result<(), NetworksError> {
+        self.0.bounce_port(port).await.map_err(Into::into)
+    }
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

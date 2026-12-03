@@ -100,7 +100,7 @@ impl Engine {
             self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
             revision
         };
-        hand_over_saved(&mut conn, self.desired()?).await;
+        hand_over_saved(&mut conn, self.handing()?).await;
         Ok(revision)
     }
 

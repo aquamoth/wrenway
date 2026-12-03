@@ -72,7 +72,7 @@ impl Engine {
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
         // The alarm no longer needs to wake the core for the deadline.
-        hand_over_saved(&mut conn, self.desired()?).await;
+        hand_over_saved(&mut conn, self.handing()?).await;
         Ok(())
     }
 
@@ -89,7 +89,7 @@ impl Engine {
             return Ok(false);
         }
         let changed = self.revert(now, Unconfirmed::Deadline)?;
-        hand_over_saved(conn, self.desired()?).await;
+        hand_over_saved(conn, self.handing()?).await;
         self.announce_all(changed);
         Ok(true)
     }

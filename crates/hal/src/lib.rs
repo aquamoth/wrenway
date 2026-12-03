@@ -78,7 +78,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 18;
+pub const CONTRACT_VERSION: u32 = 19;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -148,6 +148,13 @@ pub trait Hal: Send + Sync {
 
     /// Area: DHCP. Converge to this whole desired state.
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError>;
+
+    /// Drops the link of `port`, one of the ports the DHCP server serves, for 2 seconds, so that the
+    /// one device cabled to it asks for an address again at once, as when its cable is pulled and
+    /// plugged in again: the core asks it when that device moved to another access group. It answers
+    /// once the link is down, and brings it up again by itself. Refused for a port the DHCP server
+    /// doesn't serve, such as the WAN.
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError>;
 
     /// Area: internet off. Converge to this whole desired state.
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError>;

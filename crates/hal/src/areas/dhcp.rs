@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Area: DHCP. The appliance's own DHCP server, which hands out addresses to the household's
-/// devices: the ports it serves on, and which devices it serves from their access group's subnet.
+/// devices: the ports it serves on, which devices it serves from their access group's subnet, and
+/// how long its leases last.
 ///
 /// A device listed in one of `groups` gets its address from the rest of that group's subnet, as the
 /// networks area names it ([`crate::GroupNetwork`]), with the appliance's address there as its
@@ -9,6 +10,11 @@ use serde::{Deserialize, Serialize};
 /// Activate, the device the recovery admits, and one the core hasn't heard of yet) gets its address
 /// from the rest of the LAN subnet. A device listed in a group the networks area doesn't name is
 /// served from the LAN subnet too.
+///
+/// **A device asking to keep an address it may no longer have is told no** at once (a DHCPNAK),
+/// so it asks again and gets one where it is served now: one from another group's subnet after it
+/// moved, or from the LAN subnet once it is served from a group subnet. That is how a device behind
+/// a switch, which never sees the box's port drop, follows a move at its next renewal.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Dhcp {
     // The ports the DHCP server hands out addresses on, by the numbers printed on the box. It
@@ -18,6 +24,14 @@ pub struct Dhcp {
     // The devices served from their access group's subnet, group by group. Empty before Activate.
     #[serde(default)]
     pub groups: Vec<DhcpGroup>,
+    // How long a lease from the LAN subnet lasts, in seconds, at least 120; null leaves it to the
+    // DHCP server. A device renews it halfway.
+    #[serde(default)]
+    pub lan_lease_seconds: Option<u32>,
+    // How long a lease from a group subnet lasts, in seconds, at least 120; null leaves it to the
+    // DHCP server.
+    #[serde(default)]
+    pub group_lease_seconds: Option<u32>,
 }
 
 /// The devices of one access group, which the DHCP server serves from the group's subnet.

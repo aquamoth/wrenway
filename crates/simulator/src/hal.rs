@@ -72,6 +72,11 @@ impl Hal for SimHal {
         Ok(())
     }
 
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
+        println!("core bounced port {port}");
+        self.world.bounce_port(port).map_err(HalError::Failed)
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         println!("core handed internet off: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_internet_off(desired);

@@ -173,6 +173,11 @@ impl Hal for Core {
         self.recorded("apply_dhcp", Some(handed), result)
     }
 
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
+        let result = self.hal.bounce_port(port).await;
+        self.recorded("bounce_port", Some(json!({ "port": port })), result)
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let handed = json!(desired);
         let result = self.hal.apply_internet_off(desired).await;
