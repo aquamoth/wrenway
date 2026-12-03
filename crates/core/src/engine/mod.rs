@@ -88,6 +88,7 @@ use crate::{
     credentials,
     derive::{self, Desired},
     disks, factory_reset, group_addressing, lan_pick,
+    moves::{self, Bounce},
     observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
     random,
     recovery::{self, Hearing},
@@ -296,19 +297,24 @@ impl Engine {
         self.live.subscribe()
     }
 
-    fn desired(&self) -> Result<Desired, Error> {
+    /// What the HAL is handed now: every area's desired state, and where each device is, which says
+    /// what follows a move.
+    fn handing(&self) -> Result<Handing, Error> {
         let store = self.store();
-        let ports = self.ports().clone().unwrap_or_default();
+        let ports = self.ports().clone();
         let deadline = store.window()?.map(|w| w.deadline);
-        Ok(derive::desired(
-            &store.state()?,
-            &store.seen_devices()?,
-            &store.seen_infrastructure()?,
-            &ports,
+        let (state, devices, infrastructure) = (store.state()?, store.seen_devices()?, store.seen_infrastructure()?);
+        let desired = derive::desired(
+            &state,
+            &devices,
+            &infrastructure,
+            &ports.clone().unwrap_or_default(),
             self.now().as_ref(),
             self.since_boot(),
             deadline,
-        ))
+        );
+        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref());
+        Ok(Handing { desired, devices, wiring })
     }
 
     /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
@@ -487,14 +493,28 @@ fn no_hal(what: &str) -> Refusal {
     )
 }
 
+/// What the HAL is handed: every area's desired state, and the devices and the wiring, which say
+/// what follows a device's move ([`moves::bounces`]).
+struct Handing {
+    desired: Desired,
+    devices: Vec<SeenDevice>,
+    wiring: Wiring,
+}
+
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
 /// first of the areas, since the others are about the networks they name.
+///
+/// A device the DHCP area moved to another group's subnet then gets what [`moves::bounces`] picks:
+/// alone on one of the box's ports, that port's link drops for a moment, after every area, so the
+/// device finds its new group's rules and subnet in place when it asks again. A bounce the HAL
+/// refuses is only logged: the device follows at its next renewal all the same.
 ///
 /// The alarm goes before them all. Should an area fail, the HAL still wakes the core when the alarm
 /// goes off, and since nothing counts as handed after a failure, every area is handed again then.
 /// (The HAL's reading arrives on the observation stream, which the engine follows one observation
 /// at a time under the connection lock, so an alarm that goes off at once is handled after this.)
-async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), HalError> {
+async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), HalError> {
+    let Handing { desired, devices, wiring } = handing;
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
@@ -519,6 +539,13 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
     }
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
+        let bounces = was.map(|was| moves::bounces(&was.dhcp, dhcp, &devices, &wiring)).unwrap_or_default();
+        for Bounce::Port(port) in bounces {
+            tracing::info!("a device alone on port {port} moved to another access group: bouncing the port");
+            if let Err(e) = hal.bounce_port(port).await {
+                tracing::warn!("the HAL didn't bounce port {port}; the device follows at its next renewal: {e}");
+            }
+        }
     }
     conn.handed = Some(desired);
     Ok(())
@@ -527,8 +554,8 @@ async fn hand_over(conn: &mut HalConnection, desired: Desired) -> Result<(), Hal
 /// Hands the HAL the areas a saved change made differ. The change is saved, which is what the
 /// client asked for, so a HAL that can't take it now only gets a warning: it gets every area again
 /// when it reconnects.
-async fn hand_over_saved(conn: &mut HalConnection, desired: Desired) {
-    if let Err(e) = hand_over(conn, desired).await {
+async fn hand_over_saved(conn: &mut HalConnection, handing: Handing) {
+    if let Err(e) = hand_over(conn, handing).await {
         tracing::warn!("the HAL didn't take the change yet: {e}");
     }
 }

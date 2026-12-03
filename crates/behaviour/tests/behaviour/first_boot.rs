@@ -33,7 +33,7 @@ fn derive(ports: &BTreeMap<u32, Upstream>) -> (Networks, Dhcp) {
     let leased = || ports.values().filter_map(|u| Some((u.lease.as_ref()?.obtained, u.port)));
     let wan = leased().min().map(|(_, port)| port);
     let served = ports.values().filter(|u| u.listened && u.lease.is_none()).map(|u| u.port).collect();
-    (networks(wan), Dhcp { ports: served, groups: vec![] })
+    (networks(wan), Dhcp { ports: served, ..Dhcp::default() })
 }
 
 /// Plays the core until `done`: follows what each port reports, and hands the networks area and the

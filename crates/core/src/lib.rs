@@ -18,6 +18,8 @@
 //! - [`group_addressing`]: each access group's group subnet and group VLAN (pure).
 //! - [`wiring`]: how the network is cabled: the box's ports and links, the inferred switches, and
 //!   each device's attachment point and separation (pure).
+//! - [`moves`]: what follows when a device moves to another access group: the bounce that has it ask
+//!   for an address at once where its attachment point allows one, and how long leases last (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
@@ -47,6 +49,7 @@ pub mod factory_reset;
 pub mod group_addressing;
 pub mod hal_link;
 pub mod lan_pick;
+pub mod moves;
 pub mod observations;
 pub mod random;
 pub mod recovery;

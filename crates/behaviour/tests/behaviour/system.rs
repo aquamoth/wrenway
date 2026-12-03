@@ -15,7 +15,7 @@ async fn a_factory_reset_erases_the_leases_so_a_hal_started_again_reports_none()
     core.apply_networks(Networks { wan: Some(1), lan_address: "192.168.37.1".into(), lan_prefix: 24, groups: vec![] })
         .await
         .unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
     bed.ask_for_address(&tablet).await.expect("the tablet gets an address");
     core.heard(0, Duration::from_secs(10), |o| o.lease.is_some()).await.expect("the core hears its lease");
 

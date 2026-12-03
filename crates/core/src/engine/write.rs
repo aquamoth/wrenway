@@ -171,7 +171,7 @@ impl Engine {
         fresh: Option<Reading>,
     ) -> Result<(), Error> {
         let changed = self.transition(before, after, fresh);
-        hand_over_saved(conn, self.desired()?).await;
+        hand_over_saved(conn, self.handing()?).await;
         self.announce_all(changed?);
         Ok(())
     }

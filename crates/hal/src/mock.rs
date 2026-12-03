@@ -42,6 +42,7 @@ pub enum Call {
     ApplyReachability(Reachability),
     ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
+    BouncePort(u32),
     ApplyInternetOff(InternetOff),
     ApplyAlarm(Alarm),
     FactoryReset,
@@ -320,6 +321,10 @@ impl Hal for MockHal {
 
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
         self.applied(Call::ApplyDhcp(desired))
+    }
+
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
+        self.applied(Call::BouncePort(port))
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

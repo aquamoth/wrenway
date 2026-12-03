@@ -10,6 +10,7 @@ mod group_subnets;
 mod groups;
 mod infrastructure;
 mod lan;
+mod moves;
 mod pauses;
 mod promote;
 mod recovery;
@@ -24,7 +25,7 @@ mod wiring;
 use activate::summaries;
 use {
     activate::*, changesets::*, devices::*, groups::*, infrastructure::*, lan::*, pauses::*, promote::*, scan::*,
-    schedules::*, wan::*, window::*,
+    schedules::*, wan::*, window::*, wiring::*,
 };
 
 use wrenway_hal::{
@@ -117,6 +118,12 @@ pub(super) fn activated_area(groups: Vec<AccessGroup>, black_hole: &[&str]) -> R
 /// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
 /// hardware addresses served from Home's, Visitors' and Untrusted's subnets, and nobody from the
 /// Black hole's.
+/// The DHCP area's lease times, as the core hands them: 2 minutes on the LAN subnet, 10 on a group
+/// subnet.
+pub(super) fn leasing() -> Dhcp {
+    Dhcp { lan_lease_seconds: Some(120), group_lease_seconds: Some(600), ..Dhcp::default() }
+}
+
 pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Dhcp {
     let group = |id: &str, devices: &[&str]| DhcpGroup {
         id: id.into(),
@@ -130,6 +137,7 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
             group("untrusted", untrusted),
             group("black_hole", &[]),
         ],
+        ..leasing()
     }
 }
 
@@ -137,7 +145,7 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
 pub(super) async fn a_hal_that_connects_is_handed_every_area() {
     let (engine, first) = connected_engine().await;
     // Before Activate, no port is served until the HAL has listened on it.
-    let no_port = Dhcp::default();
+    let no_port = leasing();
     let networks = first.networks().expect("the HAL was handed the networks");
     assert_eq!(
         first.calls(),

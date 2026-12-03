@@ -442,11 +442,22 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_and_each_groups_devices() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
     let home = DhcpGroup { id: "home".into(), devices: vec!["02:00:00:00:00:01".into()] };
-    let desired = Dhcp { ports: vec![1, 4], groups: vec![home] };
+    let desired =
+        Dhcp { ports: vec![1, 4], groups: vec![home], lan_lease_seconds: Some(120), group_lease_seconds: Some(600) };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();
 
     assert_eq!(mock.calls(), vec![Call::ApplyDhcp(desired)]);
+}
+
+#[tokio::test]
+async fn the_hal_is_asked_to_bounce_a_port() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+
+    served.client().bounce_port(3).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::BouncePort(3)]);
 }
 
 #[tokio::test]
