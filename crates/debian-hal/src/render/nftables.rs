@@ -336,6 +336,11 @@ pub struct LanSide {
 }
 
 impl LanSide {
+    /// The LAN side with the group VLANs `vlans`, each with its group's id ([`super::group_vlans`]).
+    pub fn of(vlans: &[(String, super::networkd::Vlan)]) -> Self {
+        LanSide { vlans: vlans.iter().map(|(id, v)| (v.id, id.clone())).collect() }
+    }
+
     /// Each interface of the LAN side by name: the bridge, then each group VLAN's device.
     pub fn interfaces(&self) -> Vec<String> {
         std::iter::once(BRIDGE.to_string()).chain(self.vlans.iter().map(|(id, _)| vlan_interface(*id))).collect()

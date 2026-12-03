@@ -255,7 +255,7 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let groups = render::group_subnets(networks).map_err(HalError::Failed)?;
     let groups: Vec<(String, Ipv4Addr)> = groups.into_iter().map(|(id, group)| (id, group.address)).collect();
     let vlans = render::group_vlans(networks).map_err(HalError::Failed)?;
-    let lan_side = render::nftables::LanSide { vlans: vlans.into_iter().map(|(id, v)| (v.id, id)).collect() };
+    let lan_side = render::nftables::LanSide::of(&vlans);
     let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
     Ok(Some((unbound, render::avahi::config(&lan_side.interfaces()))))
 }

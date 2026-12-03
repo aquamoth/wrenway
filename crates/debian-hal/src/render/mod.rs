@@ -270,7 +270,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let served_groups: BTreeSet<&str> = groups.iter().map(|(id, _)| id.as_str()).collect();
     let vlans = group_vlans(networks)?;
     let bridge_vlans: Vec<networkd::Vlan> = vlans.iter().map(|(_, v)| *v).collect();
-    let lan_side = nftables::LanSide { vlans: vlans.iter().map(|(id, v)| (v.id, id.clone())).collect() };
+    let lan_side = nftables::LanSide::of(&vlans);
     let wan = networks.wan.and_then(|wan| ports.iter().find(|p| p.number == wan));
     let served = |port: &Port| Some(port.number) != networks.wan && desired.dhcp.ports.contains(&port.number);
     let trunk = |port: &Port| served(port) && networks.trunks.contains(&port.number);
