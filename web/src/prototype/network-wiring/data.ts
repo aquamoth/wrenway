@@ -145,6 +145,22 @@ export const ROUTER: Item = {
       { uplink: 1, speed: 2500 },
     ),
     cable(3, device('laptop', 'Laptop', '💻', 'home'), { speed: 1000 }),
+    // A Windows laptop on a cable, with two Linux VMs bridged onto it (Hyper-V's external switch, or
+    // bridged mode): three hardware addresses behind port 4 and no LLDP, so an inferred switch.
+    cable(
+      4,
+      {
+        id: 'winhost',
+        kind: 'inferred',
+        name: '3 devices',
+        children: [
+          { item: device('win', 'Windows laptop', '💻', 'home') },
+          { item: device('vmA', 'Linux VM', '🐧', 'home') },
+          { item: device('vmB', 'Linux VM', '🐧', 'untrusted') },
+        ],
+      },
+      { source: 'several addresses, no LLDP', speed: 1000 },
+    ),
   ],
 }
 
