@@ -1200,7 +1200,8 @@ export interface components {
         } | {
             /**
              * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
-             *     The appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.
+             *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
+             *     what its reported switches tell it over SNMP; nobody sets one yet.
              */
             item: {
                 /**
@@ -1743,8 +1744,9 @@ export interface components {
             online: boolean;
             /**
              * @description Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
-             *     names (none while no HAL is connected). A switch's are not read yet, and an inferred switch's
-             *     can't be.
+             *     names (none while no HAL is connected); a reported switch's or access point's, as it last told
+             *     over SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's
+             *     can't be told.
              */
             ports: components["schemas"]["Port"][];
         };
@@ -1816,8 +1818,9 @@ export interface components {
             item: string;
             /**
              * Format: int32
-             * @description The port on it, by the number printed on it; absent where the appliance can't tell which
-             *     (an inferred switch's, or a switch's port that nothing reads yet).
+             * @description The port on it, by the number printed on it (a switch's bridge port number, which small
+             *     switches print); absent where the appliance can't tell which (an inferred switch's, a switch
+             *     that hasn't answered over SNMP, or an access point's Wi-Fi).
              */
             port?: number | null;
         };
@@ -1869,7 +1872,8 @@ export interface components {
         };
         /**
          * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
-         *     The appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.
+         *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
+         *     what its reported switches tell it over SNMP; nobody sets one yet.
          */
         Link: {
             /**
@@ -1888,13 +1892,14 @@ export interface components {
          * @description Where the appliance worked a link out from.
          * @enum {string}
          */
-        LinkSource: "box_port" | "several_addresses";
+        LinkSource: "box_port" | "several_addresses" | "lldp" | "forwarding_table";
         /** @description What the appliance worked out about a link. Only the appliance writes it. */
         LinkStatus: {
             /**
              * Format: int32
              * @description The fastest speed both ends advertise, in Mbit/s, where an end tells (on the appliance's own
-             *     port, where its NIC hears what the far end advertises): what the cable could run at.
+             *     port, where its NIC hears what the far end advertises; a switch doesn't over SNMP): what the
+             *     cable could run at.
              */
             both_can_mbps?: number | null;
             /**
@@ -1908,7 +1913,8 @@ export interface components {
             source: components["schemas"]["LinkSource"];
             /**
              * Format: int32
-             * @description The speed it runs at now, in Mbit/s, where an end tells: the appliance's own port does.
+             * @description The speed it runs at now, in Mbit/s, where an end tells: the appliance's own port does, and a
+             *     reported switch's port, over SNMP (the nearer end's, or else the farther's).
              */
             speed_mbps?: number | null;
         };
@@ -2029,14 +2035,14 @@ export interface components {
             /**
              * Format: int32
              * @description The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.
-             *     Absent where its NIC doesn't tell.
+             *     Absent where its NIC doesn't tell, and on a switch's port, which doesn't over SNMP.
              */
             both_can_mbps?: number | null;
             /** @description The one device alone on it, by id. */
             device?: string | null;
             /**
-             * @description The item its link is to, by id: a switch, an access point or an inferred switch (see
-             *     `links`).
+             * @description The item its link is to, by id: a switch, an access point or an inferred switch; on a switch's
+             *     uplink, the item nearer the appliance (`appliance` for the appliance itself; see `links`).
              */
             link?: string | null;
             /**
@@ -2046,11 +2052,11 @@ export interface components {
             port: number;
             /**
              * Format: int32
-             * @description The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC doesn't
-             *     tell.
+             * @description The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the
+             *     switch) doesn't tell.
              */
             speed_mbps?: number | null;
-            /** @description Whether it is the WAN's port. */
+            /** @description Whether it is the WAN's port (the appliance's only). */
             wan: boolean;
         };
         /**

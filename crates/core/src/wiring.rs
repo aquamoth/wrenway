@@ -787,4 +787,263 @@ mod tests {
 
         assert_eq!((none, one), (None, None));
     }
+
+    // ---- behind a reported switch, from its readings over SNMP ----
+
+    const DESK_SWITCH: &str = "02:00:00:00:00:22";
+    const ATTIC_AP: &str = "02:00:00:00:00:23";
+    const PHONE: &str = "02:00:00:00:00:05";
+    /// The appliance's own address on the LAN, which its switches learn on their uplinks and its HAL
+    /// never hears.
+    const THE_APPLIANCE: &str = "02:00:00:00:00:fe";
+
+    fn hall() -> InfrastructureId {
+        InfrastructureId("1".into())
+    }
+
+    fn desk() -> InfrastructureId {
+        InfrastructureId("2".into())
+    }
+
+    fn attic() -> InfrastructureId {
+        InfrastructureId("3".into())
+    }
+
+    fn at(item: &InfrastructureId, port: Option<u32>) -> ItemPort {
+        ItemPort { item: item.clone(), port }
+    }
+
+    /// A switch with `ports` ports, every one up at 1 Gbit/s, which learned `learned` and hears an
+    /// LLDP neighbour (its hardware address, and its own port) on each of `neighbours`' ports.
+    fn reading(ports: u32, learned: &[(&str, u32)], neighbours: &[(u32, &str, u32)]) -> ItemReading {
+        use crate::readings::{Learned, Neighbour, ReadPort};
+        ItemReading {
+            ports: (1..=ports).map(|port| ReadPort { port, speed_mbps: Some(1000), wifi: false }).collect(),
+            neighbours: neighbours
+                .iter()
+                .map(|(port, chassis, far)| Neighbour {
+                    port: *port,
+                    chassis: Some(chassis.to_string()),
+                    far_port: Some(*far),
+                    name: None,
+                })
+                .collect(),
+            learned: learned
+                .iter()
+                .map(|(address, port)| Learned { hardware_address: address.to_string(), port: *port })
+                .collect(),
+        }
+    }
+
+    /// The household: a box with four ports, the WAN on port 1, and everything in `heard` heard on
+    /// port 3, behind the reported `known`, as they read.
+    fn behind_port_3(
+        heard: &[&str],
+        devices: &[SeenDevice],
+        known: &[(InfrastructureId, &str)],
+        readings: &[(InfrastructureId, ItemReading)],
+    ) -> Wiring {
+        let heard: Vec<HeardAddress> =
+            heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 }).collect();
+        let known: Vec<(InfrastructureId, String)> = known.iter().map(|(id, a)| (id.clone(), a.to_string())).collect();
+        let readings: Readings = readings.iter().cloned().collect();
+        wire(Facts {
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard: &heard,
+            speeds: &BTreeMap::new(),
+            devices,
+            known: &known,
+            readings: &readings,
+        })
+    }
+
+    fn link<'a>(wiring: &'a Wiring, id: &str) -> &'a Link {
+        wiring.links.iter().find(|l| l.id() == id).unwrap_or_else(|| panic!("no link {id}: {:?}", wiring.links))
+    }
+
+    fn item_port<'a>(wiring: &'a Wiring, item: &InfrastructureId, number: u32) -> &'a WiredPort {
+        wiring.items[item].iter().find(|p| p.port == number).unwrap()
+    }
+
+    #[test]
+    fn a_chain_of_two_reported_switches_is_linked_port_to_port_by_lldp() {
+        // The hall switch on the box's port 3 by its port 8; the desk switch on the hall switch's port 2
+        // by its port 1, each naming the other over LLDP; the tablet on the desk switch's port 3. The
+        // switches have aged each other out of their forwarding tables. The scan found the desk switch
+        // first.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (TABLET, 2), (LAPTOP, 5)], &[(2, DESK_SWITCH, 1)]);
+        let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (LAPTOP, 1), (TABLET, 3)], &[(1, HALL_SWITCH, 2)]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(desk(), DESK_SWITCH), (hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading), (desk(), desk_reading)],
+        );
+
+        assert_eq!(port(&wiring, 3).link, Some(hall()), "the box's port is linked to the switch nearest it");
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))]);
+        let chain = link(&wiring, "1:2");
+        assert_eq!(chain.ends, [at(&hall(), Some(2)), at(&desk(), Some(1))]);
+        assert_eq!((chain.source, chain.speed_mbps, chain.both_can_mbps), (LinkSource::Lldp, Some(1000), None));
+        assert_eq!(wiring.links.len(), 2);
+        assert_eq!(item_port(&wiring, &hall(), 8).link, Some(appliance()), "its uplink");
+        assert_eq!(item_port(&wiring, &hall(), 2).link, Some(desk()));
+        assert_eq!(item_port(&wiring, &desk(), 1).link, Some(hall()));
+        assert_eq!(
+            wiring.attachments[&DeviceId("1".into())],
+            Attachment { point: at(&desk(), Some(3)), separation: Separation::Weak, link_speed_mbps: Some(1000) },
+            "on the port of the switch nearest it, on the LAN untagged"
+        );
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
+        assert!(wiring.inferred.is_empty());
+    }
+
+    #[test]
+    fn the_same_chain_is_linked_by_the_forwarding_tables_alone() {
+        // Neither switch speaks LLDP: each learned the other, the hall switch the desk switch on its
+        // port 2, the desk switch the hall switch on its uplink.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (DESK_SWITCH, 2), (TABLET, 2), (LAPTOP, 5)], &[]);
+        let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (HALL_SWITCH, 1), (LAPTOP, 1), (TABLET, 3)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(desk(), DESK_SWITCH), (hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading), (desk(), desk_reading)],
+        );
+
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))]);
+        let chain = link(&wiring, "1:2");
+        assert_eq!(chain.ends, [at(&hall(), Some(2)), at(&desk(), Some(1))]);
+        assert_eq!(chain.source, LinkSource::ForwardingTable);
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&desk(), Some(3)));
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
+    }
+
+    #[test]
+    fn a_switch_further_down_a_chain_is_linked_to_the_nearest_switch_that_learned_it() {
+        // The attic access point on the desk switch's port 4: the hall switch learned it too, on its
+        // port 2, behind the desk switch, where it learned more addresses.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (DESK_SWITCH, 2), (ATTIC_AP, 2)], &[]);
+        let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (HALL_SWITCH, 1), (ATTIC_AP, 4)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, ATTIC_AP],
+            &[],
+            &[(hall(), HALL_SWITCH), (desk(), DESK_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading), (desk(), desk_reading)],
+        );
+
+        assert_eq!(link(&wiring, "2:4").ends, [at(&desk(), Some(4)), at(&attic(), None)]);
+        assert_eq!(wiring.links.len(), 3, "the box to the hall switch, to the desk switch, to the access point");
+    }
+
+    #[test]
+    fn an_access_point_on_a_switch_port_is_linked_there_and_its_wifi_clients_are_on_it() {
+        // The attic access point, which reads nothing over SNMP, on the hall switch's port 4; the
+        // phone on its Wi-Fi, which the hall switch learned on port 4 too.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading)],
+        );
+
+        let to_attic = link(&wiring, "1:4");
+        assert_eq!(to_attic.ends, [at(&hall(), Some(4)), at(&attic(), None)]);
+        assert_eq!(to_attic.source, LinkSource::ForwardingTable);
+        assert_eq!(item_port(&wiring, &hall(), 4).link, Some(attic()));
+        assert_eq!(
+            wiring.attachments[&DeviceId("5".into())],
+            Attachment { point: at(&attic(), None), separation: Separation::Weak, link_speed_mbps: None }
+        );
+        assert!(wiring.inferred.is_empty(), "a reported access point is no inferred switch");
+    }
+
+    #[test]
+    fn a_wifi_client_an_access_point_learned_on_its_radio_is_on_its_wifi() {
+        use crate::readings::ReadPort;
+        let mut attic_reading = reading(1, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[(1, HALL_SWITCH, 4)]);
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4)], &[(4, ATTIC_AP, 1)]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading), (attic(), attic_reading)],
+        );
+
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), Some(1))]);
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&attic(), None));
+    }
+
+    #[test]
+    fn several_addresses_behind_a_switch_port_with_no_lldp_neighbour_are_an_inferred_switch() {
+        // An unmanaged switch on the hall switch's port 6, with the tablet and the laptop behind it.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (TABLET, 6), (LAPTOP, 6)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        let inferred = inferred_id(&hall(), 6);
+        assert_eq!(inferred, InfrastructureId("inferred-1-6".into()));
+        assert_eq!(
+            wiring.inferred,
+            vec![InferredSwitch {
+                id: inferred.clone(),
+                on: at(&hall(), Some(6)),
+                heard: vec![TABLET.into(), LAPTOP.into()]
+            }]
+        );
+        let to_it = link(&wiring, "1:6");
+        assert_eq!(to_it.ends, [at(&hall(), Some(6)), at(&inferred, None)]);
+        assert_eq!((to_it.source, to_it.speed_mbps), (LinkSource::SeveralAddresses, Some(1000)));
+        assert_eq!(item_port(&wiring, &hall(), 6).link, Some(inferred.clone()));
+        for id in ["1", "2"] {
+            assert_eq!(
+                wiring.attachments[&DeviceId(id.into())],
+                Attachment { point: at(&inferred, None), separation: Separation::Weak, link_speed_mbps: None }
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_alone_on_a_switch_port_is_attached_to_that_port() {
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (LAPTOP, 5)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, LAPTOP],
+            &[device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        assert_eq!(
+            wiring.attachments[&DeviceId("2".into())],
+            Attachment { point: at(&hall(), Some(5)), separation: Separation::Weak, link_speed_mbps: Some(1000) },
+            "weak: on the LAN untagged, until the plan puts it on its group VLAN"
+        );
+        assert_eq!(item_port(&wiring, &hall(), 5).device, Some(DeviceId("2".into())));
+        assert_eq!(
+            item_port(&wiring, &hall(), 1),
+            &WiredPort { port: 1, wan: false, speed_mbps: Some(1000), both_can_mbps: None, link: None, device: None }
+        );
+        assert_eq!(wiring.links.len(), 1, "a device is no item of infrastructure: no link");
+    }
+
+    #[test]
+    fn a_device_no_reported_switch_learned_is_on_the_switch_nearest_the_box() {
+        // Its entry aged out of the hall switch's forwarding table.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, LAPTOP],
+            &[device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), None));
+    }
 }

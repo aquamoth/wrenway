@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed};
 
-use crate::support::{Kind, TestCore};
+use crate::support::{Kind, Neighbour, Port, TestCore, bytes};
 
 const TABLET: &str = "02:00:00:00:00:01";
 const LAPTOP: &str = "02:00:00:00:00:02";
@@ -179,4 +179,119 @@ async fn the_links_arrive_on_the_live_updates_and_again_when_they_change() {
     assert_eq!((next["topic"].as_str(), next["kind"].as_str()), (Some("links"), Some("snapshot")));
     let ids: Vec<&str> = next["items"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["appliance:2", "appliance:4"]);
+}
+
+const DESK_SWITCH: &str = "02:00:00:00:00:22";
+/// The appliance's own address on the LAN, which its switches learn on their uplinks.
+const THE_APPLIANCE: &str = "02:00:00:00:00:fe";
+
+/// A port of a switch, running at `speed`, that learned `learned` and hears `neighbour` over LLDP.
+fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Option<(&str, u32, &str)>) -> Port {
+    Port {
+        speed_mbps: speed,
+        wifi: false,
+        learned: learned.iter().map(|a| bytes(a)).collect(),
+        neighbour: neighbour.map(|(chassis, port, name)| Neighbour {
+            chassis: bytes(chassis),
+            port,
+            name: name.into(),
+        }),
+    }
+}
+
+/// Scans, checks and trusts the switch or access point named `name`, and gives its id.
+async fn reported(core: &TestCore, name: &str) -> String {
+    let (_, list) = core.get("/api/v1/infrastructure").await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
+    let id = item["id"].as_str().unwrap().to_string();
+    let path = format!("/api/v1/infrastructure/{id}");
+    core.post(&format!("{path}/check"), json!({})).await;
+    let (status, _) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!(status, 200, "trusting {name}");
+    id
+}
+
+#[tokio::test]
+async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
+    // The hall switch on the box's port 4 by its port 4: the desktop alone on its port 1, at 100
+    // Mbit/s; an unmanaged switch with the laptop and a virtual machine on its port 2; the desk switch,
+    // reported too, on its port 3, the two naming each other over LLDP; the box on its port 4, its
+    // uplink; nothing on its port 5.
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    let desktop = core.report_lease(DESKTOP, "desktop").await;
+    let laptop = core.report_lease(LAPTOP, "laptop").await;
+    let hall_ports = [
+        switch_port(Some(100), &[DESKTOP], None),
+        switch_port(Some(1000), &[LAPTOP, A_VIRTUAL_MACHINE], None),
+        switch_port(Some(1000), &[DESK_SWITCH], Some((DESK_SWITCH, 1, "desk-switch"))),
+        switch_port(Some(1000), &[THE_APPLIANCE], None),
+        switch_port(None, &[], None),
+    ];
+    let desk_ports = [
+        switch_port(Some(1000), &[THE_APPLIANCE, HALL_SWITCH], Some((HALL_SWITCH, 3, "hall-switch"))),
+        switch_port(None, &[], None),
+    ];
+    core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &hall_ports).await;
+    core.answering_wired("127.0.5.3", Kind::Switch, DESK_SWITCH, ("desk-switch", "Example GS-2"), &desk_ports).await;
+    core.scanned().await;
+    let hall = reported(&core, "hall-switch").await;
+    let desk = reported(&core, "desk-switch").await;
+    core.mock.report(running(4, 1000, 1000));
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (DESK_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (A_VIRTUAL_MACHINE, 4)]));
+    let path = format!("/api/v1/infrastructure/{hall}");
+
+    let switch =
+        core.get_until(&path, |switch| switch["status"]["ports"].as_array().is_some_and(|p| p.len() == 5)).await;
+
+    let inferred = format!("inferred-{hall}-2");
+    assert_eq!(
+        switch["status"]["ports"],
+        json!([
+            { "port": 1, "wan": false, "speed_mbps": 100, "both_can_mbps": null, "link": null, "device": desktop["id"] },
+            { "port": 2, "wan": false, "speed_mbps": 1000, "both_can_mbps": null, "link": inferred, "device": null },
+            { "port": 3, "wan": false, "speed_mbps": 1000, "both_can_mbps": null, "link": desk, "device": null },
+            { "port": 4, "wan": false, "speed_mbps": 1000, "both_can_mbps": null, "link": "appliance", "device": null },
+            { "port": 5, "wan": false, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null },
+        ])
+    );
+    let (_, links) = core.get("/api/v1/links").await;
+    let status = |id: String| {
+        let link = links["items"].as_array().unwrap().iter().find(|l| l["id"] == id.as_str());
+        link.unwrap_or_else(|| panic!("no link {id} in {links}"))["status"].clone()
+    };
+    assert_eq!(
+        status("appliance:4".into()),
+        json!({
+            "ends": [{ "item": "appliance", "port": 4 }, { "item": hall, "port": 4 }],
+            "source": "box_port", "confirmed": false, "speed_mbps": 1000, "both_can_mbps": 1000,
+        })
+    );
+    assert_eq!(
+        status(format!("{hall}:3")),
+        json!({
+            "ends": [{ "item": hall, "port": 3 }, { "item": desk, "port": 1 }],
+            "source": "lldp", "confirmed": false, "speed_mbps": 1000, "both_can_mbps": null,
+        })
+    );
+    assert_eq!(
+        status(format!("{hall}:2")),
+        json!({
+            "ends": [{ "item": hall, "port": 2 }, { "item": inferred, "port": null }],
+            "source": "several_addresses", "confirmed": false, "speed_mbps": 1000, "both_can_mbps": null,
+        })
+    );
+    let (_, item) = core.get(&format!("/api/v1/infrastructure/{inferred}")).await;
+    assert_eq!(item["spec"]["name"], "Inferred switch on port 2 of hall-switch");
+    let (_, desktop) = core.get(&format!("/api/v1/devices/{}", desktop["id"].as_str().unwrap())).await;
+    assert_eq!(
+        (
+            &desktop["status"]["attachment_point"],
+            &desktop["status"]["separation"],
+            &desktop["status"]["link_speed_mbps"]
+        ),
+        (&json!({ "item": hall, "port": 1 }), &json!("weak"), &json!(100))
+    );
+    let (_, laptop) = core.get(&format!("/api/v1/devices/{}", laptop["id"].as_str().unwrap())).await;
+    assert_eq!(laptop["status"]["attachment_point"], json!({ "item": inferred, "port": null }));
 }

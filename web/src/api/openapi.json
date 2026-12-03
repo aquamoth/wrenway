@@ -2826,7 +2826,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.",
+                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets one yet.",
                   "required": [
                     "id",
                     "status"
@@ -2861,7 +2861,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.",
+                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets one yet.",
                 "required": [
                   "id",
                   "status"
@@ -4160,7 +4160,7 @@
             "items": {
               "$ref": "#/components/schemas/Port"
             },
-            "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected). A switch's are not read yet, and an inferred switch's\ncan't be."
+            "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected); a reported switch's or access point's, as it last told\nover SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's\ncan't be told."
           }
         }
       },
@@ -4275,7 +4275,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The port on it, by the number printed on it; absent where the appliance can't tell which\n(an inferred switch's, or a switch's port that nothing reads yet).",
+            "description": "The port on it, by the number printed on it (a switch's bridge port number, which small\nswitches print); absent where the appliance can't tell which (an inferred switch's, a switch\nthat hasn't answered over SNMP, or an access point's Wi-Fi).",
             "minimum": 0
           }
         }
@@ -4402,7 +4402,7 @@
       },
       "Link": {
         "type": "object",
-        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.",
+        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets one yet.",
         "required": [
           "id",
           "status"
@@ -4438,7 +4438,9 @@
         "description": "Where the appliance worked a link out from.",
         "enum": [
           "box_port",
-          "several_addresses"
+          "several_addresses",
+          "lldp",
+          "forwarding_table"
         ]
       },
       "LinkStatus": {
@@ -4456,7 +4458,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The fastest speed both ends advertise, in Mbit/s, where an end tells (on the appliance's own\nport, where its NIC hears what the far end advertises): what the cable could run at.",
+            "description": "The fastest speed both ends advertise, in Mbit/s, where an end tells (on the appliance's own\nport, where its NIC hears what the far end advertises; a switch doesn't over SNMP): what the\ncable could run at.",
             "minimum": 0
           },
           "confirmed": {
@@ -4480,7 +4482,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The speed it runs at now, in Mbit/s, where an end tells: the appliance's own port does.",
+            "description": "The speed it runs at now, in Mbit/s, where an end tells: the appliance's own port does, and a\nreported switch's port, over SNMP (the nearer end's, or else the farther's).",
             "minimum": 0
           }
         }
@@ -4809,7 +4811,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.\nAbsent where its NIC doesn't tell.",
+            "description": "The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.\nAbsent where its NIC doesn't tell, and on a switch's port, which doesn't over SNMP.",
             "minimum": 0
           },
           "device": {
@@ -4824,7 +4826,7 @@
               "string",
               "null"
             ],
-            "description": "The item its link is to, by id: a switch, an access point or an inferred switch (see\n`links`)."
+            "description": "The item its link is to, by id: a switch, an access point or an inferred switch; on a switch's\nuplink, the item nearer the appliance (`appliance` for the appliance itself; see `links`)."
           },
           "port": {
             "type": "integer",
@@ -4838,12 +4840,12 @@
               "null"
             ],
             "format": "int32",
-            "description": "The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC doesn't\ntell.",
+            "description": "The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the\nswitch) doesn't tell.",
             "minimum": 0
           },
           "wan": {
             "type": "boolean",
-            "description": "Whether it is the WAN's port."
+            "description": "Whether it is the WAN's port (the appliance's only)."
           }
         }
       },

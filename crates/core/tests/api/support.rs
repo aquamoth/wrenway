@@ -30,12 +30,18 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 use wrenway_core::{
-    api, engine::Engine, factory_reset::Files, hal_link, scan::Scanner, snapshot, store::SqliteStore,
+    api,
+    engine::{Engine, READ_EVERY},
+    factory_reset::Files,
+    hal_link,
+    scan::Scanner,
+    snapshot,
+    store::SqliteStore,
     web::certificate::Certificate,
 };
 use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
 use wrenway_snmp::Agent;
-pub use wrenway_snmp::Kind;
+pub use wrenway_snmp::{Kind, Neighbour, Port};
 
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
@@ -133,6 +139,8 @@ impl TestCore {
                 panic!("the mock HAL was refused: {refused}");
             }
         });
+        // It reads its reported switches and access points as the program does.
+        let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
@@ -142,7 +150,7 @@ impl TestCore {
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client { base, http: reqwest::Client::new(), session: None, from: None };
-        let core = TestCore { mock, client, tasks: vec![link, server], agents: vec![], snmp_port, engine };
+        let core = TestCore { mock, client, tasks: vec![link, reading, server], agents: vec![], snmp_port, engine };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
     }
@@ -233,8 +241,24 @@ impl TestCore {
     /// Something at `ip_address` (in [`SCAN_RANGE`]) that answers SNMP as a `kind` of `model`, named
     /// `name`, with the hardware address `mac`, does, until the core stops.
     pub async fn answering(&mut self, ip_address: &str, kind: Kind, mac: &str, name: &str, model: &str) {
-        let bytes: Vec<u8> = mac.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
-        let agent = Agent::answering_as(kind, bytes.try_into().unwrap(), name, model);
+        let agent = Agent::answering_as(kind, bytes(mac), name, model);
+        let port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.agents.push(tokio::spawn(agent.serve(socket)));
+    }
+
+    /// Something at `ip_address` that answers as `answering` does, and tells of its `ports` too: what
+    /// each runs at, the hardware addresses it learned there and its LLDP neighbour, as the hardware
+    /// simulator's switches and access points do.
+    pub async fn answering_wired(
+        &mut self,
+        ip_address: &str,
+        kind: Kind,
+        mac: &str,
+        (name, model): (&str, &str),
+        ports: &[Port],
+    ) {
+        let agent = Agent::wired(kind, bytes(mac), name, model, ports);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
         self.agents.push(tokio::spawn(agent.serve(socket)));
@@ -559,4 +583,10 @@ pub async fn eventually(what: &str, f: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     panic!("timed out waiting for {what}");
+}
+
+/// A hardware address written `02:00:00:00:00:21`, as its six bytes.
+pub fn bytes(mac: &str) -> [u8; 6] {
+    let bytes: Vec<u8> = mac.split(':').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+    bytes.try_into().unwrap()
 }
