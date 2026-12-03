@@ -1,5 +1,7 @@
 //! `org.wrenway.simulator.Snmp`: switches, access points and printers on the simulated network,
 //! which a scan finds because they answer SNMP.
+// `Answer` takes each of its parameters by name, as Varlink calls do, and its proxy hands them on.
+#![allow(clippy::too_many_arguments)]
 
 use std::{net::Ipv4Addr, sync::Arc};
 
@@ -69,7 +71,6 @@ impl SnmpInterface {
     /// last port when left out); an access point has one, its uplink, and its radio. Both speak LLDP
     /// unless `lldp` is false, and answer for their wiring: each port's speed, what it learned there
     /// and its LLDP neighbour there, as things are plugged in, moved and leave.
-    #[allow(clippy::too_many_arguments)]
     async fn answer(
         &self,
         kind: String,
@@ -137,7 +138,6 @@ impl SnmpInterface {
 
 #[zlink::proxy("org.wrenway.simulator.Snmp")]
 pub trait SnmpProxy {
-    #[allow(clippy::too_many_arguments)]
     async fn answer(
         &mut self,
         kind: &str,
