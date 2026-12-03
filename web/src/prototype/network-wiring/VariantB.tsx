@@ -1,16 +1,23 @@
-// PROTOTYPE (#140), variant B: one item at a time, drawn large, with only its nearest neighbours:
-// what it hangs off above, what hangs off it below, one under the other in port order, each cable
-// from its own port to the neighbour's. Tap a neighbour to move to it, the path back to the Internet
-// sits on top, and the item itself opens its sheet.
+// PROTOTYPE (#140), variant B (the owner's pick): one item at a time, drawn large, with its nearest
+// neighbours: what it hangs off above, what hangs off it below, one under the other in port order,
+// each cable from its own port to the neighbour's. A neighbour with children of its own folds them
+// away with + and −, as on variant A, and unfolds them in place, one level further in. A Wi-Fi
+// device's cable carries its signal. Tap a neighbour to move to it; the path back to the router sits
+// on top; the item itself opens its sheet.
+import { useState } from 'react'
 import type { VariantProps } from './NetworkWiringPrototype'
-import type { Item } from './data'
+import type { Attach, Item } from './data'
 import { index } from './data'
-import { Edge, InternetSvg, ItemSvg, geom } from './art'
+import { Edge, InternetSvg, ItemSvg, SignalBadge, SpeedBadge, cableWidth, geom, type Point } from './art'
 
 const W = 360
 const SCALE = 1.5
 
+type Card = { a: Attach; x: number; y: number }
+type Cable = { d: string; a: Attach; badge?: Point }
+
 export function VariantB({ marks, select, selected, focus, setFocus, root }: VariantProps) {
+  const [open, setOpen] = useState(new Set<string>())
   const { parent, all } = index(root)
   const item = all.get(focus) ?? root
   const up = parent.get(item.id)
@@ -21,20 +28,46 @@ export function VariantB({ marks, select, selected, focus, setFocus, root }: Var
   const fx = (W - g.w * SCALE) / 2
   const fy = 120
   const upAt = { x: fx + g.up.x * SCALE, y: fy + g.up.y * SCALE }
-  const n = item.children.length
-  const laneTop = fy + g.h * SCALE + 14
-  const left = 24 + n * 6
 
-  // Neighbours below, one under the other in port order; each cable drops to a lane of its own, runs
-  // left to a gutter of its own, down to the neighbour, and into its uplink: no two cross.
-  let y = laneTop + n * 6 + 34
-  const cards = item.children.map((a, i) => {
-    const cg = geom(a.item, 'h')
-    const card = { a, i, x: left + 8, y }
-    y += cg.h + (a.item.kind === 'device' ? 22 : 44)
-    return card
-  })
+  // Each parent's children go one under the other: every cable drops from its port to a lane of its
+  // own under the parent, runs left to a gutter of its own, down to its child and into its uplink, so
+  // no two cross. An unfolded neighbour's children sit right of its own gutter, one level in.
+  const cards: Card[] = []
+  const cables: Cable[] = []
+  let y = 0
+  const lay = (kids: Attach[], port: (a: Attach) => Point, bottom: number, gutterBase: number) => {
+    const n = kids.length
+    const laneTop = bottom + 12
+    const left = gutterBase + n * 6 + 8
+    y = laneTop + n * 6 + 34
+    kids.forEach((a, i) => {
+      const cg = geom(a.item, 'h')
+      const card = { a, x: left, y }
+      cards.push(card)
+      const from = port(a)
+      const to = { x: left + cg.up.x, y: y + cg.up.y }
+      const lane = laneTop + i * 6
+      const gutter = gutterBase + (n - 1 - i) * 6
+      const elbow = to.y - 12 - (a.item.kind === 'device' ? 0 : 14)
+      cables.push({ a, d: `M${from.x},${from.y} V${lane} H${gutter} V${elbow} H${to.x} V${to.y}`, badge: a.signal !== undefined || (a.expected ?? 0) > (a.speed ?? 0) ? { x: (gutter + to.x) / 2 + 4, y: elbow } : undefined })
+      y += cg.h + (a.item.kind === 'device' ? 22 : 44)
+      if (open.has(a.item.id) && a.item.children.length) {
+        const sub = geom(a.item, 'h')
+        const cardY = card.y
+        lay(a.item.children, (c) => ({ x: left + sub.down(c).x, y: cardY + sub.down(c).y }), cardY + sub.h, left + 6)
+        y += 10
+      }
+    })
+  }
+  lay(item.children, (a) => ({ x: fx + g.down(a).x * SCALE, y: fy + g.down(a).y * SCALE }), fy + g.h * SCALE, 20)
   const height = y + 90
+
+  const toggle = (id: string) => {
+    const next = new Set(open)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setOpen(next)
+  }
   const neighbour = (it: Item) => (it.kind === 'device' ? select(it) : setFocus(it.id))
 
   return (
@@ -60,6 +93,7 @@ export function VariantB({ marks, select, selected, focus, setFocus, root }: Var
               return (
                 <>
                   <Edge from={{ x: px + out.x, y: py + out.y }} to={upAt} o="h" a={up.attach} accepted={marks.accepted} />
+                  {up.attach.signal !== undefined && <SignalBadge x={upAt.x} y={(py + pg.h + upAt.y) / 2} dbm={up.attach.signal} />}
                   <g opacity={0.75}>
                     <ItemSvg item={up.item} o="h" x={px} y={py} accepted={marks.accepted} onSelect={(it) => setFocus(it.id)} />
                   </g>
@@ -72,31 +106,28 @@ export function VariantB({ marks, select, selected, focus, setFocus, root }: Var
               <path d={`M${upAt.x},66 V${upAt.y}`} stroke="#3b82f6" strokeWidth={2} />
             </>
           )}
-          {cards.map(({ a, i, x, y }) => {
-            const out = g.down(a)
-            const from = { x: fx + out.x * SCALE, y: fy + out.y * SCALE }
-            const cg = geom(a.item, 'h')
-            const to = { x: x + cg.up.x, y: y + cg.up.y }
-            const lane = laneTop + i * 6
-            const gutter = 20 + (n - 1 - i) * 6
+          {cables.map(({ a, d }) => {
             const anomaly = a.anomaly && !marks.accepted.has(`link:${a.item.id}`)
-            return (
-              <path
-                key={a.item.id}
-                d={`M${from.x},${from.y} V${lane} H${gutter} V${to.y - 12 - (a.item.kind === 'device' ? 0 : 14)} H${to.x} V${to.y}`}
-                fill="none"
-                stroke={anomaly ? '#f97316' : a.wifi ? '#38bdf8' : '#94a3b8'}
-                strokeWidth={2}
-                strokeDasharray={a.wifi ? '2 4' : a.unconfirmed ? '6 4' : undefined}
-              />
-            )
+            return <path key={a.item.id} d={d} fill="none" stroke={anomaly ? '#f97316' : a.wifi ? '#38bdf8' : '#94a3b8'} strokeWidth={cableWidth(a)} strokeDasharray={a.wifi ? '2 4' : a.unconfirmed ? '6 4' : undefined} />
           })}
           <g transform={`translate(${fx},${fy}) scale(${SCALE})`}>
             <ItemSvg item={item} o="h" x={0} y={0} selected={selected?.id === item.id} accepted={marks.accepted} onSelect={select} />
           </g>
           {cards.map(({ a, x, y }) => (
-            <ItemSvg key={a.item.id} item={a.item} o="h" x={x} y={y} accepted={marks.accepted} onSelect={neighbour} selected={selected?.id === a.item.id} />
+            <ItemSvg
+              key={a.item.id}
+              item={a.item}
+              o="h"
+              x={x}
+              y={y}
+              accepted={marks.accepted}
+              onSelect={neighbour}
+              selected={selected?.id === a.item.id}
+              collapsed={open.has(a.item.id) ? undefined : a.item.children.length}
+              onToggle={a.item.children.length ? () => toggle(a.item.id) : undefined}
+            />
           ))}
+          {cables.map(({ a, badge }) => badge && (a.signal !== undefined ? <SignalBadge key={`s-${a.item.id}`} x={badge.x} y={badge.y} dbm={a.signal} /> : <SpeedBadge key={`s-${a.item.id}`} x={badge.x} y={badge.y} a={a} />))}
         </svg>
       </div>
     </div>

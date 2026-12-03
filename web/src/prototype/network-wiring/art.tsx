@@ -164,7 +164,7 @@ export function Edge({ from, to, o, a, accepted, mid }: { from: Point; to: Point
   const anomaly = a.anomaly && !accepted.has(`link:${a.item.id}`)
   const stroke = anomaly ? '#f97316' : a.wifi ? '#38bdf8' : '#94a3b8'
   const dash = a.wifi ? '2 4' : a.unconfirmed ? '6 4' : undefined
-  return <path d={d} fill="none" stroke={stroke} strokeWidth={2} strokeDasharray={dash} strokeLinecap="round" />
+  return <path d={d} fill="none" stroke={stroke} strokeWidth={cableWidth(a)} strokeDasharray={dash} strokeLinecap="round" />
 }
 
 export function InternetSvg({ x, y, onSelect }: { x: number; y: number; onSelect?: () => void }) {
@@ -173,6 +173,39 @@ export function InternetSvg({ x, y, onSelect }: { x: number; y: number; onSelect
       <circle cx={18} cy={18} r={18} fill="#e0f2fe" stroke="#38bdf8" />
       <text x={18} y={24} textAnchor="middle" fontSize={18}>🌐</text>
       <text x={18} y={-6} textAnchor="middle" fontSize={12} fontWeight={600} fill="#0f172a">Internet</text>
+    </g>
+  )
+}
+
+/** A Wi-Fi device's signal, drawn on its wire: four bars, filled by strength, and the dBm. */
+export function SignalBadge({ x, y, dbm }: { x: number; y: number; dbm: number }) {
+  const bars = dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1
+  const color = bars >= 3 ? '#059669' : bars === 2 ? '#ca8a04' : '#dc2626'
+  return (
+    <g transform={`translate(${x - 30},${y - 9})`}>
+      <rect width={60} height={18} rx={9} fill="white" stroke="#bae6fd" />
+      {[0, 1, 2, 3].map((i) => (
+        <rect key={i} x={8 + i * 5} y={13 - (i + 1) * 2.5} width={3.5} height={(i + 1) * 2.5} rx={1} fill={i < bars ? color : '#cbd5e1'} />
+      ))}
+      <text x={32} y={13} fontSize={9} fill="#334155">{dbm}</text>
+    </g>
+  )
+}
+
+/** How thick a cable is drawn, by the speed it runs at: 100 Mbit/s thin, 1 Gbit/s, 2.5 Gbit/s, 10 Gbit/s thickest. */
+export function cableWidth(a: Attach): number {
+  if (a.wifi || !a.speed) return 2
+  return a.speed >= 10000 ? 6.5 : a.speed >= 2500 ? 5 : a.speed >= 1000 ? 3 : 1.5
+}
+
+const speedText = (mbit: number) => (mbit >= 1000 ? `${mbit / 1000}G` : `${mbit}M`)
+
+/** A cable that runs slower than both its ends can: its speed on the wire. */
+export function SpeedBadge({ x, y, a }: { x: number; y: number; a: Attach }) {
+  return (
+    <g transform={`translate(${x - 22},${y - 9})`}>
+      <rect width={44} height={18} rx={9} fill="#fff7ed" stroke="#f97316" />
+      <text x={22} y={13} textAnchor="middle" fontSize={10} fontWeight={600} fill="#9a3412">{speedText(a.speed ?? 0)}</text>
     </g>
   )
 }

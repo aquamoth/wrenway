@@ -49,13 +49,18 @@ export type Attach = {
   /** How the appliance knows it. */
   source?: string
   wifi?: boolean
+  /** A cable: the speed it runs at, and what both its ends could do, in Mbit/s. */
+  speed?: number
+  expected?: number
+  /** Wi-Fi: the signal, in dBm, while the device is online. */
+  signal?: number
   anomaly?: Anomaly
   item: Item
 }
 
 const device = (id: string, name: string, icon: string, group: string, online = true): Item => ({ id, kind: 'device', name, icon, group, online, children: [] })
 const cable = (port: number, item: Item, extra: Partial<Attach> = {}): Attach => ({ port, uplink: item.kind === 'device' ? undefined : 1, item, source: 'LLDP', ...extra })
-const wifi = (item: Item): Attach => ({ wifi: true, item })
+const wifi = (item: Item, signal?: number): Attach => ({ wifi: true, signal: item.online === false ? undefined : signal, item })
 
 export const ROUTER: Item = {
   id: 'router',
@@ -89,8 +94,8 @@ export const ROUTER: Item = {
               reported: true,
               anomaly: { why: "This switch can't put devices on their group's VLAN, so its devices are kept apart by address only.", fix: 'Plug devices that need strong separation into the Office switch instead.' },
               children: [
-                cable(3, device('console', 'Game console', '🎮', 'kids', false)),
-                cable(5, device('kidspc', 'Desk PC', '🖥️', 'kids')),
+                cable(3, device('console', 'Game console', '🎮', 'kids', false), { speed: 1000 }),
+                cable(5, device('kidspc', 'Desk PC', '🖥️', 'kids'), { speed: 1000 }),
                 cable(8, {
                   id: 'ap2',
                   kind: 'ap',
@@ -98,11 +103,11 @@ export const ROUTER: Item = {
                   model: 'generic',
                   modelName: 'Unknown model',
                   reported: true,
-                  children: [wifi(device('tablet', 'Tablet', '📱', 'kids')), wifi(device('phone3', 'Phone', '📱', 'kids', false))],
-                }),
+                  children: [wifi(device('tablet', 'Tablet', '📱', 'kids'), -55), wifi(device('phone3', 'Phone', '📱', 'kids', false))],
+                }, { speed: 1000 }),
               ],
             },
-            { source: 'forwarding table', unconfirmed: true },
+            { source: 'forwarding table', unconfirmed: true, speed: 1000 },
           ),
           cable(3, {
             id: 'ap1',
@@ -112,12 +117,12 @@ export const ROUTER: Item = {
             modelName: 'Example AP',
             reported: true,
             children: [
-              wifi(device('phone1', 'Phone', '📱', 'home')),
-              wifi(device('phone2', 'Phone', '📱', 'home')),
-              wifi(device('speaker', 'Speaker', '🔊', 'iot')),
-              wifi(device('guest', 'Guest phone', '📱', 'visitors')),
+              wifi(device('phone1', 'Phone', '📱', 'home'), -48),
+              wifi(device('phone2', 'Phone', '📱', 'home'), -63),
+              wifi(device('speaker', 'Speaker', '🔊', 'iot'), -74),
+              wifi(device('guest', 'Guest phone', '📱', 'visitors'), -82),
             ],
-          }),
+          }, { speed: 2500 }),
           cable(
             5,
             {
@@ -130,16 +135,16 @@ export const ROUTER: Item = {
                 { item: device('vm2', 'Test VM', '🧪', 'untrusted', false) },
               ],
             },
-            { source: 'several addresses, no LLDP', anomaly: { why: 'Several devices share port 5, so they are kept apart by address only.', fix: 'Give each its own port on the Office switch.' } },
+            { source: 'several addresses, no LLDP', speed: 1000, anomaly: { why: 'Several devices share port 5, so they are kept apart by address only.', fix: 'Give each its own port on the Office switch.' } },
           ),
-          cable(7, device('tv', 'TV', '📺', 'iot')),
-          cable(9, device('nas', 'Storage', '🗄️', 'home')),
-          cable(12, device('printer', 'Printer', '🖨️', 'iot', false)),
+          cable(7, device('tv', 'TV', '📺', 'iot'), { speed: 100 }),
+          cable(9, device('nas', 'Storage', '🗄️', 'home'), { speed: 100, expected: 1000, anomaly: { why: 'Port 9 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.', fix: 'Try another cable, or another port.' } }),
+          cable(12, device('printer', 'Printer', '🖨️', 'iot', false), { speed: 100 }),
         ],
       },
-      { uplink: 1 },
+      { uplink: 1, speed: 2500 },
     ),
-    cable(3, device('laptop', 'Laptop', '💻', 'home')),
+    cable(3, device('laptop', 'Laptop', '💻', 'home'), { speed: 1000 }),
   ],
 }
 
