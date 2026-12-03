@@ -12,6 +12,7 @@ mod install;
 mod internet_off;
 mod networks;
 mod observations;
+mod radius;
 mod rate_limits;
 mod reachability;
 mod system;
@@ -33,6 +34,7 @@ struct HalService {
     rate_limits: rate_limits::RateLimitsInterface,
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
+    radius: radius::RadiusInterface,
     system: system::SystemInterface,
     install: install::InstallInterface,
 }
@@ -69,6 +71,7 @@ impl HalServer {
             rate_limits: rate_limits::RateLimitsInterface(hal.clone()),
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal.clone()),
+            radius: radius::RadiusInterface(hal.clone()),
             system: system::SystemInterface(hal.clone()),
             install: install::InstallInterface(hal),
         };

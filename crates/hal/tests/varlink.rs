@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use wrenway_hal::{
     AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit,
     Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation,
-    PortSpeed, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
+    PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -849,4 +849,47 @@ async fn every_interface_describes_itself_in_valid_varlink() {
         }
     }
     assert!(invalid.is_empty(), "invalid descriptions:\n{}", invalid.join("\n\n"));
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_radius_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let desired = Radius {
+        secret: "an-example-secret".into(),
+        clients: vec!["192.0.2.2".into()],
+        devices: vec![
+            RadiusDevice { hardware_address: "02:00:00:00:00:01".into(), vlan: Some(20) },
+            RadiusDevice { hardware_address: "02:00:00:00:00:21".into(), vlan: None },
+        ],
+        default_vlan: Some(30),
+    };
+
+    served.client().apply_radius(desired.clone()).await.unwrap();
+
+    assert_eq!(mock.calls(), vec![Call::ApplyRadius(desired.clone())]);
+    assert_eq!(mock.radius(), Some(desired));
+}
+
+#[tokio::test]
+async fn a_radius_request_the_hal_answered_crosses_the_socket_and_only_to_those_listening_then() {
+    let request = RadiusRequest {
+        client: "192.0.2.2".into(),
+        hardware_address: "02:00:00:00:00:01".into(),
+        port: Some(3),
+        port_id: Some("gi3".into()),
+        seen: Time("2030-01-01T10:00:00Z".parse().unwrap()),
+    };
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let mut stream = served.client().observe().await.unwrap();
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+
+    mock.report(Observation::radius(request.clone()));
+
+    assert_eq!(stream.next().await, Some(Observation::radius(request.clone())));
+    // It is about its moment: a core that starts observing later doesn't hear it.
+    let mut later = served.client().observe().await.unwrap();
+    mock.report(lease("02:00:00:00:00:01", None));
+    assert_eq!(later.next().await, Some(lease("02:00:00:00:00:01", None)));
 }

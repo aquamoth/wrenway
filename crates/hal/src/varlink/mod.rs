@@ -28,6 +28,7 @@ mod names {
     pub const RATE_LIMITS: &str = "org.wrenway.hal.RateLimits";
     pub const DHCP: &str = "org.wrenway.hal.Dhcp";
     pub const INTERNET_OFF: &str = "org.wrenway.hal.InternetOff";
+    pub const RADIUS: &str = "org.wrenway.hal.Radius";
     pub const SYSTEM: &str = "org.wrenway.hal.System";
     pub const INSTALL: &str = "org.wrenway.hal.Install";
 }

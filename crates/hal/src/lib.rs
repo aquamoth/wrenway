@@ -36,6 +36,8 @@
 //! - **An mDNS responder** answers `router.local` on the LAN, with the appliance's addresses there
 //!   (the asking device picks the one in its own subnet), and on each group VLAN, with the
 //!   appliance's address in its group's subnet, and never on the WAN.
+//! - **RADIUS reaches the appliance from the LAN untagged** (UDP 1812), where the switches and access
+//!   points are: the RADIUS server answers only the clients the RADIUS area names ([`Radius`]).
 //! - **On a group VLAN, DNS to the appliance lands on its address there**, whichever of its
 //!   addresses a device asked, so the resolver answers it as its group's.
 //! - **Traffic between the LAN's subnets is routed** through the appliance, never redirected: the
@@ -66,13 +68,14 @@ pub mod varlink;
 pub mod mock;
 
 pub use areas::{
-    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks,
-    RateLimits, Reachability,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks, Radius,
+    RadiusDevice, RateLimits, Reachability,
 };
 pub use error::HalError;
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
-    Drift, Heard, HeardAddress, Lease, Observation, PortSpeed, Presence, Upstream, UpstreamLease, live_until_behind,
+    Drift, Heard, HeardAddress, Lease, Observation, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease,
+    live_until_behind,
 };
 pub use time::{ClockReading, Time};
 
@@ -81,7 +84,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 20;
+pub const CONTRACT_VERSION: u32 = 21;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -161,6 +164,10 @@ pub trait Hal: Send + Sync {
 
     /// Area: internet off. Converge to this whole desired state.
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError>;
+
+    /// Area: RADIUS. Converge to this whole desired state. The HAL reports each request it accepts on
+    /// the observation stream.
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError>;
 
     /// The clock's alarm: when to wake the core next, with a clock reading on the observation
     /// stream. It replaces the alarm before it.

@@ -36,6 +36,10 @@ pub struct Observation {
     // a port replaces the one before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_speed: Option<PortSpeed>,
+    // The RADIUS server answered a switch or an access point that asked for a hardware address,
+    // accepting it. It is about its moment, so a core that starts observing later doesn't hear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<RadiusRequest>,
 }
 
 impl Observation {
@@ -67,11 +71,15 @@ impl Observation {
         Observation { port_speed: Some(port_speed), ..Observation::default() }
     }
 
-    /// Whether it is about its moment only (a clock reading, a drift), so that a core that starts
-    /// observing later doesn't hear it. Every other kind tells what is so now, and a new observer
-    /// hears it first.
+    pub fn radius(request: RadiusRequest) -> Self {
+        Observation { radius: Some(request), ..Observation::default() }
+    }
+
+    /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a
+    /// core that starts observing later doesn't hear it. Every other kind tells what is so now, and a
+    /// new observer hears it first.
     pub fn is_momentary(&self) -> bool {
-        self.clock.is_some() || self.drift.is_some()
+        self.clock.is_some() || self.drift.is_some() || self.radius.is_some()
     }
 }
 
@@ -215,6 +223,26 @@ pub struct PortSpeed {
     // negotiating; empty while there is no link, and when the NIC doesn't tell.
     #[serde(default)]
     pub partner_mbps: Vec<u32>,
+}
+
+/// A request the RADIUS server accepted: a switch or an access point asked for a hardware address it
+/// heard on one of its ports, as MAC authentication (MAB) does, and was answered with the VLAN the
+/// RADIUS area gives it ([`crate::Radius`]). The HAL reports each one as it answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct RadiusRequest {
+    // The switch or access point that asked, by its IPv4 address: one of the RADIUS area's clients.
+    pub client: String,
+    // The hardware (MAC) address it asked for, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The port it heard it on, as it numbers its ports (RADIUS `NAS-Port`), when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u32>,
+    // The port it heard it on, as it names its ports (RADIUS `NAS-Port-Id`: `gi3`, `ether3`), when it
+    // said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_id: Option<String>,
+    // When the HAL answered it, by its clock.
+    pub seen: Time,
 }
 
 /// The live part of an observation stream, from a broadcast channel: each observation sent after
