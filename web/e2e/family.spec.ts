@@ -36,7 +36,7 @@ test('the access groups are listed, every one but the Black hole, and a new devi
   await expect(page.getByRole('dialog', { name: 'Untrusted' }).getByRole('button', { name: /tablet/ })).toBeVisible()
 })
 
-test('each group counts its own devices, and its sheet lists them, live as one moves, with its VLAN ID', async ({ testbed }) => {
+test('each group counts its own devices, and its sheet lists them, live as one moves', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
@@ -50,8 +50,6 @@ test('each group counts its own devices, and its sheet lists them, live as one m
   const home = page.getByRole('dialog', { name: 'Home' })
   await expect(home.getByRole('button', { name: /tablet|laptop/ })).toHaveCount(2)
   await expect(home.getByRole('button', { name: /tv/ })).toHaveCount(0)
-  // Its VLAN ID, technical, which the appliance picked: Home's is the first, 10.
-  await expect(home.getByText('VLAN ID').locator('..')).toHaveText(/VLAN ID\s*10/)
 
   await testbed.request('PATCH', `/api/v1/devices/${laptop}`, { spec: { group: 'visitors' } })
 
@@ -124,3 +122,46 @@ test('a device opened from its group is renamed in place, and the group sheet st
   await expect(device).toBeHidden()
   await expect(group.getByRole('button', { name: /Kitchen tablet/ })).toBeVisible()
 })
+
+test("a group's subnet and VLAN ID wait behind Technical, are changed in place, and a clash is refused in the appliance's words", async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const page = await onFamily(testbed)
+  await card(page, /Home/).click()
+  const home = page.getByRole('dialog', { name: 'Home' })
+  const subnet = home.getByRole('textbox', { name: 'Subnet' })
+  const vlan = home.getByRole('textbox', { name: 'VLAN ID' })
+  const technical = home.getByRole('button', { name: 'Technical' })
+
+  // Closed at first: technical, for fitting the group to a network or a switch already set up.
+  await expect(technical).toHaveAttribute('aria-expanded', 'false')
+  await expect(subnet).toHaveCount(0)
+  await technical.click()
+  // What the appliance picked: a random 192.168.x.0/24, and Home's VLAN, the first, 10.
+  await expect(subnet).toHaveValue(/^192\.168\.\d+\.0\/24$/)
+  await expect(vlan).toHaveValue('10')
+
+  await subnet.fill('10.20.30.0/24')
+  await subnet.press('Enter')
+  await expect.poll(async () => spec(testbed).then((s) => s.subnet)).toBe('10.20.30.0/24')
+
+  // Visitors' VLAN: refused, the field outlined red, and the words in the notification bar.
+  await vlan.fill('20')
+  await vlan.press('Enter')
+  await expect(page.getByRole('alert')).toHaveText('VLAN 20 is in use by access group "Visitors".')
+  await expect(vlan).toHaveAttribute('aria-invalid', 'true')
+  expect((await spec(testbed)).vlan).toBe(10)
+
+  // Home has management access, so a new VLAN is risky: this page confirms it once it gets through.
+  await vlan.fill('70')
+  await vlan.press('Enter')
+  await expect(vlan).toHaveAttribute('aria-invalid', 'false')
+  await expect.poll(async () => spec(testbed).then((s) => s.vlan)).toBe(70)
+  await expect.poll(async () => (await testbed.request('GET', '/api/v1/changesets/pending')).status, { timeout: 10_000 }).toBe(404)
+})
+
+/** Home's spec, as the appliance has it. */
+async function spec(testbed: Testbed): Promise<{ subnet?: string; vlan?: number }> {
+  const { body } = await testbed.request('GET', '/api/v1/groups/home')
+  return (body as { spec: { subnet?: string; vlan?: number } }).spec
+}
