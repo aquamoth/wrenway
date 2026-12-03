@@ -172,7 +172,7 @@ impl Engine {
         fresh: Option<Reading>,
     ) -> Result<(), Error> {
         let changed = self.transition(before, after, fresh);
-        hand_over_saved(conn, self.desired()?).await;
+        hand_over_saved(conn, self.handing()?).await;
         // A switch or an access point trusted, or moved in or out of the Black hole: the reported ones
         // are read again.
         if before.infrastructure != after.infrastructure {

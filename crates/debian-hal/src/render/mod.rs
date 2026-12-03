@@ -292,7 +292,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         rules,
         firewall,
         shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
-        dnsmasq: dnsmasq::config(&lan, &groups),
+        dnsmasq: dnsmasq::config(&lan, &groups, dnsmasq::Leases::of(&desired.dhcp)?),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
         sysctls: sysctls(ports),
     })
@@ -361,7 +361,7 @@ pub(crate) mod tests {
     pub fn desired(wan: Option<u32>, served: &[u32]) -> Desired {
         Desired {
             networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24, groups: vec![] },
-            dhcp: Dhcp { ports: served.to_vec(), groups: vec![] },
+            dhcp: Dhcp { ports: served.to_vec(), ..Dhcp::default() },
             reachability: None,
             internet_off: BTreeSet::new(),
             rate_limits: None,

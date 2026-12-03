@@ -106,7 +106,7 @@ impl Engine {
         };
         // It is placed at the HAL by its access group. A device that asked for an address and is a
         // switch or an access point is a device no more, so clients hear every device without it.
-        hand_over_saved(&mut conn, self.desired()?).await;
+        hand_over_saved(&mut conn, self.handing()?).await;
         self.announce_all(before.changes(self.shown()?));
         Ok(recorded)
     }

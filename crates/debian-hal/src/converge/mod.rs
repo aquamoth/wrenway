@@ -97,6 +97,20 @@ pub async fn bounce(os: &Os) -> Result<(), String> {
     settled(os, Instant::now() + SETTLE_WITHIN).await
 }
 
+/// Drops the link of one served port, `link`, for a device alone on it that moved to another access
+/// group: the first half of a port bounce, which [`link_back_up`] ends after [`BOUNCE_FOR`].
+pub async fn link_down(link: &str) -> Result<(), String> {
+    tracing::info!("a device moved: dropping the link of {link} for {} s", BOUNCE_FOR.as_secs());
+    set_links(&[link], "down").await
+}
+
+/// Brings `link` up again after [`link_down`], then reads the networks area in `os` back until
+/// networkd has it configured again.
+pub async fn link_back_up(os: &Os, link: &str) -> Result<(), String> {
+    set_links(&[link], "up").await?;
+    settled(os, Instant::now() + SETTLE_WITHIN).await
+}
+
 /// `ip link set dev LINK STATE` for each of `links`, in one batch that goes on past a failure (a
 /// NIC unplugged meanwhile).
 async fn set_links(links: &[&str], state: &str) -> Result<(), String> {

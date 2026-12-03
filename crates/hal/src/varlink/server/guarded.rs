@@ -63,6 +63,10 @@ impl Hal for Guarded {
         guarded("the DHCP area", self.0.apply_dhcp(desired)).await
     }
 
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
+        guarded("the port bounce", self.0.bounce_port(port)).await
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         guarded("the internet off area", self.0.apply_internet_off(desired)).await
     }

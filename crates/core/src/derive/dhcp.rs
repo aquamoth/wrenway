@@ -2,6 +2,7 @@ use wrenway_hal::{Dhcp, DhcpGroup};
 
 use super::{devices, other_routers, wan_port};
 use crate::{
+    moves,
     observations::{Ports, SeenDevice},
     state::State,
 };
@@ -24,6 +25,10 @@ use crate::{
 /// into Home), the switches and access points (infrastructure, which the core reads in the LAN
 /// subnet), the one device the recovery admits (`admitted`), and any device the core hasn't heard of
 /// yet.
+///
+/// **Leases are short**, so an address follows a move by itself: 2 minutes on the LAN subnet
+/// ([`moves::LAN_LEASE_SECONDS`]) and 10 on a group subnet ([`moves::GROUP_LEASE_SECONDS`]), before
+/// Activate and after alike.
 pub fn dhcp(state: &State, ports: &Ports, seen: &[SeenDevice], admitted: Option<&str>) -> Dhcp {
     let wan = wan_port(state, Some(&ports.leases));
     let others = other_routers(state, Some(&ports.leases));
@@ -46,7 +51,12 @@ pub fn dhcp(state: &State, ports: &Ports, seen: &[SeenDevice], admitted: Option<
             })
             .collect(),
     };
-    Dhcp { ports: served.collect(), groups }
+    Dhcp {
+        ports: served.collect(),
+        groups,
+        lan_lease_seconds: Some(moves::LAN_LEASE_SECONDS),
+        group_lease_seconds: Some(moves::GROUP_LEASE_SECONDS),
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +195,17 @@ mod tests {
         let area = dhcp(&state, &ports(&[]), &seen, Some("02:00:00:00:00:02"));
 
         assert_eq!(area.groups[2], DhcpGroup { id: "untrusted".into(), devices: vec![] });
+    }
+
+    #[test]
+    fn leases_last_two_minutes_on_the_lan_subnet_and_ten_on_a_group_subnet_before_activate_and_after() {
+        for activated in [false, true] {
+            let (state, seen) = with_group_subnets(activated);
+
+            let area = dhcp(&state, &ports(&[]), &seen, None);
+
+            assert_eq!((area.lan_lease_seconds, area.group_lease_seconds), (Some(120), Some(600)), "{activated}");
+        }
     }
 
     #[test]

@@ -45,7 +45,7 @@ async fn the_box(bed: &Testbed, core: &Core, rate_limits: RateLimits) {
         .unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_rate_limits(rate_limits).await.expect("the rate limits area converges");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
     core.heard(0, Duration::from_secs(10), |o| o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some()))
         .await
         .expect("the WAN's lease");
@@ -135,7 +135,7 @@ async fn a_reapply_or_a_restart_of_the_hal_keeps_the_limit() {
         .unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_rate_limits(limits).await.expect("the limits after a restart");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
     let restarted = (
         bed.throughput(&[&tablet], Direction::Download).await[0],
         bed.throughput(&[&tablet], Direction::Upload).await[0],

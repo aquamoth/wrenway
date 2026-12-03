@@ -47,8 +47,8 @@ impl Engine {
         }
         conn.connected_since_start = true;
         self.announce_all(changed);
-        let desired = self.desired()?;
-        hand_over(&mut conn, desired).await?;
+        let handing = self.handing()?;
+        hand_over(&mut conn, handing).await?;
         Ok(())
     }
 
@@ -150,8 +150,8 @@ impl Engine {
             // Before Activate, a lease that landed in a subnet moves it.
             settled = self.pick_subnets().map(|picked| changed.extend(picked));
         }
-        let handed = match settled.and_then(|()| self.desired()) {
-            Ok(desired) => hand_over(&mut conn, desired).await.map_err(Error::from),
+        let handed = match settled.and_then(|()| self.handing()) {
+            Ok(handing) => hand_over(&mut conn, handing).await.map_err(Error::from),
             Err(e) => Err(e),
         };
         // What was observed is kept whatever the HAL or the store says, so clients hear of it.

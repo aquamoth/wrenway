@@ -24,6 +24,8 @@ pub struct Shown {
     pub snmp: Vec<Answering>,
     // How many times the box restarted since the simulator started.
     pub reboots: u32,
+    // Every port the core had the box drop the link of, in order, since the simulator started.
+    pub bounced: Vec<u32>,
     // Whether the box runs live, from the install stick.
     pub live: bool,
     // The disks the HAL lists, while the box runs live: the stick, then each disk put in the box.
@@ -49,6 +51,7 @@ impl AreasInterface {
             areas: self.0.areas(),
             snmp: self.0.answering_snmp(),
             reboots: self.0.reboots(),
+            bounced: self.0.bounced(),
             live: self.0.live(),
             disks: self.0.disks(),
             installed_on: self.0.installed_on(),

@@ -88,9 +88,59 @@ impl Testbed {
     }
 
     /// How often the link of `client` went down, since it was plugged in by
-    /// [`Testbed::plug_dhcp_client_that_follows_its_link`].
+    /// [`Testbed::plug_dhcp_client_that_follows_its_link`], or since it started to keep its lease
+    /// ([`Testbed::keep_lease`]).
     pub async fn link_drops(&self, client: &Client) -> usize {
         self.run(&format!("cat {TESTBED}/{}.drops 2> /dev/null || true\n", client.name)).await.lines().count()
+    }
+
+    /// `client` asks for an address by DHCP and keeps it, as most devices do: busybox's `udhcpc`
+    /// runs on, renews its lease halfway through it, and asks again from scratch when the DHCP
+    /// server tells it no. [`Testbed::lease`] is the lease it holds now, [`Testbed::renew`] has it
+    /// renew at once, as when its renewal time comes, and [`Testbed::link_drops`] says how often its
+    /// link went down meanwhile.
+    pub async fn keep_lease(&self, client: &Client) {
+        let name = &client.name;
+        self.run(&format!(
+            "set -e\n\
+             cat > {TESTBED}/lease-{name} <<'EOF'\n\
+             #!/bin/sh\n\
+             {UDHCPC_SCRIPT} \"$@\"\n\
+             case \"$1\" in bound|renew) echo \"$ip $lease\" >> {TESTBED}/{name}.leases ;; esac\n\
+             EOF\n\
+             chmod +x {TESTBED}/lease-{name}\n\
+             systemd-run --quiet --unit=wrenway-testbed-lease-{name} \
+               nsenter --net=/run/netns/{name} busybox udhcpc -i eth0 -f -x hostname:{name} -s {TESTBED}/lease-{name}\n\
+             {}",
+            watch_link(name, "eth0", &format!("{TESTBED}/{name}.drops"))
+        ))
+        .await;
+    }
+
+    /// The lease `client` holds now, as it keeps it ([`Testbed::keep_lease`]): its address, and how
+    /// many seconds the lease lasts.
+    pub async fn lease(&self, client: &Client) -> Option<(String, u32)> {
+        let out = self.run(&format!("tail -n 1 {TESTBED}/{}.leases 2> /dev/null || true\n", client.name)).await;
+        let (address, seconds) = out.trim().split_once(' ')?;
+        Some((address.to_string(), seconds.parse().ok()?))
+    }
+
+    /// `client`, keeping its lease ([`Testbed::keep_lease`]), renews it now, as it does halfway
+    /// through it: it asks the DHCP server that gave it to let it keep its address.
+    pub async fn renew(&self, client: &Client) {
+        self.run(&format!("systemctl kill --signal=SIGUSR1 wrenway-testbed-lease-{}\n", client.name)).await;
+    }
+
+    /// Starts counting how often the cable from `switch` to the box loses its link, at the switch's
+    /// end ([`Testbed::uplink_drops`]).
+    pub async fn watch_uplink(&self, switch: &Switch) {
+        let Switch { name, port } = switch;
+        self.run(&watch_link(name, &format!("cable{port}"), &format!("{TESTBED}/{name}.drops"))).await;
+    }
+
+    /// How often the cable from `switch` to the box lost its link since [`Testbed::watch_uplink`].
+    pub async fn uplink_drops(&self, switch: &Switch) -> usize {
+        self.run(&format!("cat {TESTBED}/{}.drops 2> /dev/null || true\n", switch.name)).await.lines().count()
     }
 
     /// `client` asks for an address by DHCP (busybox's `udhcpc`), giving its name as its host name,
@@ -327,6 +377,24 @@ pub struct Switch {
     pub(super) name: String,
     /// The box's port its cable leads to.
     port: u32,
+}
+
+/// Shell lines that start a unit of its own following `interface` in the namespace `namespace`,
+/// adding a line to `file` each time its link goes down.
+fn watch_link(namespace: &str, interface: &str, file: &str) -> String {
+    let script = format!("{TESTBED}/watch-{namespace}-{interface}");
+    format!(
+        "cat > {script} <<'EOF'\n\
+         up=yes\n\
+         while :; do\n\
+           if ip -o link show {interface} | grep -q LOWER_UP; then up=yes\n\
+           else [ $up = no ] || echo down >> {file}; up=no; fi\n\
+           sleep 0.1\n\
+         done\n\
+         EOF\n\
+         systemd-run --quiet --unit=wrenway-testbed-watch-{namespace}-{interface} \
+           nsenter --net=/run/netns/{namespace} sh {script}\n"
+    )
 }
 
 /// A shell line that waits, for up to two seconds, until `interface` (in the namespace `namespace`,

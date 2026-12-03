@@ -40,7 +40,7 @@ async fn a_device_on_a_served_port_gets_an_address_in_the_lan_subnet_and_the_cor
     core.connect().await.unwrap();
 
     core.apply_networks(networks(LAN)).await.expect("the networks area converges");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.expect("the DHCP area converges");
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.expect("the DHCP area converges");
     let address = bed.ask_for_address(&tablet).await.expect("the tablet gets an address");
     let lease = lease_of(&core, "02:00:00:00:00:01", 0).await;
 
@@ -61,7 +61,7 @@ async fn no_address_is_handed_out_on_the_wan_or_on_a_port_outside_the_bridge() {
     core.connect().await.unwrap();
 
     core.apply_networks(networks(LAN)).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
     let (served, wan, outside_the_bridge) =
         tokio::join!(bed.ask_for_address(&tablet), bed.ask_for_address(&on_the_wan), bed.ask_for_address(&outside));
 
@@ -78,7 +78,7 @@ async fn the_dhcp_server_comes_back_after_a_crash_and_no_lease_is_lost_to_it_or_
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(LAN)).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
     let first = bed.ask_for_address(&tablet).await.expect("the tablet gets an address");
     lease_of(&core, "02:00:00:00:00:01", 0).await;
 
@@ -94,7 +94,7 @@ async fn the_dhcp_server_comes_back_after_a_crash_and_no_lease_is_lost_to_it_or_
     let tablets_again = lease_of(&core, "02:00:00:00:00:01", restarted).await;
     let phones_again = lease_of(&core, "02:00:00:00:00:02", restarted).await;
     core.apply_networks(networks(LAN)).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
     let asked_again = bed.ask_for_address(&tablet).await;
 
     assert_eq!(phones.ip_address, second);
@@ -109,7 +109,7 @@ async fn a_new_lan_subnet_is_served_at_once_and_a_device_asking_again_moves_into
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(LAN)).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
     let before = bed.ask_for_address(&tablet).await.expect("an address in the first subnet");
 
     // Before Activate, an upstream lease in the LAN subnet makes the core pick another.
