@@ -224,8 +224,7 @@ mod tests {
         let devices = household();
         let wiring = wired(&[(TABLET, 2)], &devices);
 
-        let bounces =
-            bounces(&serving(&[&TABLET.to_uppercase()], &[]), &serving(&[], &[TABLET]), &devices, &wiring);
+        let bounces = bounces(&serving(&[&TABLET.to_uppercase()], &[]), &serving(&[], &[TABLET]), &devices, &wiring);
 
         assert_eq!(bounces, [Bounce::Port(2)]);
     }

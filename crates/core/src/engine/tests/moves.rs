@@ -58,4 +58,3 @@ pub(super) async fn a_rollback_that_moves_a_tablet_back_bounces_its_port_too() {
     assert_eq!(mock.dhcp(), Some(served_from(&[], &[], &["02:00:00:00:00:01"])));
     assert_eq!(bounced(&mock), [2]);
 }
-

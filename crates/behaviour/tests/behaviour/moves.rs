@@ -136,7 +136,8 @@ async fn a_laptop_moved_behind_a_plain_switch_gets_its_new_groups_address_at_its
     let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
     let core = the_box(&bed, &[LAPTOP]).await;
     bed.keep_lease(&laptop).await;
-    let (before, lasts) = lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("a lease in Home's subnet");
+    let (before, lasts) =
+        lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("a lease in Home's subnet");
 
     move_to_visitors(&core, &[], LAPTOP, &[]).await;
     bed.renew(&laptop).await;

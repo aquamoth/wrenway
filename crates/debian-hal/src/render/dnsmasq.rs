@@ -64,7 +64,9 @@ impl Leases {
     /// The lease times the DHCP area names. Refuses one shorter than dnsmasq hands out
     /// ([`SHORTEST_LEASE`]).
     pub fn of(dhcp: &Dhcp) -> Result<Leases, String> {
-        for (subnet, seconds) in [("the LAN subnet", dhcp.lan_lease_seconds), ("a group subnet", dhcp.group_lease_seconds)] {
+        for (subnet, seconds) in
+            [("the LAN subnet", dhcp.lan_lease_seconds), ("a group subnet", dhcp.group_lease_seconds)]
+        {
             if let Some(seconds) = seconds.filter(|s| *s < SHORTEST_LEASE) {
                 return Err(format!("a lease of {seconds} s on {subnet} is shorter than {SHORTEST_LEASE} s"));
             }
@@ -334,7 +336,10 @@ mod tests {
         let leasing = config(&subnet("192.168.37.1", 24), &[], Leases { lan: Some(120), group: Some(600) });
 
         assert!(!moves(Some(&before), &leasing));
-        assert!(moves(Some(&before), &config(&subnet("192.168.38.1", 24), &[], Leases { lan: Some(120), group: None })));
+        assert!(moves(
+            Some(&before),
+            &config(&subnet("192.168.38.1", 24), &[], Leases { lan: Some(120), group: None })
+        ));
     }
 
     fn dhcp(groups: &[(&str, &[&str])]) -> Dhcp {
