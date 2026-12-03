@@ -55,8 +55,9 @@ test('a scan lists the switches and access points that answer, and scanning agai
   // Only switches and access points are listed here.
   await expect(page.getByText('office-printer')).toHaveCount(0)
   const { body } = await testbed.get('/api/v1/infrastructure')
-  // The router itself is infrastructure too, but no switch a scan found.
-  const found = (body as { items: { spec: { kind: string }; status: { adoptable: boolean } }[] }).items.filter((i) => i.spec.kind !== 'appliance')
+  // The router itself, and the inferred switch its port 1 has (every simulated device is heard there),
+  // are infrastructure too, but no switch or access point a scan found.
+  const found = (body as { items: { spec: { kind: string }; status: { adoptable: boolean } }[] }).items.filter((i) => ['switch', 'access_point'].includes(i.spec.kind))
   expect(found).toEqual([expect.objectContaining({ spec: { kind: 'switch', name: 'hall-switch', group: 'untrusted', trusted: false } })])
   expect(found[0].status.adoptable).toBe(false)
 
