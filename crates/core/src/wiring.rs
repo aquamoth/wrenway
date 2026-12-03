@@ -1,13 +1,13 @@
 //! The wiring (pure): how the household's network is cabled, as the appliance works it out from
-//! what it hears. Facts in ([`Facts`]), the [`Wiring`] out: each of the box's ports with its speed
-//! and what is on it, the links between items of infrastructure, the inferred switches, and each
+//! what it hears and what its reported switches tell it. Facts in ([`Facts`]), the [`Wiring`] out:
+//! each port of the box and of each reported switch or access point it read, with its speed and
+//! what is on it, the links between items of infrastructure, the inferred switches, and each
 //! device's attachment point and separation.
 //!
-//! **The rule, on each of the box's ports but the WAN's**, from who the HAL last heard there:
+//! **On each of the box's ports but the WAN's**, from who the HAL last heard there:
 //!
-//! - a switch or an access point the appliance knows (reported) is heard there: the port's link is to
-//!   it (source `box_port`), and the devices heard there are behind it, with weak separation, since
-//!   they are on the LAN untagged;
+//! - one or more switches or access points the appliance knows (reported) are heard there: they are
+//!   behind the port, as a tree (below), and the port's link is to its root (source `box_port`);
 //! - else several are heard there (a device counts once whichever of its hardware addresses was
 //!   heard; anything else, such as a switch or an access point nobody trusted, counts by its own
 //!   address): an inferred switch is there (source `several_addresses`), and its devices have weak
@@ -15,21 +15,44 @@
 //! - else one device is heard there: it is alone on the port, its attachment point is the port, and
 //!   its separation is strong.
 //!
+//! **The tree behind a box port** is worked out from each reported switch's reading over SNMP
+//! ([`crate::readings`]), where there is one:
+//!
+//! - a switch's **uplink**, the port towards the box, is the one where it learned addresses the box
+//!   didn't hear on this port: the box's own, and those on its other ports;
+//! - two reported items whose LLDP names one the other are linked port to port (source `lldp`); the
+//!   far end's port is the one its own reading names the near one on, or else the one its LLDP port
+//!   id names;
+//! - else an item is linked to the reported switch that learned it on a port other than its uplink,
+//!   the nearest one where several did (the port that learned the fewest addresses), from that port
+//!   to the item's uplink (source `forwarding_table`);
+//! - the **root**, linked to the box's port at its uplink, is the item no other learned that way,
+//!   whose uplink no LLDP link ends at; the first a scan found where that doesn't tell. An item no
+//!   link reaches from the root has no link until a reading tells where it is.
+//!
+//! **Behind a reported switch**, each device is at the port of the switch nearest it (furthest from
+//! the box) that learned it, but its uplink: behind a link there, it is attached to the item at the
+//! link's far end; on an access point's radio, to the access point; with others there that no link
+//! leads to, to the inferred switch on that port (source `several_addresses`); alone there, to the
+//! port itself. A device no switch learned is attached to the root. Its separation is weak in each
+//! case: it is on the LAN untagged behind a switch. (Its group VLAN, which would make it strong, comes
+//! with the plan.)
+//!
 //! A device is where its newest hardware address that the HAL heard was last heard, so a device
 //! that moves port, or comes back with another address, follows. Nothing heard is ever taken out
 //! until the HAL starts again, so a device that left is still counted where it was last heard: its
 //! attachment point stays where it was. The WAN's port is the internet's: nothing heard there is
 //! wired.
 //!
-//! Later slices add a reported switch's readings over SNMP (its ports, its LLDP neighbours, its
-//! forwarding table), the owner's confirmations and corrections, and the plan.
+//! Later slices add the owner's confirmations and corrections, and the plan.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use wrenway_hal::{HeardAddress, PortSpeed};
 
 use crate::{
-    observations::SeenDevice,
+    observations::{Readings, SeenDevice},
+    readings::ItemReading,
     resources::{ItemPort, LinkSource, Separation},
     state::{DeviceId, InfrastructureId},
 };
@@ -58,16 +81,21 @@ pub struct Facts<'a> {
     /// The switches and access points the appliance knows (reported), by id and hardware address,
     /// in the order a scan first found them.
     pub known: &'a [(InfrastructureId, String)],
+    /// The latest reading of each reported switch or access point that answered over SNMP.
+    pub readings: &'a Readings,
 }
 
 /// How the network is cabled, as far as the appliance can tell.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wiring {
     /// Each of the box's ports, in order.
-    pub ports: Vec<BoxPort>,
-    /// Every link, in the order of the box's ports.
+    pub ports: Vec<WiredPort>,
+    /// The ports of each reported switch or access point the wiring reaches and has a reading of, in
+    /// order.
+    pub items: BTreeMap<InfrastructureId, Vec<WiredPort>>,
+    /// Every link, in the order of the box's ports, each port's from the box outwards.
     pub links: Vec<Link>,
-    /// Every inferred switch, in the order of the box's ports.
+    /// Every inferred switch, in the order of the links to them.
     pub inferred: Vec<InferredSwitch>,
     /// Each device heard on a port that isn't the WAN's: where it is, and how strongly it is kept
     /// apart there.
@@ -89,17 +117,18 @@ impl Wiring {
     }
 }
 
-/// One of the box's ports: what it runs at, and what is on it.
+/// A port of the box, or of a reported switch or access point: what it runs at, and what is on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoxPort {
+pub struct WiredPort {
     pub port: u32,
-    /// Whether it is the WAN's.
+    /// Whether it is the WAN's (the box's only).
     pub wan: bool,
     /// The speed it runs at now, in Mbit/s.
     pub speed_mbps: Option<u32>,
-    /// The fastest speed it and the far end both advertise, in Mbit/s.
+    /// The fastest speed it and the far end both advertise, in Mbit/s, where it tells (the box's own
+    /// ports).
     pub both_can_mbps: Option<u32>,
-    /// The item its link is to: a switch, an access point or an inferred switch.
+    /// The item its link is to: the box, a switch, an access point or an inferred switch.
     pub link: Option<InfrastructureId>,
     /// The one device alone on it.
     pub device: Option<DeviceId>,
@@ -141,8 +170,8 @@ pub struct InferredSwitch {
 pub struct Attachment {
     pub point: ItemPort,
     pub separation: Separation,
-    /// The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
-    /// box's ports, that port's.
+    /// The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on a port of
+    /// the box or of a reported switch, that port's.
     pub link_speed_mbps: Option<u32>,
 }
 
@@ -191,57 +220,340 @@ pub fn wire(facts: Facts) -> Wiring {
         let speed_mbps = speed.and_then(|s| s.speed_mbps);
         let both_can_mbps = speed.and_then(both_can);
         let mut box_port =
-            BoxPort { port, wan: Some(port) == facts.wan, speed_mbps, both_can_mbps, link: None, device: None };
+            WiredPort { port, wan: Some(port) == facts.wan, speed_mbps, both_can_mbps, link: None, device: None };
         let here = ItemPort { item: appliance(), port: Some(port) };
         let everyone = match box_port.wan {
             true => BTreeSet::new(),
             false => behind.remove(&port).unwrap_or_default(),
         };
-        let devices =
-            || everyone.iter().filter_map(|s| if let Someone::Device(id) = s { Some(id.clone()) } else { None });
-        // The first switch or access point known, in the order a scan found them.
-        let known = facts.known.iter().map(|(id, _)| id).find(|id| everyone.contains(&Someone::Known((*id).clone())));
-        let mut link = |item: &InfrastructureId, source| {
+        let heard_here: BTreeSet<String> =
+            facts.heard.iter().filter(|h| h.port == port).map(|h| h.hardware_address.to_ascii_lowercase()).collect();
+        // The switches and access points known here, in the order a scan found them.
+        let members: Vec<&(InfrastructureId, String)> =
+            facts.known.iter().filter(|(id, _)| everyone.contains(&Someone::Known(id.clone()))).collect();
+        if !members.is_empty() {
+            let tree = Tree::grow(&facts, &members, &heard_here);
+            let root = tree.root.clone();
             wiring.links.push(Link {
-                ends: [here.clone(), ItemPort { item: item.clone(), port: None }],
-                source,
+                ends: [here.clone(), ItemPort { item: root.clone(), port: tree.up_port(&root) }],
+                source: LinkSource::BoxPort,
                 speed_mbps,
                 both_can_mbps,
             });
-            item.clone()
-        };
-        let behind_item = match (known, everyone.len()) {
-            (Some(item), _) => Some(link(item, LinkSource::BoxPort)),
-            (None, n) if n > 1 => {
-                let id = inferred_id(&appliance(), port);
-                let heard =
-                    facts.heard.iter().filter(|h| h.port == port).map(|h| h.hardware_address.to_ascii_lowercase());
-                wiring.inferred.push(InferredSwitch { id: id.clone(), on: here.clone(), heard: heard.collect() });
-                Some(link(&id, LinkSource::SeveralAddresses))
+            box_port.link = Some(root);
+            tree.wire(&facts, &everyone, &mut wiring);
+        } else if everyone.len() > 1 {
+            let id = inferred_id(&appliance(), port);
+            wiring.inferred.push(InferredSwitch {
+                id: id.clone(),
+                on: here.clone(),
+                heard: heard_here.into_iter().collect(),
+            });
+            wiring.links.push(Link {
+                ends: [here.clone(), ItemPort { item: id.clone(), port: None }],
+                source: LinkSource::SeveralAddresses,
+                speed_mbps,
+                both_can_mbps,
+            });
+            for device in devices(&everyone) {
+                let point = ItemPort { item: id.clone(), port: None };
+                wiring.attachments.insert(device, weakly(point, None));
             }
-            (None, _) => None,
-        };
-        match &behind_item {
-            Some(item) => {
-                for device in devices() {
-                    let point = ItemPort { item: item.clone(), port: None };
-                    let attachment = Attachment { point, separation: Separation::Weak, link_speed_mbps: None };
-                    wiring.attachments.insert(device, attachment);
-                }
-            }
-            None => {
-                if let Some(device) = devices().next() {
-                    let attachment =
-                        Attachment { point: here.clone(), separation: Separation::Strong, link_speed_mbps: speed_mbps };
-                    wiring.attachments.insert(device.clone(), attachment);
-                    box_port.device = Some(device);
-                }
-            }
+            box_port.link = Some(id);
+        } else if let Some(device) = devices(&everyone).next() {
+            let attachment =
+                Attachment { point: here.clone(), separation: Separation::Strong, link_speed_mbps: speed_mbps };
+            wiring.attachments.insert(device.clone(), attachment);
+            box_port.device = Some(device);
         }
-        box_port.link = behind_item;
         wiring.ports.push(box_port);
     }
     wiring
+}
+
+/// The devices among `everyone`.
+fn devices(everyone: &BTreeSet<Someone>) -> impl Iterator<Item = DeviceId> + '_ {
+    everyone.iter().filter_map(|s| if let Someone::Device(id) = s { Some(id.clone()) } else { None })
+}
+
+/// An attachment behind a switch: on the LAN untagged, so weakly separated.
+fn weakly(point: ItemPort, link_speed_mbps: Option<u32>) -> Attachment {
+    Attachment { point, separation: Separation::Weak, link_speed_mbps }
+}
+
+/// A link worked out between two reported items behind one box port, before it is known which end is
+/// nearer the box.
+#[derive(Debug, Clone)]
+struct Edge {
+    ends: [(InfrastructureId, Option<u32>); 2],
+    source: LinkSource,
+}
+
+/// The reported switches and access points behind one of the box's ports, as a tree from its root.
+struct Tree {
+    root: InfrastructureId,
+    /// Each item's uplink, from its forwarding table.
+    uplinks: BTreeMap<InfrastructureId, u32>,
+    /// Each item the tree reaches, with how far from the root, in the order it reaches them.
+    reached: Vec<(InfrastructureId, usize)>,
+    /// Each link of the tree, from the root outwards: the end nearer the box first.
+    links: Vec<Edge>,
+}
+
+impl Tree {
+    /// The tree of `members`, the reported items heard on one box port (in the order a scan found
+    /// them), where the box heard `heard_here`.
+    fn grow(facts: &Facts, members: &[&(InfrastructureId, String)], heard_here: &BTreeSet<String>) -> Tree {
+        let reading = |id: &InfrastructureId| facts.readings.get(id);
+        let address = |id: &InfrastructureId| {
+            members.iter().find(|(m, _)| m == id).map(|(_, a)| a.to_ascii_lowercase()).unwrap_or_default()
+        };
+        let member_at = |address: &str| members.iter().find(|(_, a)| a.eq_ignore_ascii_case(address)).map(|(id, _)| id);
+
+        // Each one's uplink: the port that learned the most addresses the box didn't hear here.
+        let uplinks: BTreeMap<InfrastructureId, u32> = members
+            .iter()
+            .filter_map(|(id, _)| {
+                let reading = reading(id)?;
+                let mut away: BTreeMap<u32, usize> = BTreeMap::new();
+                for learned in reading.learned.iter().filter(|l| !heard_here.contains(&l.hardware_address)) {
+                    *away.entry(learned.port).or_default() += 1;
+                }
+                let most = away.iter().max_by_key(|(port, n)| (**n, std::cmp::Reverse(**port)))?;
+                Some((id.clone(), *most.0))
+            })
+            .collect();
+
+        let mut edges: Vec<Edge> = Vec::new();
+        let joined = |edges: &[Edge], a: &InfrastructureId, b: &InfrastructureId| {
+            edges.iter().any(|e| (e.ends[0].0 == *a && e.ends[1].0 == *b) || (e.ends[0].0 == *b && e.ends[1].0 == *a))
+        };
+        // LLDP: each neighbour that is another of them.
+        for (id, _) in members {
+            let Some(reading) = reading(id) else { continue };
+            for neighbour in &reading.neighbours {
+                let Some(other) = neighbour.chassis.as_deref().and_then(member_at) else { continue };
+                if other == id || joined(&edges, id, other) {
+                    continue;
+                }
+                let mine = address(id);
+                let far = reading_of(facts, other)
+                    .and_then(|r| r.neighbours.iter().find(|n| n.chassis.as_deref() == Some(mine.as_str())))
+                    .map(|n| n.port)
+                    .or(neighbour.far_port);
+                edges.push(Edge {
+                    ends: [(id.clone(), Some(neighbour.port)), (other.clone(), far)],
+                    source: LinkSource::Lldp,
+                });
+            }
+        }
+        // Forwarding tables: each one learned by another on a port that isn't its uplink, at the
+        // nearest such port.
+        let mut learned_by_another = BTreeSet::new();
+        for (child, child_address) in members {
+            let child_address = child_address.to_ascii_lowercase();
+            let parent = members
+                .iter()
+                .filter(|(id, _)| id != child)
+                .filter_map(|(id, _)| {
+                    let reading = reading(id)?;
+                    let uplink = *uplinks.get(id)?;
+                    let on = reading.learned.iter().find(|l| l.hardware_address == child_address)?.port;
+                    let here = reading.learned.iter().filter(|l| l.port == on).count();
+                    (on != uplink).then_some((id, on, here))
+                })
+                .min_by_key(|(_, _, here)| *here);
+            if let Some((parent, on, _)) = parent {
+                learned_by_another.insert(child.clone());
+                if !joined(&edges, parent, child) {
+                    let ends = [(parent.clone(), Some(on)), (child.clone(), uplinks.get(child).copied())];
+                    edges.push(Edge { ends, source: LinkSource::ForwardingTable });
+                }
+            }
+        }
+
+        // The root: learned by no other, its uplink no LLDP link's end.
+        let lldp_end = |id: &InfrastructureId, port: Option<u32>| {
+            port.is_some()
+                && edges
+                    .iter()
+                    .any(|e| e.source == LinkSource::Lldp && e.ends.iter().any(|end| end.0 == *id && end.1 == port))
+        };
+        let unlearned: Vec<&InfrastructureId> =
+            members.iter().map(|(id, _)| id).filter(|id| !learned_by_another.contains(*id)).collect();
+        let root = unlearned
+            .iter()
+            .find(|id| !lldp_end(id, uplinks.get(**id).copied()))
+            .or(unlearned.first())
+            .map(|id| (*id).clone())
+            .unwrap_or_else(|| members[0].0.clone());
+
+        // From the root outwards, each edge once, nearer end first.
+        let mut reached = vec![(root.clone(), 0)];
+        let mut links = Vec::new();
+        let mut next = 0;
+        while let Some((id, depth)) = reached.get(next).cloned() {
+            next += 1;
+            for edge in &edges {
+                let far = match (&edge.ends[0], &edge.ends[1]) {
+                    (a, b) if a.0 == id => Some((a.clone(), b.clone())),
+                    (a, b) if b.0 == id => Some((b.clone(), a.clone())),
+                    _ => None,
+                };
+                let Some((near, far)) = far else { continue };
+                if reached.iter().any(|(r, _)| *r == far.0) {
+                    continue;
+                }
+                reached.push((far.0.clone(), depth + 1));
+                links.push(Edge { ends: [near, far], source: edge.source });
+            }
+        }
+        Tree { root, uplinks, reached, links }
+    }
+
+    /// The port of `id` that leads towards the box: the far end of the link that reached it, or for
+    /// the root, its uplink.
+    fn up_port(&self, id: &InfrastructureId) -> Option<u32> {
+        match self.links.iter().find(|l| l.ends[1].0 == *id) {
+            Some(link) => link.ends[1].1,
+            None => self.uplinks.get(id).copied(),
+        }
+    }
+
+    /// The item at the far end of the link from `port` of `id`, outwards.
+    fn child_at(&self, id: &InfrastructureId, port: u32) -> Option<&InfrastructureId> {
+        self.links.iter().find(|l| l.ends[0].0 == *id && l.ends[0].1 == Some(port)).map(|l| &l.ends[1].0)
+    }
+
+    /// Adds to `wiring` the tree's links, its items' ports, the inferred switches on their ports, and
+    /// where each of `everyone` (heard on the box's port) is behind it.
+    fn wire(&self, facts: &Facts, everyone: &BTreeSet<Someone>, wiring: &mut Wiring) {
+        let speed = |id: &InfrastructureId, port: Option<u32>| {
+            let reading = reading_of(facts, id)?;
+            reading.ports.iter().find(|p| Some(p.port) == port)?.speed_mbps
+        };
+        for link in &self.links {
+            let [(near, near_port), (far, far_port)] = &link.ends;
+            wiring.links.push(Link {
+                ends: [
+                    ItemPort { item: near.clone(), port: *near_port },
+                    ItemPort { item: far.clone(), port: *far_port },
+                ],
+                source: link.source,
+                speed_mbps: speed(near, *near_port).or_else(|| speed(far, *far_port)),
+                both_can_mbps: None,
+            });
+        }
+
+        // Where each one heard here is: the port nearest them, but an uplink, that learned them.
+        let addresses = |someone: &Someone| -> Vec<String> {
+            match someone {
+                Someone::Device(id) => facts
+                    .devices
+                    .iter()
+                    .find(|d| d.id == *id)
+                    .map(|d| d.hardware_addresses.iter().rev().map(|a| a.to_ascii_lowercase()).collect())
+                    .unwrap_or_default(),
+                Someone::Address(address) => vec![address.clone()],
+                Someone::Known(_) => Vec::new(),
+            }
+        };
+        let mut at: BTreeMap<(usize, InfrastructureId, u32), Vec<&Someone>> = BTreeMap::new();
+        let mut nowhere = Vec::new();
+        for someone in everyone {
+            if matches!(someone, Someone::Known(_)) {
+                continue;
+            }
+            let wanted = addresses(someone);
+            let point = self
+                .reached
+                .iter()
+                .enumerate()
+                .filter_map(|(order, (id, depth))| {
+                    let reading = reading_of(facts, id)?;
+                    let on =
+                        wanted.iter().find_map(|a| reading.learned.iter().find(|l| l.hardware_address == *a))?.port;
+                    (Some(on) != self.up_port(id)).then_some((*depth, order, id, on))
+                })
+                .max_by_key(|(depth, ..)| *depth);
+            match point {
+                Some((_, order, id, on)) => at.entry((order, id.clone(), on)).or_default().push(someone),
+                None => nowhere.push(someone),
+            }
+        }
+
+        // Each item's ports, and what is on each.
+        let mut items: BTreeMap<InfrastructureId, Vec<WiredPort>> = BTreeMap::new();
+        for (id, _) in &self.reached {
+            let Some(reading) = reading_of(facts, id) else { continue };
+            let parent =
+                self.links.iter().find(|l| l.ends[1].0 == *id).map(|l| l.ends[0].0.clone()).unwrap_or_else(appliance);
+            let ports = reading.ports.iter().map(|p| WiredPort {
+                port: p.port,
+                wan: false,
+                speed_mbps: p.speed_mbps,
+                both_can_mbps: None,
+                link: match Some(p.port) == self.up_port(id) {
+                    true => Some(parent.clone()),
+                    false => self.child_at(id, p.port).cloned(),
+                },
+                device: None,
+            });
+            items.insert(id.clone(), ports.collect());
+        }
+        for ((_, id, on), here) in at {
+            let on_wifi = reading_of(facts, &id).is_some_and(|r| r.ports.iter().any(|p| p.port == on && p.wifi));
+            let devices = here.iter().filter_map(|s| if let Someone::Device(d) = s { Some(d.clone()) } else { None });
+            if let Some(child) = self.child_at(&id, on) {
+                for device in devices {
+                    wiring.attachments.insert(device, weakly(ItemPort { item: child.clone(), port: None }, None));
+                }
+            } else if on_wifi {
+                for device in devices {
+                    wiring.attachments.insert(device, weakly(ItemPort { item: id.clone(), port: None }, None));
+                }
+            } else if here.len() > 1 {
+                let inferred = inferred_id(&id, on);
+                let heard = reading_of(facts, &id)
+                    .map(|r| r.learned.iter().filter(|l| l.port == on).map(|l| l.hardware_address.clone()).collect())
+                    .unwrap_or_default();
+                let near = ItemPort { item: id.clone(), port: Some(on) };
+                wiring.inferred.push(InferredSwitch { id: inferred.clone(), on: near.clone(), heard });
+                wiring.links.push(Link {
+                    ends: [near, ItemPort { item: inferred.clone(), port: None }],
+                    source: LinkSource::SeveralAddresses,
+                    speed_mbps: speed(&id, Some(on)),
+                    both_can_mbps: None,
+                });
+                for device in devices {
+                    wiring.attachments.insert(device, weakly(ItemPort { item: inferred.clone(), port: None }, None));
+                }
+                if let Some(port) = items.get_mut(&id).and_then(|ports| ports.iter_mut().find(|p| p.port == on)) {
+                    port.link = Some(inferred);
+                }
+            } else {
+                for device in devices {
+                    let point = ItemPort { item: id.clone(), port: Some(on) };
+                    wiring.attachments.insert(device.clone(), weakly(point, speed(&id, Some(on))));
+                    if let Some(port) = items.get_mut(&id).and_then(|ports| ports.iter_mut().find(|p| p.port == on)) {
+                        port.device = Some(device);
+                    }
+                }
+            }
+        }
+        for someone in nowhere {
+            if let Someone::Device(device) = someone {
+                wiring
+                    .attachments
+                    .insert(device.clone(), weakly(ItemPort { item: self.root.clone(), port: None }, None));
+            }
+        }
+        wiring.items.extend(items);
+    }
+}
+
+fn reading_of<'a>(facts: &Facts<'a>, id: &InfrastructureId) -> Option<&'a ItemReading> {
+    facts.readings.get(id)
 }
 
 /// The fastest speed a port and the far end both advertise; `None` when either doesn't tell.
@@ -290,14 +602,22 @@ mod tests {
 
     /// The household: a box with four ports, the WAN on port 1.
     fn wired(heard: &[HeardAddress], devices: &[SeenDevice], known: &[(InfrastructureId, String)]) -> Wiring {
-        wire(Facts { ports: &[1, 2, 3, 4], wan: Some(1), heard, speeds: &BTreeMap::new(), devices, known })
+        wire(Facts {
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard,
+            speeds: &BTreeMap::new(),
+            devices,
+            known,
+            readings: &Readings::new(),
+        })
     }
 
     fn on_the_box(port: u32) -> ItemPort {
         ItemPort { item: appliance(), port: Some(port) }
     }
 
-    fn port(wiring: &Wiring, number: u32) -> &BoxPort {
+    fn port(wiring: &Wiring, number: u32) -> &WiredPort {
         wiring.ports.iter().find(|p| p.port == number).unwrap()
     }
 
@@ -310,6 +630,7 @@ mod tests {
             speeds: &speeds(&[running(2, 1000, &[1000, 100], &[1000, 100])]),
             devices: &[device("1", &[TABLET])],
             known: &[],
+            readings: &Readings::new(),
         });
 
         assert_eq!(
@@ -318,7 +639,7 @@ mod tests {
         );
         assert_eq!(
             port(&wiring, 2),
-            &BoxPort {
+            &WiredPort {
                 port: 2,
                 wan: false,
                 speed_mbps: Some(1000),
@@ -481,6 +802,7 @@ mod tests {
             speeds: &speeds(&[running(2, 100, &[2500, 1000, 100, 10], &[1000, 100, 10])]),
             devices: &[],
             known: &[],
+            readings: &Readings::new(),
         });
 
         assert_eq!((wiring.links[0].speed_mbps, wiring.links[0].both_can_mbps), (Some(100), Some(1000)));
@@ -494,5 +816,264 @@ mod tests {
             both_can(&PortSpeed { port: 2, speed_mbps: Some(1000), advertised_mbps: vec![1000], partner_mbps: vec![] });
 
         assert_eq!((none, one), (None, None));
+    }
+
+    // ---- behind a reported switch, from its readings over SNMP ----
+
+    const DESK_SWITCH: &str = "02:00:00:00:00:22";
+    const ATTIC_AP: &str = "02:00:00:00:00:23";
+    const PHONE: &str = "02:00:00:00:00:05";
+    /// The appliance's own address on the LAN, which its switches learn on their uplinks and its HAL
+    /// never hears.
+    const THE_APPLIANCE: &str = "02:00:00:00:00:fe";
+
+    fn hall() -> InfrastructureId {
+        InfrastructureId("1".into())
+    }
+
+    fn desk() -> InfrastructureId {
+        InfrastructureId("2".into())
+    }
+
+    fn attic() -> InfrastructureId {
+        InfrastructureId("3".into())
+    }
+
+    fn at(item: &InfrastructureId, port: Option<u32>) -> ItemPort {
+        ItemPort { item: item.clone(), port }
+    }
+
+    /// A switch with `ports` ports, every one up at 1 Gbit/s, which learned `learned` and hears an
+    /// LLDP neighbour (its hardware address, and its own port) on each of `neighbours`' ports.
+    fn reading(ports: u32, learned: &[(&str, u32)], neighbours: &[(u32, &str, u32)]) -> ItemReading {
+        use crate::readings::{Learned, Neighbour, ReadPort};
+        ItemReading {
+            ports: (1..=ports).map(|port| ReadPort { port, speed_mbps: Some(1000), wifi: false }).collect(),
+            neighbours: neighbours
+                .iter()
+                .map(|(port, chassis, far)| Neighbour {
+                    port: *port,
+                    chassis: Some(chassis.to_string()),
+                    far_port: Some(*far),
+                    name: None,
+                })
+                .collect(),
+            learned: learned
+                .iter()
+                .map(|(address, port)| Learned { hardware_address: address.to_string(), port: *port })
+                .collect(),
+        }
+    }
+
+    /// The household: a box with four ports, the WAN on port 1, and everything in `heard` heard on
+    /// port 3, behind the reported `known`, as they read.
+    fn behind_port_3(
+        heard: &[&str],
+        devices: &[SeenDevice],
+        known: &[(InfrastructureId, &str)],
+        readings: &[(InfrastructureId, ItemReading)],
+    ) -> Wiring {
+        let heard: Vec<HeardAddress> =
+            heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 }).collect();
+        let known: Vec<(InfrastructureId, String)> = known.iter().map(|(id, a)| (id.clone(), a.to_string())).collect();
+        let readings: Readings = readings.iter().cloned().collect();
+        wire(Facts {
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard: &heard,
+            speeds: &BTreeMap::new(),
+            devices,
+            known: &known,
+            readings: &readings,
+        })
+    }
+
+    fn link<'a>(wiring: &'a Wiring, id: &str) -> &'a Link {
+        wiring.links.iter().find(|l| l.id() == id).unwrap_or_else(|| panic!("no link {id}: {:?}", wiring.links))
+    }
+
+    fn item_port<'a>(wiring: &'a Wiring, item: &InfrastructureId, number: u32) -> &'a WiredPort {
+        wiring.items[item].iter().find(|p| p.port == number).unwrap()
+    }
+
+    #[test]
+    fn a_chain_of_two_reported_switches_is_linked_port_to_port_by_lldp() {
+        // The hall switch on the box's port 3 by its port 8; the desk switch on the hall switch's port 2
+        // by its port 1, each naming the other over LLDP; the tablet on the desk switch's port 3. The
+        // switches have aged each other out of their forwarding tables. The scan found the desk switch
+        // first.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (TABLET, 2), (LAPTOP, 5)], &[(2, DESK_SWITCH, 1)]);
+        let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (LAPTOP, 1), (TABLET, 3)], &[(1, HALL_SWITCH, 2)]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(desk(), DESK_SWITCH), (hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading), (desk(), desk_reading)],
+        );
+
+        assert_eq!(port(&wiring, 3).link, Some(hall()), "the box's port is linked to the switch nearest it");
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))]);
+        let chain = link(&wiring, "1:2");
+        assert_eq!(chain.ends, [at(&hall(), Some(2)), at(&desk(), Some(1))]);
+        assert_eq!((chain.source, chain.speed_mbps, chain.both_can_mbps), (LinkSource::Lldp, Some(1000), None));
+        assert_eq!(wiring.links.len(), 2);
+        assert_eq!(item_port(&wiring, &hall(), 8).link, Some(appliance()), "its uplink");
+        assert_eq!(item_port(&wiring, &hall(), 2).link, Some(desk()));
+        assert_eq!(item_port(&wiring, &desk(), 1).link, Some(hall()));
+        assert_eq!(
+            wiring.attachments[&DeviceId("1".into())],
+            Attachment { point: at(&desk(), Some(3)), separation: Separation::Weak, link_speed_mbps: Some(1000) },
+            "on the port of the switch nearest it, on the LAN untagged"
+        );
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
+        assert!(wiring.inferred.is_empty());
+    }
+
+    #[test]
+    fn the_same_chain_is_linked_by_the_forwarding_tables_alone() {
+        // Neither switch speaks LLDP: each learned the other, the hall switch the desk switch on its
+        // port 2, the desk switch the hall switch on its uplink.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (DESK_SWITCH, 2), (TABLET, 2), (LAPTOP, 5)], &[]);
+        let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (HALL_SWITCH, 1), (LAPTOP, 1), (TABLET, 3)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(desk(), DESK_SWITCH), (hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading), (desk(), desk_reading)],
+        );
+
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))]);
+        let chain = link(&wiring, "1:2");
+        assert_eq!(chain.ends, [at(&hall(), Some(2)), at(&desk(), Some(1))]);
+        assert_eq!(chain.source, LinkSource::ForwardingTable);
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&desk(), Some(3)));
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
+    }
+
+    #[test]
+    fn a_switch_further_down_a_chain_is_linked_to_the_nearest_switch_that_learned_it() {
+        // The attic access point on the desk switch's port 4: the hall switch learned it too, on its
+        // port 2, behind the desk switch, where it learned more addresses.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (DESK_SWITCH, 2), (ATTIC_AP, 2)], &[]);
+        let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (HALL_SWITCH, 1), (ATTIC_AP, 4)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, ATTIC_AP],
+            &[],
+            &[(hall(), HALL_SWITCH), (desk(), DESK_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading), (desk(), desk_reading)],
+        );
+
+        assert_eq!(link(&wiring, "2:4").ends, [at(&desk(), Some(4)), at(&attic(), None)]);
+        assert_eq!(wiring.links.len(), 3, "the box to the hall switch, to the desk switch, to the access point");
+    }
+
+    #[test]
+    fn an_access_point_on_a_switch_port_is_linked_there_and_its_wifi_clients_are_on_it() {
+        // The attic access point, which reads nothing over SNMP, on the hall switch's port 4; the
+        // phone on its Wi-Fi, which the hall switch learned on port 4 too.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading)],
+        );
+
+        let to_attic = link(&wiring, "1:4");
+        assert_eq!(to_attic.ends, [at(&hall(), Some(4)), at(&attic(), None)]);
+        assert_eq!(to_attic.source, LinkSource::ForwardingTable);
+        assert_eq!(item_port(&wiring, &hall(), 4).link, Some(attic()));
+        assert_eq!(
+            wiring.attachments[&DeviceId("5".into())],
+            Attachment { point: at(&attic(), None), separation: Separation::Weak, link_speed_mbps: None }
+        );
+        assert!(wiring.inferred.is_empty(), "a reported access point is no inferred switch");
+    }
+
+    #[test]
+    fn a_wifi_client_an_access_point_learned_on_its_radio_is_on_its_wifi() {
+        use crate::readings::ReadPort;
+        let mut attic_reading = reading(1, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[(1, HALL_SWITCH, 4)]);
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4)], &[(4, ATTIC_AP, 1)]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading), (attic(), attic_reading)],
+        );
+
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), Some(1))]);
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&attic(), None));
+    }
+
+    #[test]
+    fn several_addresses_behind_a_switch_port_with_no_lldp_neighbour_are_an_inferred_switch() {
+        // An unmanaged switch on the hall switch's port 6, with the tablet and the laptop behind it.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (TABLET, 6), (LAPTOP, 6)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        let inferred = inferred_id(&hall(), 6);
+        assert_eq!(inferred, InfrastructureId("inferred-1-6".into()));
+        assert_eq!(
+            wiring.inferred,
+            vec![InferredSwitch {
+                id: inferred.clone(),
+                on: at(&hall(), Some(6)),
+                heard: vec![TABLET.into(), LAPTOP.into()]
+            }]
+        );
+        let to_it = link(&wiring, "1:6");
+        assert_eq!(to_it.ends, [at(&hall(), Some(6)), at(&inferred, None)]);
+        assert_eq!((to_it.source, to_it.speed_mbps), (LinkSource::SeveralAddresses, Some(1000)));
+        assert_eq!(item_port(&wiring, &hall(), 6).link, Some(inferred.clone()));
+        for id in ["1", "2"] {
+            assert_eq!(
+                wiring.attachments[&DeviceId(id.into())],
+                Attachment { point: at(&inferred, None), separation: Separation::Weak, link_speed_mbps: None }
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_alone_on_a_switch_port_is_attached_to_that_port() {
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (LAPTOP, 5)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, LAPTOP],
+            &[device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        assert_eq!(
+            wiring.attachments[&DeviceId("2".into())],
+            Attachment { point: at(&hall(), Some(5)), separation: Separation::Weak, link_speed_mbps: Some(1000) },
+            "weak: on the LAN untagged, until the plan puts it on its group VLAN"
+        );
+        assert_eq!(item_port(&wiring, &hall(), 5).device, Some(DeviceId("2".into())));
+        assert_eq!(
+            item_port(&wiring, &hall(), 1),
+            &WiredPort { port: 1, wan: false, speed_mbps: Some(1000), both_can_mbps: None, link: None, device: None }
+        );
+        assert_eq!(wiring.links.len(), 1, "a device is no item of infrastructure: no link");
+    }
+
+    #[test]
+    fn a_device_no_reported_switch_learned_is_on_the_switch_nearest_the_box() {
+        // Its entry aged out of the hall switch's forwarding table.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8)], &[]);
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, LAPTOP],
+            &[device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), None));
     }
 }

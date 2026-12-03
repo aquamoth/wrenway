@@ -86,6 +86,7 @@ impl Engine {
     /// Activate), and what the appliance observes now.
     pub(super) fn current(&self) -> Result<Current, Error> {
         let checks = self.checks().clone();
+        let readings = self.readings().clone();
         let store = self.store();
         Ok(Current {
             state: store.state()?,
@@ -94,6 +95,7 @@ impl Engine {
             ports: self.ports().clone(),
             infrastructure: store.seen_infrastructure()?,
             checks,
+            readings,
         })
     }
 
@@ -115,6 +117,7 @@ pub(super) struct Current {
     pub(super) ports: Option<Ports>,
     pub(super) infrastructure: Vec<SeenInfrastructure>,
     pub(super) checks: Checks,
+    pub(super) readings: Readings,
 }
 
 impl Current {
@@ -131,6 +134,7 @@ impl Current {
             now,
             infrastructure: &self.infrastructure,
             checks: Some(&self.checks),
+            readings: Some(&self.readings),
         }
     }
 }

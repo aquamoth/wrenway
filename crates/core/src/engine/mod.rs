@@ -20,7 +20,8 @@
 //! written, which every other part goes through), `resources` (the single writes and reads, one
 //! resource at a time), `changesets`, `window` (rollback, the confirm window and the revert notice),
 //! `setup` (first boot and Activate), `accounts` (sessions and passwords), `system` (restart, the
-//! factory reset, the recovery, install, and the configuration file), `jobs` (the scan) and `hal`
+//! factory reset, the recovery, install, and the configuration file), `jobs` (the scan), `readings`
+//! (reading the reported switches and access points over SNMP) and `hal`
 //! (the HAL connecting, going away, and what it observes). This file keeps the engine's fields and
 //! locks, and what every part shares: the store, the clock, handing the HAL its areas, and telling
 //! clients.
@@ -42,6 +43,9 @@
 //! - `checks` (a plain lock) guards how the latest check of each switch and access point went, live
 //!   state kept in memory (see [`Checks`]). When `store` is needed too, it is taken first; it is never
 //!   held with `ports`, `online`, `clock` or `jobs`;
+//! - `readings` (a plain lock) guards the latest reading over SNMP of each reported switch and access
+//!   point, live state kept in memory (see [`Readings`]), held only to read or change it, never with
+//!   another;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
 //!   beside the store included, never with another.
 //!
@@ -69,6 +73,7 @@ mod accounts;
 mod changesets;
 mod hal;
 mod jobs;
+mod readings;
 mod resources;
 mod setup;
 mod system;
@@ -77,6 +82,7 @@ mod tests;
 mod window;
 mod write;
 
+pub use readings::READ_EVERY;
 pub use system::{Brought, Restored};
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
@@ -89,7 +95,7 @@ use crate::{
     derive::{self, Desired},
     disks, factory_reset, group_addressing, lan_pick,
     moves::{self, Bounce},
-    observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
+    observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     random,
     recovery::{self, Hearing},
     refusal::Refusal,
@@ -191,6 +197,12 @@ pub struct Engine {
     /// How the latest check of each switch and access point went, since the core started: live state,
     /// in memory only (see [`Checks`]).
     checks: Mutex<Checks>,
+    /// The latest reading over SNMP of each reported switch and access point, since the core started:
+    /// live state, in memory only (see [`Readings`]).
+    readings: Mutex<Readings>,
+    /// Told when the reported switches and access points may have changed, so they are read again at
+    /// once ([`Engine::keep_reading`]).
+    read_soon: tokio::sync::Notify,
     /// The core's files that a factory reset erases, once the core named them ([`Engine::erases`]);
     /// a core that names none, as in a test, only stops to finish one.
     files: std::sync::OnceLock<factory_reset::Files>,
@@ -262,6 +274,8 @@ impl Engine {
             scanner,
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
+            readings: Mutex::new(Readings::new()),
+            read_soon: tokio::sync::Notify::new(),
             files: std::sync::OnceLock::new(),
             factory_reset: tokio::sync::watch::channel(false).0,
             restore: tokio::sync::watch::channel(false).0,
@@ -300,6 +314,8 @@ impl Engine {
     /// What the HAL is handed now: every area's desired state, and where each device is, which says
     /// what follows a move.
     fn handing(&self) -> Result<Handing, Error> {
+        // Copied before the store is locked: the readings' lock is never held with another.
+        let readings = self.readings().clone();
         let store = self.store();
         let ports = self.ports().clone();
         let deadline = store.window()?.map(|w| w.deadline);
@@ -313,7 +329,7 @@ impl Engine {
             self.since_boot(),
             deadline,
         );
-        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref());
+        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
         Ok(Handing { desired, devices, wiring })
     }
 
@@ -396,6 +412,11 @@ impl Engine {
         self.checks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn readings(&self) -> MutexGuard<'_, Readings> {
+        // Every change to it is one whole assignment, so a poisoned lock is still safe to use.
+        self.readings.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// What a switch or an access point shows besides the state, as it is now: how the latest check
     /// of each went, and who is on the network. Copied one after the other, since the two locks are
     /// never held together.
@@ -409,7 +430,8 @@ impl Engine {
     /// `checks`.
     fn wiring_in(&self, state: &state::State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> Wiring {
         let ports = self.ports().clone();
-        derive::wiring(state, seen, infrastructure, ports.as_ref())
+        let readings = self.readings().clone();
+        derive::wiring(state, seen, infrastructure, ports.as_ref(), &readings)
     }
 
     /// Everything clients see of what the appliance observes, in `state`, as it is now.
@@ -420,7 +442,8 @@ impl Engine {
         };
         let ports = self.ports().clone();
         let (checks, online) = self.checks_and_online();
-        Ok(Shown::of(state, &seen, &infrastructure, ports.as_ref(), &checks, &online))
+        let readings = self.readings().clone();
+        Ok(Shown::of(state, &seen, &infrastructure, ports.as_ref(), &checks, &online, &readings))
     }
 
     /// Everything clients see of what the appliance observes, as it is now.
@@ -448,8 +471,9 @@ impl Shown {
         ports: Option<&Ports>,
         checks: &Checks,
         online: &Online,
+        readings: &Readings,
     ) -> Shown {
-        let wiring = derive::wiring(state, seen, infrastructure, ports);
+        let wiring = derive::wiring(state, seen, infrastructure, ports, readings);
         Shown {
             devices: derive::devices(state, seen, online, &wiring),
             infrastructure: derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some()),

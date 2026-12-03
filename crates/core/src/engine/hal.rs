@@ -186,11 +186,13 @@ impl Engine {
         };
         let (state, devices, infrastructure) = seen?;
         let (checks, online) = self.checks_and_online();
+        let readings = self.readings().clone();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
         };
-        let shown = |ports: Option<&Ports>| Shown::of(&state, &devices, &infrastructure, ports, &checks, &online);
+        let shown =
+            |ports: Option<&Ports>| Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings);
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
         Ok(changed)
     }
@@ -205,6 +207,7 @@ impl Engine {
         };
         let ports = self.ports().clone();
         let checks = self.checks().clone();
+        let readings = self.readings().clone();
         let (before, after) = {
             let mut online = self.online();
             let before = online.clone();
@@ -212,7 +215,8 @@ impl Engine {
             (before, online.clone())
         };
         let (state, devices, infrastructure) = seen?;
-        let shown = |online: &Online| Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online);
+        let shown =
+            |online: &Online| Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online, &readings);
         Ok(shown(&before).changes(shown(&after)))
     }
 

@@ -42,7 +42,7 @@ use jiff::{SignedDuration, Zoned};
 use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, RateLimits, Reachability};
 
 use crate::{
-    observations::{PortLeases, Ports, SeenDevice, SeenInfrastructure},
+    observations::{PortLeases, Ports, Readings, SeenDevice, SeenInfrastructure},
     recovery,
     state::State,
     wan_pick,
@@ -78,7 +78,9 @@ pub fn desired(
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     let deadline = [deadline, recovery].into_iter().flatten().min();
     Desired {
-        networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports))),
+        // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
+        // they only tell what is behind it.
+        networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),
         reachability: admitting(reachability(state, seen, infrastructure), state, admitted.as_deref()),
         rate_limits: rate_limits(state, seen, infrastructure),
         dhcp: dhcp(state, ports, seen, admitted.as_deref()),

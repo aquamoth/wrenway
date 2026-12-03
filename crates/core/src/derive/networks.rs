@@ -104,8 +104,8 @@ mod tests {
 
     /// The box's port 3 leads to a reported switch, port 2 to an inferred one.
     fn a_reported_switch_on_port_3() -> Wiring {
-        use crate::{state::InfrastructureId, wiring::BoxPort};
-        let port = |port: u32, link: &str| BoxPort {
+        use crate::{state::InfrastructureId, wiring::WiredPort};
+        let port = |port: u32, link: &str| WiredPort {
             port,
             wan: false,
             speed_mbps: None,

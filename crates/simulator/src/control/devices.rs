@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{Lease, Presence};
 
-use crate::world::{NoBrowser, PORTS, World};
+use crate::world::{NoBrowser, PORTS, PlugError, World};
 
 pub struct DevicesInterface(pub Arc<World>);
 
@@ -42,20 +42,38 @@ pub struct Present {
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
     /// reports to the core. The device is on the network from then on, which it reports too. With
-    /// `box_port` it is plugged into that port of the box (1 to 4), and heard there; otherwise it stays
-    /// where it was heard, or is heard on port 1 when new.
+    /// `box_port` it is plugged into that port of the box (1 to 4), and heard there; with `on`, into
+    /// port `on_port` of the switch with that hardware address the simulator runs
+    /// (`org.wrenway.simulator.Snmp`), or onto the Wi-Fi of the access point with that hardware
+    /// address (no `on_port`), and heard on the box's port that one is on; otherwise it stays where it
+    /// was heard, or is heard on port 1 when new.
     async fn lease(
         &self,
         hardware_address: String,
         hostname: Option<String>,
         box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
     ) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
         if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
             return Err(DevicesError::InvalidPort { port });
         }
-        let lease = self.0.lease(hardware_address, hostname, box_port);
+        let on = match on {
+            Some(on) => {
+                let on = normalise(&on).ok_or(DevicesError::InvalidHardwareAddress { hardware_address: on })?;
+                let behind = (on, on_port);
+                self.0.plug_check(&hardware_address, &behind).map_err(|e| match e {
+                    PlugError::NoSuchItem => DevicesError::NoSuchSwitch,
+                    PlugError::NoSuchPort => DevicesError::NoSuchSwitchPort,
+                    PlugError::BehindItself => DevicesError::BehindItself,
+                })?;
+                Some(behind)
+            }
+            None => None,
+        };
+        let lease = self.0.lease(hardware_address, hostname, box_port, on);
         println!("reported lease: {}", serde_json::to_string(&lease).unwrap_or_default());
         Ok(Leased { lease })
     }
@@ -95,6 +113,8 @@ pub trait DevicesProxy {
         hardware_address: &str,
         hostname: Option<&str>,
         box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
@@ -119,4 +139,11 @@ pub enum DevicesError {
     CantOpenBrowser { reason: String },
     /// The simulated box has no such port: its ports are 1 to 4.
     InvalidPort { port: u32 },
+    /// The simulator runs no switch or access point with the hardware address `on` names.
+    NoSuchSwitch,
+    /// The switch `on` names has no such port, or none was given; an access point takes devices on
+    /// its Wi-Fi, with no port.
+    NoSuchSwitchPort,
+    /// It would be plugged in behind itself.
+    BehindItself,
 }

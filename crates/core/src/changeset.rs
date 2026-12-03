@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     derive,
-    observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
+    observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     refusal::Refusal,
     resources::{Difference, RevisionId, Wan, WanId},
     state::{
@@ -100,6 +100,8 @@ pub struct Context<'a> {
     /// How the appliance's latest check of each switch and access point went: one is trusted only
     /// once its check has passed.
     pub checks: Option<&'a Checks>,
+    /// What each reported switch and access point told of its wiring over SNMP lately.
+    pub readings: Option<&'a Readings>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -270,8 +272,9 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// works out from it at `context.now`, with what it observes (`online`) as it is now. In the order the
 /// API lists them: devices, access groups, WANs, schedules, switches and access points, the Wi-Fi.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now, infrastructure, checks } = *context;
-    let wired = |state| derive::wiring(state, seen, infrastructure, ports);
+    let Context { seen, ports, now, infrastructure, checks, readings } = *context;
+    let readings = readings.cloned().unwrap_or_default();
+    let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);
     let (wiring_before, wiring_after) = (wired(before), wired(after));
     let devices = changed(
         derive::devices(before, seen, online, &wiring_before),

@@ -74,8 +74,9 @@ pub struct InfrastructureStatus {
     /// When a scan last found a switch or an access point.
     pub last_seen: Option<jiff::Timestamp>,
     /// Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
-    /// names (none while no HAL is connected). A switch's are not read yet, and an inferred switch's
-    /// can't be.
+    /// names (none while no HAL is connected); a reported switch's or access point's, as it last told
+    /// over SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's
+    /// can't be told.
     pub ports: Vec<Port>,
 }
 
@@ -84,16 +85,16 @@ pub struct InfrastructureStatus {
 pub struct Port {
     /// Its number, as printed on the item.
     pub port: u32,
-    /// Whether it is the WAN's port.
+    /// Whether it is the WAN's port (the appliance's only).
     pub wan: bool,
-    /// The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC doesn't
-    /// tell.
+    /// The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the
+    /// switch) doesn't tell.
     pub speed_mbps: Option<u32>,
     /// The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.
-    /// Absent where its NIC doesn't tell.
+    /// Absent where its NIC doesn't tell, and on a switch's port, which doesn't over SNMP.
     pub both_can_mbps: Option<u32>,
-    /// The item its link is to, by id: a switch, an access point or an inferred switch (see
-    /// `links`).
+    /// The item its link is to, by id: a switch, an access point or an inferred switch; on a switch's
+    /// uplink, the item nearer the appliance (`appliance` for the appliance itself; see `links`).
     #[schema(value_type = Option<String>)]
     pub link: Option<InfrastructureId>,
     /// The one device alone on it, by id.

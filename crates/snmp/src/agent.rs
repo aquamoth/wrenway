@@ -1,7 +1,11 @@
 //! The agent: answers `GET` and `GETNEXT` from a table of values, as a switch's or an access
 //! point's SNMP agent does. For the hardware simulator and tests; never in the core.
 
-use std::{collections::BTreeMap, ops::Bound};
+use std::{
+    collections::BTreeMap,
+    ops::Bound,
+    sync::{Arc, RwLock},
+};
 
 use rasn::types::{Integer, OctetString};
 use rasn_smi::v2::SimpleSyntax;
@@ -10,10 +14,11 @@ use tokio::net::UdpSocket;
 
 use crate::{COMMUNITY, Oid, Value, message, mib, object_identifier};
 
-/// An agent and the values it holds.
+/// An agent and the values it holds. A clone is the same agent: [`Agent::replace`] on either changes
+/// what both answer, as a switch's tables change while it runs.
 #[derive(Debug, Clone, Default)]
 pub struct Agent {
-    values: BTreeMap<Oid, Value>,
+    values: Arc<RwLock<BTreeMap<Oid, Value>>>,
 }
 
 /// What an agent answers as, by what it says of itself.
@@ -43,29 +48,61 @@ impl Kind {
     }
 }
 
+/// One port of a switch or an access point, as its agent tells of it: what it runs at, who is behind
+/// it, and the LLDP neighbour it hears there. Ports are numbered from 1, in order; each is a bridge
+/// port and an interface of the same number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Port {
+    /// The speed its link runs at, in Mbit/s; `None` while it has no link (`ifOperStatus` down).
+    pub speed_mbps: Option<u32>,
+    /// Whether it is a Wi-Fi radio (an access point's), rather than an Ethernet port.
+    pub wifi: bool,
+    /// The hardware addresses it learned there, which its forwarding table lists.
+    pub learned: Vec<[u8; 6]>,
+    /// The LLDP neighbour it hears there.
+    pub neighbour: Option<Neighbour>,
+}
+
+/// An LLDP neighbour, as a switch's `lldpRemTable` tells of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neighbour {
+    /// Its chassis id: its hardware address.
+    pub chassis: [u8; 6],
+    /// Its own port the neighbour sends from, by number (`local` port id).
+    pub port: u32,
+    /// The name it gives for itself.
+    pub name: String,
+}
+
 impl Agent {
     pub fn new(values: impl IntoIterator<Item = (Oid, Value)>) -> Agent {
-        Agent { values: values.into_iter().collect() }
+        Agent { values: Arc::new(RwLock::new(values.into_iter().collect())) }
     }
 
     /// An agent that answers as a `kind` of `model` named `name`, with the hardware address
     /// `hardware_address`, does: the system group (`sysDescr`, `sysName`, `sysServices`) and the
     /// interface table (`ifType`, `ifPhysAddress`).
     pub fn answering_as(kind: Kind, hardware_address: [u8; 6], name: &str, model: &str) -> Agent {
-        let row = |column: &[u32], row: u32| Oid::new(column).child(&[row]);
-        let services = if kind == Kind::Printer { mib::END_TO_END } else { mib::BRIDGES };
-        let mut values = vec![
-            (Oid::new(mib::SYS_DESCR), Value::text(model)),
-            (Oid::new(mib::SYS_NAME), Value::text(name)),
-            (Oid::new(mib::SYS_SERVICES), Value::Integer(services)),
-            (row(mib::IF_TYPE, 1), Value::Integer(mib::ETHERNET)),
-            (row(mib::IF_PHYS_ADDRESS, 1), Value::Bytes(hardware_address.to_vec())),
-        ];
-        if kind == Kind::AccessPoint {
-            values.push((row(mib::IF_TYPE, 2), Value::Integer(mib::WIFI)));
-            values.push((row(mib::IF_PHYS_ADDRESS, 2), Value::Bytes(hardware_address.to_vec())));
-        }
-        Agent::new(values)
+        let ports = match kind {
+            Kind::AccessPoint => vec![Port::default(), Port { wifi: true, ..Port::default() }],
+            _ => vec![Port::default()],
+        };
+        Agent::new(system(kind, name, model).into_iter().chain(interfaces(hardware_address, &ports)))
+    }
+
+    /// An agent that answers as [`Agent::answering_as`] does, with `ports` as its ports: besides the
+    /// system group and the interface table (with each port's `ifOperStatus` and `ifHighSpeed`), the
+    /// bridge's ports (`dot1dBasePortIfIndex`), its forwarding table as a VLAN-aware switch keeps it
+    /// (Q-BRIDGE-MIB's `dot1qTpFdbTable`, in forwarding database 1: its own address, and every address
+    /// each port learned) and its LLDP neighbours (`lldpRemTable`).
+    pub fn wired(kind: Kind, hardware_address: [u8; 6], name: &str, model: &str, ports: &[Port]) -> Agent {
+        Agent::new(system(kind, name, model).into_iter().chain(wiring(hardware_address, ports)))
+    }
+
+    /// From now on, it answers with what `other` holds.
+    pub fn replace(&self, other: &Agent) {
+        let values = other.values.read().unwrap_or_else(|p| p.into_inner()).clone();
+        *self.values.write().unwrap_or_else(|p| p.into_inner()) = values;
     }
 
     /// Answers every request that arrives on `socket`, for as long as the socket is open.
@@ -91,12 +128,13 @@ impl Agent {
             Pdus::GetNextRequest(get_next) => (get_next.0, true),
             _ => return None,
         };
+        let values = self.values.read().unwrap_or_else(|p| p.into_inner());
         let variable_bindings = pdu
             .variable_bindings
             .into_iter()
             .map(|bind| {
                 let asked = Oid(bind.name.to_vec());
-                match (next, self.find(&asked, next)) {
+                match (next, find(&values, &asked, next)) {
                     (_, Some((name, value))) => VarBind { name: object_identifier(name), value: syntax(value) },
                     (false, None) => VarBind { name: bind.name, value: VarBindValue::NoSuchObject },
                     (true, None) => VarBind { name: bind.name, value: VarBindValue::EndOfMibView },
@@ -111,21 +149,78 @@ impl Agent {
         };
         rasn::ber::encode(&message(Pdus::Response(Response(pdu)))).ok()
     }
+}
 
-    /// The value at `oid`, or with `next` the first one after it.
-    fn find(&self, oid: &Oid, next: bool) -> Option<(&Oid, &Value)> {
-        match next {
-            false => self.values.get_key_value(oid),
-            true => self.values.range((Bound::Excluded(oid), Bound::Unbounded)).next(),
-        }
+/// The value at `oid`, or with `next` the first one after it.
+fn find<'a>(values: &'a BTreeMap<Oid, Value>, oid: &Oid, next: bool) -> Option<(&'a Oid, &'a Value)> {
+    match next {
+        false => values.get_key_value(oid),
+        true => values.range((Bound::Excluded(oid), Bound::Unbounded)).next(),
     }
 }
 
+/// The system group of a `kind` of `model` named `name`.
+fn system(kind: Kind, name: &str, model: &str) -> Vec<(Oid, Value)> {
+    let services = if kind == Kind::Printer { mib::END_TO_END } else { mib::BRIDGES };
+    vec![
+        (Oid::new(mib::SYS_DESCR), Value::text(model)),
+        (Oid::new(mib::SYS_NAME), Value::text(name)),
+        (Oid::new(mib::SYS_SERVICES), Value::Integer(services)),
+    ]
+}
+
+fn row(column: &[u32], index: &[u32]) -> Oid {
+    Oid::new(column).child(index)
+}
+
+/// The interface table's type and hardware address of each port: interface N is port N.
+fn interfaces(hardware_address: [u8; 6], ports: &[Port]) -> Vec<(Oid, Value)> {
+    let mut values = Vec::new();
+    for (n, port) in (1..).zip(ports) {
+        let kind = if port.wifi { mib::WIFI } else { mib::ETHERNET };
+        values.push((row(mib::IF_TYPE, &[n]), Value::Integer(kind)));
+        values.push((row(mib::IF_PHYS_ADDRESS, &[n]), Value::Bytes(hardware_address.to_vec())));
+    }
+    values
+}
+
+/// What a switch or an access point with `ports` tells of its wiring (see [`Agent::wired`]).
+fn wiring(hardware_address: [u8; 6], ports: &[Port]) -> Vec<(Oid, Value)> {
+    let mut values = interfaces(hardware_address, ports);
+    let mac = |address: &[u8; 6]| address.iter().map(|b| u32::from(*b)).collect::<Vec<_>>();
+    let in_fdb = |address: &[u8; 6]| [&[1][..], &mac(address)].concat();
+    values.push((row(mib::DOT1Q_TP_FDB_PORT, &in_fdb(&hardware_address)), Value::Integer(0)));
+    values.push((row(mib::DOT1Q_TP_FDB_STATUS, &in_fdb(&hardware_address)), Value::Integer(mib::SELF)));
+    for (n, port) in (1..).zip(ports) {
+        let up = if port.speed_mbps.is_some() { mib::UP } else { mib::DOWN };
+        values.push((row(mib::IF_OPER_STATUS, &[n]), Value::Integer(up)));
+        values.push((row(mib::IF_HIGH_SPEED, &[n]), Value::Gauge(port.speed_mbps.unwrap_or(0))));
+        values.push((row(mib::DOT1D_BASE_PORT_IF_INDEX, &[n]), Value::Integer(i64::from(n))));
+        for address in &port.learned {
+            values.push((row(mib::DOT1Q_TP_FDB_PORT, &in_fdb(address)), Value::Integer(i64::from(n))));
+            values.push((row(mib::DOT1Q_TP_FDB_STATUS, &in_fdb(address)), Value::Integer(mib::LEARNED)));
+        }
+        if let Some(neighbour) = &port.neighbour {
+            // lldpRemTimeMark 0, lldpRemLocalPortNum N, lldpRemIndex 1.
+            let at = [0, n, 1];
+            values.push((row(mib::LLDP_REM_CHASSIS_ID_SUBTYPE, &at), Value::Integer(mib::CHASSIS_MAC)));
+            values.push((row(mib::LLDP_REM_CHASSIS_ID, &at), Value::Bytes(neighbour.chassis.to_vec())));
+            values.push((row(mib::LLDP_REM_PORT_ID_SUBTYPE, &at), Value::Integer(mib::PORT_LOCAL)));
+            values.push((row(mib::LLDP_REM_PORT_ID, &at), Value::text(&neighbour.port.to_string())));
+            values.push((row(mib::LLDP_REM_SYS_NAME, &at), Value::text(&neighbour.name)));
+        }
+    }
+    values
+}
+
 fn syntax(value: &Value) -> VarBindValue {
-    let simple = match value {
-        Value::Bytes(bytes) => SimpleSyntax::String(OctetString::from(bytes.clone())),
-        Value::Integer(n) => SimpleSyntax::Integer(Integer::from(*n)),
-        Value::Oid(oid) => SimpleSyntax::ObjectId(object_identifier(oid)),
+    let syntax = match value {
+        Value::Bytes(bytes) => ObjectSyntax::Simple(SimpleSyntax::String(OctetString::from(bytes.clone()))),
+        Value::Integer(n) => ObjectSyntax::Simple(SimpleSyntax::Integer(Integer::from(*n))),
+        Value::Oid(oid) => ObjectSyntax::Simple(SimpleSyntax::ObjectId(object_identifier(oid))),
+        Value::Gauge(n) => {
+            ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::Unsigned(rasn_smi::v1::Gauge(*n)))
+        }
     };
-    VarBindValue::Value(ObjectSyntax::Simple(simple))
+    VarBindValue::Value(syntax)
 }

@@ -120,6 +120,7 @@ mod tests {
             speeds: &BTreeMap::new(),
             devices,
             known: &known,
+            readings: &Default::default(),
         })
     }
 

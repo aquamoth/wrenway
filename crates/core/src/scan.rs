@@ -29,7 +29,10 @@ use wrenway_snmp::{
     mib::{BRIDGES, IF_PHYS_ADDRESS, IF_TYPE, SYS_DESCR, SYS_NAME, SYS_SERVICES, WIFI},
 };
 
-use crate::state::{InfrastructureKind, LanSubnet};
+use crate::{
+    readings::{self, ItemReading},
+    state::{InfrastructureKind, LanSubnet},
+};
 
 /// How many addresses are read at once.
 const AT_ONCE: usize = 64;
@@ -165,6 +168,12 @@ pub fn classify(ip_address: Ipv4Addr, reading: &Reading) -> Option<Found> {
 pub trait Reader: Send + Sync {
     /// What answers at `address`; `None` when nothing does.
     async fn read(&self, address: Ipv4Addr) -> Option<Reading>;
+
+    /// What the reported switch or access point at `address` tells of its wiring (see
+    /// [`crate::readings`]); `None` when nothing answers. One that reads no wiring reads none.
+    async fn read_wiring(&self, _address: Ipv4Addr) -> Option<ItemReading> {
+        None
+    }
 }
 
 /// Reads over SNMP, on `port`, waiting at most `wait` for each answer.
@@ -198,6 +207,11 @@ impl Reader for Snmp {
             services,
             interfaces: interfaces(&client).await,
         })
+    }
+
+    async fn read_wiring(&self, address: Ipv4Addr) -> Option<ItemReading> {
+        let client = Client::connect((address, self.port).into(), self.wait).await.ok()?;
+        readings::read(&client).await
     }
 }
 
@@ -242,6 +256,12 @@ impl Scanner {
     /// The scan over SNMP on `port`, of `range` when given, and of the LAN subnet otherwise.
     pub fn snmp(range: Option<Range>, port: u16) -> Scanner {
         Scanner { range, reader: Arc::new(Snmp { port, wait: Snmp::WAIT }) }
+    }
+
+    /// What the reported switch or access point at `address` tells of its wiring; `None` when nothing
+    /// answers.
+    pub async fn read_wiring(&self, address: Ipv4Addr) -> Option<ItemReading> {
+        self.reader.read_wiring(address).await
     }
 
     /// What answers at `address`, read as the sweep reads each address; `None` when nothing does, or

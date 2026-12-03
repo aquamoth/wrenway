@@ -11,6 +11,8 @@
 //!   applied together, with their preview's diff (pure).
 //! - [`rules`]: whether a change may be made, and whether it is risky (pure).
 //! - [`scan`]: finds switches, access points and devices with a fixed address, over SNMP.
+//! - [`readings`]: what the appliance reads over SNMP from each reported switch and access point to
+//!   work out the wiring: its ports, LLDP neighbours and forwarding table.
 //! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
 //!   what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
@@ -52,6 +54,7 @@ pub mod lan_pick;
 pub mod moves;
 pub mod observations;
 pub mod random;
+pub mod readings;
 pub mod recovery;
 pub mod refusal;
 pub mod resources;
