@@ -234,7 +234,7 @@ impl Hal for DebianHal {
     /// stands: an address that isn't one, or is in two groups. Activate is one such call, and one
     /// convergence: the rules are loaded again in one transaction, with no restart of anything.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
-        render::nftables::ruleset(None, &desired).map_err(HalError::Failed)?;
+        render::nftables::ruleset(None, &Default::default(), &desired).map_err(HalError::Failed)?;
         render::black_hole::table(&Default::default(), &desired.black_hole).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.reachability = Some(desired);

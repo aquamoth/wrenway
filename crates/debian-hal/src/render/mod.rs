@@ -119,8 +119,13 @@ pub struct Bridge {
     pub prefix: u8,
     /// The appliance's address in each group subnet, the bridge's other IPv4 addresses.
     pub groups: Vec<networkd::Lan>,
+    /// The group VLANs it carries, each up to a VLAN device on it holding the appliance's address in
+    /// the group's subnet.
+    pub vlans: Vec<networkd::Vlan>,
     /// The interfaces of the served ports that are plugged in now.
     pub members: BTreeSet<String>,
+    /// Those of them that carry every group VLAN tagged: the trunks.
+    pub trunks: BTreeSet<String>,
 }
 
 /// A routing rule: from any source, at `priority`, look up `table`, ignoring routes whose prefix
@@ -233,8 +238,28 @@ pub fn group_subnets(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>
     Ok(groups)
 }
 
+/// The group VLANs a networks area holds, each with its group's id, in the groups' order; a group
+/// with none has none. Refuses what [`group_subnets`] refuses, and a VLAN ID out of 2 to 4094 (1 is
+/// the LAN's) or one two groups have.
+pub fn group_vlans(networks: &Networks) -> Result<Vec<(String, networkd::Vlan)>, String> {
+    let subnets = group_subnets(networks)?;
+    let mut vlans: Vec<(String, networkd::Vlan)> = Vec::new();
+    for (group, (id, address)) in networks.groups.iter().zip(subnets) {
+        let Some(vlan) = group.vlan else { continue };
+        if !(2..=4094).contains(&vlan) {
+            return Err(format!("the VLAN {vlan} of group {id:?} isn't from 2 to 4094"));
+        }
+        if let Some((other, _)) = vlans.iter().find(|(_, v)| v.id == vlan) {
+            return Err(format!("the groups {other:?} and {id:?} have the same VLAN, {vlan}"));
+        }
+        vlans.push((id, networkd::Vlan { id: vlan, address }));
+    }
+    Ok(vlans)
+}
+
 /// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
-/// LAN address isn't an IPv4 address with a prefix length from 1 to 30 ([`lan`]).
+/// LAN address isn't an IPv4 address with a prefix length from 1 to 30 ([`lan`]), or whose group
+/// subnets or VLANs the box can't carry ([`group_vlans`]).
 pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let networks = &desired.networks;
     let lan = lan(networks)?;
@@ -242,11 +267,16 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let groups = group_subnets(networks)?;
     let group_lans: Vec<networkd::Lan> = groups.iter().map(|(_, l)| *l).collect();
     let served_groups: BTreeSet<&str> = groups.iter().map(|(id, _)| id.as_str()).collect();
+    let vlans = group_vlans(networks)?;
+    let bridge_vlans: Vec<networkd::Vlan> = vlans.iter().map(|(_, v)| *v).collect();
+    let lan_side = nftables::LanSide { vlans: vlans.iter().map(|(id, v)| (v.id, id.clone())).collect() };
     let wan = networks.wan.and_then(|wan| ports.iter().find(|p| p.number == wan));
     let served = |port: &Port| Some(port.number) != networks.wan && desired.dhcp.ports.contains(&port.number);
+    let trunk = |port: &Port| served(port) && networks.trunks.contains(&port.number);
 
-    let networkd = networkd::files(&lan, &group_lans, ports, served);
+    let networkd = networkd::files(&lan, &group_lans, &bridge_vlans, ports, served, trunk);
     let members: BTreeSet<String> = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
+    let trunks: BTreeSet<String> = ports.iter().filter(|p| trunk(p)).filter_map(|p| p.interface.clone()).collect();
 
     let mut rules = BTreeSet::from([Rule { suppress_prefixlength: Some(0), ..Rule::lookup(MAIN_FIRST, MAIN) }]);
     if let Some(wan) = networks.wan {
@@ -269,13 +299,13 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let throttled = desired.rate_limits.as_ref().map(rate_limits::throttled).transpose()?;
     let firewall = match &desired.reachability {
         Some(reachability) => {
-            let mut ruleset = nftables::ruleset(wan_name, reachability)?;
+            let mut ruleset = nftables::ruleset(wan_name, &lan_side, reachability)?;
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
                 internet_off::add(inet, &desired.internet_off);
             }
             ruleset.tables.push(black_hole::table(&members, &reachability.black_hole)?);
             if let Some(throttled) = &throttled {
-                rate_limits::firewall(&mut ruleset, throttled);
+                rate_limits::firewall(&mut ruleset, throttled, &lan_side);
             }
             if desired.ssh {
                 ruleset.admit_ssh();
@@ -288,13 +318,20 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 
     Ok(Os {
         networkd,
-        bridge: Bridge { address, prefix: networks.lan_prefix, groups: group_lans, members },
+        bridge: Bridge {
+            address,
+            prefix: networks.lan_prefix,
+            groups: group_lans,
+            vlans: bridge_vlans,
+            members,
+            trunks,
+        },
         rules,
         firewall,
         shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
-        dnsmasq: dnsmasq::config(&lan, &groups),
+        dnsmasq: dnsmasq::config(&lan, &groups, &vlans),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
-        sysctls: sysctls(ports),
+        sysctls: sysctls(ports, &lan_side),
     })
 }
 
@@ -302,9 +339,11 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 /// would be dropped by it), IPv6 off, room in the neighbour table for every device to stay, and
 /// the LAN bridge's neighbour entries confirmed often enough for presence. The image sets the fixed
 /// ones from boot too (`image/image.extra/usr/lib/sysctl.d/90-wrenway.conf`): keep the two alike.
-/// A new interface takes `default`'s values, and one that exists keeps its own, so each port and
-/// the bridge get theirs too.
-fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
+/// A new interface takes `default`'s values, and one that exists keeps its own, so each port, the
+/// bridge and each group VLAN's device get theirs too. A group VLAN's device also answers ARP for
+/// an address the box reaches through another interface (`proxy_arp`): a device on the VLAN
+/// reaches one of its group's on the untagged LAN through the box, in the subnet they share.
+fn sysctls(ports: &[Port], lan: &nftables::LanSide) -> Vec<Sysctl> {
     let mut sysctls = vec![
         Sysctl::set("net/ipv4/ip_forward", "1"),
         Sysctl::set("net/ipv4/conf/all/rp_filter", "0"),
@@ -314,30 +353,20 @@ fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
         Sysctl::set("net/ipv4/conf/all/send_redirects", "0"),
         Sysctl::set("net/ipv4/conf/default/send_redirects", "0"),
     ];
-    let interfaces = ports.iter().filter_map(|p| p.name.as_deref()).chain([BRIDGE]);
-    sysctls.extend(
-        interfaces.map(|i| Sysctl {
-            if_missing: IfMissing::Skip,
-            ..Sysctl::set(format!("net/ipv4/conf/{i}/rp_filter"), "0")
-        }),
-    );
-    sysctls.push(Sysctl {
-        if_missing: IfMissing::Skip,
-        ..Sysctl::set(format!("net/ipv4/conf/{BRIDGE}/send_redirects"), "0")
-    });
+    let lan_side = lan.interfaces();
+    let skip = |path: String, value: &str| Sysctl { if_missing: IfMissing::Skip, ..Sysctl::set(path, value) };
+    let interfaces = ports.iter().filter_map(|p| p.name.as_deref()).chain(lan_side.iter().map(String::as_str));
+    sysctls.extend(interfaces.map(|i| skip(format!("net/ipv4/conf/{i}/rp_filter"), "0")));
+    sysctls.extend(lan_side.iter().map(|i| skip(format!("net/ipv4/conf/{i}/send_redirects"), "0")));
+    sysctls.extend(lan_side[1..].iter().map(|i| skip(format!("net/ipv4/conf/{i}/proxy_arp"), "1")));
     sysctls.extend([
         Sysctl::set("net/ipv6/conf/all/disable_ipv6", "1"),
         Sysctl::set("net/ipv6/conf/default/disable_ipv6", "1"),
         Sysctl { if_missing: IfMissing::Warn, ..Sysctl::set("net/ipv4/neigh/default/gc_thresh1", "512") },
-        // Presence: a device that left is probed again soon enough to be offline within a minute.
-        Sysctl {
-            if_missing: IfMissing::Skip,
-            ..Sysctl::set(
-                format!("net/ipv4/neigh/{BRIDGE}/base_reachable_time_ms"),
-                crate::presence::REACHABLE_FOR_MS.to_string(),
-            )
-        },
     ]);
+    // Presence: a device that left is probed again soon enough to be offline within a minute.
+    let reachable_for = crate::presence::REACHABLE_FOR_MS.to_string();
+    sysctls.extend(lan_side.iter().map(|i| skip(format!("net/ipv4/neigh/{i}/base_reachable_time_ms"), &reachable_for)));
     sysctls
 }
 
@@ -413,7 +442,9 @@ pub(crate) mod tests {
                 address: "192.168.37.1".parse().unwrap(),
                 prefix: 24,
                 groups: vec![],
-                members: ["wp2".to_string(), "wp3".to_string()].into()
+                vlans: vec![],
+                members: ["wp2".to_string(), "wp3".to_string()].into(),
+                trunks: Default::default(),
             }
         );
     }
@@ -555,7 +586,7 @@ pub(crate) mod tests {
     }
 
     fn group(id: &str, address: &str, prefix: u8) -> wrenway_hal::GroupNetwork {
-        wrenway_hal::GroupNetwork { id: id.into(), address: address.into(), prefix }
+        wrenway_hal::GroupNetwork { id: id.into(), address: address.into(), prefix, vlan: None }
     }
 
     #[test]
@@ -571,6 +602,49 @@ pub(crate) mod tests {
         assert_eq!(held, ["192.168.42.1/24", "192.168.43.1/24"]);
         assert!(os.dnsmasq.contains("dhcp-range=tag:group-visitors,192.168.43.2,192.168.43.254,255.255.255.0\n"));
         assert_eq!(dnsmasq::host_lines(&os.dnsmasq_hosts), ["02:00:00:00:00:01,set:group-home"]);
+    }
+
+    fn with_vlan(id: &str, address: &str, vlan: u16) -> wrenway_hal::GroupNetwork {
+        wrenway_hal::GroupNetwork { vlan: Some(vlan), ..group(id, address, 24) }
+    }
+
+    #[test]
+    fn each_group_vlan_reaches_the_bridge_and_only_a_served_trunk_carries_them() {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.networks.groups =
+            vec![with_vlan("home", "192.168.42.1", 10), with_vlan("visitors", "192.168.43.1", 20)];
+        desired.networks.trunks = vec![1, 2];
+        desired.reachability = Some(nftables::tests::reachability());
+
+        let os = render(&desired, &ports()).unwrap();
+
+        let vlans: Vec<u16> = os.bridge.vlans.iter().map(|v| v.id).collect();
+        assert_eq!(vlans, [10, 20]);
+        assert_eq!(os.bridge.trunks, ["wp2".to_string()].into(), "the WAN's port is never a trunk");
+        assert!(os.networkd.files.contains_key("11-wrenway-lan.20.netdev"));
+        assert!(os.dnsmasq.contains("interface=lan.20\n"));
+        let set: Vec<String> = os.sysctls.iter().map(|s| format!("{}={}", s.path, s.value)).collect();
+        assert!(set.contains(&"net/ipv4/conf/lan.10/proxy_arp=1".to_string()), "{set:?}");
+        assert!(!set.iter().any(|s| s.starts_with("net/ipv4/conf/lan/proxy_arp")), "never on the untagged LAN");
+        assert!(set.contains(&"net/ipv4/neigh/lan.20/base_reachable_time_ms=10000".to_string()));
+    }
+
+    #[test]
+    fn a_group_vlan_out_of_range_or_two_groups_with_one_vlan_are_refused() {
+        let refused = |groups: Vec<wrenway_hal::GroupNetwork>| {
+            let mut bad = desired(None, &[]);
+            bad.networks.groups = groups;
+            render(&bad, &ports()).unwrap_err()
+        };
+
+        assert_eq!(
+            refused(vec![with_vlan("home", "192.168.42.1", 1)]),
+            "the VLAN 1 of group \"home\" isn't from 2 to 4094"
+        );
+        assert_eq!(
+            refused(vec![with_vlan("home", "192.168.42.1", 10), with_vlan("kids", "192.168.43.1", 10)]),
+            "the groups \"home\" and \"kids\" have the same VLAN, 10"
+        );
     }
 
     #[test]

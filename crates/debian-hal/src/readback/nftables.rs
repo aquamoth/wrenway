@@ -240,7 +240,7 @@ mod tests {
     const RECORDED: &str = include_str!("../../testdata/nft-ruleset.json");
 
     fn recorded() -> (Ruleset, Listing) {
-        (ruleset(Some("wp1"), &reachability()).unwrap(), listing(RECORDED).unwrap())
+        (ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap(), listing(RECORDED).unwrap())
     }
 
     #[test]
@@ -305,11 +305,11 @@ mod tests {
         more.paused.push("02:00:00:00:00:03".into());
 
         assert_eq!(
-            firewall(&ruleset(Some("wp1"), &resumed).unwrap(), Some(&seen.structure), &seen),
+            firewall(&ruleset(Some("wp1"), &Default::default(), &resumed).unwrap(), Some(&seen.structure), &seen),
             ["bridge wrenway paused has 02:00:00:00:00:02, which isn't the HAL's"]
         );
         assert_eq!(
-            firewall(&ruleset(Some("wp1"), &more).unwrap(), Some(&seen.structure), &seen),
+            firewall(&ruleset(Some("wp1"), &Default::default(), &more).unwrap(), Some(&seen.structure), &seen),
             ["bridge wrenway paused lacks 02:00:00:00:00:03"]
         );
     }
@@ -348,7 +348,8 @@ mod tests {
         moved.groups[0].devices.retain(|d| d != "02:00:00:00:00:01");
         moved.groups[1].devices.push("02:00:00:00:00:01".into());
 
-        let differences = firewall(&ruleset(Some("wp1"), &moved).unwrap(), Some(&seen.structure), &seen);
+        let differences =
+            firewall(&ruleset(Some("wp1"), &Default::default(), &moved).unwrap(), Some(&seen.structure), &seen);
 
         assert_eq!(differences.len(), 6, "{differences:?}");
         assert!(differences.contains(&"inet wrenway groups lacks 02:00:00:00:00:01 : jump group_iot".to_string()));

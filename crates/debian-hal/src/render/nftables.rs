@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
-use super::{BRIDGE, unbound::CAPTIVE_PORT};
+use super::{BRIDGE, networkd::vlan_interface, unbound::CAPTIVE_PORT};
 use crate::drift::Area;
 
 /// The name of each of the HAL's tables.
@@ -83,6 +83,9 @@ const MARKING: i32 = -150;
 
 /// The priority of the chain that redirects a captive group: destination NAT's, after the marking.
 const REDIRECTING: i32 = -100;
+
+/// The chain that sends DNS from a group VLAN to the box on to the box's address on that VLAN.
+pub const OWN_LISTENER: &str = "own_listener";
 
 /// The doorway: plain HTTP on the core's served port, where a captive group's HTTP to any address
 /// lands.
@@ -324,10 +327,45 @@ pub fn mark(id: &str) -> u32 {
     hash.max(1)
 }
 
-/// The ruleset for `reachability`, with NAT and the internet out of `wan` (the WAN port's interface
-/// now) when there is one. Refuses a hardware address that isn't one, or is in two groups, and two
-/// groups whose marks are the same.
-pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset, String> {
+/// The box's LAN side: the bridge, where the LAN and the group subnets are untagged, and each group
+/// VLAN's device on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LanSide {
+    /// Each group VLAN: its ID and the id of the group whose it is.
+    pub vlans: Vec<(u16, String)>,
+}
+
+impl LanSide {
+    /// Each interface of the LAN side by name: the bridge, then each group VLAN's device.
+    pub fn interfaces(&self) -> Vec<String> {
+        std::iter::once(BRIDGE.to_string()).chain(self.vlans.iter().map(|(id, _)| vlan_interface(*id))).collect()
+    }
+
+    /// A packet that came in on (`iifname`), or goes out of (`oifname`), the LAN side.
+    pub fn matches(&self, key: &str) -> Value {
+        is(meta(key), names(&self.interfaces()))
+    }
+
+    /// A packet that came in on no interface of the LAN side.
+    fn not_from(&self) -> Value {
+        is_not(meta("iifname"), names(&self.interfaces()))
+    }
+}
+
+/// One interface's name, or an anonymous set of several.
+fn names(names: &[String]) -> Value {
+    match names {
+        [one] => json!(one),
+        many => json!({"set": many}),
+    }
+}
+
+/// The ruleset for `reachability` on the `lan` side, with NAT and the internet out of `wan` (the WAN
+/// port's interface now) when there is one. A connection is its group's by its first packet's
+/// hardware address on the bridge (the LAN, untagged), and by the VLAN it came in on on a group
+/// VLAN, whatever its hardware address: the switch or the access point put it there. Refuses a
+/// hardware address that isn't one, or is in two groups, and two groups whose marks are the same.
+pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) -> Result<Ruleset, String> {
     let groups = &reachability.groups;
     let mut marks: BTreeMap<u32, &str> = BTreeMap::new();
     for group in groups {
@@ -361,15 +399,31 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         .iter()
         .map(|g| Chain { name: group_chain(&g.id), hook: None, rules: vec![vec![set_ct_mark(mark(&g.id)), accept()]] })
         .collect();
-    let marking = |lan: Option<Value>| {
-        let mut rules = vec![[lan.clone(), Some(ct_state_new()), Some(vmap(ether("saddr"), "groups"))]];
+    // Each group VLAN with the group whose it is: one the area doesn't name is the default group's.
+    let vlans: Vec<(u16, &str)> = lan
+        .vlans
+        .iter()
+        .filter_map(|(vlan, id)| {
+            let group = groups.iter().find(|g| &g.id == id).or(default)?;
+            Some((*vlan, group.id.as_str()))
+        })
+        .collect();
+    // A connection on a group VLAN is its group's, by the VLAN; on the LAN untagged, by its first
+    // packet's hardware address. `by_vlan` matches a VLAN's packets in the table's own terms.
+    let marking = |by_vlan: &dyn Fn(u16) -> Value, lan: Option<Value>| {
+        let mut rules: Vec<Vec<Value>> =
+            vlans.iter().map(|(vlan, id)| vec![by_vlan(*vlan), ct_state_new(), jump(&group_chain(id))]).collect();
+        let mut untagged = vec![[lan.clone(), Some(ct_state_new()), Some(vmap(ether("saddr"), "groups"))]];
         if let Some(default) = default {
-            rules.push([lan, Some(ct_state_new()), Some(jump(&group_chain(&default.id)))]);
+            untagged.push([lan, Some(ct_state_new()), Some(jump(&group_chain(&default.id)))]);
         }
-        rules.into_iter().map(|rule| rule.into_iter().flatten().collect()).collect()
+        rules.extend(untagged.into_iter().map(|rule| rule.into_iter().flatten().collect()));
+        rules
     };
+    let on_the_vlan = |vlan: u16| is(meta("iifname"), json!(vlan_interface(vlan)));
 
     // inet: what reaches the box, and what is routed through it.
+    let from_the_lan = || lan.matches("iifname");
     let mut input = vec![
         vec![is(meta("iif"), json!("lo")), accept()],
         vec![replies(), accept()],
@@ -408,7 +462,7 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     // What a captive group sends that is dropped, logged before the drop, naming the group.
     let logged: Vec<Vec<Value>> = groups.iter().filter(|g| g.captive).map(|g| log_drop(&g.id)).collect();
     input.push(vec![
-        is_not(meta("iifname"), json!(BRIDGE)),
+        lan.not_from(),
         is(payload("udp", "sport"), json!(DHCP_SERVER)),
         is(payload("udp", "dport"), json!(DHCP_CLIENT)),
         accept(),
@@ -418,12 +472,7 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     // destination's group may be reached is the bridge table's to say, as the box sends it on.
     let any_group = marks_of(&|_| true);
     if !any_group.is_empty() {
-        forward.push(vec![
-            from_the_lan(),
-            is(meta("oifname"), json!(BRIDGE)),
-            is(ct("mark"), set(&any_group)),
-            accept(),
-        ]);
+        forward.push(vec![from_the_lan(), lan.matches("oifname"), is(ct("mark"), set(&any_group)), accept()]);
     }
     let internet = marks_of(&|g| g.internet);
     let mut postrouting = Vec::new();
@@ -441,13 +490,34 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     input.extend(logged.iter().cloned());
     forward.extend(logged.iter().cloned());
     let mut inet_chains = vec![
-        base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(Some(from_the_lan()))),
+        base(
+            "prerouting",
+            hook("filter", "prerouting", MARKING, "accept"),
+            marking(&on_the_vlan, Some(is(meta("iifname"), json!(BRIDGE)))),
+        ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
     if !redirects.is_empty() {
         inet_chains.push(base("captive", hook("nat", "prerouting", REDIRECTING, "accept"), redirects));
+    }
+    // DNS from a group VLAN to the box lands on the box's address on that VLAN, whose listener's
+    // view is its group's. After a captive group's redirect, which wins.
+    if !lan.vlans.is_empty() {
+        let tagged = lan.interfaces()[1..].to_vec();
+        let to_the_box = is(json!({"fib": {"result": "type", "flags": ["daddr"]}}), json!("local"));
+        let own = ["udp", "tcp"]
+            .map(|protocol| {
+                vec![
+                    is(meta("iifname"), names(&tagged)),
+                    to_the_box.clone(),
+                    is(payload(protocol, "dport"), json!(DNS)),
+                    json!({"redirect": null}),
+                ]
+            })
+            .to_vec();
+        inet_chains.push(base(OWN_LISTENER, hook("nat", "prerouting", REDIRECTING + 1, "accept"), own));
     }
     inet_chains.extend(group_chains.iter().cloned());
     let inet = Table {
@@ -465,15 +535,17 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     // bridge: between the served ports, and the pause.
     let paused_in = |direction: &str, dhcp: Value| {
         vec![
-            vec![is(ether(direction), json!("@paused")), is(ether("type"), json!("arp")), accept()],
+            vec![is(ether(direction), json!("@paused")), is(meta("protocol"), json!("arp")), accept()],
             vec![is(ether(direction), json!("@paused")), dhcp, accept()],
             vec![is(ether(direction), json!("@paused")), drop()],
         ]
     };
+    // A frame's ARP is told by its protocol, not its Ethernet type: the bridge filters by VLAN, so
+    // past its ingress every frame carries its VLAN's tag, VLAN 1's too, and the type is the tag's.
     let mut between = vec![
         vec![is(ether("saddr"), json!("@paused")), drop()],
         vec![is(ether("daddr"), json!("@paused")), drop()],
-        vec![is(ether("type"), json!("arp")), accept()],
+        vec![is(meta("protocol"), json!("arp")), accept()],
         vec![replies(), accept()],
     ];
     let within_itself = marks_of(&|g| g.reaches.contains(&g.id));
@@ -481,16 +553,22 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         between.push(vec![group_addressed(), is(ct("mark"), set(&within_itself)), accept()]);
     }
     between.push(vec![group_addressed(), drop()]);
+    // To a device on a group VLAN: its group is the VLAN's; on the LAN untagged, its hardware
+    // address's.
+    let to_the_vlan = |vlan: u16, id: &str| vec![vlan_id(vlan), jump(&to_chain(id))];
+    between.extend(vlans.iter().map(|(vlan, id)| to_the_vlan(*vlan, id)));
     between.push(vec![vmap(ether("daddr"), "destinations")]);
     if let Some(default) = default {
         between.push(vec![jump(&to_chain(&default.id))]);
     }
     // What the box sends out of the bridge: a connection a device opened, routed from one of the
     // LAN's subnets to another, goes on to its destination by the same rules as between the served
-    // ports, by the destination's hardware address. The box's own connections carry no group's mark.
+    // ports, by the destination's VLAN or hardware address. The box's own connections carry no
+    // group's mark.
     let mut out = paused_in("daddr", is(payload("udp", "sport"), json!(DHCP_SERVER)));
     if !any_group.is_empty() {
         let routed = || vec![ct_state_new(), is(ct("mark"), set(&any_group))];
+        out.extend(vlans.iter().map(|(vlan, id)| [routed(), to_the_vlan(*vlan, id)].concat()));
         out.push([routed(), vec![vmap(ether("daddr"), "destinations")]].concat());
         if let Some(default) = default {
             out.push([routed(), vec![jump(&to_chain(&default.id))]].concat());
@@ -498,7 +576,7 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         out.push([routed(), vec![drop()]].concat());
     }
     let mut bridge_chains = vec![
-        base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(None)),
+        base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(&vlan_id, None)),
         base(
             "input",
             hook("filter", "input", 0, "accept"),
@@ -606,6 +684,10 @@ fn set<T: Into<Value> + Copy>(values: &[T]) -> Value {
     }
 }
 
+/// A frame tagged with the VLAN `id`.
+fn vlan_id(id: u16) -> Value {
+    is(payload("vlan", "id"), json!(id))
+}
 fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
 }
@@ -707,7 +789,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_device_jumps_to_its_groups_chain_which_marks_the_connection() {
-        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
 
         for family in [Family::Inet, Family::Bridge] {
             let table = table(&ruleset, family);
@@ -728,7 +810,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_address_in_no_group_gets_the_default_groups_mark() {
-        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
 
         let marking = &chain(table(&ruleset, Family::Inet), "prerouting").rules;
         assert_eq!(marking.len(), 2);
@@ -739,7 +821,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_group_is_reached_by_the_marks_of_the_groups_that_reach_it_and_by_nothing_else() {
-        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let bridge = table(&ruleset, Family::Bridge);
 
         assert_eq!(chain(bridge, "to_iot").rules, [vec![is(ct("mark"), json!(mark("home"))), accept()], vec![drop()]]);
@@ -748,7 +830,7 @@ pub(crate) mod tests {
 
     #[test]
     fn management_and_the_internet_are_for_the_marks_of_the_groups_that_have_them() {
-        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
         let management = &chain(inet, "input").rules[5];
@@ -772,7 +854,7 @@ pub(crate) mod tests {
 
     #[test]
     fn with_no_wan_nothing_goes_out_or_is_masqueraded_but_the_lans_subnets_are_routed_between() {
-        let ruleset = ruleset(None, &reachability()).unwrap();
+        let ruleset = ruleset(None, &Default::default(), &reachability()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
         let routed = vec![from_the_lan(), is(meta("oifname"), json!("lan")), is(ct("mark"), any_group()), accept()];
@@ -782,7 +864,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_connection_routed_between_the_lans_subnets_reaches_its_destination_by_its_groups_rules() {
-        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let bridge = table(&ruleset, Family::Bridge);
 
         let out = &chain(bridge, "output").rules;
@@ -800,7 +882,7 @@ pub(crate) mod tests {
 
     #[test]
     fn before_the_core_names_any_group_nothing_is_routed_between_the_lans_subnets() {
-        let ruleset = ruleset(Some("wp1"), &Reachability::default()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &Reachability::default()).unwrap();
 
         assert_eq!(chain(table(&ruleset, Family::Bridge), "output").rules.len(), 3, "the pause only");
     }
@@ -837,7 +919,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_captive_groups_dns_goes_to_the_captive_listener_and_its_plain_http_to_the_doorway() {
-        let ruleset = ruleset(Some("wp1"), &before_activate()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &before_activate()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
         let captive = chain(inet, "captive");
@@ -864,7 +946,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_captive_groups_dropped_traffic_is_logged_rate_limited_naming_the_group() {
-        let ruleset = ruleset(Some("wp1"), &before_activate()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &before_activate()).unwrap();
         let (inet, bridge) = (table(&ruleset, Family::Inet), table(&ruleset, Family::Bridge));
 
         let prefix = "wrenway setup dropped: ";
@@ -878,7 +960,7 @@ pub(crate) mod tests {
 
     #[test]
     fn with_no_captive_group_nothing_is_redirected_or_logged() {
-        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
 
         let rules = ruleset.tables.iter().flat_map(|t| &t.chains).flat_map(|c| &c.rules).flatten();
         assert!(!rules.clone().any(|e| e.get("redirect").is_some() || e.get("log").is_some()));
@@ -887,7 +969,7 @@ pub(crate) mod tests {
 
     #[test]
     fn before_the_core_names_any_group_only_dns_dhcp_mdns_and_ping_reach_the_box() {
-        let ruleset = ruleset(Some("wp1"), &Reachability::default()).unwrap();
+        let ruleset = ruleset(Some("wp1"), &Default::default(), &Reachability::default()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
         assert_eq!(chain(inet, "prerouting").rules.len(), 1, "no default group");
@@ -902,8 +984,11 @@ pub(crate) mod tests {
         let mut bad = reachability();
         bad.paused.push("router".into());
 
-        assert_eq!(ruleset(None, &twice), Err("02:00:00:00:00:01 is in both \"home\" and \"iot\"".into()));
-        assert_eq!(ruleset(None, &bad), Err("\"router\" isn't a hardware address".into()));
+        assert_eq!(
+            ruleset(None, &Default::default(), &twice),
+            Err("02:00:00:00:00:01 is in both \"home\" and \"iot\"".into())
+        );
+        assert_eq!(ruleset(None, &Default::default(), &bad), Err("\"router\" isn't a hardware address".into()));
     }
 
     #[test]
@@ -911,14 +996,14 @@ pub(crate) mod tests {
         let mut upper = reachability();
         upper.paused = vec!["02:00:00:00:00:AB".into()];
 
-        let ruleset = ruleset(None, &upper).unwrap();
+        let ruleset = ruleset(None, &Default::default(), &upper).unwrap();
 
         assert_eq!(elements(table(&ruleset, Family::Bridge), "paused"), ["02:00:00:00:00:ab"]);
     }
 
     #[test]
     fn the_structure_adds_tables_then_sets_and_chains_then_rules_and_no_elements() {
-        let structure = ruleset(Some("wp1"), &reachability()).unwrap().structure();
+        let structure = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap().structure();
 
         let kinds: Vec<&str> =
             structure.iter().map(|c| c["add"].as_object().unwrap().keys().next().unwrap().as_str()).collect();
@@ -934,7 +1019,7 @@ pub(crate) mod tests {
 
     #[test]
     fn admitting_ssh_lets_the_lan_bridge_reach_port_22_and_changes_nothing_else() {
-        let plain = ruleset(Some("wp1"), &reachability()).unwrap();
+        let plain = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let mut debug = plain.clone();
 
         debug.admit_ssh();
@@ -948,5 +1033,43 @@ pub(crate) mod tests {
             table(r, Family::Inet).chains.iter().filter(|c| c.name != "input").cloned().collect()
         };
         assert_eq!(others(&debug), others(&plain));
+    }
+
+    /// Home's VLAN 10 and IoT's VLAN 20 on the bridge, and VLAN 30 of a group the area doesn't name.
+    fn vlans() -> LanSide {
+        LanSide { vlans: vec![(10, "home".into()), (20, "iot".into()), (30, "garage".into())] }
+    }
+
+    #[test]
+    fn a_connection_on_a_group_vlan_is_its_groups_whatever_its_hardware_address() {
+        let ruleset = ruleset(Some("wp1"), &vlans(), &reachability()).unwrap();
+
+        let inet = chain(table(&ruleset, Family::Inet), "prerouting");
+        let on =
+            |interface: &str, chain: &str| vec![is(meta("iifname"), json!(interface)), ct_state_new(), jump(chain)];
+        assert_eq!(inet.rules[..3], [on("lan.10", "group_home"), on("lan.20", "group_iot"), on("lan.30", "group_iot")]);
+        assert_eq!(inet.rules[3][0], is(meta("iifname"), json!("lan")), "on the LAN untagged, by hardware address");
+        let bridge = table(&ruleset, Family::Bridge);
+        let tagged = |vlan: u16, chain: &str| vec![vlan_id(vlan), ct_state_new(), jump(chain)];
+        assert_eq!(chain(bridge, "prerouting").rules[..1], [tagged(10, "group_home")]);
+        let to_vlan = vec![vlan_id(20), jump("to_iot")];
+        assert!(chain(bridge, "forward").rules.contains(&to_vlan), "to a device on IoT's VLAN, IoT's rules");
+    }
+
+    #[test]
+    fn every_group_vlan_is_on_the_lan_side_and_its_dns_to_the_box_lands_on_its_own_address() {
+        let ruleset = ruleset(Some("wp1"), &vlans(), &reachability()).unwrap();
+
+        let inet = table(&ruleset, Family::Inet);
+        let lan_side = json!({"set": ["lan", "lan.10", "lan.20", "lan.30"]});
+        assert_eq!(chain(inet, "input").rules[2][0], is(meta("iifname"), lan_side.clone()), "DNS, DHCP and mDNS");
+        let routed = &chain(inet, "forward").rules[1];
+        assert_eq!(routed[..2], [is(meta("iifname"), lan_side.clone()), is(meta("oifname"), lan_side)]);
+        let own = chain(inet, OWN_LISTENER);
+        assert_eq!(own.rules.len(), 2);
+        assert_eq!(own.rules[0][0], is(meta("iifname"), json!({"set": ["lan.10", "lan.20", "lan.30"]})));
+        assert_eq!(own.rules[0].last(), Some(&json!({"redirect": null})));
+        let plain = super::ruleset(Some("wp1"), &LanSide::default(), &reachability()).unwrap();
+        assert!(!table(&plain, Family::Inet).chains.iter().any(|c| c.name == OWN_LISTENER), "none without VLANs");
     }
 }

@@ -146,16 +146,23 @@ async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
         if Instant::now() > deadline {
             return Err(format!("the networks area didn't converge: {}", differences.join("; ")));
         }
-        let unmanaged: Vec<&str> = seen
+        let mislaid = readback::vlans(os, &seen);
+        let mut unmanaged: Vec<&str> = seen
             .networkd
             .iter()
             .filter(|l| {
                 os.networkd.links.get(&l.name).is_some_and(|ours| l.state == "unmanaged" || by_another(l, ours))
             })
             .map(|l| l.name.as_str())
+            .chain(mislaid.iter().map(|(link, _)| link.as_str()).filter(|l| os.networkd.links.contains_key(*l)))
             .collect();
+        unmanaged.sort_unstable();
+        unmanaged.dedup();
         if !unmanaged.is_empty() && nudged.elapsed() > Duration::from_secs(1) {
-            tracing::info!("networkd left {} unmanaged or by another file: reconfiguring", unmanaged.join(", "));
+            tracing::info!(
+                "networkd left {} unmanaged, by another file or with other VLANs: reconfiguring",
+                unmanaged.join(", ")
+            );
             networkd::reconfigure(&unmanaged).await?;
             nudged = Instant::now();
         }

@@ -52,6 +52,10 @@ pub struct Seen {
     pub networkd: Vec<networkd::Link>,
     /// Each file in networkd's runtime directory, by its name.
     pub files: BTreeMap<String, String>,
+    /// Whether the bridge filters by VLAN (`ip -d -j link show`).
+    pub vlan_filtering: bool,
+    /// The VLANs each bridge port carries, the bridge itself too, by its name (`bridge -j vlan show`).
+    pub vlans: BTreeMap<String, Vec<ip::Membership>>,
 }
 
 /// How the networks area differs from `os`, in the HAL's words; empty when it doesn't.
@@ -98,6 +102,7 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
             (false, Some(master)) => differences.push(format!("{port} is in the bridge {master}")),
         }
     }
+    differences.extend(vlans(os, seen).into_iter().map(|(_, difference)| difference));
 
     for (name, link) in &os.networkd.links {
         let file = format!("{DIRECTORY}/{}", link.file);
@@ -132,6 +137,57 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
     differences
 }
 
+/// How the bridge's VLANs differ from `os`, each difference with the link networkd puts it right on
+/// when it configures that link again: the bridge filters by VLAN; it carries VLAN 1 untagged and
+/// every group VLAN tagged, up to the group VLAN's device, which holds only the appliance's address
+/// in the group's subnet; every served port in it carries VLAN 1 untagged, and a trunk every group
+/// VLAN tagged too, and no other port any. A port not in the bridge yet is [`networks`]'s.
+pub fn vlans(os: &Os, seen: &Seen) -> Vec<(String, String)> {
+    let mut differences = Vec::new();
+    if !seen.links.iter().any(|l| l.name == BRIDGE) {
+        return differences;
+    }
+    if !seen.vlan_filtering {
+        differences.push((BRIDGE.to_string(), format!("the bridge {BRIDGE} doesn't filter by VLAN")));
+    }
+    let in_the_bridge = seen.links.iter().filter(|l| l.master.as_deref() == Some(BRIDGE)).map(|l| l.name.as_str());
+    let ports = in_the_bridge.filter(|name| os.bridge.members.contains(*name));
+    for link in std::iter::once(BRIDGE).chain(ports) {
+        let (carried, expected) = (seen.vlans.get(link).cloned().unwrap_or_default(), carries(os, link));
+        if carried != expected {
+            let list = |vlans: &[ip::Membership]| match vlans {
+                [] => "no VLAN".to_string(),
+                _ => vlans.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+            };
+            differences.push((link.to_string(), format!("{link} carries {}, not {}", list(&carried), list(&expected))));
+        }
+    }
+    for vlan in &os.bridge.vlans {
+        let device = crate::render::networkd::vlan_interface(vlan.id);
+        let expected = [(vlan.address.address, vlan.address.prefix)];
+        match seen.links.iter().find(|l| l.name == device) {
+            None => differences.push((BRIDGE.to_string(), format!("there is no VLAN device {device}"))),
+            Some(link) if link.ipv4 != expected => differences.push((
+                device.clone(),
+                format!("{device} holds {}, not only {}", addresses(&link.ipv4), addresses(&expected)),
+            )),
+            Some(_) => {}
+        }
+    }
+    differences
+}
+
+/// The VLANs `link` should carry, the bridge or a served port in it: VLAN 1 untagged, and every
+/// group VLAN tagged on the bridge itself and on a trunk.
+fn carries(os: &Os, link: &str) -> Vec<ip::Membership> {
+    let mut vlans = vec![ip::Membership { vlan: 1, pvid: true, untagged: true }];
+    if link == BRIDGE || os.bridge.trunks.contains(link) {
+        vlans.extend(os.bridge.vlans.iter().map(|v| ip::Membership { vlan: v.id, pvid: false, untagged: false }));
+    }
+    vlans.sort();
+    vlans
+}
+
 /// As [`networks`], for the drift loop, which reads back at any moment: a link networkd is still on
 /// its way to configuring ([`crate::drift::link_settling`]) is no difference yet, nor is the bridge it
 /// is in or not yet (a port whose NIC just came back), unless it goes by a file that isn't the
@@ -145,6 +201,7 @@ pub fn networks_drifted(os: &Os, seen: &Seen) -> Vec<String> {
             link.network_file.get_or_insert_with(|| format!("{DIRECTORY}/{}", ours.file));
             if let Some(listed) = seen.links.iter_mut().find(|l| l.name == link.name) {
                 listed.master = os.bridge.members.contains(&link.name).then(|| BRIDGE.to_string());
+                seen.vlans.insert(link.name.clone(), carries(os, &link.name));
             }
         }
     }
@@ -222,6 +279,12 @@ mod tests {
             links: ip::links(include_str!("../../testdata/ip-addr.json")).unwrap(),
             networkd: networkd::links(include_str!("../../testdata/networkctl-status.json")).unwrap(),
             files: os.networkd.files.clone(),
+            vlan_filtering: true,
+            vlans: ip::bridge_vlans(
+                r#"[{"ifname":"lan","vlans":[{"vlan":1,"flags":["PVID","Egress Untagged"]}]},
+                    {"ifname":"wp2","vlans":[{"vlan":1,"flags":["PVID","Egress Untagged"]}]}]"#,
+            )
+            .unwrap(),
         };
         (os, seen)
     }
@@ -269,8 +332,12 @@ mod tests {
         assert!(membership.contains(&"wp3 isn't in the bridge lan".to_string()), "{membership:?}");
         assert_eq!(address, ["the bridge holds 192.168.37.1/24, not only 192.168.38.1/24"]);
         let mut grouped = desired(Some(1), &[2]);
-        grouped.networks.groups =
-            vec![wrenway_hal::GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24 }];
+        grouped.networks.groups = vec![wrenway_hal::GroupNetwork {
+            id: "home".into(),
+            address: "192.168.42.1".into(),
+            prefix: 24,
+            vlan: None,
+        }];
         let grouped = render(&grouped, &ports()).unwrap();
         let mut seen = recorded().1;
         seen.files = grouped.networkd.files.clone();
@@ -356,5 +423,50 @@ mod tests {
                 "/run/systemd/network/50-by-hand.network isn't the HAL's",
             ]
         );
+    }
+
+    #[test]
+    fn a_port_with_other_vlans_a_bridge_that_doesnt_filter_and_a_missing_vlan_device_differ() {
+        let (_, mut seen) = recorded();
+        let mut trunked = desired(Some(1), &[2]);
+        trunked.networks.groups = vec![wrenway_hal::GroupNetwork {
+            id: "home".into(),
+            address: "192.168.42.1".into(),
+            prefix: 24,
+            vlan: Some(10),
+        }];
+        trunked.networks.trunks = vec![2];
+        let os = render(&trunked, &ports()).unwrap();
+        seen.files = os.networkd.files.clone();
+        seen.links.iter_mut().find(|l| l.name == "lan").unwrap().ipv4.push(("192.168.42.1".parse().unwrap(), 24));
+        seen.vlan_filtering = false;
+
+        let mislaid = vlans(&os, &seen);
+
+        assert_eq!(
+            mislaid,
+            [
+                ("lan".to_string(), "the bridge lan doesn't filter by VLAN".to_string()),
+                ("lan".to_string(), "lan carries 1 (PVID, untagged), not 1 (PVID, untagged), 10".to_string()),
+                ("wp2".to_string(), "wp2 carries 1 (PVID, untagged), not 1 (PVID, untagged), 10".to_string()),
+                ("lan".to_string(), "there is no VLAN device lan.10".to_string()),
+            ]
+        );
+        seen.vlan_filtering = true;
+        let carried = ip::bridge_vlans(include_str!("../../testdata/bridge-vlan.json")).unwrap();
+        seen.vlans = carried
+            .into_iter()
+            .map(|(link, vlans)| (link, vlans.into_iter().filter(|v| v.vlan != 20).collect()))
+            .collect();
+        let mut device = seen.links.iter().find(|l| l.name == "wp3").unwrap().clone();
+        (device.name, device.master, device.ipv4) =
+            ("lan.10".into(), None, vec![("192.168.42.1".parse().unwrap(), 24)]);
+        seen.links.push(device);
+        let mut networkd = seen.networkd[0].clone();
+        networkd.name = "lan.10".into();
+        networkd.state = "configured".into();
+        networkd.network_file = Some(format!("{DIRECTORY}/11-wrenway-lan.10.network"));
+        seen.networkd.push(networkd);
+        assert_eq!(networks(&os, &seen), Vec::<String>::new());
     }
 }

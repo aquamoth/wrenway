@@ -1,4 +1,5 @@
-//! dnsmasq's configuration: the DHCP server on the LAN bridge, and nothing else.
+//! dnsmasq's configuration: the DHCP server on the LAN bridge and the group VLANs' devices, and
+//! nothing else.
 //!
 //! dnsmasq runs as `wrenway-dnsmasq.service` (the image's unit), which reads only this file and the
 //! hosts file it names ([`HOSTS`]). Its shape is locked down: DHCPv4 only, with DNS off (`port=0`,
@@ -8,24 +9,36 @@
 //! they survive a reboot.
 //!
 //! It serves the rest of the LAN subnet, around the appliance's own address, with dnsmasq's normal
-//! lease time (an hour), and names the appliance as the router and the DNS server. It is
-//! authoritative on the LAN, so a device that asks for an address from before a move of the LAN
-//! subnet is told no at once, and asks again.
+//! lease time (an hour). It names the appliance as the router and the DNS server, at its address in
+//! the subnet a device is served from (`0.0.0.0`, which dnsmasq takes for its own address there).
+//! It is authoritative on the LAN, so a device that asks for an address from before a move of the
+//! LAN subnet, or from another network, is told no at once, and asks again.
 //!
 //! **The group subnets** share the bridge with the LAN subnet, each a secondary address of it, so one
 //! dnsmasq serves them all and picks the range by tags (dnsmasq(8), "The tag system"): each device
 //! the DHCP area serves from its group's subnet is a line of the hosts file, which sets its group's
 //! tag (`group-<id>`); a host that matches a line is `known` to dnsmasq. Each group subnet's range
-//! and its router and DNS server (the appliance's address there) go with its tag, and the LAN
-//! subnet's range only to a device that isn't `known`. dnsmasq reads the configuration only when it
-//! starts, so the group subnets, which change seldom, restart it; the hosts file, which changes with
-//! every move between groups, it reads again on SIGHUP.
+//! goes with its tag, and the LAN subnet's range only to a device that isn't `known`.
+//!
+//! **A group VLAN's device** holds the appliance's address in its group's subnet, so a request that
+//! comes in on it can only be served from that subnet; dnsmasq tags each request with the interface
+//! it came in on, and the group subnet's range goes with that tag too (`tag:lan.<id>`). So a device
+//! on a group VLAN gets its address in the VLAN's group's subnet whatever its hardware address: the
+//! switch or the access point put it there.
+//!
+//! dnsmasq reads the configuration only when it starts, so the group subnets and VLANs, which
+//! change seldom, restart it; the hosts file, which changes with every move between groups, it reads
+//! again on SIGHUP.
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 
 use wrenway_hal::Dhcp;
 
-use super::{BRIDGE, networkd::Lan, nftables::hardware_address};
+use super::{
+    BRIDGE,
+    networkd::{Lan, Vlan, vlan_interface},
+    nftables::hardware_address,
+};
 
 /// The configuration file, in the HAL's runtime directory, as the unit names it.
 pub const CONFIG: &str = "/run/wrenway-hal/dnsmasq.conf";
@@ -43,33 +56,32 @@ pub const UNIT: &str = "wrenway-dnsmasq.service";
 /// subnet, never from the LAN subnet.
 const KNOWN: &str = "known";
 
-/// The configuration for the LAN at `lan` (a prefix from 1 to 30, as the renderer checks first) and
-/// the group subnets in `groups`, each with its group's id.
-pub fn config(lan: &Lan, groups: &[(String, Lan)]) -> String {
+/// The configuration for the LAN at `lan` (a prefix from 1 to 30, as the renderer checks first),
+/// the group subnets in `groups` and the group VLANs in `vlans`, each with its group's id.
+pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)]) -> String {
     let mut text = String::from(
-        "# Written by the Wrenway HAL: the DHCP server on the LAN bridge. Anything else here is\n\
-         # drift, which the HAL puts back.\n",
+        "# Written by the Wrenway HAL: the DHCP server on the LAN bridge and the group VLANs. Anything\n\
+         # else here is drift, which the HAL puts back.\n",
     );
     text.push_str(&format!("port=0\ninterface={BRIDGE}\n"));
+    for (_, vlan) in vlans {
+        text.push_str(&format!("interface={}\n", vlan_interface(vlan.id)));
+    }
     // The LAN subnet, only for a device the hosts file doesn't name.
     for range in ranges(lan) {
         text.push_str(&format!("dhcp-range=tag:!{KNOWN},{range}\n"));
     }
-    text.push_str(&format!(
-        "dhcp-option=option:router,{address}\n\
-         dhcp-option=option:dns-server,{address}\n",
-        address = lan.address
-    ));
+    // The appliance, at its address in the subnet the device is served from.
+    text.push_str("dhcp-option=option:router,0.0.0.0\ndhcp-option=option:dns-server,0.0.0.0\n");
     for (id, group) in groups {
-        let tag = tag(id);
         for range in ranges(group) {
-            text.push_str(&format!("dhcp-range=tag:{tag},{range}\n"));
+            text.push_str(&format!("dhcp-range=tag:{},{range}\n", tag(id)));
         }
-        text.push_str(&format!(
-            "dhcp-option=tag:{tag},option:router,{address}\n\
-             dhcp-option=tag:{tag},option:dns-server,{address}\n",
-            address = group.address
-        ));
+    }
+    for (_, vlan) in vlans {
+        for range in ranges(&vlan.address) {
+            text.push_str(&format!("dhcp-range=tag:{},{range}\n", vlan_interface(vlan.id)));
+        }
     }
     text.push_str(&format!(
         "dhcp-authoritative\n\
@@ -147,19 +159,16 @@ pub fn host_lines(text: &str) -> Vec<&str> {
 }
 
 /// Whether serving `rendered` where dnsmasq served `on_disk` moves the LAN: the range it hands out
-/// from the LAN subnet, or the appliance's address it names as the router and the DNS server there,
-/// is another. A lease from before then names addresses a device can no longer use. With no file
-/// before, dnsmasq has served nobody since the box booted, so nothing moves. The group subnets
+/// from the LAN subnet is another, which it is whenever the subnet or the appliance's address in it
+/// is. A lease from before then names addresses a device can no longer use. With no file before,
+/// dnsmasq has served nobody since the box booted, so nothing moves. The group subnets and VLANs
 /// aren't the LAN: a new one moves nobody, since nobody was served from it.
 pub fn moves(on_disk: Option<&str>, rendered: &str) -> bool {
-    let lan = |text: &str| -> Vec<(String, String)> {
+    let lan = |text: &str| -> Vec<String> {
         settings(text)
             .into_iter()
-            .filter(|(key, value)| (key == "dhcp-range" || key == "dhcp-option") && !value.starts_with("tag:group-"))
-            .map(|(key, value)| {
-                let value = value.strip_prefix(&format!("tag:!{KNOWN},")).map(str::to_string).unwrap_or(value);
-                (key, value)
-            })
+            .filter(|(key, value)| key == "dhcp-range" && (value.starts_with("tag:!") || !value.starts_with("tag:")))
+            .map(|(_, value)| value.strip_prefix(&format!("tag:!{KNOWN},")).map(str::to_string).unwrap_or(value))
             .collect()
     };
     on_disk.is_some_and(|before| lan(before) != lan(rendered))
@@ -174,14 +183,16 @@ mod tests {
     }
 
     fn lan(address: &str, prefix: u8) -> String {
-        config(&subnet(address, prefix), &[])
+        config(&subnet(address, prefix), &[], &[])
     }
 
-    /// The LAN at 192.168.37.1, with Home's subnet at 192.168.42.0/24 and Visitors' at 192.168.43.0/24.
+    /// The LAN at 192.168.37.1, with Home's subnet at 192.168.42.0/24 and Visitors' at 192.168.43.0/24, and
+    /// Home's VLAN 10.
     fn with_groups() -> String {
         let groups =
             [("home".to_string(), subnet("192.168.42.1", 24)), ("visitors".to_string(), subnet("192.168.43.1", 24))];
-        config(&subnet("192.168.37.1", 24), &groups)
+        let vlans = [("home".to_string(), Vlan { id: 10, address: subnet("192.168.42.1", 24) })];
+        config(&subnet("192.168.37.1", 24), &groups, &vlans)
     }
 
     fn values<'a>(settings: &'a [(String, String)], key: &str) -> Vec<&'a str> {
@@ -189,12 +200,12 @@ mod tests {
     }
 
     #[test]
-    fn it_serves_the_rest_of_the_lan_subnet_on_the_bridge_naming_the_appliance_the_router() {
+    fn it_serves_the_rest_of_the_lan_subnet_on_the_bridge_naming_the_appliance_there_the_router() {
         let settings = settings(&lan("192.168.37.1", 24));
 
         assert_eq!(values(&settings, "interface"), ["lan"]);
         assert_eq!(values(&settings, "dhcp-range"), ["tag:!known,192.168.37.2,192.168.37.254,255.255.255.0"]);
-        assert_eq!(values(&settings, "dhcp-option"), ["option:router,192.168.37.1", "option:dns-server,192.168.37.1"]);
+        assert_eq!(values(&settings, "dhcp-option"), ["option:router,0.0.0.0", "option:dns-server,0.0.0.0"]);
         assert_eq!(values(&settings, "dhcp-leasefile"), ["/var/lib/misc/dnsmasq.leases"]);
     }
 
@@ -240,27 +251,23 @@ mod tests {
     }
 
     #[test]
-    fn each_group_subnet_is_served_to_its_groups_tag_naming_the_appliance_there_and_the_lan_only_to_the_unknown() {
+    fn each_group_subnet_is_served_to_its_groups_tag_and_its_vlan_and_the_lan_only_to_the_unknown() {
         let settings = settings(&with_groups());
 
+        assert_eq!(values(&settings, "interface"), ["lan", "lan.10"]);
         assert_eq!(
             values(&settings, "dhcp-range"),
             [
                 "tag:!known,192.168.37.2,192.168.37.254,255.255.255.0",
                 "tag:group-home,192.168.42.2,192.168.42.254,255.255.255.0",
                 "tag:group-visitors,192.168.43.2,192.168.43.254,255.255.255.0",
+                "tag:lan.10,192.168.42.2,192.168.42.254,255.255.255.0",
             ]
         );
         assert_eq!(
             values(&settings, "dhcp-option"),
-            [
-                "option:router,192.168.37.1",
-                "option:dns-server,192.168.37.1",
-                "tag:group-home,option:router,192.168.42.1",
-                "tag:group-home,option:dns-server,192.168.42.1",
-                "tag:group-visitors,option:router,192.168.43.1",
-                "tag:group-visitors,option:dns-server,192.168.43.1",
-            ]
+            ["option:router,0.0.0.0", "option:dns-server,0.0.0.0"],
+            "the appliance, wherever the device is served from"
         );
         assert_eq!(values(&settings, "dhcp-hostsfile"), ["/run/wrenway-hal/dnsmasq.hosts"]);
     }
