@@ -292,11 +292,17 @@ async fn no_hal_on_the_socket_is_unreachable() {
 }
 
 #[tokio::test]
-async fn the_hal_gets_the_whole_networks_area_the_wan_the_lan_and_the_group_subnets() {
+async fn the_hal_gets_the_whole_networks_area_the_wan_the_lan_the_group_subnets_and_the_trunks() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
-    let home = GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24 };
-    let desired = Networks { wan: Some(2), lan_address: "192.168.37.1".into(), lan_prefix: 24, groups: vec![home] };
+    let home = GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24, vlan: Some(10) };
+    let desired = Networks {
+        wan: Some(2),
+        lan_address: "192.168.37.1".into(),
+        lan_prefix: 24,
+        groups: vec![home],
+        trunks: vec![3],
+    };
 
     served.client().apply_networks(desired.clone()).await.unwrap();
 

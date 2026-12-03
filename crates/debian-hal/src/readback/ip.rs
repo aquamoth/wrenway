@@ -1,5 +1,7 @@
-//! What `ip -j` lists: the routing rules (`ip -j -N rule show`), and each link with its bridge and
-//! its IPv4 addresses (`ip -j address show`). Only the compared fields are kept.
+//! What `ip -j` and `bridge -j` list: the routing rules (`ip -j -N rule show`), each link with its
+//! bridge and its IPv4 addresses (`ip -j address show`), whether the bridge filters by VLAN (`ip -d -j
+//! link show`), and the VLANs each of its ports carries (`bridge -j vlan show`). Only the compared
+//! fields are kept.
 
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
@@ -132,6 +134,70 @@ pub fn links(json: &str) -> Result<Vec<Link>, String> {
         .collect()
 }
 
+/// A VLAN a bridge's port carries, as `bridge -j vlan show` lists it: its ID, whether untagged frames
+/// that come in on the port are put on it (its PVID), and whether it goes out untagged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Membership {
+    pub vlan: u16,
+    pub pvid: bool,
+    pub untagged: bool,
+}
+
+impl std::fmt::Display for Membership {
+    /// `1 (PVID, untagged)`, or `10` for a VLAN carried tagged.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let flags: Vec<&str> = [(self.pvid, "PVID"), (self.untagged, "untagged")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
+        match flags.is_empty() {
+            true => write!(f, "{}", self.vlan),
+            false => write!(f, "{} ({})", self.vlan, flags.join(", ")),
+        }
+    }
+}
+
+/// The VLANs each bridge port (the bridge itself too) carries, by its name, from `bridge -j vlan
+/// show`: a range (`vlanEnd`) as each VLAN in it.
+pub fn bridge_vlans(json: &str) -> Result<BTreeMap<String, Vec<Membership>>, String> {
+    #[derive(Deserialize)]
+    struct Port {
+        ifname: String,
+        #[serde(default)]
+        vlans: Vec<Vlan>,
+    }
+    #[derive(Deserialize)]
+    struct Vlan {
+        vlan: u16,
+        #[serde(rename = "vlanEnd")]
+        end: Option<u16>,
+        #[serde(default)]
+        flags: Vec<String>,
+    }
+    let ports: Vec<Port> = serde_json::from_str(json).map_err(|e| format!("bridge vlan's listing: {e}"))?;
+    Ok(ports
+        .into_iter()
+        .map(|port| {
+            let mut vlans: Vec<Membership> = port
+                .vlans
+                .iter()
+                .flat_map(|v| {
+                    let pvid = v.flags.iter().any(|f| f == "PVID");
+                    let untagged = v.flags.iter().any(|f| f == "Egress Untagged");
+                    (v.vlan..=v.end.unwrap_or(v.vlan)).map(move |vlan| Membership { vlan, pvid, untagged })
+                })
+                .collect();
+            vlans.sort();
+            (port.ifname, vlans)
+        })
+        .collect())
+}
+
+/// Whether the bridge `ip -d -j link show` lists filters by VLAN.
+pub fn vlan_filtering(json: &str) -> Result<bool, String> {
+    let listed: Value = serde_json::from_str(json).map_err(|e| format!("ip link's listing: {e}"))?;
+    Ok(listed[0]["linkinfo"]["info_data"]["vlan_filtering"].as_u64() == Some(1))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +270,18 @@ mod tests {
                 link(6, "lan", "02:00:00:00:00:06", None, &[("192.168.37.1", 24)]),
             ]
         );
+    }
+
+    #[test]
+    fn each_bridge_port_reads_with_the_vlans_it_carries_and_a_range_as_each_vlan_in_it() {
+        let vlans = bridge_vlans(include_str!("../../testdata/bridge-vlan.json")).unwrap();
+        let ranged = bridge_vlans(r#"[{"ifname":"wp2","vlans":[{"vlan":10,"vlanEnd":12}]}]"#).unwrap();
+
+        let lan = Membership { vlan: 1, pvid: true, untagged: true };
+        let tagged = |vlan| Membership { vlan, pvid: false, untagged: false };
+        assert_eq!(vlans["wp2"], [lan, tagged(10), tagged(20)]);
+        assert_eq!(vlans["wp3"], [lan]);
+        assert_eq!(ranged["wp2"], [tagged(10), tagged(11), tagged(12)]);
+        assert_eq!(lan.to_string(), "1 (PVID, untagged)");
     }
 }

@@ -23,6 +23,8 @@
 //!   tell whether another router is there.
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
 //!   to make managed or forget.
+//! - [`host_routes`]: the devices the box reaches through a group VLAN's device, each by a route of
+//!   its own, since the bridge holds the subnet they share.
 //! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
 //!   lets the HAL hear only someone new, or someone who moved.
 //! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
@@ -70,6 +72,7 @@ pub mod drift;
 pub mod events;
 pub mod hal;
 pub mod hearing;
+pub mod host_routes;
 pub mod install;
 pub mod interfaces;
 pub mod internet;

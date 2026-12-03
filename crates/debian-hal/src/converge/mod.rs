@@ -25,6 +25,7 @@
 //! [`bounce`] drops the served ports' links for a moment, once the LAN has moved, so that a device
 //! cabled to the box asks for an address in the new subnet.
 
+pub mod avahi;
 pub mod dnsmasq;
 pub mod networkd;
 pub mod nftables;
@@ -160,16 +161,38 @@ async fn settled(os: &Os, deadline: Instant) -> Result<(), String> {
         if Instant::now() > deadline {
             return Err(format!("the networks area didn't converge: {}", differences.join("; ")));
         }
-        let unmanaged: Vec<&str> = seen
+        // A VLAN a port carries no more, which networkd leaves: deleted at once.
+        let extra = readback::extra_vlans(os, &seen);
+        if !extra.is_empty() {
+            let batch: String = extra
+                .iter()
+                .map(|(link, vlan)| match link.as_str() {
+                    crate::render::BRIDGE => format!("vlan del dev {link} vid {vlan} self\n"),
+                    _ => format!("vlan del dev {link} vid {vlan}\n"),
+                })
+                .collect();
+            tracing::info!("taking VLANs off the bridge's ports: {}", batch.trim().replace('\n', "; "));
+            tools::run_with_input("bridge", &["-force", "-batch", "-"], Some(&batch)).await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        let mislaid = readback::vlans(os, &seen);
+        let mut unmanaged: Vec<&str> = seen
             .networkd
             .iter()
             .filter(|l| {
                 os.networkd.links.get(&l.name).is_some_and(|ours| l.state == "unmanaged" || by_another(l, ours))
             })
             .map(|l| l.name.as_str())
+            .chain(mislaid.iter().map(|(link, _)| link.as_str()).filter(|l| os.networkd.links.contains_key(*l)))
             .collect();
+        unmanaged.sort_unstable();
+        unmanaged.dedup();
         if !unmanaged.is_empty() && nudged.elapsed() > Duration::from_secs(1) {
-            tracing::info!("networkd left {} unmanaged or by another file: reconfiguring", unmanaged.join(", "));
+            tracing::info!(
+                "networkd left {} unmanaged, by another file or with other VLANs: reconfiguring",
+                unmanaged.join(", ")
+            );
             networkd::reconfigure(&unmanaged).await?;
             nudged = Instant::now();
         }

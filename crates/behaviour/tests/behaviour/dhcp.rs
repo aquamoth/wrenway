@@ -11,7 +11,7 @@ use wrenway_hal::{Dhcp, Hal, Lease, Networks};
 const LAN: &str = "192.168.37.1";
 
 fn networks(lan_address: &str) -> Networks {
-    Networks { wan: Some(1), lan_address: lan_address.into(), lan_prefix: 24, groups: vec![] }
+    Networks { wan: Some(1), lan_address: lan_address.into(), lan_prefix: 24, groups: vec![], trunks: vec![] }
 }
 
 /// Whether `address` is in the /24 of `lan`, and isn't the appliance's own.

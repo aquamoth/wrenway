@@ -1,0 +1,1 @@
+[{"ifname":"lan","vlans":[{"vlan":1,"flags":["PVID","Egress Untagged"]},{"vlan":10},{"vlan":20}]},{"ifname":"wp2","vlans":[{"vlan":1,"flags":["PVID","Egress Untagged"]},{"vlan":10},{"vlan":20}]},{"ifname":"wp3","vlans":[{"vlan":1,"flags":["PVID","Egress Untagged"]}]}]

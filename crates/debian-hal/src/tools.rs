@@ -63,13 +63,25 @@ pub fn networkd_files() -> Result<BTreeMap<String, String>, String> {
     Ok(files)
 }
 
-/// What the tools list now, for the networks area's readback.
+/// What the tools list now, for the networks area's readback. Before networkd first made the bridge
+/// it filters nothing and nothing is in it.
 pub async fn seen() -> Result<Seen, String> {
+    let links = ip::links(&run("ip", &["-j", "address", "show"]).await?)?;
+    let bridged = links.iter().any(|l| l.name == crate::render::BRIDGE);
+    let (vlan_filtering, vlans) = match bridged {
+        true => (
+            ip::vlan_filtering(&run("ip", &["-d", "-j", "link", "show", "dev", crate::render::BRIDGE]).await?)?,
+            ip::bridge_vlans(&run("bridge", &["-j", "vlan", "show"]).await?)?,
+        ),
+        false => (false, BTreeMap::new()),
+    };
     Ok(Seen {
         rules: ip::rules(&run("ip", &["-j", "-N", "rule", "show"]).await?)?,
-        links: ip::links(&run("ip", &["-j", "address", "show"]).await?)?,
+        links,
         networkd: networkd_links().await?,
         files: networkd_files()?,
+        vlan_filtering,
+        vlans,
     })
 }
 

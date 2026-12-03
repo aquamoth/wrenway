@@ -82,6 +82,11 @@ impl Testbed {
         .await;
     }
 
+    /// Someone takes the VLAN `vlan` off `port` by hand, behind the HAL's back, as a trunk's is.
+    pub async fn take_vlan_off_by_hand(&self, port: u32, vlan: u16) {
+        self.run(&format!("bridge vlan del dev wp{port} vid {vlan}")).await;
+    }
+
     /// Someone flushes the whole firewall by hand, behind the HAL's back: `nft flush ruleset`.
     pub async fn flush_firewall_by_hand(&self) {
         self.run("nft flush ruleset").await;

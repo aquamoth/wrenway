@@ -53,9 +53,15 @@ pub(super) fn household(home: &[&str], iot: &[&str], visitors: &[&str], paused: 
 pub(super) async fn the_box(bed: &Testbed, core: &Core, reachability: Reachability) -> String {
     bed.plug_isp(1).await;
     core.connect().await.unwrap();
-    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] })
-        .await
-        .unwrap();
+    core.apply_networks(Networks {
+        wan: Some(1),
+        lan_address: LAN.into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+    })
+    .await
+    .unwrap();
     core.apply_reachability(reachability).await.expect("the reachability area converges");
     core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
     bed.serve_as_core().await;
@@ -265,7 +271,7 @@ async fn a_reapply_of_the_same_state_or_a_restart_of_the_hal_changes_nothing() {
     let mut laptops_download = bed.connect(&laptop, &format!("{INTERNET}:7")).await;
     let mut laptops_session = bed.connect(&laptop, &format!("{LAN}:443")).await;
     assert!(laptops_download.exchange("first").await.is_ok());
-    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] };
+    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };
     let still_paused = |when: &'static str| {
         vec![(&tablet, when, tcp(format!("{INTERNET}:7")), false), (&laptop, when, tcp(format!("{INTERNET}:7")), true)]
     };

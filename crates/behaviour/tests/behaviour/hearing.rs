@@ -39,7 +39,15 @@ async fn the_box() -> (Testbed, Core) {
     let bed = Testbed::start().await;
     let core = bed.core();
     core.connect().await.unwrap();
-    core.apply_networks(Networks { wan: None, lan_address: LAN.into(), lan_prefix: 24, groups: vec![] }).await.unwrap();
+    core.apply_networks(Networks {
+        wan: None,
+        lan_address: LAN.into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+    })
+    .await
+    .unwrap();
     core.apply_dhcp(Dhcp { ports: vec![1, 2, 3], ..Dhcp::default() }).await.unwrap();
     (bed, core)
 }

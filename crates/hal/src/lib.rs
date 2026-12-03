@@ -34,7 +34,10 @@
 //!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` with the
 //!   address it was asked at: the appliance's address in the asking device's own subnet.
 //! - **An mDNS responder** answers `router.local` on the LAN, with the appliance's addresses there
-//!   (the asking device picks the one in its own subnet), and never on the WAN.
+//!   (the asking device picks the one in its own subnet), and on each group VLAN, with the
+//!   appliance's address in its group's subnet, and never on the WAN.
+//! - **On a group VLAN, DNS to the appliance lands on its address there**, whichever of its
+//!   addresses a device asked, so the resolver answers it as its group's.
 //! - **Traffic between the LAN's subnets is routed** through the appliance, never redirected: the
 //!   appliance sends no ICMP redirect that would have a device bypass it.
 //! - **Presence counts only confirmed neighbours** ([`Presence`]): a hardware address the box only
@@ -78,7 +81,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 19;
+pub const CONTRACT_VERSION: u32 = 20;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

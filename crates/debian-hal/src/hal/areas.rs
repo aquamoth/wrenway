@@ -68,8 +68,9 @@ pub(super) enum Target<'a> {
     Firewall(&'a render::nftables::Ruleset),
     /// The HTBs.
     Shaping(&'a render::rate_limits::Shaping),
-    /// Unbound on the LAN address, forwarding to the WAN lease's DNS servers.
-    Resolver(render::unbound::Unbound),
+    /// The names: Unbound on the LAN address, forwarding to the WAN lease's DNS servers, and
+    /// avahi-daemon's file, answering `router.local` on the LAN side.
+    Resolver(render::unbound::Unbound, String),
 }
 
 /// What `part` converges to in `os`, rendered for `areas`: none until the areas it needs have been
@@ -84,7 +85,7 @@ pub(super) fn target<'a>(part: Part, areas: &Areas, os: &'a Os) -> Result<Option
         Part::Firewall => os.firewall.as_ref().map(Target::Firewall),
         // Rendered once the rate limits area has been handed.
         Part::Shaping => os.shaping.as_ref().map(Target::Shaping),
-        Part::Resolver => resolver(areas)?.map(Target::Resolver),
+        Part::Resolver => resolver(areas)?.map(|(unbound, avahi)| Target::Resolver(unbound, avahi)),
     })
 }
 
@@ -121,10 +122,12 @@ impl DebianHal {
             }
             Target::Firewall(firewall) => converge::firewall(firewall, &mut areas.converged).await.map_err(failed),
             Target::Shaping(shaping) => converge::shaping(shaping).await.map_err(failed),
-            Target::Resolver(unbound) => {
+            Target::Resolver(unbound, avahi) => {
                 let converged = converge::unbound::converge(unbound).await.map_err(failed);
                 note_invocation(&mut areas.invocations, render::unbound::UNIT).await;
-                converged
+                let answering = converge::avahi::converge(avahi).await.map_err(failed);
+                note_invocation(&mut areas.invocations, render::avahi::UNIT).await;
+                converged.and(answering)
             }
         }
     }
@@ -133,7 +136,7 @@ impl DebianHal {
     /// forwarding to the WAN lease's DNS servers. It needs nothing else rendered.
     pub(super) async fn converge_resolver(&self, areas: &mut Areas) -> Result<(), HalError> {
         match resolver(areas)? {
-            Some(unbound) => self.converge_target(&Target::Resolver(unbound), areas).await,
+            Some((unbound, avahi)) => self.converge_target(&Target::Resolver(unbound, avahi), areas).await,
             None => Ok(()),
         }
     }
@@ -274,14 +277,18 @@ impl DebianHal {
     }
 }
 
-/// The resolver for `areas`, once the networks area has been handed: Unbound on the LAN address and
-/// the appliance's address in each group subnet, forwarding to the WAN lease's DNS servers.
-pub(super) fn resolver(areas: &Areas) -> Result<Option<render::unbound::Unbound>, HalError> {
+/// The names for `areas`, once the networks area has been handed: Unbound on the LAN address and
+/// the appliance's address in each group subnet, forwarding to the WAN lease's DNS servers; and
+/// avahi-daemon's file, answering on the bridge and each group VLAN's device.
+pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound, String)>, HalError> {
     let Some(networks) = &areas.networks else { return Ok(None) };
     let lan = render::lan(networks).map_err(HalError::Failed)?;
     let groups = render::group_subnets(networks).map_err(HalError::Failed)?;
     let groups: Vec<(String, Ipv4Addr)> = groups.into_iter().map(|(id, group)| (id, group.address)).collect();
-    Ok(Some(render::unbound::render(lan.address, &groups, &areas.forwarders)))
+    let vlans = render::group_vlans(networks).map_err(HalError::Failed)?;
+    let lan_side = render::nftables::LanSide::of(&vlans);
+    let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
+    Ok(Some((unbound, render::avahi::config(&lan_side.interfaces()))))
 }
 
 /// Remembers the run `unit` is in now, after the HAL converged it.

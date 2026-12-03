@@ -12,7 +12,7 @@ use wrenway_hal::{Dhcp, Hal, Networks, Observation, UpstreamLease};
 const LAN: &str = "192.168.37.1";
 
 fn networks(wan: Option<u32>) -> Networks {
-    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![] }
+    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] }
 }
 
 /// Whether `observation` is a report of a lease on `port` that `matches`.

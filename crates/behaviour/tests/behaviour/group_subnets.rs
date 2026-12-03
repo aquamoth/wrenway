@@ -17,27 +17,34 @@ use wrenway_hal::{AccessGroup, Dhcp, DhcpGroup, GroupNetwork, Hal, Networks, Rea
 use crate::networks::LAN;
 
 /// The box's address in Home's subnet, `192.168.42.0/24`.
-const HOME: &str = "192.168.42.1";
+pub const HOME: &str = "192.168.42.1";
 
 /// The box's address in Visitors' subnet, `192.168.43.0/24`.
-const VISITORS: &str = "192.168.43.1";
+pub const VISITORS: &str = "192.168.43.1";
 
 const TABLET: &str = "02:00:00:00:00:01";
 const PHONE: &str = "02:00:00:00:00:02";
 
-/// The LAN subnet the core picked, and Home's and Visitors' subnets, with the WAN on port 1.
-fn networks() -> Networks {
-    let group = |id: &str, address: &str| GroupNetwork { id: id.into(), address: address.into(), prefix: 24 };
+/// The LAN subnet the core picked, and Home's and Visitors' subnets with their VLANs, 10 and 20, with
+/// the WAN on port 1 and no trunk: every device here is on the LAN untagged.
+pub fn networks() -> Networks {
+    let group = |id: &str, address: &str, vlan: u16| GroupNetwork {
+        id: id.into(),
+        address: address.into(),
+        prefix: 24,
+        vlan: Some(vlan),
+    };
     Networks {
         wan: Some(1),
         lan_address: LAN.into(),
         lan_prefix: 24,
-        groups: vec![group("home", HOME), group("visitors", VISITORS)],
+        groups: vec![group("home", HOME, 10), group("visitors", VISITORS, 20)],
+        trunks: vec![],
     }
 }
 
 /// Ports 2 and 3 served, with these devices served from Home's and Visitors' subnets.
-fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
+pub fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
     let group = |id: &str, devices: &[&str]| DhcpGroup {
         id: id.into(),
         devices: devices.iter().map(|d| d.to_string()).collect(),
@@ -46,7 +53,7 @@ fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
 }
 
 /// Home reaches itself and Visitors; Visitors reach nobody, and are the default group.
-fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
+pub fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
     let group = |id: &str, devices: &[&str], reaches: &[&str]| AccessGroup {
         id: id.into(),
         devices: devices.iter().map(|d| d.to_string()).collect(),
@@ -64,7 +71,7 @@ fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
 }
 
 /// Whether `address` is in the /24 the box's `appliance` address is in, and isn't the box's own.
-fn in_subnet_of(address: &str, appliance: &str) -> bool {
+pub fn in_subnet_of(address: &str, appliance: &str) -> bool {
     let (address, appliance): (Ipv4Addr, Ipv4Addr) = (address.parse().unwrap(), appliance.parse().unwrap());
     address.octets()[..3] == appliance.octets()[..3] && address != appliance
 }

@@ -325,7 +325,7 @@ mod tests {
     /// chain on the bridge, nobody throttled.
     fn lab() -> Ruleset {
         let mut ruleset = rendered(&["enp2s0".to_string()].into(), &[]);
-        crate::render::rate_limits::firewall(&mut ruleset, &Default::default());
+        crate::render::rate_limits::firewall(&mut ruleset, &Default::default(), &Default::default());
         ruleset.tables.retain(|t| t.family == Family::Netdev);
         ruleset
     }
