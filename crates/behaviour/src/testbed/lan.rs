@@ -99,6 +99,9 @@ impl Testbed {
     /// server tells it no. [`Testbed::lease`] is the lease it holds now, [`Testbed::renew`] has it
     /// renew at once, as when its renewal time comes, and [`Testbed::link_drops`] says how often its
     /// link went down meanwhile.
+    ///
+    /// When three discovers go unanswered, as while a box busy beside a whole suite starts serving, it
+    /// asks again 3 seconds later (`-A 3`), not busybox's 20, which would outlast a test's wait.
     pub async fn keep_lease(&self, client: &Client) {
         let name = &client.name;
         self.run(&format!(
@@ -110,7 +113,7 @@ impl Testbed {
              EOF\n\
              chmod +x {TESTBED}/lease-{name}\n\
              systemd-run --quiet --unit=wrenway-testbed-lease-{name} \
-               nsenter --net=/run/netns/{name} busybox udhcpc -i eth0 -f -x hostname:{name} -s {TESTBED}/lease-{name}\n\
+               nsenter --net=/run/netns/{name} busybox udhcpc -i eth0 -f -A 3 -x hostname:{name} -s {TESTBED}/lease-{name}\n\
              {}",
             watch_link(name, "eth0", &format!("{TESTBED}/{name}.drops"))
         ))
