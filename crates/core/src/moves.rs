@@ -78,7 +78,7 @@ pub fn bounces(before: Serving, after: Serving, devices: &[SeenDevice], wiring: 
 /// The group subnet each hardware address, lowercase, is served from: the appliance's address in
 /// it, and its prefix. A device listed in a group the networks area doesn't name is served from the
 /// LAN subnet, so it has none.
-fn served(serving: Serving) -> BTreeMap<String, (&str, u8)> {
+fn served(serving: Serving<'_>) -> BTreeMap<String, (&str, u8)> {
     let subnets: BTreeMap<&str, (&str, u8)> =
         serving.networks.groups.iter().map(|g| (g.id.as_str(), (g.address.as_str(), g.prefix))).collect();
     serving
