@@ -60,6 +60,29 @@ impl Client {
         self.ask(oids, |pdu| Pdus::GetNextRequest(GetNextRequest(pdu))).await
     }
 
+    /// Every value under `column`, in the agent's order, each with the identifier it is at, at most
+    /// `most` of them: a walk with `GETNEXT` until the answer leaves the column. An agent that has
+    /// none answers with none; one that stops answering partway gives what it gave until then.
+    pub async fn walk(&self, column: &Oid, most: usize) -> Result<Vec<(Oid, crate::Value)>, Error> {
+        let mut rows = Vec::new();
+        let mut at = column.clone();
+        while rows.len() < most {
+            let answer = match self.get_next(std::slice::from_ref(&at)).await {
+                Ok(mut answers) => answers.remove(0),
+                Err(e) if rows.is_empty() => return Err(e),
+                Err(_) => break,
+            };
+            let Answer::Value(name, value) = answer else { break };
+            // An agent answers in order; one that doesn't move on would be walked for ever.
+            if !column.contains(&name) || name <= at {
+                break;
+            }
+            at = name.clone();
+            rows.push((name, value));
+        }
+        Ok(rows)
+    }
+
     async fn ask(&self, oids: &[Oid], request: impl FnOnce(Pdu) -> Pdus) -> Result<Vec<Answer>, Error> {
         let request_id = self.next_request.fetch_add(1, Ordering::Relaxed);
         let variable_bindings =
@@ -158,6 +181,34 @@ mod tests {
         assert_eq!(second, vec![Answer::Value(column.child(&[2]), Value::Integer(6))]);
         let last = client.get_next(&[column.child(&[2])]).await.unwrap();
         assert_eq!(last, vec![Answer::Missing], "nothing after the last value");
+    }
+
+    #[tokio::test]
+    async fn a_walk_reads_every_value_of_a_column_and_stops_at_its_end() {
+        let client = serving(switch()).await;
+
+        let rows = client.walk(&Oid::new(IF_TYPE), 100).await.unwrap();
+
+        assert_eq!(
+            rows,
+            vec![
+                (Oid::new(IF_TYPE).child(&[1]), Value::Integer(6)),
+                (Oid::new(IF_TYPE).child(&[2]), Value::Integer(6))
+            ]
+        );
+        assert_eq!(client.walk(&Oid::new(IF_TYPE), 1).await.unwrap().len(), 1, "at most as many as asked");
+        assert_eq!(client.walk(&Oid::new(&[1, 3, 6, 1, 2, 1, 99]), 100).await.unwrap(), vec![], "a column it hasn't");
+    }
+
+    #[tokio::test]
+    async fn a_gauge_reads_as_one() {
+        let speed = Oid::new(crate::mib::IF_HIGH_SPEED).child(&[1]);
+        let client = serving(Agent::new([(speed.clone(), Value::Gauge(1000))])).await;
+
+        assert_eq!(
+            client.get(std::slice::from_ref(&speed)).await.unwrap(),
+            vec![Answer::Value(speed, Value::Gauge(1000))]
+        );
     }
 
     #[tokio::test]

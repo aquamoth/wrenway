@@ -1,0 +1,376 @@
+//! What the appliance reads over SNMP from each reported switch and access point, to work out the
+//! wiring ([`crate::wiring`]): its ports with their speeds and states, its LLDP neighbours, and its
+//! forwarding table. What is read is observed, never set: the engine keeps the latest reading of
+//! each in memory ([`crate::observations::Readings`]), and reads each again every few minutes
+//! ([`crate::engine::READ_EVERY`]).
+//!
+//! **Its ports are its bridge ports**, numbered as BRIDGE-MIB numbers them (`dot1dBasePort`), which
+//! is the number LLDP-MIB names a port by too (`lldpRemLocalPortNum`) and, on small switches, the
+//! number printed on it. `dot1dBasePortIfIndex` says which interface (`ifIndex`) each is, whose
+//! `ifOperStatus` and `ifHighSpeed` say whether its link is up and what it runs at. One with no bridge
+//! port table has its Ethernet and Wi-Fi interfaces as its ports, by their `ifIndex`.
+//!
+//! **Its forwarding table** is Q-BRIDGE-MIB's (`dot1qTpFdbTable`), as a VLAN-aware switch keeps it,
+//! or BRIDGE-MIB's (`dot1dTpFdbTable`) when that one is empty; only `learned` entries count: an
+//! address someone behind that port sent from. **Its LLDP neighbours** are `lldpRemTable`'s: the
+//! neighbour's chassis id, when it is a hardware address, and its own port, when its port id names
+//! one by number.
+
+use std::collections::BTreeMap;
+
+use wrenway_snmp::{Client, Oid, Value, mib};
+
+/// The most rows of one table read from one switch.
+const MOST_ROWS: usize = 4096;
+
+/// What the appliance read from one reported switch or access point.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemReading {
+    /// Its ports, in order.
+    pub ports: Vec<ReadPort>,
+    /// Each LLDP neighbour it hears, in the order of its ports.
+    pub neighbours: Vec<Neighbour>,
+    /// Each hardware address its forwarding table has learned, once, with the port.
+    pub learned: Vec<Learned>,
+}
+
+/// One port of a switch or an access point, as it tells of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadPort {
+    /// Its bridge port number.
+    pub port: u32,
+    /// The speed its link runs at, in Mbit/s; `None` while its link is down, or it doesn't tell.
+    pub speed_mbps: Option<u32>,
+    /// Whether it is a Wi-Fi radio (`ifType` 71): an access point's clients are behind it.
+    pub wifi: bool,
+}
+
+/// An LLDP neighbour a switch hears on one of its ports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neighbour {
+    /// The port it is heard on.
+    pub port: u32,
+    /// Its chassis id, when it is a hardware address: lowercase, as `02:00:00:00:00:21`.
+    pub chassis: Option<String>,
+    /// Its own port, when its port id names one by number (the digits at the end of its text).
+    pub far_port: Option<u32>,
+    /// The name it gives for itself.
+    pub name: Option<String>,
+}
+
+/// A hardware address a switch learned on one of its ports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Learned {
+    /// Lowercase, as `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    pub port: u32,
+}
+
+/// Reads one switch or access point with `client`; `None` when it doesn't answer.
+pub async fn read(client: &Client) -> Option<ItemReading> {
+    let walk = |column: &'static [u32]| async move { client.walk(&Oid::new(column), MOST_ROWS).await };
+    // The first answers whether it answers at all.
+    let kinds = walk(mib::IF_TYPE).await.ok()?;
+    let mut table = Table::default();
+    for column in [
+        mib::IF_OPER_STATUS,
+        mib::IF_HIGH_SPEED,
+        mib::DOT1D_BASE_PORT_IF_INDEX,
+        mib::DOT1Q_TP_FDB_PORT,
+        mib::DOT1Q_TP_FDB_STATUS,
+        mib::LLDP_REM_CHASSIS_ID_SUBTYPE,
+        mib::LLDP_REM_CHASSIS_ID,
+        mib::LLDP_REM_PORT_ID_SUBTYPE,
+        mib::LLDP_REM_PORT_ID,
+        mib::LLDP_REM_SYS_NAME,
+    ] {
+        table.add(column, walk(column).await.unwrap_or_default());
+    }
+    table.add(mib::IF_TYPE, kinds);
+    if table.rows(mib::DOT1Q_TP_FDB_PORT).is_empty() {
+        for column in [mib::DOT1D_TP_FDB_PORT, mib::DOT1D_TP_FDB_STATUS] {
+            table.add(column, walk(column).await.unwrap_or_default());
+        }
+    }
+    Some(table.reading())
+}
+
+/// The values a switch answered, by column, each by the index after the column.
+#[derive(Debug, Default)]
+struct Table(BTreeMap<&'static [u32], BTreeMap<Vec<u32>, Value>>);
+
+impl Table {
+    fn add(&mut self, column: &'static [u32], rows: Vec<(Oid, Value)>) {
+        let rows = rows.into_iter().map(|(oid, value)| (oid.0[column.len()..].to_vec(), value));
+        self.0.entry(column).or_default().extend(rows);
+    }
+
+    fn rows(&self, column: &'static [u32]) -> &BTreeMap<Vec<u32>, Value> {
+        static NONE: BTreeMap<Vec<u32>, Value> = BTreeMap::new();
+        self.0.get(column).unwrap_or(&NONE)
+    }
+
+    fn integer(&self, column: &'static [u32], index: &[u32]) -> Option<i64> {
+        match self.rows(column).get(index)? {
+            Value::Integer(n) => Some(*n),
+            Value::Gauge(n) => Some(i64::from(*n)),
+            _ => None,
+        }
+    }
+
+    fn bytes(&self, column: &'static [u32], index: &[u32]) -> Option<&[u8]> {
+        match self.rows(column).get(index)? {
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    fn reading(&self) -> ItemReading {
+        ItemReading { ports: self.ports(), neighbours: self.neighbours(), learned: self.learned() }
+    }
+
+    /// Each bridge port with its interface, or each Ethernet and Wi-Fi interface where there is no
+    /// bridge port table.
+    fn ports(&self) -> Vec<ReadPort> {
+        let bridge: Vec<(u32, u32)> = self
+            .rows(mib::DOT1D_BASE_PORT_IF_INDEX)
+            .iter()
+            .filter_map(|(index, value)| match (index.as_slice(), value) {
+                ([port], Value::Integer(interface)) => Some((*port, u32::try_from(*interface).ok()?)),
+                _ => None,
+            })
+            .collect();
+        let ports = match bridge.is_empty() {
+            false => bridge,
+            true => self
+                .rows(mib::IF_TYPE)
+                .iter()
+                .filter_map(|(index, kind)| match (index.as_slice(), kind) {
+                    ([n], Value::Integer(mib::ETHERNET | mib::WIFI)) => Some((*n, *n)),
+                    _ => None,
+                })
+                .collect(),
+        };
+        ports
+            .into_iter()
+            .map(|(port, interface)| {
+                let up = self.integer(mib::IF_OPER_STATUS, &[interface]) == Some(mib::UP);
+                let speed = self.integer(mib::IF_HIGH_SPEED, &[interface]).and_then(|s| u32::try_from(s).ok());
+                ReadPort {
+                    port,
+                    speed_mbps: speed.filter(|s| up && *s > 0),
+                    wifi: self.integer(mib::IF_TYPE, &[interface]) == Some(mib::WIFI),
+                }
+            })
+            .collect()
+    }
+
+    /// Every `learned` entry of the forwarding table, Q-BRIDGE-MIB's (indexed by the forwarding
+    /// database and the address) or else BRIDGE-MIB's (by the address alone), each address once.
+    fn learned(&self) -> Vec<Learned> {
+        let (port, status) = match self.rows(mib::DOT1Q_TP_FDB_PORT).is_empty() {
+            false => (mib::DOT1Q_TP_FDB_PORT, mib::DOT1Q_TP_FDB_STATUS),
+            true => (mib::DOT1D_TP_FDB_PORT, mib::DOT1D_TP_FDB_STATUS),
+        };
+        let mut learned: Vec<Learned> = Vec::new();
+        for (index, value) in self.rows(port) {
+            let (Value::Integer(on), Some(address)) = (value, index.len().checked_sub(6).map(|at| &index[at..])) else {
+                continue;
+            };
+            let Ok(on) = u32::try_from(*on) else { continue };
+            let Ok(bytes) = address.iter().map(|b| u8::try_from(*b)).collect::<Result<Vec<u8>, _>>() else { continue };
+            if self.integer(status, index) != Some(mib::LEARNED) {
+                continue;
+            }
+            let hardware_address = hex(&bytes);
+            if !learned.iter().any(|l| l.hardware_address == hardware_address) {
+                learned.push(Learned { hardware_address, port: on });
+            }
+        }
+        learned
+    }
+
+    /// Every row of `lldpRemTable`, indexed by its time mark, the port it was heard on and its own
+    /// number.
+    fn neighbours(&self) -> Vec<Neighbour> {
+        let mut neighbours: Vec<(Vec<u32>, Neighbour)> = self
+            .rows(mib::LLDP_REM_CHASSIS_ID)
+            .keys()
+            .filter_map(|index| {
+                let [_, port, _] = index.as_slice() else { return None };
+                let chassis = match self.integer(mib::LLDP_REM_CHASSIS_ID_SUBTYPE, index) {
+                    Some(mib::CHASSIS_MAC) => self.bytes(mib::LLDP_REM_CHASSIS_ID, index).filter(|b| b.len() == 6),
+                    _ => None,
+                };
+                let far_port = match self.integer(mib::LLDP_REM_PORT_ID_SUBTYPE, index) {
+                    // A MAC address or a network address names no port by number.
+                    Some(3 | 4) => None,
+                    _ => self.bytes(mib::LLDP_REM_PORT_ID, index).and_then(trailing_number),
+                };
+                let name = self.bytes(mib::LLDP_REM_SYS_NAME, index).map(|b| String::from_utf8_lossy(b).into_owned());
+                let neighbour = Neighbour {
+                    port: *port,
+                    chassis: chassis.map(hex),
+                    far_port,
+                    name: name.filter(|n| !n.trim().is_empty()),
+                };
+                Some((index.clone(), neighbour))
+            })
+            .collect();
+        neighbours.sort_by_key(|(index, _)| (index[1], index[2]));
+        neighbours.into_iter().map(|(_, n)| n).collect()
+    }
+}
+
+/// A hardware address, lowercase, as `02:00:00:00:00:21`.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+}
+
+/// The number at the end of a port id: `3` of `3`, `gi3`, `Port 3` or `1/0/3`.
+fn trailing_number(text: &[u8]) -> Option<u32> {
+    let text = String::from_utf8_lossy(text);
+    let text = text.trim();
+    let digits = text.len() - text.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    text[text.len() - digits..].parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::Ipv4Addr, time::Duration};
+
+    use tokio::net::UdpSocket;
+    use wrenway_snmp::{Agent, Kind, Neighbour as Heard, Port};
+
+    use super::*;
+
+    const HALL: [u8; 6] = [2, 0, 0, 0, 0, 0x21];
+    const DESK: [u8; 6] = [2, 0, 0, 0, 0, 0x22];
+    const TABLET: [u8; 6] = [2, 0, 0, 0, 0, 0x01];
+    const APPLIANCE: [u8; 6] = [2, 0, 0, 0, 0, 0xfe];
+
+    /// A client of `agent`, answering on a free port of 127.0.0.1.
+    async fn serving(agent: Agent) -> Client {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let at = socket.local_addr().unwrap();
+        tokio::spawn(agent.serve(socket));
+        Client::connect(at, Duration::from_secs(2)).await.unwrap()
+    }
+
+    fn port(speed: Option<u32>, learned: &[[u8; 6]], neighbour: Option<Heard>) -> Port {
+        Port { speed_mbps: speed, wifi: false, learned: learned.to_vec(), neighbour }
+    }
+
+    #[tokio::test]
+    async fn the_simulators_switch_reads_as_its_ports_speeds_neighbours_and_learned_addresses() {
+        // The hall switch, as the hardware simulator answers for it: the appliance on port 1, its
+        // uplink; the desk switch on port 2, heard by LLDP; the tablet on port 3; nothing on port 4.
+        let desk = Heard { chassis: DESK, port: 1, name: "desk-switch".into() };
+        let ports = [
+            port(Some(1000), &[APPLIANCE], None),
+            port(Some(100), &[DESK], Some(desk)),
+            port(Some(1000), &[TABLET], None),
+            port(None, &[], None),
+        ];
+        let client = serving(Agent::wired(Kind::Switch, HALL, "hall-switch", "Example GS-4", &ports)).await;
+
+        let reading = read(&client).await.unwrap();
+
+        assert_eq!(
+            reading.ports,
+            vec![
+                ReadPort { port: 1, speed_mbps: Some(1000), wifi: false },
+                ReadPort { port: 2, speed_mbps: Some(100), wifi: false },
+                ReadPort { port: 3, speed_mbps: Some(1000), wifi: false },
+                ReadPort { port: 4, speed_mbps: None, wifi: false },
+            ]
+        );
+        assert_eq!(
+            reading.neighbours,
+            vec![Neighbour {
+                port: 2,
+                chassis: Some("02:00:00:00:00:22".into()),
+                far_port: Some(1),
+                name: Some("desk-switch".into()),
+            }]
+        );
+        let mut learned: Vec<(String, u32)> =
+            reading.learned.into_iter().map(|l| (l.hardware_address, l.port)).collect();
+        learned.sort();
+        assert_eq!(
+            learned,
+            [("02:00:00:00:00:01".into(), 3), ("02:00:00:00:00:22".into(), 2), ("02:00:00:00:00:fe".into(), 1)],
+            "learned entries only: not its own address"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_access_points_radio_is_a_port_of_its_own() {
+        let ports = [port(Some(1000), &[APPLIANCE], None), Port { wifi: true, ..port(Some(866), &[TABLET], None) }];
+        let client = serving(Agent::wired(Kind::AccessPoint, DESK, "attic-ap", "Example AP-2", &ports)).await;
+
+        let reading = read(&client).await.unwrap();
+
+        assert_eq!(reading.ports[1], ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
+        assert!(reading.learned.contains(&Learned { hardware_address: "02:00:00:00:00:01".into(), port: 2 }));
+    }
+
+    #[tokio::test]
+    async fn a_switch_without_q_bridge_mib_or_a_bridge_port_table_reads_from_bridge_mib_and_its_interfaces() {
+        // An older switch: BRIDGE-MIB's forwarding table, indexed by the address alone, and no bridge
+        // port table, so its interfaces are its ports; its LLDP names ports by name.
+        let row = |column: &[u32], index: &[u32]| Oid::new(column).child(index);
+        let tablet: Vec<u32> = TABLET.iter().map(|b| u32::from(*b)).collect();
+        let own: Vec<u32> = HALL.iter().map(|b| u32::from(*b)).collect();
+        let agent = Agent::new([
+            (row(mib::IF_TYPE, &[1]), Value::Integer(mib::ETHERNET)),
+            (row(mib::IF_TYPE, &[2]), Value::Integer(mib::ETHERNET)),
+            (row(mib::IF_TYPE, &[24]), Value::Integer(24)),
+            (row(mib::IF_OPER_STATUS, &[1]), Value::Integer(mib::UP)),
+            (row(mib::IF_OPER_STATUS, &[2]), Value::Integer(mib::DOWN)),
+            (row(mib::IF_HIGH_SPEED, &[1]), Value::Gauge(1000)),
+            (row(mib::IF_HIGH_SPEED, &[2]), Value::Gauge(1000)),
+            (row(mib::DOT1D_TP_FDB_PORT, &tablet), Value::Integer(1)),
+            (row(mib::DOT1D_TP_FDB_STATUS, &tablet), Value::Integer(mib::LEARNED)),
+            (row(mib::DOT1D_TP_FDB_PORT, &own), Value::Integer(0)),
+            (row(mib::DOT1D_TP_FDB_STATUS, &own), Value::Integer(mib::SELF)),
+            (row(mib::LLDP_REM_CHASSIS_ID_SUBTYPE, &[7, 1, 3]), Value::Integer(mib::CHASSIS_MAC)),
+            (row(mib::LLDP_REM_CHASSIS_ID, &[7, 1, 3]), Value::Bytes(DESK.to_vec())),
+            (row(mib::LLDP_REM_PORT_ID_SUBTYPE, &[7, 1, 3]), Value::Integer(5)),
+            (row(mib::LLDP_REM_PORT_ID, &[7, 1, 3]), Value::text("gi8")),
+        ]);
+        let client = serving(agent).await;
+
+        let reading = read(&client).await.unwrap();
+
+        assert_eq!(
+            reading.ports,
+            vec![
+                ReadPort { port: 1, speed_mbps: Some(1000), wifi: false },
+                ReadPort { port: 2, speed_mbps: None, wifi: false },
+            ],
+            "a port whose link is down runs at no speed, whatever it says"
+        );
+        assert_eq!(reading.learned, vec![Learned { hardware_address: "02:00:00:00:00:01".into(), port: 1 }]);
+        assert_eq!(reading.neighbours[0].far_port, Some(8));
+        assert_eq!(reading.neighbours[0].name, None);
+    }
+
+    #[tokio::test]
+    async fn nothing_answering_is_no_reading() {
+        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
+        let client = Client::connect(free, Duration::from_millis(200)).await.unwrap();
+
+        assert_eq!(read(&client).await, None);
+    }
+
+    #[test]
+    fn a_port_id_names_a_port_by_the_number_at_its_end() {
+        let number = |text: &str| trailing_number(text.as_bytes());
+        assert_eq!(
+            (number("3"), number("gi3"), number("Port 12"), number("1/0/3")),
+            (Some(3), Some(3), Some(12), Some(3))
+        );
+        assert_eq!((number("uplink"), number("")), (None, None));
+    }
+}

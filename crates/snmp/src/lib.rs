@@ -22,7 +22,7 @@ use rasn_snmp::{
 };
 
 #[cfg(feature = "agent")]
-pub use agent::{Agent, Kind};
+pub use agent::{Agent, Kind, Neighbour, Port};
 pub use client::{Client, Error};
 
 /// The community a read is made with: `public`, which most switches and access points read with
@@ -45,6 +45,38 @@ pub mod mib {
     pub const IF_TYPE: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 3];
     /// The `ifPhysAddress` column: each interface's hardware address.
     pub const IF_PHYS_ADDRESS: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 6];
+    /// The `ifOperStatus` column: whether each interface's link is up ([`UP`]) or not.
+    pub const IF_OPER_STATUS: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 8];
+    /// The `ifHighSpeed` column (IF-MIB's `ifXTable`, a `Gauge32`): the speed each interface runs at,
+    /// in Mbit/s.
+    pub const IF_HIGH_SPEED: &[u32] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 15];
+
+    /// The `dot1dBasePortIfIndex` column (BRIDGE-MIB): the interface (`ifIndex`) of each bridge port,
+    /// by the bridge port's number.
+    pub const DOT1D_BASE_PORT_IF_INDEX: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 1, 4, 1, 2];
+    /// The `dot1dTpFdbPort` column (BRIDGE-MIB): the bridge port each hardware address was seen on,
+    /// indexed by the address's six bytes.
+    pub const DOT1D_TP_FDB_PORT: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 4, 3, 1, 2];
+    /// The `dot1dTpFdbStatus` column: how each entry got there ([`LEARNED`], …).
+    pub const DOT1D_TP_FDB_STATUS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 4, 3, 1, 3];
+    /// The `dot1qTpFdbPort` column (Q-BRIDGE-MIB): the bridge port each hardware address was seen on,
+    /// indexed by the forwarding database (`dot1qFdbId`) and the address's six bytes.
+    pub const DOT1Q_TP_FDB_PORT: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 2, 2, 1, 2];
+    /// The `dot1qTpFdbStatus` column: how each entry got there ([`LEARNED`], …).
+    pub const DOT1Q_TP_FDB_STATUS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 2, 2, 1, 3];
+
+    /// The `lldpRemChassisIdSubtype` column (LLDP-MIB's `lldpRemTable`): what each neighbour's chassis
+    /// id is ([`CHASSIS_MAC`], …). The table is indexed by `lldpRemTimeMark`, `lldpRemLocalPortNum`
+    /// (the bridge port the neighbour was heard on) and `lldpRemIndex`.
+    pub const LLDP_REM_CHASSIS_ID_SUBTYPE: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 4];
+    /// The `lldpRemChassisId` column: each neighbour's chassis id.
+    pub const LLDP_REM_CHASSIS_ID: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 5];
+    /// The `lldpRemPortIdSubtype` column: what each neighbour's port id is ([`PORT_LOCAL`], …).
+    pub const LLDP_REM_PORT_ID_SUBTYPE: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 6];
+    /// The `lldpRemPortId` column: the neighbour's own port the frame left from.
+    pub const LLDP_REM_PORT_ID: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 7];
+    /// The `lldpRemSysName` column: the name the neighbour gives for itself.
+    pub const LLDP_REM_SYS_NAME: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 9];
 
     /// `sysServices`' bit for layer 2: it bridges frames, as a switch or an access point does.
     pub const BRIDGES: i64 = 2;
@@ -54,6 +86,20 @@ pub mod mib {
     pub const ETHERNET: i64 = 6;
     /// `ifType` of a Wi-Fi radio (`ieee80211`).
     pub const WIFI: i64 = 71;
+    /// `ifOperStatus` of an interface whose link is up.
+    pub const UP: i64 = 1;
+    /// `ifOperStatus` of an interface whose link is down.
+    pub const DOWN: i64 = 2;
+    /// A forwarding table entry's status (`dot1dTpFdbStatus`, `dot1qTpFdbStatus`) for an address the
+    /// switch learned from a frame that came in on the port: someone is behind it.
+    pub const LEARNED: i64 = 3;
+    /// A forwarding table entry's status for one of the switch's own addresses.
+    pub const SELF: i64 = 4;
+    /// `lldpRemChassisIdSubtype` of a chassis id that is a hardware address (`macAddress`).
+    pub const CHASSIS_MAC: i64 = 4;
+    /// `lldpRemPortIdSubtype` of a port id the neighbour names locally (`local`), as text: its number
+    /// on most small switches.
+    pub const PORT_LOCAL: i64 = 7;
 }
 
 /// An object identifier: the name of a value, such as `1.3.6.1.2.1.1.5.0` (`sysName.0`). They sort
@@ -93,6 +139,8 @@ pub enum Value {
     Integer(i64),
     /// An `OBJECT IDENTIFIER`, such as `sysObjectID`.
     Oid(Oid),
+    /// A `Gauge32` (`Unsigned32`), such as `ifHighSpeed`.
+    Gauge(u32),
 }
 
 impl Value {
@@ -137,6 +185,9 @@ fn answer_of(bind: VarBind) -> Answer {
         },
         VarBindValue::Value(ObjectSyntax::Simple(SimpleSyntax::ObjectId(oid))) => {
             Answer::Value(name, Value::Oid(Oid(oid.to_vec())))
+        }
+        VarBindValue::Value(ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::Unsigned(gauge))) => {
+            Answer::Value(name, Value::Gauge(gauge.0))
         }
         _ => Answer::Missing,
     }
