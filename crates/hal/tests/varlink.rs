@@ -8,9 +8,9 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Drift, GroupRateLimit, Hal, HalError, Heard,
-    HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation, PortSpeed, Presence,
-    RateLimits, Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit,
+    Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation,
+    PortSpeed, Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -292,10 +292,11 @@ async fn no_hal_on_the_socket_is_unreachable() {
 }
 
 #[tokio::test]
-async fn the_hal_gets_the_whole_networks_area_the_wan_and_the_lan() {
+async fn the_hal_gets_the_whole_networks_area_the_wan_the_lan_and_the_group_subnets() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
-    let desired = Networks { wan: Some(2), lan_address: "192.168.37.1".into(), lan_prefix: 24 };
+    let home = GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24 };
+    let desired = Networks { wan: Some(2), lan_address: "192.168.37.1".into(), lan_prefix: 24, groups: vec![home] };
 
     served.client().apply_networks(desired.clone()).await.unwrap();
 
@@ -437,10 +438,11 @@ async fn the_handshake_names_the_ports_of_the_box() {
 }
 
 #[tokio::test]
-async fn the_hal_gets_the_whole_dhcp_area() {
+async fn the_hal_gets_the_whole_dhcp_area_its_ports_and_each_groups_devices() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
-    let desired = Dhcp { ports: vec![1, 4] };
+    let home = DhcpGroup { id: "home".into(), devices: vec!["02:00:00:00:00:01".into()] };
+    let desired = Dhcp { ports: vec![1, 4], groups: vec![home] };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();
 

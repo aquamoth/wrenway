@@ -81,7 +81,7 @@ pub fn desired(
         networks: networks(state, &ports.leases),
         reachability: admitting(reachability(state, seen, infrastructure), state, admitted.as_deref()),
         rate_limits: rate_limits(state, seen, infrastructure),
-        dhcp: dhcp(state, ports),
+        dhcp: dhcp(state, ports, seen, admitted.as_deref()),
         internet_off: internet_off(state, now),
         alarm: alarm(state, now, deadline),
     }

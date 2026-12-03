@@ -189,7 +189,11 @@ impl DebianHal {
         let Some(networks) = networks.clone() else { return Ok(None) };
         let dhcp = match dhcp {
             Some(dhcp) => dhcp.clone(),
-            None => Dhcp { ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, ports) },
+            // dnsmasq waits for the DHCP area, so its hosts aren't needed until then.
+            None => Dhcp {
+                ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, ports),
+                groups: vec![],
+            },
         };
         let internet_off = match (internet_off, reachability) {
             (Some(off), _) => off.groups().map(render::nftables::mark).collect(),
@@ -239,12 +243,14 @@ impl DebianHal {
     }
 }
 
-/// The resolver for `areas`, once the networks area has been handed: Unbound on the LAN address,
-/// forwarding to the WAN lease's DNS servers.
+/// The resolver for `areas`, once the networks area has been handed: Unbound on the LAN address and
+/// the appliance's address in each group subnet, forwarding to the WAN lease's DNS servers.
 pub(super) fn resolver(areas: &Areas) -> Result<Option<render::unbound::Unbound>, HalError> {
     let Some(networks) = &areas.networks else { return Ok(None) };
     let lan = render::lan(networks).map_err(HalError::Failed)?;
-    Ok(Some(render::unbound::render(lan.address, &areas.forwarders)))
+    let groups = render::group_subnets(networks).map_err(HalError::Failed)?;
+    let groups: Vec<(String, Ipv4Addr)> = groups.into_iter().map(|(id, group)| (id, group.address)).collect();
+    Ok(Some(render::unbound::render(lan.address, &groups, &areas.forwarders)))
 }
 
 /// Remembers the run `unit` is in now, after the HAL converged it.

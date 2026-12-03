@@ -3867,6 +3867,24 @@
           "paused": {
             "type": "boolean",
             "description": "Whether it is paused: all network access of its devices is stopped, the appliance's\nmanagement included, whatever its schedules say, until someone resumes it. Its devices stay\nin it."
+          },
+          "subnet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its group subnet, technical: the subnet the appliance's DHCP server hands its devices\naddresses from, by their hardware address, from Activate on, with the appliance on its first\naddress. The appliance picks it by itself, as it picks the LAN subnet: a random\n`192.168.x.0/24`, apart from the LAN subnet and every other group's. Left out until it has.",
+            "example": "192.168.42.0/24"
+          },
+          "vlan": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or\nadopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the\norder the groups came, never 1 (the LAN subnet's, untagged). Left out until it has.",
+            "example": 10,
+            "minimum": 0
           }
         }
       },

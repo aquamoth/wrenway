@@ -42,10 +42,12 @@ async fn hand_over(core: &Core) {
             upload_kbps: UP,
         }],
     };
-    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24 }).await.unwrap();
+    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] })
+        .await
+        .unwrap();
     core.apply_reachability(reachability).await.expect("the reachability area converges");
     core.apply_rate_limits(limits).await.expect("the rate limits converge");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
 }
 
 /// The box, reading back every [`SOON`] seconds, with the core's areas handed over and the WAN's

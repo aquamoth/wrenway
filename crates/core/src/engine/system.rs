@@ -488,7 +488,8 @@ impl Engine {
             return Ok(Restored::StartsAgain);
         }
         let before = self.store().state()?;
-        let state = activated_as_activate_leaves_it(file, self.ports().as_ref());
+        // A file from before group subnets keeps the ones the groups have now.
+        let state = group_addressing::kept_from(activated_as_activate_leaves_it(file, self.ports().as_ref()), &before);
         let summary = "Restored a configuration".to_owned();
         // Never refused for what it does to the caller's device, as a rollback isn't.
         let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };

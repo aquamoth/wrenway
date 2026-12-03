@@ -19,7 +19,7 @@ async fn a_port_runs_at_its_speed_once_a_client_is_plugged_in_and_a_port_with_no
     let bed = Testbed::start().await;
     let core = bed.core();
     core.connect().await.unwrap();
-    core.apply_networks(Networks { wan: None, lan_address: LAN.into(), lan_prefix: 24 }).await.unwrap();
+    core.apply_networks(Networks { wan: None, lan_address: LAN.into(), lan_prefix: 24, groups: vec![] }).await.unwrap();
     let first = core.heard(0, Duration::from_secs(10), |o| o.port_speed.as_ref().is_some_and(|s| s.port == 3)).await;
     let since = core.heard_so_far();
 

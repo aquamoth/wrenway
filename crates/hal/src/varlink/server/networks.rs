@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::{Hal, HalError, Networks};
+use crate::{GroupNetwork, Hal, HalError, Networks};
 
 pub(super) struct NetworksInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Networks", types = [Networks])]
+#[zlink::interface("org.wrenway.hal.Networks", types = [Networks, GroupNetwork])]
 impl NetworksInterface {
     /// Converge the networks to this whole desired state.
     async fn apply(&self, desired: Networks) -> Result<(), NetworksError> {

@@ -32,7 +32,7 @@ async fn the_handshake_says_the_box_runs_live_when_it_does() {
 #[tokio::test]
 async fn a_networks_area_the_hal_cant_carry_is_refused_and_the_last_one_stands() {
     let hal = hal();
-    let bad = Networks { wan: None, lan_address: "192.168.37.1".into(), lan_prefix: 31 };
+    let bad = Networks { wan: None, lan_address: "192.168.37.1".into(), lan_prefix: 31, groups: vec![] };
 
     assert_eq!(
         hal.apply_networks(bad).await,
@@ -45,7 +45,7 @@ async fn a_networks_area_the_hal_cant_carry_is_refused_and_the_last_one_stands()
 
 #[tokio::test]
 async fn the_dhcp_areas_ports_wait_for_the_networks_area_and_change_nothing_before_it() {
-    assert_eq!(hal().apply_dhcp(Dhcp { ports: vec![1, 2] }).await, Ok(()));
+    assert_eq!(hal().apply_dhcp(Dhcp { ports: vec![1, 2], groups: vec![] }).await, Ok(()));
 }
 
 #[tokio::test]

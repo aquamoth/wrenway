@@ -87,7 +87,7 @@ use crate::{
     configuration::{self, Origin},
     credentials,
     derive::{self, Desired},
-    disks, factory_reset, lan_pick,
+    disks, factory_reset, group_addressing, lan_pick,
     observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
     random,
     recovery::{self, Hearing},

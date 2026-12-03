@@ -8,8 +8,8 @@ mod rate_limits;
 mod reachability;
 
 pub use alarm::Alarm;
-pub use dhcp::Dhcp;
+pub use dhcp::{Dhcp, DhcpGroup};
 pub use internet_off::{InternetOff, InternetOffGroup};
-pub use networks::Networks;
+pub use networks::{GroupNetwork, Networks};
 pub use rate_limits::{GroupRateLimit, RateLimits};
 pub use reachability::{AccessGroup, Reachability};

@@ -8,14 +8,16 @@
 //! So far it reads the networks area back:
 //!
 //! - **the routing rules** ([`ip::rules`]): exactly the HAL's, besides the kernel's three;
-//! - **the bridge** ([`ip::links`]): it holds the LAN address and nothing else, and the served ports
-//!   are in it and no other port is in any bridge;
+//! - **the bridge** ([`ip::links`]): it holds the LAN address and the appliance's address in each
+//!   group subnet, in any order, and nothing else, and the served ports are in it and no other port
+//!   is in any bridge;
 //! - **networkd's view** ([`networkd::links`]): every link the HAL configures is configured by the
 //!   HAL's file (a DHCP client may still be waiting for its lease);
 //! - **networkd's files** ([`files::settings`]): exactly the HAL's, as networkd would read them;
 //!
-//! the DHCP area ([`dhcp`]): dnsmasq's configuration file is the HAL's, which also holds its
-//! locked shape (a `dhcp-script` added by hand is a difference), and its unit is active; the
+//! the DHCP area ([`dhcp`]): dnsmasq's configuration file and its hosts file are the HAL's, which
+//! also holds its locked shape (a `dhcp-script` added by hand is a difference), and its unit is
+//! active; the
 //! resolver, a standing rule ([`unbound::resolver`]): where Unbound forwards, and its local data;
 //! and the nftables ruleset ([`nftables`]), which the networks and reachability areas share: exactly
 //! the HAL's tables, its rules as nft listed them right after it loaded them, and its set elements
@@ -72,12 +74,16 @@ pub fn networks(os: &Os, seen: &Seen) -> Vec<String> {
         None => differences.push(format!("there is no bridge {BRIDGE}")),
         Some(bridge) => {
             let lan = (os.bridge.address, os.bridge.prefix);
-            if bridge.ipv4 != [lan] {
+            let groups = os.bridge.groups.iter().map(|g| (g.address, g.prefix));
+            let mut expected: Vec<(std::net::Ipv4Addr, u8)> = std::iter::once(lan).chain(groups).collect();
+            let mut held = bridge.ipv4.clone();
+            expected.sort();
+            held.sort();
+            if held != expected {
                 differences.push(format!(
-                    "the bridge holds {}, not only {}/{}",
+                    "the bridge holds {}, not only {}",
                     addresses(&bridge.ipv4),
-                    os.bridge.address,
-                    os.bridge.prefix
+                    addresses(&expected)
                 ));
             }
         }
@@ -150,6 +156,8 @@ pub fn networks_drifted(os: &Os, seen: &Seen) -> Vec<String> {
 pub struct SeenDhcp {
     /// dnsmasq's configuration file, when it is there.
     pub config: Option<String>,
+    /// dnsmasq's hosts file, when it is there.
+    pub hosts: Option<String>,
     /// The state of dnsmasq's unit, as systemd says it: `active`, `inactive`, `failed`, ….
     pub unit: String,
 }
@@ -162,6 +170,13 @@ pub fn dhcp(os: &Os, seen: &SeenDhcp) -> Vec<String> {
         None => differences.push(format!("{} is missing", dnsmasq::CONFIG)),
         Some(text) if dnsmasq::settings(text) != dnsmasq::settings(&os.dnsmasq) => {
             differences.push(format!("{} isn't as the HAL wrote it", dnsmasq::CONFIG))
+        }
+        Some(_) => {}
+    }
+    match &seen.hosts {
+        None => differences.push(format!("{} is missing", dnsmasq::HOSTS)),
+        Some(text) if dnsmasq::host_lines(text) != dnsmasq::host_lines(&os.dnsmasq_hosts) => {
+            differences.push(format!("{} isn't as the HAL wrote it", dnsmasq::HOSTS))
         }
         Some(_) => {}
     }
@@ -253,6 +268,19 @@ mod tests {
         assert!(membership.contains(&"wp2 is in the bridge lan".to_string()), "{membership:?}");
         assert!(membership.contains(&"wp3 isn't in the bridge lan".to_string()), "{membership:?}");
         assert_eq!(address, ["the bridge holds 192.168.37.1/24, not only 192.168.38.1/24"]);
+        let mut grouped = desired(Some(1), &[2]);
+        grouped.networks.groups =
+            vec![wrenway_hal::GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24 }];
+        let grouped = render(&grouped, &ports()).unwrap();
+        let mut seen = recorded().1;
+        seen.files = grouped.networkd.files.clone();
+        assert_eq!(
+            networks(&grouped, &seen),
+            ["the bridge holds 192.168.37.1/24, not only 192.168.37.1/24 and 192.168.42.1/24"]
+        );
+        let bridge = seen.links.iter_mut().find(|l| l.name == "lan").unwrap();
+        bridge.ipv4.insert(0, ("192.168.42.1".parse().unwrap(), 24));
+        assert_eq!(networks(&grouped, &seen), Vec::<String>::new(), "in any order");
     }
 
     #[test]
@@ -299,7 +327,8 @@ mod tests {
     #[test]
     fn the_dhcp_server_is_as_rendered_when_its_file_is_the_hals_and_its_unit_is_active() {
         let os = render(&desired(Some(1), &[2]), &ports()).unwrap();
-        let seen = |config: Option<String>, unit: &str| SeenDhcp { config, unit: unit.into() };
+        let hosts = Some(os.dnsmasq_hosts.clone());
+        let seen = |config: Option<String>, unit: &str| SeenDhcp { config, hosts: hosts.clone(), unit: unit.into() };
 
         assert_eq!(dhcp(&os, &seen(Some(format!("# a note\n{}", os.dnsmasq)), "active")), Vec::<String>::new());
         assert_eq!(

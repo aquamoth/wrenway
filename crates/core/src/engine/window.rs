@@ -32,6 +32,8 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.revision_state(to)?.ok_or_else(|| no_revision(to))?)
         };
+        // A revision from before group subnets keeps the ones the groups have now.
+        let state = group_addressing::kept_from(state, &before);
         if state == before {
             // The page rules it out, by the revision's `same_as_now`; this is the backstop.
             let message = format!("Nothing would change: the router is already set up as at revision {}.", to.0);
@@ -126,13 +128,15 @@ impl Engine {
             let Some(window) = confirm_window_in(&**store, None)? else { return Ok(vec![]) };
             let what = summaries(&window);
             let reverts_to = window.status.reverts_to;
+            let current = store.state()?;
             let after = store
                 .revision_state(reverts_to)?
                 .ok_or_else(|| StoreError::new(format!("revision {} to revert to is gone", reverts_to.0)))?;
+            let after = group_addressing::kept_from(after, &current);
             let last = window.status.revisions.last().map_or(window.id, |revision| revision.id);
             let summary = revert_summary(window.id, last, why);
             let made = RevisionStatus { made_at: at, made_by: None, summary, same_as_now: true };
-            (store.state()?, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?, what)
+            (current, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?, what)
         };
         let notice = self.note_revert(what, at);
         let mut changed = vec![Changed::Revision(revision), notice, Changed::ConfirmWindow(None)];

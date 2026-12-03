@@ -2,7 +2,7 @@
 // password, leaves the wizard for good, and from then on the core hands the simulator the
 // reachability the access groups say, with the WAN fixed where it was.
 import type { Page } from '@playwright/test'
-import { PASSWORD, expect, networksArea, test, type Testbed } from './testbed'
+import { PASSWORD, dhcpArea, expect, networksArea, test, type Testbed } from './testbed'
 
 /** Walks a fresh appliance's wizard to the Ready page with no internet, saving the suggested password or
  *  `password`, and leaving every device in Untrusted. */
@@ -152,7 +152,7 @@ test('after Activate a lease on another port does not move the WAN, and that por
   await testbed.sim('upstream', '2', '--internet')
 
   // Port 2 is another router now, which the core has heard once DHCP leaves it out.
-  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual({ ports: [3, 4] })
+  await expect.poll(async () => (await areas(testbed)).dhcp).toEqual(dhcpArea([3, 4], {}))
   expect((await areas(testbed)).networks).toEqual(networksArea(1))
 })
 
@@ -165,7 +165,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     networks: networksArea(1),
     reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01'] })),
     rate_limits: throttled(['02:00:00:00:00:01']),
-    dhcp: { ports: [2, 3, 4] },
+    dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01'] }),
     internet_off: { groups: [] },
     alarm: { wake_at: null },
   }
@@ -189,7 +189,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     networks: networksArea(1),
     reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] })),
     rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
-    dhcp: { ports: [2, 3, 4] },
+    dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     internet_off: { groups: [] },
     alarm: { wake_at: null },
   })

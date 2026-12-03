@@ -29,13 +29,14 @@ pub(super) async fn a_device_in_untrusted_is_throttled_and_once_promoted_the_hal
 
     engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
 
-    // Every access group shares the one network so far, so the networks and DHCP areas stay as
-    // they are: only who is in which group changes.
+    // Its new group's rules first, then the DHCP server serves it from Home's subnet. The networks
+    // area stays as it is: every group has its subnet whoever is in it.
     assert_eq!(
         handed(&mock),
         vec![
             Call::ApplyReachability(activated_area(routed(&["02:00:00:00:00:01"], &[], &[]), &[])),
             Call::ApplyRateLimits(throttled(&[])),
+            Call::ApplyDhcp(served_from(&["02:00:00:00:00:01"], &[], &[])),
         ]
     );
     assert_eq!(summaries(&engine), ["Activated", "Moved device \"tablet\" to Home"]);
