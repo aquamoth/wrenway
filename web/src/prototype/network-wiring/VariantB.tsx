@@ -12,6 +12,7 @@ import { Edge, InternetSvg, ItemSvg, SignalBadge, SpeedBadge, cableWidth, geom, 
 
 const W = 360
 const SCALE = 1.5
+const DEVICE_PITCH = 92
 
 type Card = { a: Attach; x: number; y: number }
 type Cable = { d: string; a: Attach; badge?: Point }
@@ -40,24 +41,43 @@ export function VariantB({ marks, select, selected, focus, setFocus, root }: Var
     const laneTop = bottom + 12
     const left = gutterBase + n * 6 + 8
     y = laneTop + n * 6 + 34
-    kids.forEach((a, i) => {
-      const cg = geom(a.item, 'h')
-      const card = { a, x: left, y }
-      cards.push(card)
-      const from = port(a)
-      const to = { x: left + cg.up.x, y: y + cg.up.y }
-      const lane = laneTop + i * 6
-      const gutter = gutterBase + (n - 1 - i) * 6
-      const elbow = to.y - 12 - (a.item.kind === 'device' ? 0 : 14)
-      cables.push({ a, d: `M${from.x},${from.y} V${lane} H${gutter} V${elbow} H${to.x} V${to.y}`, badge: a.signal !== undefined || (a.expected ?? 0) > (a.speed ?? 0) ? { x: (gutter + to.x) / 2 + 4, y: elbow } : undefined })
-      y += cg.h + (a.item.kind === 'device' ? 22 : 44)
+    // Devices sit in rows, as many as fit; within a row they go right to left in port order, each
+    // elbow lower than the one before, so their cables don't cross either.
+    const perRow = Math.max(1, Math.floor((W - left - 4) / DEVICE_PITCH))
+    let i = 0
+    while (i < n) {
+      const a = kids[i]
+      if (a.item.kind === 'device') {
+        let m = 0
+        while (m < perRow && i + m < n && kids[i + m].item.kind === 'device') m++
+        y += (m - 1) * 7
+        for (let k = 0; k < m; k++) cable(kids[i + k], i + k, left + (m - 1 - k) * DEVICE_PITCH, y, (m - 1 - k) * 7)
+        y += geom(a.item, 'h').h + 26
+        i += m
+        continue
+      }
+      const card = cable(a, i, left, y, 14)
+      y += geom(a.item, 'h').h + 44
       if (open.has(a.item.id) && a.item.children.length) {
         const sub = geom(a.item, 'h')
-        const cardY = card.y
-        lay(a.item.children, (c) => ({ x: left + sub.down(c).x, y: cardY + sub.down(c).y }), cardY + sub.h, left + 6)
+        lay(a.item.children, (c) => ({ x: left + sub.down(c).x, y: card.y + sub.down(c).y }), card.y + sub.h, left + 6)
         y += 10
       }
-    })
+      i++
+    }
+    function cable(a: Attach, i: number, x: number, top: number, rise: number) {
+      const cg = geom(a.item, 'h')
+      const card = { a, x, y: top }
+      cards.push(card)
+      const from = port(a)
+      const to = { x: x + cg.up.x, y: top + cg.up.y }
+      const lane = laneTop + i * 6
+      const gutter = gutterBase + (n - 1 - i) * 6
+      const elbow = to.y - 12 - rise
+      const badge = a.signal !== undefined || (a.expected ?? 0) > (a.speed ?? 0) ? (a.item.kind === 'device' ? { x: to.x, y: to.y - 1 } : { x: (gutter + to.x) / 2 + 4, y: elbow }) : undefined
+      cables.push({ a, d: `M${from.x},${from.y} V${lane} H${gutter} V${elbow} H${to.x} V${to.y}`, badge })
+      return card
+    }
   }
   lay(item.children, (a) => ({ x: fx + g.down(a).x * SCALE, y: fy + g.down(a).y * SCALE }), fy + g.h * SCALE, 20)
   const height = y + 90

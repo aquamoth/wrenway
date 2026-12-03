@@ -58,7 +58,7 @@ export function geom(item: Item, o: Orientation): Geom {
     const upPort = item.kind === 'router' ? (item.wan ?? 1) : 1
     return { w, h, up: edgeAt(upPort, 'in'), down: (a) => edgeAt(a.port ?? 1, 'out'), portBoxes }
   }
-  const [w, h] = item.kind === 'device' ? [150, 30] : item.kind === 'inferred' ? [96, 28] : item.model === 'example-ap-puck' ? [44, 44] : [64, 32]
+  const [w, h] = item.kind === 'device' ? [84, 74] : item.kind === 'inferred' ? [96, 28] : item.model === 'example-ap-puck' ? [44, 44] : [64, 32]
   const up = o === 'h' ? { x: w / 2, y: 0 } : { x: 0, y: h / 2 }
   const down = () => (o === 'h' ? { x: w / 2, y: h } : { x: w, y: h / 2 })
   return { w, h, up, down, portBoxes: [] }
@@ -111,12 +111,12 @@ function Body({ item, g, o, accepted }: { item: Item; g: Geom; o: Orientation; a
     const group = GROUPS[item.group ?? 'untrusted']
     return (
       <g opacity={item.online === false ? 0.5 : 1}>
-        <rect width={g.w} height={g.h} rx={8} fill="white" stroke="#cbd5e1" />
-        <rect width={6} height={g.h} rx={3} fill={group.color} />
-        <text x={14} y={20} fontSize={14}>{item.icon}</text>
-        <text x={34} y={19} fontSize={12} fill="#0f172a">{item.name}</text>
-        <rect x={g.w - 52} y={7} width={46} height={16} rx={8} fill={group.color} />
-        <text x={g.w - 29} y={19} textAnchor="middle" fontSize={10} fill="white">{group.name}</text>
+        {/* Its icon, its name and its access group, centred under one another; the cable lands on the icon. */}
+        <rect width={g.w} height={g.h} fill="transparent" />
+        <text x={g.w / 2} y={32} textAnchor="middle" fontSize={24}>{item.icon}</text>
+        <text x={g.w / 2} y={52} textAnchor="middle" fontSize={11} fill="#0f172a">{item.name}</text>
+        <rect x={g.w / 2 - 26} y={58} width={52} height={15} rx={7.5} fill={group.color} />
+        <text x={g.w / 2} y={69} textAnchor="middle" fontSize={9.5} fill="white">{group.name}</text>
       </g>
     )
   }
