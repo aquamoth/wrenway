@@ -48,8 +48,15 @@ pub enum LinkSource {
     /// The appliance heard a switch or an access point it knows (reported) on its own port.
     BoxPort,
     /// The appliance heard several hardware addresses behind its own port, none of them a switch or
-    /// an access point it knows: an inferred switch is there.
+    /// an access point it knows: an inferred switch is there. Behind a reported switch's port, the
+    /// switch learned several there, and no link leads there.
     SeveralAddresses,
+    /// A reported switch or access point names the other over LLDP: each end's own reading says
+    /// which port the other is heard on.
+    Lldp,
+    /// A reported switch learned the other on one of its ports, away from the appliance, in its
+    /// forwarding table.
+    ForwardingTable,
 }
 
 /// How strongly a device's attachment point keeps its access group's devices apart from other

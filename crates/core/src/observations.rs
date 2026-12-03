@@ -102,3 +102,12 @@ pub struct Ports {
 /// the store. A check that passed lets the owner trust the item; once trusted, it stays trusted (that
 /// is in the state document), and after a restart it is simply not checked yet.
 pub type Checks = BTreeMap<InfrastructureId, bool>;
+
+/// The latest reading over SNMP of each reported switch and access point that answered, by its id:
+/// its ports, LLDP neighbours and forwarding table ([`crate::readings`]), which the wiring is worked
+/// out from.
+///
+/// This is live state, like [`Checks`]: what the appliance read lately, kept in memory, never in the
+/// store, and read afresh every few minutes. One that stops answering keeps its last reading for as
+/// long as it is reported, as the box keeps what it heard; one that is no longer reported has none.
+pub type Readings = BTreeMap<InfrastructureId, crate::readings::ItemReading>;

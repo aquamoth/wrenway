@@ -82,6 +82,8 @@ impl Engine {
             status.result = Some(result);
             true
         });
+        // A reported switch or access point may be at another address now.
+        self.read_soon();
     }
 
     /// Keeps what a scan found, stamped `at`, and tells clients: a switch or an access point as

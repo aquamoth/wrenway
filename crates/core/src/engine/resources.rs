@@ -243,13 +243,11 @@ impl Engine {
         // Kept and told under the connection lock (not held for the read itself, which may take a
         // second), so that clients never hear the item as it was before a change made meanwhile.
         let _conn = self.connection.lock().await;
-        let seen = self.store().seen_infrastructure_item(id)?.unwrap_or(seen);
-        let state = self.store().state()?;
         // Changed and read again in two steps, which is safe under the connection lock: nothing else
         // changes the checks meanwhile.
         self.checks().insert(id.clone(), passed);
-        let (checks, online) = self.checks_and_online();
-        let item = derive::infrastructure_item(&state, &seen, &checks, &online);
+        let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
+        let item = item.ok_or_else(|| no_infrastructure(id))?;
         self.announce(Changed::Infrastructure(item.clone()));
         Ok(item)
     }

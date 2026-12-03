@@ -162,7 +162,8 @@ impl Engine {
     /// a change people made, a takeover, the admin password or a revert: the time from now on is
     /// `fresh` when the change read the HAL's clock, told in `after`'s time zone (see
     /// [`Engine::transition`]), the HAL is handed the areas that changed, and clients hear every
-    /// resource that isn't as it was.
+    /// resource that isn't as it was. When what people set for a switch or an access point
+    /// changed, the reported ones are read again at once.
     pub(super) async fn finish(
         &self,
         conn: &mut HalConnection,
@@ -172,6 +173,11 @@ impl Engine {
     ) -> Result<(), Error> {
         let changed = self.transition(before, after, fresh);
         hand_over_saved(conn, self.desired()?).await;
+        // A switch or an access point trusted, or moved in or out of the Black hole: the reported ones
+        // are read again.
+        if before.infrastructure != after.infrastructure {
+            self.read_soon();
+        }
         self.announce_all(changed?);
         Ok(())
     }
