@@ -160,7 +160,8 @@ pub struct GroupSpec {
     /// Its group subnet, technical: the subnet the appliance's DHCP server hands its devices
     /// addresses from, by their hardware address, from Activate on, with the appliance on its first
     /// address. The appliance picks it by itself, as it picks the LAN subnet: a random
-    /// `192.168.x.0/24`, apart from the LAN subnet and every other group's. Left out until it has.
+    /// `192.168.x.0/24`, apart from the LAN subnet and every other group's. People may change it, to fit
+    /// a network already set up. Left out until it has one.
     // Saved as text, as clients see it. Saved documents from before group subnets have none: the
     // appliance picks one for each group (`group_addressing`).
     #[serde(default, skip_serializing_if = "Option::is_none", with = "super::lan::as_text")]
@@ -168,7 +169,8 @@ pub struct GroupSpec {
     pub subnet: Option<LanSubnet>,
     /// Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or
     /// adopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the
-    /// order the groups came, never 1 (the LAN subnet's, untagged). Left out until it has.
+    /// order the groups came, never 1 (the LAN subnet's, untagged). People may change it, to fit a
+    /// switch already set up. Left out until it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = 10)]
     pub vlan: Option<u16>,
@@ -221,6 +223,19 @@ pub struct GroupSpecPatch {
     /// unless it is confirmed (`/changesets/pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<bool>,
+    /// A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in
+    /// `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, from `/8` to `/30`) that overlaps neither
+    /// the LAN subnet, another group's, nor a network upstream. The group's devices move to it: one
+    /// alone on a box port at once, any other at its next renewal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "192.168.50.0/24")]
+    pub subnet: Option<String>,
+    /// A new group VLAN ID, technical: from 2 to 4094 (1 is the LAN's, untagged), and no other
+    /// group's. Changing the VLAN of a group with management access is a risky change after Activate,
+    /// since devices behind a switch set up for the old one may no longer reach the appliance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 70)]
+    pub vlan: Option<u64>,
 }
 
 impl GroupSpec {
@@ -236,6 +251,12 @@ impl GroupSpec {
         }
         if self.management != before.management {
             done.push(Done::management(&item, self.management));
+        }
+        if let Some(subnet) = self.subnet.filter(|subnet| before.subnet != Some(*subnet)) {
+            done.push(Done::set(&item, "subnet", &subnet.to_string()));
+        }
+        if let Some(vlan) = self.vlan.filter(|vlan| before.vlan != Some(*vlan)) {
+            done.push(Done::set(&item, "VLAN ID", &vlan.to_string()));
         }
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
@@ -270,7 +291,42 @@ impl GroupSpecPatch {
             }
             spec.management = management;
         }
+        if let Some(text) = &self.subnet {
+            spec.subnet = Some(private_subnet(text)?);
+        }
+        if let Some(vlan) = self.vlan {
+            spec.vlan = Some(group_vlan(vlan)?);
+        }
         Ok(spec)
+    }
+}
+
+/// The private IPv4 networks (RFC 1918): a group subnet is inside one of them.
+const PRIVATE: [LanSubnet; 3] = [
+    LanSubnet { network: std::net::Ipv4Addr::new(10, 0, 0, 0), prefix: 8 },
+    LanSubnet { network: std::net::Ipv4Addr::new(172, 16, 0, 0), prefix: 12 },
+    LanSubnet { network: std::net::Ipv4Addr::new(192, 168, 0, 0), prefix: 16 },
+];
+
+/// The group subnet `text` names, or why it can't be one: it is written as `192.168.42.0/24`, and
+/// is private. Whether it clashes with another network is [`crate::group_addressing::clash`].
+fn private_subnet(text: &str) -> Result<LanSubnet, Refusal> {
+    let subnet: LanSubnet = text.parse().map_err(|wrong| Refusal::invalid("invalid_subnet", format!("{wrong}.")))?;
+    if !PRIVATE.iter().any(|private| subnet.prefix >= private.prefix && private.contains(subnet.network)) {
+        return Err(Refusal::invalid(
+            "invalid_subnet",
+            format!("{subnet} isn't a private subnet. Use one in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16."),
+        ));
+    }
+    Ok(subnet)
+}
+
+/// `vlan` as a group VLAN's ID, or why it can't be one: from 2 to 4094, since 1 is the LAN's.
+fn group_vlan(vlan: u64) -> Result<u16, Refusal> {
+    match vlan {
+        1 => Err(Refusal::invalid("invalid_vlan", "VLAN 1 is the untagged LAN's. Use a VLAN ID from 2 to 4094.")),
+        2..=4094 => Ok(vlan as u16),
+        _ => Err(Refusal::invalid("invalid_vlan", "A VLAN ID is a number from 2 to 4094.")),
     }
 }
 
@@ -485,6 +541,77 @@ mod tests {
         assert_eq!(
             GroupSpec { paused: true, ..off.clone() }.summary_since(&home()),
             "Paused access group \"Home\" and turned off its management access"
+        );
+    }
+
+    fn readdress(subnet: Option<&str>, vlan: Option<u64>) -> GroupSpecPatch {
+        GroupSpecPatch { subnet: subnet.map(Into::into), vlan, ..Default::default() }
+    }
+
+    #[test]
+    fn a_groups_subnet_and_vlan_are_changed_by_a_patch_any_group_alike() {
+        for id in GroupId::built_in() {
+            let spec = id.default_spec().unwrap();
+
+            let changed = readdress(Some(" 10.20.0.0/16 "), Some(70)).apply_to(&id, &spec).unwrap();
+
+            let subnet = LanSubnet { network: std::net::Ipv4Addr::new(10, 20, 0, 0), prefix: 16 };
+            assert_eq!(changed, GroupSpec { subnet: Some(subnet), vlan: Some(70), ..spec }, "for {id}");
+        }
+    }
+
+    #[test]
+    fn a_subnet_written_wrong_or_not_private_is_refused() {
+        for (wrong, message) in [
+            ("192.168.42.1/24", "\"192.168.42.1/24\" isn't a subnet written as 192.168.42.0/24."),
+            ("router", "\"router\" isn't a subnet written as 192.168.42.0/24."),
+            (
+                "198.51.100.0/24",
+                "198.51.100.0/24 isn't a private subnet. Use one in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16.",
+            ),
+            (
+                "172.0.0.0/8",
+                "172.0.0.0/8 isn't a private subnet. Use one in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16.",
+            ),
+        ] {
+            let refusal = readdress(Some(wrong), None).apply_to(&GroupId::home(), &home()).unwrap_err();
+            assert_eq!(
+                (refusal.kind, refusal.code(), refusal.message()),
+                (RefusalKind::Invalid, "invalid_subnet", message)
+            );
+        }
+        assert!(readdress(Some("172.31.4.0/22"), None).apply_to(&GroupId::home(), &home()).is_ok());
+    }
+
+    #[test]
+    fn vlan_1_and_ids_out_of_range_are_refused() {
+        let refused = |vlan| readdress(None, Some(vlan)).apply_to(&GroupId::home(), &home()).unwrap_err();
+
+        assert_eq!(refused(1).message(), "VLAN 1 is the untagged LAN's. Use a VLAN ID from 2 to 4094.");
+        for vlan in [0, 4095, 70_000] {
+            assert_eq!(
+                (refused(vlan).code(), refused(vlan).message()),
+                ("invalid_vlan", "A VLAN ID is a number from 2 to 4094.")
+            );
+        }
+        for vlan in [2, 4094] {
+            assert_eq!(
+                readdress(None, Some(vlan)).apply_to(&GroupId::home(), &home()).unwrap().vlan,
+                Some(vlan as u16)
+            );
+        }
+    }
+
+    #[test]
+    fn a_revision_says_which_groups_subnet_or_vlan_changed_to_what() {
+        let before = GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, 42)), vlan: Some(10), ..home() };
+        let subnet = GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, 50)), ..before.clone() };
+        let both = GroupSpec { vlan: Some(70), ..subnet.clone() };
+
+        assert_eq!(subnet.summary_since(&before), "Changed the subnet of access group \"Home\" to 192.168.50.0/24");
+        assert_eq!(
+            both.summary_since(&before),
+            "Changed the subnet of access group \"Home\" to 192.168.50.0/24 and changed its VLAN ID to 70"
         );
     }
 }

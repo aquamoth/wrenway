@@ -166,6 +166,14 @@ impl Done {
         }
     }
 
+    /// `item`'s `what` (such as its subnet) was set to `value`.
+    fn set(item: &str, what: &str, value: &str) -> Done {
+        Done {
+            first: format!("Changed the {what} of {item} to {value}"),
+            then: format!("changed its {what} to {value}"),
+        }
+    }
+
     /// The summary of everything one change did, in order, or `None` when it did nothing. A change
     /// that did three things reads: `Renamed device "tablet" to "Kitchen tablet", moved it to Home
     /// and paused it`.
