@@ -32,7 +32,7 @@ pub use groups::{group, groups};
 pub use infrastructure::{appliance, infrastructure, infrastructure_item, links, spec as infrastructure_spec, wiring};
 pub use internet_off::internet_off;
 pub use networks::networks;
-pub use radius::radius;
+pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
 pub use reachability::{admitting, reachability};
 pub use schedules::{blocks, lasting_overrides, schedule, schedules, with_override};

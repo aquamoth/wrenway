@@ -99,6 +99,9 @@ struct Inner {
     /// Every port the core had the box drop the link of (`bounce_port`), in order, since the simulator
     /// started.
     bounced: Vec<u32>,
+    /// Every RADIUS Disconnect the core had the box send (`radius_disconnect`), in order, since the
+    /// simulator started.
+    disconnected: Vec<Disconnected>,
     /// How long ago the box booted: this much when `booted` was, and it runs on from there.
     since_boot: (SignedDuration, Instant),
     /// Every hardware address the HAL heard since the box booted, in the order it first did, with the
@@ -131,6 +134,7 @@ impl Default for Inner {
             item_speeds: BTreeMap::new(),
             reboots: 0,
             bounced: Vec::new(),
+            disconnected: Vec::new(),
             since_boot: (SignedDuration::ZERO, Instant::now()),
             heard: Vec::new(),
             speeds: BTreeMap::new(),
@@ -173,6 +177,15 @@ pub struct Areas {
     pub radius: Option<Radius>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
     pub alarm: Option<Alarm>,
+}
+
+/// A RADIUS Disconnect the core had the box send.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
+pub struct Disconnected {
+    // The switch or access point it went to, by the address it asks RADIUS from.
+    pub client: String,
+    // The hardware address it named, lowercase.
+    pub hardware_address: String,
 }
 
 impl World {
@@ -542,6 +555,24 @@ impl World {
     /// Every port the core had the box drop the link of, in order, since the simulator started.
     pub fn bounced(&self) -> Vec<u32> {
         self.lock().bounced.clone()
+    }
+
+    /// The core asked the box to send a RADIUS Disconnect for `hardware_address` to `client`. Refused
+    /// unless `client` is one of the RADIUS area's clients the core last handed. Nothing answers it:
+    /// it is only recorded.
+    pub fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), String> {
+        let mut inner = self.lock();
+        let known = inner.areas.radius.as_ref().is_some_and(|radius| radius.clients.contains(&client));
+        if !known {
+            return Err(format!("{client} isn't a client of the RADIUS area, so it gets no Disconnect"));
+        }
+        inner.disconnected.push(Disconnected { client, hardware_address: hardware_address.to_ascii_lowercase() });
+        Ok(())
+    }
+
+    /// Every RADIUS Disconnect the core had the box send, in order, since the simulator started.
+    pub fn disconnected(&self) -> Vec<Disconnected> {
+        self.lock().disconnected.clone()
     }
 
     pub fn handed_internet_off(&self, desired: InternetOff) {

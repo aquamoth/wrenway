@@ -224,6 +224,7 @@ mod tests {
             model: Some("Example GS-8".into()),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
+            radius_asked: None,
         }
     }
 

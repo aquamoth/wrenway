@@ -392,6 +392,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             printed["snmp"] = serde_json::to_value(&shown.snmp).expect("JSON");
             printed["reboots"] = shown.reboots.into();
             printed["bounced"] = serde_json::to_value(&shown.bounced).expect("JSON");
+            printed["disconnected"] = serde_json::to_value(&shown.disconnected).expect("JSON");
             printed["live"] = shown.live.into();
             printed["disks"] = serde_json::to_value(&shown.disks).expect("JSON");
             printed["installed_on"] = serde_json::to_value(&shown.installed_on).expect("JSON");

@@ -10,6 +10,12 @@ impl RadiusInterface {
     async fn apply(&self, desired: Radius) -> Result<(), RadiusError> {
         self.0.apply_radius(desired).await.map_err(Into::into)
     }
+
+    /// Send a RADIUS Disconnect-Request (RFC 5176) for `hardware_address` to `client`, one of the
+    /// area's clients, signed with the area's secret. It answers once the request is sent.
+    async fn disconnect(&self, client: String, hardware_address: String) -> Result<(), RadiusError> {
+        self.0.radius_disconnect(client, hardware_address).await.map_err(Into::into)
+    }
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

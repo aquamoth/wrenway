@@ -75,6 +75,10 @@ impl Hal for Guarded {
         guarded("the RADIUS area", self.0.apply_radius(desired)).await
     }
 
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
+        guarded("the RADIUS Disconnect", self.0.radius_disconnect(client, hardware_address)).await
+    }
+
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         guarded("the alarm", self.0.apply_alarm(desired)).await
     }

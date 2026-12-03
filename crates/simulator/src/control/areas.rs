@@ -9,7 +9,7 @@ use wrenway_hal::{
 };
 
 use super::snmp::Answering;
-use crate::world::{Areas, World};
+use crate::world::{Areas, Disconnected, World};
 
 /// What a drift can be in: each area by its hook's name, and the standing rules.
 const DRIFT_AREAS: [&str; 7] =
@@ -27,6 +27,8 @@ pub struct Shown {
     pub reboots: u32,
     // Every port the core had the box drop the link of, in order, since the simulator started.
     pub bounced: Vec<u32>,
+    // Every RADIUS Disconnect the core had the box send, in order, since the simulator started.
+    pub disconnected: Vec<Disconnected>,
     // Whether the box runs live, from the install stick.
     pub live: bool,
     // The disks the HAL lists, while the box runs live: the stick, then each disk put in the box.
@@ -43,7 +45,7 @@ pub struct Reported {
 
 #[zlink::interface(
     "org.wrenway.simulator.Areas",
-    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk]
+    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected]
 )]
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.
@@ -53,6 +55,7 @@ impl AreasInterface {
             snmp: self.0.answering_snmp(),
             reboots: self.0.reboots(),
             bounced: self.0.bounced(),
+            disconnected: self.0.disconnected(),
             live: self.0.live(),
             disks: self.0.disks(),
             installed_on: self.0.installed_on(),

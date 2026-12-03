@@ -8,11 +8,17 @@
 //! - **alone on one of the box's own ports** (nothing else heard there): the box drops that port's
 //!   link for a moment ([`Bounce::Port`]), as when its cable is pulled, so the device asks for an
 //!   address again at once;
-//! - **anywhere else** (behind a switch, inferred or reported): nothing. The box never drops a port
-//!   with anything else behind it, since that would take every other device there down too, and the
-//!   moved device would never see its own link drop. The DHCP server refuses to renew the address
-//!   from its old subnet, so the device asks again at its next renewal, halfway through its lease:
-//!   within 5 minutes on a group subnet ([`GROUP_LEASE_SECONDS`]).
+//! - **on a reported switch or access point that does RADIUS** (one has asked the appliance's RADIUS
+//!   server): a RADIUS Disconnect for the device's hardware address, sent to that switch or access
+//!   point ([`Bounce::Radius`], RFC 5176). A switch authenticates the device again, and the
+//!   appliance's answer puts it on its new group's VLAN; an access point disconnects it, and it
+//!   rejoins. The device sees its link go, and asks for an address again at once;
+//! - **anywhere else** (behind an inferred switch, or a switch that hasn't shown it does RADIUS):
+//!   nothing. The box never drops a port with anything else behind it, since that would take every
+//!   other device there down too, and the moved device would never see its own link drop. The DHCP
+//!   server refuses to renew the address from its old subnet, so the device asks again at its next
+//!   renewal, halfway through its lease: within 5 minutes on a group subnet
+//!   ([`GROUP_LEASE_SECONDS`]).
 //!
 //! A move is a device the HAL was handed as served from one group subnet and is now handed as
 //! served from another: moved to another group, or its group's subnet changed. Being served from a
@@ -20,15 +26,12 @@
 //! device holds an address from the LAN subnet, whose short leases ([`LAN_LEASE_SECONDS`]) bring it
 //! into its group's subnet within a minute. Nor is the recovery admitting a device, which it serves
 //! from the LAN subnet.
-//!
-//! Later a device on a reported or adopted switch or access point that can take one gets a RADIUS
-//! Disconnect here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use wrenway_hal::{Dhcp, Networks};
 
-use crate::{observations::SeenDevice, wiring::Wiring};
+use crate::{observations::SeenDevice, state::InfrastructureId, wiring::Wiring};
 
 /// How long a lease from a group subnet lasts: 10 minutes, so a device behind a switch that moved
 /// renews, and is refused its old group's address, within 5.
@@ -41,11 +44,18 @@ pub const GROUP_LEASE_SECONDS: u32 = 600;
 pub const LAN_LEASE_SECONDS: u32 = 120;
 
 /// What the box does for a device that moved, so that it asks for an address again at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Bounce {
     /// Drop the link of this box port for a moment.
     Port(u32),
+    /// Send a RADIUS Disconnect for `hardware_address` (lowercase) to the switch or access point at
+    /// `client`, the address it asks the appliance's RADIUS server from.
+    Radius { client: String, hardware_address: String },
 }
+
+/// The reported switches and access points that do RADIUS, each by its id, with the address it asks
+/// the appliance's RADIUS server from: those a request has come from.
+pub type DoingRadius = BTreeMap<InfrastructureId, String>;
 
 /// What the HAL is handed that says which subnet each device is served from: the networks area,
 /// which names each group's subnet, and the DHCP area, which names each group's devices.
@@ -56,22 +66,44 @@ pub struct Serving<'a> {
 }
 
 /// The bounces for the devices moved from one group subnet to another, from `before` to `after`, by
-/// where `wiring` has each of `devices`: each box port once, in order.
-pub fn bounces(before: Serving, after: Serving, devices: &[SeenDevice], wiring: &Wiring) -> Vec<Bounce> {
+/// where `wiring` has each of `devices`: each box port once, then each Disconnect once, in order.
+/// A device attached to a switch or an access point in `radius` gets a Disconnect for each of its
+/// hardware addresses that moved, wherever on it the wiring has it: one the switch holds no session
+/// for is refused by the switch, and changes nothing.
+pub fn bounces(
+    before: Serving,
+    after: Serving,
+    devices: &[SeenDevice],
+    wiring: &Wiring,
+    radius: &DoingRadius,
+) -> Vec<Bounce> {
     let (was, is) = (served(before), served(after));
-    let moved = |device: &SeenDevice| {
-        device.hardware_addresses.iter().any(|address| {
-            let address = address.to_ascii_lowercase();
-            matches!((was.get(&address), is.get(&address)), (Some(from), Some(to)) if from != to)
-        })
+    let moved = |device: &SeenDevice| -> Vec<String> {
+        device
+            .hardware_addresses
+            .iter()
+            .map(|address| address.to_ascii_lowercase())
+            .filter(|address| matches!((was.get(address), is.get(address)), (Some(from), Some(to)) if from != to))
+            .collect()
     };
     let alone: BTreeMap<_, u32> =
         wiring.ports.iter().filter_map(|port| port.device.as_ref().map(|device| (device, port.port))).collect();
-    let bounces: BTreeSet<Bounce> = devices
-        .iter()
-        .filter(|device| moved(device))
-        .filter_map(|device| alone.get(&device.id).map(|port| Bounce::Port(*port)))
-        .collect();
+    let mut bounces = BTreeSet::new();
+    for device in devices {
+        let addresses = moved(device);
+        if addresses.is_empty() {
+            continue;
+        }
+        if let Some(port) = alone.get(&device.id) {
+            bounces.insert(Bounce::Port(*port));
+        } else if let Some(client) = wiring.attachments.get(&device.id).and_then(|a| radius.get(&a.point.item)) {
+            bounces.extend(
+                addresses
+                    .into_iter()
+                    .map(|hardware_address| Bounce::Radius { client: client.clone(), hardware_address }),
+            );
+        }
+    }
     bounces.into_iter().collect()
 }
 
@@ -98,7 +130,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        state::{DeviceId, InfrastructureId},
+        state::DeviceId,
         wiring::{Facts, wire},
     };
 
@@ -106,6 +138,23 @@ mod tests {
     const LAPTOP: &str = "02:00:00:00:00:02";
     const PRINTER: &str = "02:00:00:00:00:03";
     const HALL_SWITCH: &str = "02:00:00:00:00:21";
+    /// The appliance's own address on the LAN, which the hall switch learns on its uplink.
+    const THE_APPLIANCE: &str = "02:00:00:00:00:fe";
+    /// The address the hall switch asks the appliance's RADIUS server from.
+    const HALL_SWITCH_AT: &str = "192.0.2.21";
+
+    fn hall() -> InfrastructureId {
+        InfrastructureId("4".into())
+    }
+
+    /// The hall switch, which has asked the appliance's RADIUS server.
+    fn doing_radius() -> DoingRadius {
+        DoingRadius::from([(hall(), HALL_SWITCH_AT.to_string())])
+    }
+
+    fn disconnect(hardware_address: &str) -> Bounce {
+        Bounce::Radius { client: HALL_SWITCH_AT.into(), hardware_address: hardware_address.into() }
+    }
 
     fn device(id: &str, address: &str) -> SeenDevice {
         SeenDevice {
@@ -124,11 +173,31 @@ mod tests {
     }
 
     /// The box with its WAN on port 1, having heard these addresses on these ports, and the hall
-    /// switch a reported switch.
+    /// switch a reported switch, which hasn't answered over SNMP.
     fn wired(heard: &[(&str, u32)], devices: &[SeenDevice]) -> Wiring {
+        read(heard, devices, None)
+    }
+
+    /// The same, with the hall switch's reading: its forwarding table learned these addresses on
+    /// these of its eight ports, its uplink on port 8.
+    fn read(heard: &[(&str, u32)], devices: &[SeenDevice], learned: Option<&[(&str, u32)]>) -> Wiring {
+        use crate::readings::{ItemReading, Learned, ReadPort};
+        let readings = learned.map(|learned| {
+            let reading = ItemReading {
+                ports: (1..=8).map(|port| ReadPort { port, speed_mbps: Some(1000), wifi: false }).collect(),
+                neighbours: vec![],
+                learned: learned
+                    .iter()
+                    .chain(&[(THE_APPLIANCE, 8)])
+                    .map(|(a, port)| Learned { hardware_address: a.to_string(), port: *port })
+                    .collect(),
+            };
+            (hall(), reading)
+        });
+        let readings = readings.into_iter().collect();
         let heard: Vec<HeardAddress> =
             heard.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
-        let known = [(InfrastructureId("4".into()), HALL_SWITCH.to_string())];
+        let known = [(hall(), HALL_SWITCH.to_string())];
         wire(Facts {
             ports: &[1, 2, 3, 4],
             wan: Some(1),
@@ -136,7 +205,7 @@ mod tests {
             speeds: &BTreeMap::new(),
             devices,
             known: &known,
-            readings: &Default::default(),
+            readings: &readings,
         })
     }
 
@@ -168,12 +237,23 @@ mod tests {
         (subnets(42), dhcp)
     }
 
-    /// The bounces from `before` to `after`.
+    /// The bounces from `before` to `after`, with no switch that does RADIUS.
     fn moved(before: &Areas, after: &Areas, devices: &[SeenDevice], wiring: &Wiring) -> Vec<Bounce> {
+        moved_with(before, after, devices, wiring, &DoingRadius::new())
+    }
+
+    /// The bounces from `before` to `after`, with the switches in `radius` doing RADIUS.
+    fn moved_with(
+        before: &Areas,
+        after: &Areas,
+        devices: &[SeenDevice],
+        wiring: &Wiring,
+        radius: &DoingRadius,
+    ) -> Vec<Bounce> {
         fn serving((networks, dhcp): &Areas) -> Serving<'_> {
             Serving { networks, dhcp }
         }
-        bounces(serving(before), serving(after), devices, wiring)
+        bounces(serving(before), serving(after), devices, wiring, radius)
     }
 
     #[test]
@@ -303,5 +383,102 @@ mod tests {
         after.0.groups[0].prefix = 25;
 
         assert_eq!(moved(&before, &after, &devices, &wiring), [Bounce::Port(2)]);
+    }
+
+    #[test]
+    fn a_laptop_alone_on_a_port_of_a_switch_that_does_radius_gets_a_disconnect_there() {
+        let devices = household();
+        let wiring = read(&[(HALL_SWITCH, 4), (LAPTOP, 4)], &devices, Some(&[(LAPTOP, 5)]));
+
+        let bounces =
+            moved_with(&serving(&[LAPTOP], &[]), &serving(&[], &[LAPTOP]), &devices, &wiring, &doing_radius());
+
+        assert_eq!(bounces, [disconnect(LAPTOP)], "the switch's port 4 on the box never drops");
+    }
+
+    #[test]
+    fn a_laptop_on_a_switch_that_hasnt_shown_it_does_radius_is_left_to_its_next_renewal() {
+        let devices = household();
+        let wiring = read(&[(HALL_SWITCH, 4), (LAPTOP, 4)], &devices, Some(&[(LAPTOP, 5)]));
+
+        let bounces = moved(&serving(&[LAPTOP], &[]), &serving(&[], &[LAPTOP]), &devices, &wiring);
+
+        assert_eq!(bounces, [], "as behind an unmanaged switch");
+    }
+
+    #[test]
+    fn a_laptop_behind_an_unmanaged_switch_on_a_port_of_a_switch_that_does_radius_is_left_to_its_next_renewal() {
+        // The laptop and the printer behind the hall switch's port 5: an inferred switch, which the
+        // hall switch doesn't authenticate per device.
+        let devices = household();
+        let wiring = read(&[(HALL_SWITCH, 4), (LAPTOP, 4), (PRINTER, 4)], &devices, Some(&[(LAPTOP, 5), (PRINTER, 5)]));
+
+        let bounces = moved_with(
+            &serving(&[LAPTOP, PRINTER], &[]),
+            &serving(&[PRINTER], &[LAPTOP]),
+            &devices,
+            &wiring,
+            &doing_radius(),
+        );
+
+        assert_eq!(bounces, []);
+    }
+
+    #[test]
+    fn a_device_on_a_switch_that_does_radius_but_stays_in_its_group_gets_no_disconnect() {
+        let devices = household();
+        let wiring = read(&[(HALL_SWITCH, 4), (LAPTOP, 4), (TABLET, 4)], &devices, Some(&[(LAPTOP, 5), (TABLET, 6)]));
+
+        let bounces = moved_with(
+            &serving(&[LAPTOP, TABLET], &[]),
+            &serving(&[TABLET], &[LAPTOP]),
+            &devices,
+            &wiring,
+            &doing_radius(),
+        );
+
+        assert_eq!(bounces, [disconnect(LAPTOP)], "only the laptop moved");
+    }
+
+    #[test]
+    fn a_tablet_alone_on_a_box_port_still_has_its_port_bounced_beside_a_disconnect_on_the_switch() {
+        let devices = household();
+        let wiring = read(&[(TABLET, 2), (HALL_SWITCH, 4), (LAPTOP, 4)], &devices, Some(&[(LAPTOP, 5)]));
+
+        let bounces = moved_with(
+            &serving(&[TABLET, LAPTOP], &[]),
+            &serving(&[], &[TABLET, LAPTOP]),
+            &devices,
+            &wiring,
+            &doing_radius(),
+        );
+
+        assert_eq!(bounces, [Bounce::Port(2), disconnect(LAPTOP)]);
+    }
+
+    #[test]
+    fn activate_sends_no_disconnect_either() {
+        let devices = household();
+        let wiring = read(&[(HALL_SWITCH, 4), (LAPTOP, 4)], &devices, Some(&[(LAPTOP, 5)]));
+
+        assert_eq!(moved_with(&serving(&[], &[]), &serving(&[LAPTOP], &[]), &devices, &wiring, &doing_radius()), []);
+    }
+
+    #[test]
+    fn a_device_with_two_moved_addresses_on_a_switch_that_does_radius_gets_a_disconnect_for_each() {
+        // Its cable and its Wi-Fi adapter, the switch having learned the newest.
+        let laptop = SeenDevice { hardware_addresses: vec![PRINTER.into(), LAPTOP.into()], ..device("2", LAPTOP) };
+        let devices = vec![laptop];
+        let wiring = read(&[(HALL_SWITCH, 4), (LAPTOP, 4)], &devices, Some(&[(LAPTOP, 5)]));
+
+        let bounces = moved_with(
+            &serving(&[LAPTOP, &PRINTER.to_uppercase()], &[]),
+            &serving(&[], &[LAPTOP, PRINTER]),
+            &devices,
+            &wiring,
+            &doing_radius(),
+        );
+
+        assert_eq!(bounces, [disconnect(LAPTOP), disconnect(PRINTER)], "each by its lowercase address");
     }
 }

@@ -223,6 +223,7 @@ fn a_switch_a_scan_found_is_kept_and_found_again_with_what_it_answered_now() {
             model: Some("Example GS-8".into()),
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
+            radius_asked: None,
         }
     );
 

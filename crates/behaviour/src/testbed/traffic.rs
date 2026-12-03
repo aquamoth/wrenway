@@ -356,3 +356,80 @@ impl Testbed {
         Some(RadiusAnswer::Accepted { vlan })
     }
 }
+
+/// A RADIUS Disconnect-Request a switch heard ([`Testbed::disconnect_heard`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeardDisconnect {
+    /// The hardware address its `Calling-Station-Id` names, as written there.
+    pub calling_station_id: Option<String>,
+    /// Whether its Request Authenticator is right for the secret (RFC 5176, section 3.1): it was
+    /// signed with that secret.
+    pub signed: bool,
+}
+
+/// Where a switch's listener keeps every datagram it got, one after the other.
+fn disconnects_of(switch: &Client) -> String {
+    format!("/run/wrenway-testbed-disconnects-{}", switch.name)
+}
+
+impl Testbed {
+    /// `switch` listens for RADIUS Disconnect-Requests on its UDP port 3799, as a switch set up for
+    /// them does, and keeps what it gets without answering ([`Testbed::disconnect_heard`]).
+    pub async fn listen_for_disconnects(&self, switch: &Client) {
+        let (name, kept) = (&switch.name, disconnects_of(switch));
+        self.run(&format!(
+            "rm -f {kept}\n\
+             systemd-run --quiet --unit=wrenway-testbed-disconnects-{name} nsenter --net=/run/netns/{name} \
+               socat -u UDP4-RECV:3799,reuseaddr OPEN:{kept},creat,append\n\
+             for _ in $(seq 50); do \
+               nsenter --net=/run/netns/{name} ss -Hlun 'sport = :3799' | grep -q . && break; sleep 0.1; done\n"
+        ))
+        .await;
+    }
+
+    /// The first Disconnect-Request `switch` heard since it listened, waiting up to 5 seconds for
+    /// one, checked against `secret`; `None` when none came, or what came is no Disconnect-Request
+    /// (RADIUS code 40).
+    pub async fn disconnect_heard(&self, switch: &Client, secret: &str) -> Option<HeardDisconnect> {
+        let kept = disconnects_of(switch);
+        // The first datagram (its length is in its bytes 3 and 4), and the MD5 of it with its
+        // authenticator zeroed and the secret after it.
+        let out = self
+            .run(&format!(
+                "for _ in $(seq 50); do [ -s {kept} ] && break; sleep 0.1; done\n\
+                 [ -s {kept} ] || exit 0\n\
+                 length=$(od -An -tu1 -j2 -N2 {kept} | awk '{{print $1 * 256 + $2}}')\n\
+                 head -c $length {kept} > {kept}.first\n\
+                 od -An -tx1 -v {kept}.first | tr -d ' \\n'; echo\n\
+                 {{ head -c 4 {kept}.first; head -c 16 /dev/zero; tail -c +21 {kept}.first; printf '%s' '{secret}'; }} \
+                   | openssl dgst -md5 -r | cut -d' ' -f1\n"
+            ))
+            .await;
+        let mut lines = out.lines();
+        let packet = hex(lines.next()?)?;
+        let digest = lines.next()?.trim().to_owned();
+        if packet.len() < 20 || packet[0] != 40 {
+            return None;
+        }
+        let authenticator: String = packet[4..20].iter().map(|b| format!("{b:02x}")).collect();
+        let mut calling_station_id = None;
+        let mut attributes = &packet[20..];
+        while let [kind, length, ..] = *attributes {
+            let length = usize::from(length);
+            if length < 2 || length > attributes.len() {
+                break;
+            }
+            if kind == 31 {
+                calling_station_id = Some(String::from_utf8_lossy(&attributes[2..length]).into_owned());
+            }
+            attributes = &attributes[length..];
+        }
+        Some(HeardDisconnect { calling_station_id, signed: authenticator == digest })
+    }
+}
+
+/// The bytes `text` writes in hexadecimal, two digits each.
+fn hex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}

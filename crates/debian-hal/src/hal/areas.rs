@@ -14,7 +14,7 @@ use crate::{
     internet_off::Off,
     listening,
     ports::Port,
-    readback,
+    radius_disconnect, readback,
     render::{self, Desired, Os, nftables::Family},
     tools,
 };
@@ -219,6 +219,23 @@ impl DebianHal {
             drop(areas);
         });
         Ok(())
+    }
+
+    /// Sends the switch or access point at `client`, one of the RADIUS area's clients, a RADIUS
+    /// Disconnect for `hardware_address`, signed with the area's secret ([`converge::radius::disconnect`]),
+    /// so that it lets the device go: the core asks it when that device moved to another access group.
+    /// It answers once the request is sent; a task of its own logs what the switch answered. Refused
+    /// for a client the RADIUS area doesn't name, a hardware address that isn't one, and before the
+    /// area is handed.
+    pub(super) async fn radius_disconnect(&self, client: &str, hardware_address: &str) -> Result<(), HalError> {
+        let disconnect = {
+            let areas = self.areas.lock().await;
+            let radius = areas.radius.as_ref().ok_or_else(|| {
+                HalError::Failed("the RADIUS area hasn't been handed, so no Disconnect is sent".into())
+            })?;
+            radius_disconnect::disconnect(radius, client, hardware_address).map_err(HalError::Failed)?
+        };
+        converge::radius::disconnect(&disconnect).await.map_err(failed)
     }
 
     /// The desired state of every area in `areas` on `ports` as they are now, reading from the box

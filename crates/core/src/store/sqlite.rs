@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_confirm_window.sql"),
     include_str!("migrations/0005_session_device.sql"),
     include_str!("migrations/0006_seen_infrastructure.sql"),
+    include_str!("migrations/0007_radius_asked.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -110,7 +111,7 @@ impl SqliteStore {
         params: impl rusqlite::Params,
     ) -> Result<Vec<SeenInfrastructure>, StoreError> {
         let sql = format!(
-            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen FROM seen_infrastructure {tail}"
+            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked FROM seen_infrastructure {tail}"
         );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
@@ -124,11 +125,12 @@ impl SqliteStore {
                     r.get(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(id, kind, hardware_address, ip_address, name, model, first_seen, last_seen)| {
+            .map(|(id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked)| {
                 Ok(SeenInfrastructure {
                     id: InfrastructureId(id.to_string()),
                     kind: InfrastructureKind::parse(&kind)
@@ -139,6 +141,7 @@ impl SqliteStore {
                     model,
                     first_seen: timestamp(&first_seen)?,
                     last_seen: timestamp(&last_seen)?,
+                    radius_asked: radius_asked.as_deref().map(timestamp).transpose()?,
                 })
             })
             .collect()
@@ -491,6 +494,18 @@ impl Store for SqliteStore {
             .into_iter()
             .next()
             .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
+    }
+
+    fn record_radius_request(
+        &mut self,
+        ip_address: &str,
+        at: jiff::Timestamp,
+    ) -> Result<Vec<SeenInfrastructure>, StoreError> {
+        self.db.execute(
+            "UPDATE seen_infrastructure SET radius_asked = ?2 WHERE ip_address = ?1",
+            params![ip_address, at.to_string()],
+        )?;
+        self.select_infrastructure("WHERE ip_address = ?1 ORDER BY id", [ip_address])
     }
 }
 

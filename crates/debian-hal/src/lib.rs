@@ -29,6 +29,8 @@
 //!   lets the HAL hear only someone new, or someone who moved.
 //! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
 //! - [`radius_requests`]: each request FreeRADIUS accepted, from its line in the journal.
+//! - [`radius_disconnect`]: a RADIUS Disconnect, what `radclient` sends a switch to let a device go,
+//!   and what it answered.
 //! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
@@ -91,6 +93,7 @@ pub mod ports;
 pub mod power;
 pub mod presence;
 pub mod probe;
+pub mod radius_disconnect;
 pub mod radius_requests;
 pub mod readback;
 pub mod render;

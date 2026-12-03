@@ -144,6 +144,7 @@ mod tests {
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            radius_asked: None,
         };
         let mut state = State::default();
         let before = rate_limits(&state, &[], std::slice::from_ref(&access_point));

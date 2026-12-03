@@ -298,6 +298,12 @@ impl Hal for DebianHal {
         self.converge_radius(&mut areas).await
     }
 
+    /// Sends a RADIUS Disconnect with `radclient` ([`DebianHal::radius_disconnect`]), answering once
+    /// it is sent.
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
+        DebianHal::radius_disconnect(self, &client, &hardware_address).await
+    }
+
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         self.clock.set_alarm(desired);
         Ok(())
