@@ -29,7 +29,7 @@ use wrenway_hal::RateLimits;
 
 use super::{
     BRIDGE,
-    nftables::{Chain, Data, Element, Family, HARDWARE_ADDRESS, Hook, Ruleset, Set, Table, hardware_address},
+    nftables::{Chain, Data, Element, Family, HARDWARE_ADDRESS, Hook, LanSide, Ruleset, Set, Table, hardware_address},
 };
 use crate::drift::Area;
 
@@ -140,8 +140,10 @@ pub fn shaping(throttled: &Throttled, wan: Option<&str>, ports: &[&str]) -> Shap
 
 /// Adds to `ruleset` the chains and maps that sort each of `throttled` into its class: in the
 /// `inet` table for the upload, and in the `netdev` table (made when there is none yet) for the
-/// download. They are the same whoever is throttled, so only their elements change.
-pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled) {
+/// download. They are the same whoever is throttled, so only their elements change. The upload is
+/// sorted on the whole `lan` side, the group VLANs too; the download on the bridge, which all of
+/// it goes out through.
+pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled, lan: &LanSide) {
     let elements = |data: fn(&Throttle) -> Data| -> BTreeSet<Element> {
         throttled.devices.iter().map(|(address, t)| Element { address: address.clone(), data: Some(data(t)) }).collect()
     };
@@ -163,10 +165,7 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled) {
     inet.chains.push(Chain {
         name: UP_CHAIN.into(),
         hook: Some(Hook { kind: "filter", hook: "prerouting", priority: 0, policy: "accept", device: None }),
-        rules: vec![vec![
-            json!({"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": BRIDGE}}),
-            by_hardware_address("mark", "saddr", UP_MAP),
-        ]],
+        rules: vec![vec![lan.matches("iifname"), by_hardware_address("mark", "saddr", UP_MAP)]],
     });
 
     let netdev = table(ruleset, Family::Netdev);
@@ -315,9 +314,9 @@ pub(crate) mod tests {
     fn the_maps_send_each_device_to_its_class_and_the_netdev_table_is_made_once() {
         let throttled = throttled(&rate_limits()).unwrap();
         let class = throttled.devices["02:00:00:00:00:21"].class;
-        let mut rules = ruleset(Some("wp1"), &reachability()).unwrap();
+        let mut rules = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
 
-        firewall(&mut rules, &throttled);
+        firewall(&mut rules, &throttled, &LanSide::default());
 
         let inet = rules.tables.iter().find(|t| t.family == Family::Inet).unwrap();
         let up = inet.sets.iter().find(|s| s.name == UP_MAP).unwrap();
@@ -338,11 +337,11 @@ pub(crate) mod tests {
 
     #[test]
     fn whoever_is_throttled_the_chains_are_the_same_so_only_elements_change() {
-        let mut few = ruleset(Some("wp1"), &reachability()).unwrap();
+        let mut few = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let mut none = few.clone();
 
-        firewall(&mut few, &throttled(&rate_limits()).unwrap());
-        firewall(&mut none, &Throttled::default());
+        firewall(&mut few, &throttled(&rate_limits()).unwrap(), &LanSide::default());
+        firewall(&mut none, &Throttled::default(), &LanSide::default());
 
         assert_eq!(few.structure(), none.structure());
         assert_ne!(few.elements(), none.elements());

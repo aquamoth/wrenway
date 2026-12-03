@@ -213,6 +213,8 @@ impl Testbed {
              listings() {{\n\
                for what in link address rule neighbour; do $2 ip -j $what show > $1.ip-$what.json 2>&1; done\n\
                $2 ip -j route show table all > $1.ip-route.json 2>&1\n\
+               $2 ip -j neighbour show proxy > $1.ip-neighbour-proxy.json 2>&1\n\
+               $2 bridge -j vlan show > $1.bridge-vlan.json 2>&1\n\
              }}\n\
              listings box ''\n\
              for ns in $(ls /run/netns 2>/dev/null); do listings $ns \"nsenter --net=/run/netns/$ns\"; done\n\

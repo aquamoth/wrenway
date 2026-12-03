@@ -78,7 +78,7 @@ pub fn desired(
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     let deadline = [deadline, recovery].into_iter().flatten().min();
     Desired {
-        networks: networks(state, &ports.leases),
+        networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports))),
         reachability: admitting(reachability(state, seen, infrastructure), state, admitted.as_deref()),
         rate_limits: rate_limits(state, seen, infrastructure),
         dhcp: dhcp(state, ports, seen, admitted.as_deref()),

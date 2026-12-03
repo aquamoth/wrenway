@@ -166,7 +166,7 @@ mod tests {
     const RECORDED: &str = include_str!("../../testdata/nft-ruleset.json");
 
     fn recorded() -> (Ruleset, Listing, Loaded) {
-        let rendered = ruleset(Some("wp1"), &reachability()).unwrap();
+        let rendered = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let seen = listing(RECORDED).unwrap();
         let loaded = Loaded { rendered: rendered.structure(), baseline: seen.structure.clone() };
         (rendered, seen, loaded)
@@ -195,7 +195,7 @@ mod tests {
         let (_, seen, loaded) = recorded();
         let mut paused = reachability();
         paused.paused = vec!["02:00:00:00:00:03".into()];
-        let rendered = ruleset(Some("wp1"), &paused).unwrap();
+        let rendered = ruleset(Some("wp1"), &Default::default(), &paused).unwrap();
 
         assert!(!must_load(&rendered, Some(&loaded), &seen), "the rules stay");
         assert_eq!(
@@ -213,7 +213,7 @@ mod tests {
         let mut moved = reachability();
         moved.groups[0].devices.retain(|d| d != "02:00:00:00:00:01");
         moved.groups[1].devices.push("02:00:00:00:00:01".into());
-        let rendered = ruleset(Some("wp1"), &moved).unwrap();
+        let rendered = ruleset(Some("wp1"), &Default::default(), &moved).unwrap();
 
         let commands = plan(&rendered, must_load(&rendered, Some(&loaded), &seen), &seen);
 
@@ -232,7 +232,7 @@ mod tests {
         let (_, seen, loaded) = recorded();
         let mut changed = reachability();
         changed.groups[1].internet = true;
-        let rendered = ruleset(Some("wp1"), &changed).unwrap();
+        let rendered = ruleset(Some("wp1"), &Default::default(), &changed).unwrap();
 
         let load = must_load(&rendered, Some(&loaded), &seen);
         let commands = plan(&rendered, load, &seen);
@@ -264,7 +264,7 @@ mod tests {
         let mut fewer = reachability();
         fewer.groups.truncate(1);
         fewer.default_group = "home".into();
-        let rendered = ruleset(Some("wp1"), &fewer).unwrap();
+        let rendered = ruleset(Some("wp1"), &Default::default(), &fewer).unwrap();
 
         let kinds = kinds(&plan(&rendered, must_load(&rendered, Some(&loaded), &seen), &seen));
 
@@ -279,7 +279,8 @@ mod tests {
         let (rendered, mut seen, _) = recorded();
         let captive = ("inet".to_string(), "wrenway".to_string(), "captive".to_string());
         seen.structure.chains.insert(captive.clone(), json!({"family": "inet", "table": "wrenway", "name": "captive"}));
-        let before = ruleset(Some("wp1"), &crate::render::nftables::tests::before_activate()).unwrap();
+        let before =
+            ruleset(Some("wp1"), &Default::default(), &crate::render::nftables::tests::before_activate()).unwrap();
         let loaded = Loaded { rendered: before.structure(), baseline: seen.structure.clone() };
 
         let load = must_load(&rendered, Some(&loaded), &seen);

@@ -74,6 +74,21 @@ pub struct Wiring {
     pub attachments: BTreeMap<DeviceId, Attachment>,
 }
 
+impl Wiring {
+    /// The box's ports whose link is to a switch or an access point the appliance knows (reported):
+    /// the ports that carry every group VLAN tagged. Never one with an inferred switch, a device
+    /// alone, or nothing on it, nor the WAN's: a device there can't be let tag itself into another
+    /// group's VLAN.
+    pub fn trunks(&self) -> Vec<u32> {
+        let inferred: BTreeSet<&InfrastructureId> = self.inferred.iter().map(|i| &i.id).collect();
+        self.ports
+            .iter()
+            .filter(|p| !p.wan && p.link.as_ref().is_some_and(|item| !inferred.contains(item)))
+            .map(|p| p.port)
+            .collect()
+    }
+}
+
 /// One of the box's ports: what it runs at, and what is on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxPort {
@@ -314,6 +329,21 @@ mod tests {
         );
         assert!(wiring.links.is_empty(), "a device is no item of infrastructure: it has an attachment point, no link");
         assert!(wiring.inferred.is_empty());
+    }
+
+    #[test]
+    fn only_a_port_whose_link_is_to_a_reported_switch_carries_the_group_vlans() {
+        let hall = InfrastructureId("1".into());
+        const PRINTER: &str = "02:00:00:00:00:03";
+        let wiring = wired(
+            &heard(&[(HALL_SWITCH, 2), (TABLET, 2), (LAPTOP, 3), (PRINTER, 3)]),
+            &[device("1", &[TABLET]), device("2", &[LAPTOP]), device("3", &[PRINTER])],
+            &[(hall, HALL_SWITCH.into())],
+        );
+        let alone = wired(&heard(&[(TABLET, 4)]), &[device("1", &[TABLET])], &[]);
+
+        assert_eq!(wiring.trunks(), [2], "port 3 has an inferred switch on it");
+        assert_eq!(alone.trunks(), Vec::<u32>::new(), "a device alone on a port tags nothing");
     }
 
     #[test]

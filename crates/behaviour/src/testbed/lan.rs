@@ -213,6 +213,72 @@ impl Testbed {
         Switch { name, port }
     }
 
+    /// Plugs a VLAN-aware switch into `port`, as the owner sets a reported one up by hand: a
+    /// namespace of its own (`switchN`) holding a bridge that filters by VLAN, whose cable to the box
+    /// is a trunk carrying the LAN untagged (VLAN 1) and each of `vlans` tagged. Clients are plugged
+    /// into its access ports, each of one VLAN ([`Testbed::plug_dhcp_client_on_vlan`],
+    /// [`Testbed::plug_client_on_vlan`]), untagged, and the switch tags their frames on the trunk; or
+    /// into VLAN 1, as into any switch ([`Testbed::plug_client_into`]). It says nothing itself, as
+    /// [`Testbed::plug_switch`]'s doesn't.
+    pub async fn plug_vlan_switch(&self, port: u32, vlans: &[u16]) -> Switch {
+        let switch = self.plug_switch(port).await;
+        let tagged: String = vlans.iter().map(|vlan| format!("bridge vlan add dev cable{port} vid {vlan}\n")).collect();
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/{} sh -ec '\
+               ip link set br0 type bridge vlan_filtering 1\n\
+               {tagged}'\n",
+            switch.name
+        ))
+        .await;
+        switch
+    }
+
+    /// Plugs a client into an access port of `vlan` on `switch` ([`Testbed::plug_vlan_switch`]),
+    /// that gets its address by DHCP: no address until it asks for one ([`Testbed::ask_for_address`]).
+    /// The client sends untagged; the switch tags its frames with `vlan` towards the box. `name` has
+    /// at most 12 characters.
+    pub async fn plug_dhcp_client_on_vlan(
+        &self,
+        switch: &Switch,
+        name: &str,
+        hardware_address: &str,
+        vlan: u16,
+    ) -> Client {
+        let client = self.plug_dhcp_client_into(switch, name, hardware_address).await;
+        self.on_vlan(switch, name, vlan).await;
+        client
+    }
+
+    /// Plugs a client into an access port of `vlan` on `switch`, at the fixed `address` (with its
+    /// prefix), routing through `router`, as [`Testbed::plug_client_into`] plugs one into VLAN 1.
+    /// `name` has at most 12 characters.
+    pub async fn plug_client_on_vlan(
+        &self,
+        switch: &Switch,
+        name: &str,
+        hardware_address: &str,
+        address: &str,
+        router: &str,
+        vlan: u16,
+    ) -> Client {
+        let client = self.plug_client_into(switch, name, hardware_address, address, router).await;
+        self.on_vlan(switch, name, vlan).await;
+        client
+    }
+
+    /// Makes the switch port `name`'s client is on an access port of `vlan`: its untagged frames go
+    /// in `vlan`, and leave nothing of VLAN 1.
+    async fn on_vlan(&self, switch: &Switch, name: &str, vlan: u16) {
+        self.run(&format!(
+            "nsenter --net=/run/netns/{} sh -ec '\
+               bridge vlan add dev sw-{name} vid {vlan} pvid untagged\n\
+               bridge vlan del dev sw-{name} vid 1'\n",
+            switch.name
+        ))
+        .await;
+    }
+
     /// `switch` is switched off and on again, as a power cut does to it: its bridge goes down and
     /// comes up again, its cable to the box still in. Whatever a switch says when it comes up, the
     /// box then hears for sure.

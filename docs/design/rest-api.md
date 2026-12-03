@@ -42,7 +42,7 @@ Notes on the nouns:
 
 - **Accounts, not people.** Children have no account; their access groups stand for them.
 - **No word for "a switch or an access point".** They are items of `infrastructure` with a kind. The appliance is one too (`appliance`), so "which port is this device on" works the same on the box and on a switch, and so is an inferred switch (`inferred-appliance-3` behind the appliance's port 3), which the appliance works out from several hardware addresses heard behind one port. Only a switch or an access point a scan found is set up by hand: a change or a check of the others is refused (`422` `not_set_up_by_hand`).
-- **No VLAN or interface resources.** An access group owns its VLAN and subnet. The polished UI never shows them; the API does.
+- **No VLAN or interface resources.** An access group owns its VLAN and subnet. The UI shows the VLAN ID only as a technical detail on the group's sheet, for setting a switch up by hand; the API serves both.
 - **`wans` is a collection** holding one item for now, so a second WAN isn't ruled out.
 - **A device** has an id of the appliance's own and a list of the hardware addresses it has used (later also its own Wi-Fi key). A new address is merged into an existing device only on proof, such as the session cookie of a signed-in browser. Otherwise it is a new device in Untrusted, and the stale one ages out. There is no merging by hand for now.
 - **A pause** is `paused` in the `spec` of an access group or a device. **An override** belongs to one schedule and one of its blocks.

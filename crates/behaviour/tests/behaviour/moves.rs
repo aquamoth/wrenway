@@ -11,7 +11,7 @@ use std::{
 };
 
 use wrenway_behaviour::{Client, Core, Probe, Testbed};
-use wrenway_hal::{AccessGroup, Dhcp, DhcpGroup, GroupNetwork, Hal, Networks, Reachability};
+use wrenway_hal::{AccessGroup, Dhcp, DhcpGroup, Hal, Networks, Reachability};
 
 use crate::networks::LAN;
 
@@ -29,15 +29,10 @@ const PRINTER: &str = "02:00:00:00:00:03";
 const GROUP_LEASE: u32 = 600;
 const LAN_LEASE: u32 = 120;
 
-/// The LAN subnet, and Home's and Visitors' subnets, with the WAN on port 1.
+/// The LAN subnet, and Home's and Visitors' subnets with their VLANs, with the WAN on port 1 and no
+/// trunk.
 fn networks() -> Networks {
-    let group = |id: &str, address: &str| GroupNetwork { id: id.into(), address: address.into(), prefix: 24 };
-    Networks {
-        wan: Some(1),
-        lan_address: LAN.into(),
-        lan_prefix: 24,
-        groups: vec![group("home", HOME), group("visitors", VISITORS)],
-    }
+    crate::group_subnets::networks()
 }
 
 /// Ports 2 and 3 served, with these devices served from Home's and Visitors' subnets, and the

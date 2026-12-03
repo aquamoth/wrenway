@@ -62,7 +62,7 @@ mod tests {
     const RECORDED: &str = include_str!("../../testdata/nft-internet-off.json");
 
     fn rendered(marks: &[u32]) -> Ruleset {
-        let mut ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let mut ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let inet = ruleset.tables.iter_mut().find(|t| t.family == Family::Inet).unwrap();
         add(inet, &marks.iter().copied().collect());
         ruleset

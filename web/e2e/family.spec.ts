@@ -36,7 +36,7 @@ test('the access groups are listed, every one but the Black hole, and a new devi
   await expect(page.getByRole('dialog', { name: 'Untrusted' }).getByRole('button', { name: /tablet/ })).toBeVisible()
 })
 
-test('each group counts its own devices, and its sheet lists them, live as one moves', async ({ testbed }) => {
+test('each group counts its own devices, and its sheet lists them, live as one moves, with its VLAN ID', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
@@ -50,6 +50,8 @@ test('each group counts its own devices, and its sheet lists them, live as one m
   const home = page.getByRole('dialog', { name: 'Home' })
   await expect(home.getByRole('button', { name: /tablet|laptop/ })).toHaveCount(2)
   await expect(home.getByRole('button', { name: /tv/ })).toHaveCount(0)
+  // Its VLAN ID, technical, which the appliance picked: Home's is the first, 10.
+  await expect(home.getByText('VLAN ID').locator('..')).toHaveText(/VLAN ID\s*10/)
 
   await testbed.request('PATCH', `/api/v1/devices/${laptop}`, { spec: { group: 'visitors' } })
 
