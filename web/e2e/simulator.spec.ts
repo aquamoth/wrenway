@@ -30,11 +30,12 @@ test('a device reported from the command line is in Untrusted, and the simulator
     internet_off: { groups: [] },
     radius: radiusArea(),
     alarm: { wake_at: null },
-    // Nothing answers SNMP until `wrenway-sim snmp` says so, the box hasn't restarted, and no port was
-    // bounced. It isn't live, so its HAL lists no disk, and it was never installed.
+    // Nothing answers SNMP until `wrenway-sim snmp` says so, the box hasn't restarted, no port was
+    // bounced and no RADIUS Disconnect sent. It isn't live, so its HAL lists no disk, and it was never installed.
     snmp: [],
     reboots: 0,
     bounced: [],
+    disconnected: [],
     live: false,
     disks: [],
     installed_on: null,
