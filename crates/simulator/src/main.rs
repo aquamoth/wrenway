@@ -207,6 +207,19 @@ enum Command {
         #[arg(long)]
         unrepaired: bool,
     },
+    /// The switch or access point at CLIENT asked the box's RADIUS server for HARDWARE_ADDRESS, and was
+    /// answered, as when it authenticates a device by its hardware address (MAB): the core hears the
+    /// request at once, and the switch does RADIUS from then on. Refused unless CLIENT is one of the
+    /// RADIUS area's clients, which the box answers alone. It prints the request as JSON.
+    Radius {
+        /// The switch or access point, by the address it asks from (its `snmp` address).
+        client: String,
+        /// The hardware address it asked for.
+        hardware_address: String,
+        /// The port of the switch it heard the device on (`NAS-Port`).
+        #[arg(long)]
+        port: Option<u32>,
+    },
     /// The box's clock, which runs on UTC. With TIME it jumps there and runs on, and the core hears
     /// it at once. With --since-boot the box booted that long ago, and the core hears that too. It
     /// prints the clock as JSON.
@@ -407,6 +420,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&reported.drift).expect("JSON"));
+            Ok(())
+        }
+        Command::Radius { client, hardware_address, port } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let asked = conn
+                .radius(&client, &hardware_address, port)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&asked.request).expect("JSON"));
             Ok(())
         }
         Command::Clock { time, since_boot } => {

@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, PortSpeed,
-    Presence, Radius, RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
+    Presence, Radius, RadiusRequest, RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -725,6 +725,25 @@ impl World {
         let drift = Drift { area, detail, seen: Time(inner.now()), repaired };
         let _ = self.live.send(Observation::drift(drift.clone()));
         drift
+    }
+
+    /// The switch or access point at `client` asked the box's RADIUS server for `hardware_address`, on
+    /// its `port`, and was answered: every observing core hears it. Refused, with `client`, unless it is
+    /// one of the RADIUS area's clients the core last handed, as the box answers no one else.
+    pub fn radius_request(
+        &self,
+        client: String,
+        hardware_address: String,
+        port: Option<u32>,
+    ) -> Result<RadiusRequest, String> {
+        let inner = self.lock();
+        if !inner.areas.radius.as_ref().is_some_and(|radius| radius.clients.contains(&client)) {
+            return Err(client);
+        }
+        let hardware_address = hardware_address.to_ascii_lowercase();
+        let request = RadiusRequest { client, hardware_address, port, port_id: None, seen: Time(inner.now()) };
+        let _ = self.live.send(Observation::radius(request.clone()));
+        Ok(request)
     }
 
     /// The HAL heard `hardware_address` on `box_port`, or where it was heard before when that isn't
