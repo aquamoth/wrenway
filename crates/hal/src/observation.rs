@@ -89,7 +89,7 @@ impl Observation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Drift {
     // The area, by its hook's name (`networks`, `reachability`, `internet_off`, `rate_limits`,
-    // `dhcp`), or `standing` for the standing rules the HAL keeps on its own.
+    // `dhcp`, `radius`), or `standing` for the standing rules the HAL keeps on its own.
     pub area: String,
     // What differed, in the HAL's words, for the log: with the process behind the change when the
     // HAL knows it.

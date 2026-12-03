@@ -28,6 +28,7 @@
 //! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
 //!   lets the HAL hear only someone new, or someone who moved.
 //! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
+//! - [`radius_requests`]: each request FreeRADIUS accepted, from its line in the journal.
 //! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.

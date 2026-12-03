@@ -5,9 +5,10 @@
 //! upstream and whether the internet check passes over each lease, and each lease its DHCP server
 //! hands out, and converges the networks area and the DHCP area (the DHCP area's ports form the LAN
 //! bridge, which dnsmasq serves), the reachability and internet off areas, in the firewall they
-//! share with the networks area, and the rate limits area. Each group's internet comes back on at
-//! its `until` by the HAL's own timer ([`DebianHal::keep_internet_off`]). Each area has a module of
-//! its own, and its `apply_*` call here.
+//! share with the networks area, the rate limits area, and the RADIUS area (FreeRADIUS, which needs
+//! no other area, and whose accepted requests it reports from the journal). Each group's internet
+//! comes back on at its `until` by the HAL's own timer ([`DebianHal::keep_internet_off`]). Each area
+//! has a module of its own, and its `apply_*` call here.
 //!
 //! It hears every hardware address a frame comes in from on its ports ([`DebianHal::hear`]), and
 //! says how long ago the box booted with each clock reading.
