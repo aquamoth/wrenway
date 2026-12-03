@@ -138,6 +138,10 @@ _Avoid_: search, network discovery (as a feature name)
 A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours and forwarding tables it reads over SNMP; the owner confirms them, or corrects one it got wrong or couldn't see. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
 _Avoid_: uplink, downlink (a link has no direction), connection
 
+**Anomaly**:
+Where the network doesn't carry out the appliance's plan, such as a reported switch that can't put devices on their group VLAN, several devices sharing one port of a reported switch, or a reported switch whose settings don't match its hand-setup steps. The owner sees it on the item, port or device, with why and, where the appliance can tell, what would fix it. The owner may accept it as the household's proper configuration, which closes it. Separation by group subnet behind an inferred switch on the box's own port is the plan there, not an anomaly. There is no minimum separation the appliance refuses to place a device below.
+_Avoid_: warning, alert (alerts reach the owner outside the UI), error, drift (the HAL's word for a hand change on the box)
+
 **Inferred switch**:
 Something that joins several devices behind one port without saying what it is: an unmanaged switch, a computer running virtual machines, or a switch or access point that isn't reported. The appliance infers it when it hears several hardware addresses behind a port that has no LLDP neighbour; nobody adds one by hand. Its devices have weak separation.
 _Avoid_: unknown switch, hub
