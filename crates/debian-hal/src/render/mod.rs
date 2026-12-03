@@ -360,7 +360,13 @@ pub(crate) mod tests {
 
     pub fn desired(wan: Option<u32>, served: &[u32]) -> Desired {
         Desired {
-            networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24, groups: vec![] },
+            networks: Networks {
+                wan,
+                lan_address: "192.168.37.1".into(),
+                lan_prefix: 24,
+                groups: vec![],
+                trunks: vec![],
+            },
             dhcp: Dhcp { ports: served.to_vec(), groups: vec![] },
             reachability: None,
             internet_off: BTreeSet::new(),

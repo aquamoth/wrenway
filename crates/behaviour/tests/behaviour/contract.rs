@@ -39,9 +39,15 @@ async fn the_hal_changes_nothing_when_it_starts_so_an_open_connection_lives_thro
     let bed = Testbed::start().await;
     let core = bed.core();
     core.connect().await.expect("the HAL starts on the core's first connection");
-    core.apply_networks(Networks { wan: None, lan_address: "192.0.2.1".into(), lan_prefix: 24, groups: vec![] })
-        .await
-        .unwrap();
+    core.apply_networks(Networks {
+        wan: None,
+        lan_address: "192.0.2.1".into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+    })
+    .await
+    .unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
     bed.serve_as_core().await;

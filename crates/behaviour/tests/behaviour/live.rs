@@ -24,9 +24,15 @@ async fn a_box_whose_var_is_in_memory_runs_live_and_serves_dhcp_from_an_empty_va
     let core = bed.core();
 
     let handshake = core.connect().await.expect("the HAL answers");
-    core.apply_networks(Networks { wan: Some(1), lan_address: "192.0.2.1".into(), lan_prefix: 24, groups: vec![] })
-        .await
-        .unwrap();
+    core.apply_networks(Networks {
+        wan: Some(1),
+        lan_address: "192.0.2.1".into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+    })
+    .await
+    .unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
     let address = bed.ask_for_address(&tablet).await;
     let heard = core

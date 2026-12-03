@@ -14,7 +14,7 @@ use super::drift::SOON;
 pub(crate) const LAN: &str = "192.168.37.1";
 
 pub(crate) fn networks(wan: Option<u32>) -> Networks {
-    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![] }
+    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] }
 }
 
 /// The lease `port` reports, among the observations after the first `since`, within seconds.
@@ -174,7 +174,7 @@ const MOVED: &str = "192.168.38.1";
 const MOVED_AGAIN: &str = "192.168.39.1";
 
 fn networks_at(lan_address: &str) -> Networks {
-    Networks { wan: None, lan_address: lan_address.into(), lan_prefix: 24, groups: vec![] }
+    Networks { wan: None, lan_address: lan_address.into(), lan_prefix: 24, groups: vec![], trunks: vec![] }
 }
 
 /// The address `client` holds in the /24 of `lan`, once it holds one, within `within`.

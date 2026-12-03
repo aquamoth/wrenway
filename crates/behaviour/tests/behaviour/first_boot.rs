@@ -23,7 +23,7 @@ const LAN: &str = "192.168.37.1";
 const WITHIN: Duration = Duration::from_secs(25);
 
 fn networks(wan: Option<u32>) -> Networks {
-    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![] }
+    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] }
 }
 
 /// What the core hands the HAL from what each port reported, before Activate: the WAN is the port
