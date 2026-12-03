@@ -197,36 +197,22 @@ impl Engine {
     }
 
     /// What clients must hear when the state changed from `before` to `after`, each with the time it
-    /// is worked out at: every device, access group, WAN, schedule, switch and access point that
-    /// isn't as it was, the Wi-Fi when it isn't, and `setup` when the wizard's steps aren't.
+    /// is worked out at: every device, access group, WAN, schedule, item of infrastructure and link
+    /// that isn't as it was, the Wi-Fi when it isn't, and `setup` when the wizard's steps aren't.
     pub(super) fn state_changed(
         &self,
         (before, earlier): (&state::State, Option<&Zoned>),
         (after, now): (&state::State, Option<&Zoned>),
     ) -> Result<Vec<Changed>, Error> {
-        let (seen, infrastructure) = {
-            let store = self.store();
-            (store.seen_devices()?, store.seen_infrastructure()?)
-        };
-        let (checks, online) = self.checks_and_online();
+        let infrastructure = self.store().seen_infrastructure()?;
         let ports = self.ports().clone();
-        let devices_before = derive::devices(before, &seen, &online);
-        let mut changed: Vec<Changed> = derive::devices(after, &seen, &online)
-            .into_iter()
-            .filter(|device| !devices_before.contains(device))
-            .map(Changed::Device)
-            .collect();
         let wans_before = derive::wans(before, ports.as_ref());
-        changed.extend(
-            derive::wans(after, ports.as_ref()).into_iter().filter(|wan| !wans_before.contains(wan)).map(Changed::Wan),
-        );
-        let infrastructure_before = derive::infrastructure(before, &infrastructure, &checks, &online);
-        changed.extend(
-            derive::infrastructure(after, &infrastructure, &checks, &online)
-                .into_iter()
-                .filter(|item| !infrastructure_before.contains(item))
-                .map(Changed::Infrastructure),
-        );
+        let mut changed: Vec<Changed> = derive::wans(after, ports.as_ref())
+            .into_iter()
+            .filter(|wan| !wans_before.contains(wan))
+            .map(Changed::Wan)
+            .collect();
+        changed.extend(self.shown_in(before)?.changes(self.shown_in(after)?));
         let wifi = derive::wifi(after, &infrastructure);
         if derive::wifi(before, &infrastructure) != wifi {
             changed.push(Changed::Wifi(wifi));

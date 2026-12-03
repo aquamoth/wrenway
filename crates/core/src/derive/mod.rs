@@ -28,7 +28,7 @@ pub use confirm_window::confirm_window;
 pub use devices::{device, devices, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
-pub use infrastructure::{infrastructure, infrastructure_item, spec as infrastructure_spec};
+pub use infrastructure::{appliance, infrastructure, infrastructure_item, links, spec as infrastructure_spec, wiring};
 pub use internet_off::internet_off;
 pub use networks::networks;
 pub use rate_limits::rate_limits;

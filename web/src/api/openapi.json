@@ -996,6 +996,66 @@
         }
       }
     },
+    "/api/v1/links": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "List the links, in the order of the appliance's ports: each with its two ends, where the\nappliance worked it out from, and the speed it runs at.",
+        "operationId": "list_links",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/links/{id}": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "Read one link.",
+        "operationId": "get_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The link's id: its end nearer the appliance, as `item:port`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Link"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/revisions": {
       "get": {
         "tags": [
@@ -2614,7 +2674,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "A switch or an access point: the household's infrastructure, which devices connect through.",
+                  "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point a scan found, or an inferred switch the appliance works out from what it\nhears on its ports.",
                   "required": [
                     "id",
                     "spec",
@@ -2651,7 +2711,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "A switch or an access point: the household's infrastructure, which devices connect through.",
+                "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point a scan found, or an inferred switch the appliance works out from what it\nhears on its ports.",
                 "required": [
                   "id",
                   "spec",
@@ -2738,6 +2798,82 @@
                   },
                   "status": {
                     "$ref": "#/components/schemas/JobStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_Link": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.",
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+                      "example": "appliance:3"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/LinkStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.",
+                "required": [
+                  "id",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+                    "example": "appliance:3"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/LinkStatus"
                   }
                 }
               },
@@ -3369,6 +3505,17 @@
           "this_device"
         ],
         "properties": {
+          "attachment_point": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ItemPort",
+                "description": "Where it joins the network: one of the appliance's ports (`{\"item\": \"appliance\", \"port\": 3}`),\nor a switch, an access point or an inferred switch (by its id, with the port where the\nappliance can tell), as the appliance last heard it. Null until the appliance has heard it on\none of its ports (the WAN's aside), and while no HAL is connected."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "first_seen": {
             "type": "string",
             "format": "date-time",
@@ -3404,9 +3551,29 @@
             "format": "date-time",
             "description": "When the appliance last saw it."
           },
+          "link_speed_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at.",
+            "minimum": 0
+          },
           "online": {
             "type": "boolean",
             "description": "Whether it is on the network now, as the appliance sees it. False while the appliance can't\nreach its hardware, since then it sees nothing."
+          },
+          "separation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Separation",
+                "description": "How strongly its attachment point keeps it apart from other access groups' devices: strong\nalone on one of the appliance's ports, weak behind a switch or an inferred switch. Null with\nno attachment point."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "this_device": {
             "type": "boolean",
@@ -3791,7 +3958,7 @@
       },
       "Infrastructure": {
         "type": "object",
-        "description": "A switch or an access point: the household's infrastructure, which devices connect through.",
+        "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point a scan found, or an inferred switch the appliance works out from what it\nhears on its ports.",
         "required": [
           "id",
           "spec",
@@ -3816,10 +3983,12 @@
       },
       "InfrastructureKind": {
         "type": "string",
-        "description": "What an item of infrastructure is. (The appliance itself will be one too.)",
+        "description": "What an item of infrastructure is. A scan tells a switch from an access point; the appliance is\none too, and so is an inferred switch, which the appliance works out from what it hears.",
         "enum": [
           "switch",
-          "access_point"
+          "access_point",
+          "appliance",
+          "inferred_switch"
         ]
       },
       "InfrastructureList": {
@@ -3839,31 +4008,35 @@
       },
       "InfrastructureSpec": {
         "type": "object",
-        "description": "A switch or an access point as clients see what is set for it: what it is, as the scan told it,\nand what people set for it (see [`InfrastructureIntent`]).",
+        "description": "What is set for an item of infrastructure: what it is, its name, and for a switch or an access\npoint a scan found, what people set for it (see [`state::InfrastructureSpec`]).",
         "required": [
           "kind",
-          "name",
-          "group",
-          "trusted"
+          "name"
         ],
         "properties": {
           "group": {
-            "type": "string",
-            "description": "The access group it is in, by its id: `untrusted` until someone moves it. Nothing is adopted\nin this build, so every switch and access point has one, and the Black hole (`black_hole`)\nworks for it as for a device: everything it sends is logged and dropped.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A switch's or an access point's access group, by its id: `untrusted` until someone moves it.\nNothing is adopted in this build, so every switch and access point has one, and the Black hole\n(`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null\nfor the appliance and an inferred switch, which are in none.",
             "example": "untrusted"
           },
           "kind": {
             "$ref": "#/components/schemas/InfrastructureKind",
-            "description": "What it is, as the scan told it from what it answered. Nobody sets it."
+            "description": "What it is: the appliance, an inferred switch, or what a scan told from what it answered.\nNobody sets it."
           },
           "name": {
             "type": "string",
-            "description": "The name people know it by: the name it gave for itself, until people name it.",
+            "description": "The name people know it by. A switch or an access point a scan found gives its own until people\nname it; the appliance is the Router, and an inferred switch is named after the port it is\nbehind.",
             "example": "Hall switch"
           },
           "trusted": {
-            "type": "boolean",
-            "description": "Whether it is trusted: set up by hand, checked by the appliance, and Reported. The appliance\nshows it and reports what it can read from it, but never configures it."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and\nReported. The appliance shows it and reports what it can read from it, but never configures\nit. Null for the appliance and an inferred switch."
           }
         }
       },
@@ -3898,15 +4071,11 @@
       },
       "InfrastructureStatus": {
         "type": "object",
-        "description": "What the appliance observes about a switch or an access point. Only the appliance writes it.",
+        "description": "What the appliance observes about an item of infrastructure. Only the appliance writes it.",
         "required": [
-          "hardware_address",
-          "ip_address",
           "online",
           "adoptable",
-          "check",
-          "first_seen",
-          "last_seen"
+          "ports"
         ],
         "properties": {
           "adoptable": {
@@ -3914,28 +4083,47 @@
             "description": "Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting\nneeds an adoption plugin, which comes later, so every switch and access point is set up by\nhand."
           },
           "check": {
-            "$ref": "#/components/schemas/Check",
-            "description": "The appliance's latest check of it since the appliance started (`POST\n/infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted only\nonce a check has passed."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Check",
+                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted\nonly once a check has passed. Null for the appliance and an inferred switch."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "first_seen": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time",
-            "description": "When a scan first found it."
+            "description": "When a scan first found a switch or an access point."
           },
           "hardware_address": {
-            "type": "string",
-            "description": "Its hardware (MAC) address.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A switch's or an access point's hardware (MAC) address.",
             "example": "02:00:00:00:00:21"
           },
           "ip_address": {
-            "type": "string",
-            "description": "Its IPv4 address: where a scan last found it, or its latest lease when it asks for one since.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its IPv4 address: a switch's or an access point's where a scan last found it, or its latest\nlease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.",
             "example": "192.0.2.21"
           },
           "last_seen": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time",
-            "description": "When a scan last found it."
+            "description": "When a scan last found a switch or an access point."
           },
           "model": {
             "type": [
@@ -3947,7 +4135,14 @@
           },
           "online": {
             "type": "boolean",
-            "description": "Whether it is reachable now: the appliance sees its hardware address on the network, as it\nsees a device's (`online` of a device). False while no HAL is connected, since then the\nappliance sees nothing."
+            "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device); an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Port"
+            },
+            "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected). A switch's are not read yet, and an inferred switch's\ncan't be."
           }
         }
       },
@@ -4043,6 +4238,29 @@
           "finishing",
           "remove_stick"
         ]
+      },
+      "ItemPort": {
+        "type": "object",
+        "description": "A port on an item of infrastructure: an end of a link, or a device's attachment point.",
+        "required": [
+          "item"
+        ],
+        "properties": {
+          "item": {
+            "type": "string",
+            "description": "The item, by its id: `appliance` for the appliance itself.",
+            "example": "appliance"
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The port on it, by the number printed on it; absent where the appliance can't tell which\n(an inferred switch's, or a switch's port that nothing reads yet).",
+            "minimum": 0
+          }
+        }
       },
       "Job": {
         "type": "object",
@@ -4161,6 +4379,91 @@
           "state": {
             "$ref": "#/components/schemas/JobState",
             "description": "Whether it runs, is done, or failed."
+          }
+        }
+      },
+      "Link": {
+        "type": "object",
+        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+            "example": "appliance:3"
+          },
+          "status": {
+            "$ref": "#/components/schemas/LinkStatus"
+          }
+        }
+      },
+      "LinkList": {
+        "type": "object",
+        "description": "Every link the appliance worked out.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            }
+          }
+        }
+      },
+      "LinkSource": {
+        "type": "string",
+        "description": "Where the appliance worked a link out from.",
+        "enum": [
+          "box_port",
+          "several_addresses"
+        ]
+      },
+      "LinkStatus": {
+        "type": "object",
+        "description": "What the appliance worked out about a link. Only the appliance writes it.",
+        "required": [
+          "ends",
+          "source",
+          "confirmed"
+        ],
+        "properties": {
+          "both_can_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The fastest speed both ends advertise, in Mbit/s, where an end tells (on the appliance's own\nport, where its NIC hears what the far end advertises): what the cable could run at.",
+            "minimum": 0
+          },
+          "confirmed": {
+            "type": "boolean",
+            "description": "Whether the owner confirmed it. Nobody can yet, so it is always false: every link is one the\nappliance worked out by itself."
+          },
+          "ends": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemPort"
+            },
+            "description": "Its two ends: first the one nearer the appliance, then the other."
+          },
+          "source": {
+            "$ref": "#/components/schemas/LinkSource",
+            "description": "Where the appliance worked it out from."
+          },
+          "speed_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The speed it runs at now, in Mbit/s, where an end tells: the appliance's own port does.",
+            "minimum": 0
           }
         }
       },
@@ -4473,6 +4776,58 @@
           "delay",
           "end"
         ]
+      },
+      "Port": {
+        "type": "object",
+        "description": "One port of an item of infrastructure: what it runs at, and what is on it.",
+        "required": [
+          "port",
+          "wan"
+        ],
+        "properties": {
+          "both_can_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.\nAbsent where its NIC doesn't tell.",
+            "minimum": 0
+          },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The one device alone on it, by id."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The item its link is to, by id: a switch, an access point or an inferred switch (see\n`links`)."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its number, as printed on the item.",
+            "minimum": 0
+          },
+          "speed_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC doesn't\ntell.",
+            "minimum": 0
+          },
+          "wan": {
+            "type": "boolean",
+            "description": "Whether it is the WAN's port."
+          }
+        }
       },
       "Preview": {
         "type": "object",
@@ -5017,6 +5372,14 @@
         },
         "additionalProperties": false
       },
+      "Separation": {
+        "type": "string",
+        "description": "How strongly a device's attachment point keeps its access group's devices apart from other\ngroups' devices.",
+        "enum": [
+          "strong",
+          "weak"
+        ]
+      },
       "ServerMessage": {
         "oneOf": [
           {
@@ -5181,6 +5544,27 @@
                     "type": "string",
                     "enum": [
                       "infrastructure"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Link"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "links"
                     ]
                   }
                 }
@@ -5461,6 +5845,7 @@
           "confirm_window",
           "setup",
           "infrastructure",
+          "links",
           "jobs",
           "wifi",
           "revert_notice"

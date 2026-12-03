@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use super::{ItemPort, Separation};
 use crate::state::{DeviceId, DeviceSpec};
 
 /// A device: a phone, computer, TV or other thing of the household's that uses the network.
@@ -33,6 +34,18 @@ pub struct DeviceStatus {
     /// device whose latest lease has it; with no such device (the appliance itself, say), no device
     /// is the caller's.
     pub this_device: bool,
+    /// Where it joins the network: one of the appliance's ports (`{"item": "appliance", "port": 3}`),
+    /// or a switch, an access point or an inferred switch (by its id, with the port where the
+    /// appliance can tell), as the appliance last heard it. Null until the appliance has heard it on
+    /// one of its ports (the WAN's aside), and while no HAL is connected.
+    pub attachment_point: Option<ItemPort>,
+    /// How strongly its attachment point keeps it apart from other access groups' devices: strong
+    /// alone on one of the appliance's ports, weak behind a switch or an inferred switch. Null with
+    /// no attachment point.
+    pub separation: Option<Separation>,
+    /// The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
+    /// appliance's ports, the speed that port runs at.
+    pub link_speed_mbps: Option<u32>,
 }
 
 impl Device {

@@ -139,6 +139,8 @@ pub(super) async fn a_change_to_the_wan_is_announced_and_a_report_that_changes_n
     engine.observed(upstream(2, 0, None, false)).await.unwrap();
     let Ok(Changed::Wan(wan)) = live.try_recv() else { panic!("the WAN was announced") };
     assert_eq!(wan, engine.wans().unwrap()[0]);
+    let Ok(Changed::Infrastructure(router)) = live.try_recv() else { panic!("the router was announced") };
+    assert!(router.status.ports.iter().any(|p| p.port == 2 && p.wan), "its port 2 is the WAN's now");
 
     engine.observed(upstream(2, 0, None, false)).await.unwrap();
     assert!(live.try_recv().is_err(), "nothing was announced");
@@ -183,6 +185,8 @@ pub(super) async fn the_owner_can_make_a_port_with_no_lease_the_wan() {
     assert_eq!((&wan.status.lease, wan.status.internet), (&None, false), "port 4 has no lease");
     assert_eq!(engine.wans().unwrap()[0], wan);
     assert_eq!(live.try_recv().unwrap(), Changed::Wan(wan));
+    let Ok(Changed::Infrastructure(router)) = live.try_recv() else { panic!("the router was announced") };
+    assert!(router.status.ports.iter().any(|p| p.port == 4 && p.wan), "its port 4 is the WAN's now");
 }
 
 #[tokio::test]

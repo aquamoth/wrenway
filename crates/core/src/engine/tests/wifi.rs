@@ -11,10 +11,10 @@ pub(super) async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infras
     let job = engine.scan(root()).await.unwrap();
     ended(&engine, &job.id).await;
     engine.save_password(PASSWORD, None, None).await.unwrap();
-    for item in engine.infrastructure().unwrap() {
+    for item in scanned(&engine) {
         engine.check(&item.id).await.unwrap();
     }
-    let access_point = engine.infrastructure().unwrap().into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
+    let access_point = scanned(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
     (engine, mock, access_point)
 }
 
@@ -25,7 +25,7 @@ pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpec
 #[tokio::test]
 pub(super) async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wifi_step() {
     let (engine, _mock, _) = with_an_access_point().await;
-    let switch = engine.infrastructure().unwrap().into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
+    let switch = scanned(&engine).into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
 
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
 

@@ -1,13 +1,14 @@
 use crate::{
-    observations::{Checks, Online, SeenInfrastructure},
-    resources::{Check, Infrastructure, InfrastructureStatus},
-    state::{GroupId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
+    observations::{Checks, Online, Ports, SeenDevice, SeenInfrastructure},
+    resources::{Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkStatus, Port},
+    state::{GroupId, InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
+    wiring::{self, Facts, InferredSwitch, Wiring},
 };
 
-/// A switch or an access point as clients see it: what the scan found, what people set for it (see
-/// [`spec`]), how the appliance's latest check of it went (`checks`), and whether it is reachable:
-/// the HAL sees its hardware address on the network (`online`), as it sees a device's. Nothing is
-/// adoptable in this build.
+/// A switch or an access point a scan found, as clients see it: what the scan found, what people set
+/// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), and whether it is
+/// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's.
+/// Nothing is adoptable in this build, and its ports are not read yet.
 pub fn infrastructure_item(
     state: &State,
     seen: &SeenInfrastructure,
@@ -16,32 +17,145 @@ pub fn infrastructure_item(
 ) -> Infrastructure {
     Infrastructure {
         id: seen.id.clone(),
-        spec: spec(state, seen),
+        spec: spec(state, seen).into(),
         status: InfrastructureStatus {
             model: seen.model.clone(),
-            hardware_address: seen.hardware_address.clone(),
-            ip_address: seen.ip_address.clone(),
+            hardware_address: Some(seen.hardware_address.clone()),
+            ip_address: Some(seen.ip_address.clone()),
             online: online.contains(&seen.hardware_address),
             adoptable: false,
-            check: match checks.get(&seen.id) {
+            check: Some(match checks.get(&seen.id) {
                 None => Check::Unchecked,
                 Some(true) => Check::Passed,
                 Some(false) => Check::Failed,
-            },
-            first_seen: seen.first_seen,
-            last_seen: seen.last_seen,
+            }),
+            first_seen: Some(seen.first_seen),
+            last_seen: Some(seen.last_seen),
+            ports: Vec::new(),
         },
     }
 }
 
-/// Every switch and access point, in the order a scan first found them.
+/// Every item of infrastructure: every switch and access point, in the order a scan first found them;
+/// then the appliance, with its ports as `wiring` has them (`hal` says whether a HAL is connected,
+/// which it reaches its hardware through); then every inferred switch, in the order of the ports they
+/// are behind.
 pub fn infrastructure(
     state: &State,
     seen: &[SeenInfrastructure],
     checks: &Checks,
     online: &Online,
+    wiring: &Wiring,
+    hal: bool,
 ) -> Vec<Infrastructure> {
-    seen.iter().map(|s| infrastructure_item(state, s, checks, online)).collect()
+    seen.iter()
+        .map(|s| infrastructure_item(state, s, checks, online))
+        .chain(std::iter::once(appliance(state, wiring, hal)))
+        .chain(wiring.inferred.iter().map(|i| inferred(i, online)))
+        .collect()
+}
+
+/// The appliance itself, as an item of infrastructure: the Router, on its LAN address, with its
+/// ports.
+pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
+    let ports = wiring
+        .ports
+        .iter()
+        .map(|p| Port {
+            port: p.port,
+            wan: p.wan,
+            speed_mbps: p.speed_mbps,
+            both_can_mbps: p.both_can_mbps,
+            link: p.link.clone(),
+            device: p.device.clone(),
+        })
+        .collect();
+    Infrastructure {
+        id: wiring::appliance(),
+        spec: ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), group: None, trusted: None },
+        status: InfrastructureStatus {
+            model: None,
+            hardware_address: None,
+            ip_address: state.lan.map(|lan| lan.address().to_string()),
+            online: hal,
+            adoptable: false,
+            check: None,
+            first_seen: None,
+            last_seen: None,
+            ports,
+        },
+    }
+}
+
+/// An inferred switch, as clients see it: named after the port it is behind, and reachable while
+/// anyone heard behind it is.
+fn inferred(inferred: &InferredSwitch, online: &Online) -> Infrastructure {
+    let name = match inferred.on.port {
+        Some(port) => format!("Inferred switch on port {port}"),
+        None => "Inferred switch".into(),
+    };
+    Infrastructure {
+        id: inferred.id.clone(),
+        spec: ItemSpec { kind: InfrastructureKind::InferredSwitch, name, group: None, trusted: None },
+        status: InfrastructureStatus {
+            model: None,
+            hardware_address: None,
+            ip_address: None,
+            online: inferred.heard.iter().any(|a| online.contains(a)),
+            adoptable: false,
+            check: None,
+            first_seen: None,
+            last_seen: None,
+            ports: Vec::new(),
+        },
+    }
+}
+
+/// The wiring: how the network is cabled, from what the HAL heard on the box's ports and what they
+/// run at (`ports`; nothing while no HAL is connected), the devices, and the switches and access
+/// points the owner trusted (reported), but those in the Black hole, which are off the network.
+pub fn wiring(
+    state: &State,
+    devices: &[SeenDevice],
+    infrastructure: &[SeenInfrastructure],
+    ports: Option<&Ports>,
+) -> Wiring {
+    let Some(ports) = ports else { return Wiring::default() };
+    let known: Vec<(InfrastructureId, String)> = infrastructure
+        .iter()
+        .filter(|seen| {
+            let spec = spec(state, seen);
+            spec.trusted && spec.group != GroupId::black_hole()
+        })
+        .map(|seen| (seen.id.clone(), seen.hardware_address.clone()))
+        .collect();
+    let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
+    wiring::wire(Facts {
+        ports: &ports.all,
+        wan: super::wan_port(state, Some(&ports.leases)),
+        heard,
+        speeds: &ports.speeds,
+        devices,
+        known: &known,
+    })
+}
+
+/// Every link, as clients see it.
+pub fn links(wiring: &Wiring) -> Vec<Link> {
+    wiring
+        .links
+        .iter()
+        .map(|link| Link {
+            id: link.id(),
+            status: LinkStatus {
+                ends: link.ends.to_vec(),
+                source: link.source,
+                confirmed: false,
+                speed_mbps: link.speed_mbps,
+                both_can_mbps: link.both_can_mbps,
+            },
+        })
+        .collect()
 }
 
 /// A switch's or an access point's spec: its kind, as the scan told it, and what someone set for it,
@@ -63,8 +177,8 @@ pub(super) fn placed_in(state: &State, seen: &SeenInfrastructure) -> GroupId {
 fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
     let name = seen.name.clone().unwrap_or_else(|| {
         let kind = match seen.kind {
-            InfrastructureKind::Switch => "Switch",
             InfrastructureKind::AccessPoint => "Access point",
+            _ => "Switch",
         };
         let address = &seen.hardware_address;
         format!("{kind} {}", address.get(address.len().saturating_sub(5)..).unwrap_or(address))
@@ -74,8 +188,11 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+    use wrenway_hal::{HeardAddress, PortSpeed};
+
     use super::*;
-    use crate::state::InfrastructureId;
+    use crate::{recovery::Hearing, resources::LinkSource, state::DeviceId};
 
     fn seen(kind: InfrastructureKind, name: Option<&str>) -> SeenInfrastructure {
         SeenInfrastructure {
@@ -102,18 +219,18 @@ mod tests {
         assert_eq!(item.id, InfrastructureId("1".into()));
         assert_eq!(
             item.spec,
-            InfrastructureSpec {
+            ItemSpec {
                 kind: InfrastructureKind::Switch,
                 name: "hall-switch".into(),
-                group: GroupId::untrusted(),
-                trusted: false,
+                group: Some(GroupId::untrusted()),
+                trusted: Some(false),
             }
         );
         assert_eq!(item.status.model.as_deref(), Some("Example GS-8"));
-        assert_eq!(item.status.ip_address, "192.0.2.21");
+        assert_eq!(item.status.ip_address.as_deref(), Some("192.0.2.21"));
         assert!(!item.status.adoptable);
         assert!(!item.status.online, "nothing sees it");
-        assert_eq!(item.status.check, Check::Unchecked);
+        assert_eq!(item.status.check, Some(Check::Unchecked));
     }
 
     #[test]
@@ -142,7 +259,10 @@ mod tests {
                 .status
                 .check
         };
-        assert_eq!((item(None), item(Some(true)), item(Some(false))), (Check::Unchecked, Check::Passed, Check::Failed));
+        assert_eq!(
+            (item(None), item(Some(true)), item(Some(false))),
+            (Some(Check::Unchecked), Some(Check::Passed), Some(Check::Failed))
+        );
     }
 
     #[test]
@@ -156,5 +276,122 @@ mod tests {
         assert!(reachable(&["02:00:00:00:00:21"]));
         assert!(!reachable(&["02:00:00:00:00:01"]), "another address is someone else");
         assert!(!reachable(&[]));
+    }
+
+    fn ports(heard: &[(&str, u32)]) -> Ports {
+        let addresses =
+            heard.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
+        Ports {
+            all: vec![1, 2, 3],
+            hearing: Some(Hearing { since: SignedDuration::ZERO, addresses }),
+            speeds: [(
+                2,
+                PortSpeed { port: 2, speed_mbps: Some(1000), advertised_mbps: vec![1000], partner_mbps: vec![1000] },
+            )]
+            .into(),
+            ..Ports::default()
+        }
+    }
+
+    fn device(id: &str, address: &str) -> SeenDevice {
+        SeenDevice {
+            id: DeviceId(id.into()),
+            hardware_addresses: vec![address.into()],
+            ip_address: None,
+            hostname: None,
+            first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    fn trusted(state: &mut State) {
+        let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::untrusted(), trusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent);
+    }
+
+    #[test]
+    fn the_appliance_is_an_item_of_its_own_with_its_ports_and_what_is_on_each() {
+        let mut state = State::default();
+        trusted(&mut state);
+        let devices = [device("1", "02:00:00:00:00:01")];
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        let wiring = wiring(
+            &state,
+            &devices,
+            std::slice::from_ref(&switch),
+            Some(&ports(&[("02:00:00:00:00:01", 2), ("02:00:00:00:00:21", 3)])),
+        );
+
+        let items = infrastructure(&state, &[switch], &Checks::new(), &Online::new(), &wiring, true);
+
+        let appliance = items.iter().find(|i| i.id.0 == "appliance").unwrap();
+        assert_eq!(
+            appliance.spec,
+            ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), group: None, trusted: None }
+        );
+        assert!(appliance.status.online, "it reaches its hardware");
+        assert_eq!(
+            appliance.status.ports,
+            vec![
+                Port { port: 1, wan: false, speed_mbps: None, both_can_mbps: None, link: None, device: None },
+                Port {
+                    port: 2,
+                    wan: false,
+                    speed_mbps: Some(1000),
+                    both_can_mbps: Some(1000),
+                    link: None,
+                    device: Some(DeviceId("1".into())),
+                },
+                Port {
+                    port: 3,
+                    wan: false,
+                    speed_mbps: None,
+                    both_can_mbps: None,
+                    link: Some(InfrastructureId("1".into())),
+                    device: None,
+                },
+            ]
+        );
+        assert_eq!(links(&wiring).iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["appliance:3"]);
+    }
+
+    #[test]
+    fn with_no_hal_the_appliance_has_no_ports_and_isnt_reachable() {
+        let items = infrastructure(&State::default(), &[], &Checks::new(), &Online::new(), &Wiring::default(), false);
+
+        assert_eq!(items.len(), 1);
+        assert!(items[0].status.ports.is_empty());
+        assert!(!items[0].status.online);
+    }
+
+    #[test]
+    fn an_inferred_switch_is_an_item_named_after_its_port_reachable_while_anyone_behind_it_is() {
+        let state = State::default();
+        let heard = ports(&[("02:00:00:00:00:01", 3), ("02:00:00:00:00:02", 3)]);
+        let wiring = wiring(&state, &[device("1", "02:00:00:00:00:01")], &[], Some(&heard));
+
+        let online: Online = ["02:00:00:00:00:02".to_string()].into();
+        let items = infrastructure(&state, &[], &Checks::new(), &online, &wiring, true);
+
+        let inferred = items.iter().find(|i| i.spec.kind == InfrastructureKind::InferredSwitch).unwrap();
+        assert_eq!(inferred.id, InfrastructureId("inferred-appliance-3".into()));
+        assert_eq!(inferred.spec.name, "Inferred switch on port 3");
+        assert_eq!((inferred.spec.group.clone(), inferred.spec.trusted), (None, None));
+        assert!(inferred.status.online);
+        let link = &links(&wiring)[0];
+        assert_eq!(link.status.source, LinkSource::SeveralAddresses);
+        assert!(!link.status.confirmed, "nobody confirmed it");
+    }
+
+    #[test]
+    fn a_switch_in_the_black_hole_is_no_switch_the_wiring_knows() {
+        let mut state = State::default();
+        let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::black_hole(), trusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent);
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+
+        let wiring = wiring(&state, &[], &[switch], Some(&ports(&[("02:00:00:00:00:21", 3)])));
+
+        assert!(wiring.links.is_empty());
     }
 }

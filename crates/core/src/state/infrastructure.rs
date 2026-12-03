@@ -15,12 +15,19 @@ impl std::fmt::Display for InfrastructureId {
     }
 }
 
-/// What an item of infrastructure is. (The appliance itself will be one too.)
+/// What an item of infrastructure is. A scan tells a switch from an access point; the appliance is
+/// one too, and so is an inferred switch, which the appliance works out from what it hears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InfrastructureKind {
     Switch,
     AccessPoint,
+    /// The appliance itself.
+    Appliance,
+    /// Several hardware addresses heard behind one port, none of them a switch or an access point the
+    /// appliance knows: an unmanaged switch, a computer running virtual machines, or a switch or an
+    /// access point nobody trusted.
+    InferredSwitch,
 }
 
 impl InfrastructureKind {
@@ -29,6 +36,8 @@ impl InfrastructureKind {
         match self {
             InfrastructureKind::Switch => "switch",
             InfrastructureKind::AccessPoint => "access_point",
+            InfrastructureKind::Appliance => "appliance",
+            InfrastructureKind::InferredSwitch => "inferred_switch",
         }
     }
 
@@ -46,23 +55,23 @@ impl InfrastructureKind {
         match self {
             InfrastructureKind::Switch => "switch",
             InfrastructureKind::AccessPoint => "access point",
+            InfrastructureKind::Appliance => "router",
+            InfrastructureKind::InferredSwitch => "inferred switch",
         }
     }
 }
 
 /// A switch or an access point as clients see what is set for it: what it is, as the scan told it,
 /// and what people set for it (see [`InfrastructureIntent`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfrastructureSpec {
     /// What it is, as the scan told it from what it answered. Nobody sets it.
     pub kind: InfrastructureKind,
     /// The name people know it by: the name it gave for itself, until people name it.
-    #[schema(example = "Hall switch")]
     pub name: String,
     /// The access group it is in, by its id: `untrusted` until someone moves it. Nothing is adopted
     /// in this build, so every switch and access point has one, and the Black hole (`black_hole`)
     /// works for it as for a device: everything it sends is logged and dropped.
-    #[schema(value_type = String, example = "untrusted")]
     pub group: GroupId,
     /// Whether it is trusted: set up by hand, checked by the appliance, and Reported. The appliance
     /// shows it and reports what it can read from it, but never configures it.
@@ -146,8 +155,8 @@ impl InfrastructureSpecPatch {
         let mut changed = spec.clone();
         if let Some(name) = &self.name {
             let whose = match spec.kind {
-                InfrastructureKind::Switch => "A switch's",
                 InfrastructureKind::AccessPoint => "An access point's",
+                _ => "A switch's",
             };
             changed.name = checked_name(name, whose)?;
         }

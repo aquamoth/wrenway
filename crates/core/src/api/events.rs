@@ -33,7 +33,7 @@ use super::{caller::Caller, deadline, session};
 use crate::{
     engine::{Changed, Engine},
     resources::{
-        ConfirmWindow, Device, Group, Infrastructure, Job, RevertNotice, Revision, Schedule, Setup, Wan, Wifi,
+        ConfirmWindow, Device, Group, Infrastructure, Job, Link, RevertNotice, Revision, Schedule, Setup, Wan, Wifi,
     },
 };
 
@@ -69,9 +69,14 @@ pub enum Topic {
     /// The device that drove setup hears a takeover here, while the admin password doesn't exist;
     /// once it does, it is signed out instead, and its socket closes.
     Setup,
-    /// Every switch and access point a scan has found, each as people change it and as the appliance
-    /// checks it.
+    /// Every item of infrastructure: the appliance with its ports, every switch and access point a scan
+    /// has found, each as people change it and as the appliance checks it, and every inferred switch.
+    /// Each again as what the appliance hears on its ports changes it; every item when an inferred
+    /// switch is gone.
     Infrastructure,
+    /// Every link the appliance worked out. Links come and go as the appliance hears its ports, so the
+    /// topic sends its `snapshot` again with every change.
+    Links,
     /// Every job since the appliance started, such as a scan: each as it starts, goes on and ends.
     Jobs,
     /// The household's Wi-Fi: a list of one item once the appliance has Wi-Fi to configure, and of
@@ -108,6 +113,7 @@ pub enum ServerMessage {
     ConfirmWindow(CollectionEvent<ConfirmWindow>),
     Setup(CollectionEvent<Setup>),
     Infrastructure(CollectionEvent<Infrastructure>),
+    Links(CollectionEvent<Link>),
     Jobs(CollectionEvent<Job>),
     Wifi(CollectionEvent<Wifi>),
     RevertNotice(CollectionEvent<RevertNotice>),
@@ -233,6 +239,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
             .map(|window| ServerMessage::ConfirmWindow(Snapshot { items: window.into_iter().collect() })),
         Topic::Setup => engine.setup().map(|setup| ServerMessage::Setup(Snapshot { items: vec![setup] })),
         Topic::Infrastructure => engine.infrastructure().map(|items| ServerMessage::Infrastructure(Snapshot { items })),
+        Topic::Links => engine.links().map(|items| ServerMessage::Links(Snapshot { items })),
         Topic::Jobs => Ok(ServerMessage::Jobs(Snapshot { items: engine.jobs() })),
         Topic::Wifi => engine.wifi().map(|wifi| ServerMessage::Wifi(Snapshot { items: wifi.into_iter().collect() })),
         Topic::RevertNotice => {
@@ -265,6 +272,10 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
         }
         Changed::Setup(item) => (Topic::Setup, ServerMessage::Setup(CollectionEvent::Snapshot { items: vec![item] })),
         Changed::Infrastructure(item) => (Topic::Infrastructure, ServerMessage::Infrastructure(Item { item })),
+        Changed::Infrastructures(items) => {
+            (Topic::Infrastructure, ServerMessage::Infrastructure(CollectionEvent::Snapshot { items }))
+        }
+        Changed::Links(items) => (Topic::Links, ServerMessage::Links(CollectionEvent::Snapshot { items })),
         Changed::Job(item) => (Topic::Jobs, ServerMessage::Jobs(Item { item })),
         // It has no id, so it is sent whole: one item, or none once a rollback took it away.
         Changed::Wifi(wifi) => {

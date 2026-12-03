@@ -91,31 +91,22 @@ impl Engine {
     /// address is no device from then on, and clients hear every device without it.
     pub(super) async fn found(&self, found: &Found, at: jiff::Timestamp) -> Result<Recorded, Error> {
         let mut conn = self.connection.lock().await;
-        if let Some(kind) = found.kind {
-            let (seen, gone, state) = {
-                let mut store = self.store();
-                let devices = store.seen_devices()?.len();
-                let seen = store.record_infrastructure(found, kind, at)?;
-                (seen, store.seen_devices()?.len() < devices, store.state()?)
-            };
-            let (checks, online) = self.checks_and_online();
-            let item = derive::infrastructure_item(&state, &seen, &checks, &online);
-            // It is placed at the HAL by its access group.
-            hand_over_saved(&mut conn, self.desired()?).await;
-            // A device that asked for an address and is this item is a device no more.
-            if gone {
-                self.announce(Changed::Devices(self.devices()?));
+        let before = self.shown()?;
+        let recorded = match found.kind {
+            Some(kind) => Recorded::Infrastructure(self.store().record_infrastructure(found, kind, at)?.id),
+            None => {
+                let (seen, new) = self.store().record_found_device(found, at)?;
+                if !new {
+                    return Ok(Recorded::Device(seen.id));
+                }
+                Recorded::Device(seen.id)
             }
-            self.announce(Changed::Infrastructure(item));
-            return Ok(Recorded::Infrastructure(seen.id));
-        }
-        let (seen, new) = self.store().record_found_device(found, at)?;
-        if new {
-            let device = derive::device(&self.store().state()?, &seen, &self.online());
-            hand_over_saved(&mut conn, self.desired()?).await;
-            self.announce(Changed::Device(device));
-        }
-        Ok(Recorded::Device(seen.id))
+        };
+        // It is placed at the HAL by its access group. A device that asked for an address and is a
+        // switch or an access point is a device no more, so clients hear every device without it.
+        hand_over_saved(&mut conn, self.desired()?).await;
+        self.announce_all(before.changes(self.shown()?));
+        Ok(recorded)
     }
 
     /// Changes job `id` with `change`, and tells clients when it says the change is worth telling.

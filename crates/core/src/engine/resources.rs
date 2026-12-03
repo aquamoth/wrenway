@@ -6,8 +6,7 @@ use super::*;
 
 impl Engine {
     pub fn devices(&self) -> Result<Vec<Device>, Error> {
-        let store = self.store();
-        Ok(derive::devices(&store.state()?, &store.seen_devices()?, &self.online()))
+        Ok(self.shown()?.devices)
     }
 
     /// The device a request from `address` comes from: the one whose latest lease has that address,
@@ -21,9 +20,8 @@ impl Engine {
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<Device, Error> {
-        let store = self.store();
-        let seen = store.seen_device(id)?.ok_or_else(|| no_device(id))?;
-        Ok(derive::device(&store.state()?, &seen, &self.online()))
+        let state = self.store().state()?;
+        self.device_in(&state, id)
     }
 
     /// The WANs: one, on the port set by hand, or else the one the WAN pick chose from what the
@@ -64,8 +62,12 @@ impl Engine {
 
     /// Device `id` as it is in `state`.
     pub(super) fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
-        let seen = self.store().seen_device(id)?.ok_or_else(|| no_device(id))?;
-        Ok(derive::device(state, &seen, &self.online()))
+        let (seen, devices, infrastructure) = {
+            let store = self.store();
+            (store.seen_device(id)?.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let wiring = self.wiring_in(state, &devices, &infrastructure);
+        Ok(derive::device(state, &seen, &self.online(), &wiring))
     }
 
     /// Every access group, in the order they are offered.
@@ -160,23 +162,25 @@ impl Engine {
         self.write(operation, by, None, |engine, _, state| engine.schedule_in(state, id)).await
     }
 
-    /// Every switch and access point a scan has found, in the order first found.
+    /// Every item of infrastructure: the appliance, every switch and access point a scan has found,
+    /// in the order first found, and every inferred switch.
     pub fn infrastructure(&self) -> Result<Vec<Infrastructure>, Error> {
-        let (state, seen) = {
-            let store = self.store();
-            (store.state()?, store.seen_infrastructure()?)
-        };
-        let (checks, online) = self.checks_and_online();
-        Ok(derive::infrastructure(&state, &seen, &checks, &online))
+        Ok(self.shown()?.infrastructure)
     }
 
     pub fn infrastructure_item(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
-        let (state, seen) = {
-            let store = self.store();
-            (store.state()?, store.seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?)
-        };
-        let (checks, online) = self.checks_and_online();
-        Ok(derive::infrastructure_item(&state, &seen, &checks, &online))
+        let item = self.infrastructure()?.into_iter().find(|item| item.id == *id);
+        Ok(item.ok_or_else(|| no_infrastructure(id))?)
+    }
+
+    /// Every link the appliance worked out, in the order of the box's ports.
+    pub fn links(&self) -> Result<Vec<Link>, Error> {
+        Ok(self.shown()?.links)
+    }
+
+    pub fn link(&self, id: &str) -> Result<Link, Error> {
+        let link = self.links()?.into_iter().find(|link| link.id == id);
+        Ok(link.ok_or_else(|| Refusal::not_found("no_such_link", format!("There is no link {id}.")))?)
     }
 
     /// Changes what people set for a switch or an access point: its name, its access group (the Black
@@ -194,9 +198,8 @@ impl Engine {
         let operation = Operation::UpdateInfrastructure { id: id.clone(), spec: patch.clone() };
         // It places no device, so it hands the rules no caller.
         self.write(operation, by, None, |engine, _, state| {
-            let seen = engine.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
-            let (checks, online) = engine.checks_and_online();
-            Ok(derive::infrastructure_item(state, &seen, &checks, &online))
+            let item = engine.shown_in(state)?.infrastructure.into_iter().find(|item| item.id == *id);
+            Ok(item.ok_or_else(|| no_infrastructure(id))?)
         })
         .await
     }
@@ -227,6 +230,9 @@ impl Engine {
     /// [`Checks`]), and clients hear the item with it. It needs no HAL and changes no state, so it is
     /// a short request rather than a job: one address, read in a second or two at most.
     pub async fn check(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
+        if let Some(refusal) = changeset::not_set_up_by_hand(id) {
+            return Err(refusal.into());
+        }
         let seen = self.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
         let passed = match (&self.scanner, seen.ip_address.parse()) {
             (Some(scanner), Ok(address)) => {

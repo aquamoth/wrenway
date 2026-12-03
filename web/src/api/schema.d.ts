@@ -409,6 +409,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the links, in the order of the appliance's ports: each with its two ends, where the
+         *     appliance worked it out from, and the speed it runs at.
+         */
+        get: operations["list_links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/links/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one link. */
+        get: operations["get_link"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/revisions": {
         parameters: {
             query?: never;
@@ -1112,7 +1149,11 @@ export interface components {
             /** @enum {string} */
             kind: "snapshot";
         } | {
-            /** @description A switch or an access point: the household's infrastructure, which devices connect through. */
+            /**
+             * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
+             *     switch or an access point a scan found, or an inferred switch the appliance works out from what it
+             *     hears on its ports.
+             */
             item: {
                 id: components["schemas"]["InfrastructureId"];
                 spec: components["schemas"]["InfrastructureSpec"];
@@ -1139,6 +1180,36 @@ export interface components {
             item: {
                 id: components["schemas"]["JobId"];
                 status: components["schemas"]["JobStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Link: {
+            items: {
+                /**
+                 * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
+                 *     one link at most. It stays while the link does.
+                 * @example appliance:3
+                 */
+                id: string;
+                status: components["schemas"]["LinkStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
+             *     The appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.
+             */
+            item: {
+                /**
+                 * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
+                 *     one link at most. It stays while the link does.
+                 * @example appliance:3
+                 */
+                id: string;
+                status: components["schemas"]["LinkStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -1358,6 +1429,7 @@ export interface components {
         };
         /** @description What the appliance observes about a device. Only the appliance writes it. */
         DeviceStatus: {
+            attachment_point?: components["schemas"]["ItemPort"] | null;
             /**
              * Format: date-time
              * @description When the appliance first saw it.
@@ -1383,10 +1455,17 @@ export interface components {
              */
             last_seen: string;
             /**
+             * Format: int32
+             * @description The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
+             *     appliance's ports, the speed that port runs at.
+             */
+            link_speed_mbps?: number | null;
+            /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
              */
             online: boolean;
+            separation?: components["schemas"]["Separation"] | null;
             /**
              * @description Whether this is the device the caller is using: the request, or the live subscription, comes
              *     from its address. The appliance tells by the source address alone, which it matches to the
@@ -1528,7 +1607,11 @@ export interface components {
         GroupUpdate: {
             spec: components["schemas"]["GroupSpecPatch"];
         };
-        /** @description A switch or an access point: the household's infrastructure, which devices connect through. */
+        /**
+         * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
+         *     switch or an access point a scan found, or an inferred switch the appliance works out from what it
+         *     hears on its ports.
+         */
         Infrastructure: {
             id: components["schemas"]["InfrastructureId"];
             spec: components["schemas"]["InfrastructureSpec"];
@@ -1540,38 +1623,46 @@ export interface components {
          */
         InfrastructureId: string;
         /**
-         * @description What an item of infrastructure is. (The appliance itself will be one too.)
+         * @description What an item of infrastructure is. A scan tells a switch from an access point; the appliance is
+         *     one too, and so is an inferred switch, which the appliance works out from what it hears.
          * @enum {string}
          */
-        InfrastructureKind: "switch" | "access_point";
+        InfrastructureKind: "switch" | "access_point" | "appliance" | "inferred_switch";
         /** @description Every switch and access point a scan has found. */
         InfrastructureList: {
             items: components["schemas"]["Infrastructure"][];
         };
         /**
-         * @description A switch or an access point as clients see what is set for it: what it is, as the scan told it,
-         *     and what people set for it (see [`InfrastructureIntent`]).
+         * @description What is set for an item of infrastructure: what it is, its name, and for a switch or an access
+         *     point a scan found, what people set for it (see [`state::InfrastructureSpec`]).
          */
         InfrastructureSpec: {
             /**
-             * @description The access group it is in, by its id: `untrusted` until someone moves it. Nothing is adopted
-             *     in this build, so every switch and access point has one, and the Black hole (`black_hole`)
-             *     works for it as for a device: everything it sends is logged and dropped.
+             * @description A switch's or an access point's access group, by its id: `untrusted` until someone moves it.
+             *     Nothing is adopted in this build, so every switch and access point has one, and the Black hole
+             *     (`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null
+             *     for the appliance and an inferred switch, which are in none.
              * @example untrusted
              */
-            group: string;
-            /** @description What it is, as the scan told it from what it answered. Nobody sets it. */
+            group?: string | null;
+            /**
+             * @description What it is: the appliance, an inferred switch, or what a scan told from what it answered.
+             *     Nobody sets it.
+             */
             kind: components["schemas"]["InfrastructureKind"];
             /**
-             * @description The name people know it by: the name it gave for itself, until people name it.
+             * @description The name people know it by. A switch or an access point a scan found gives its own until people
+             *     name it; the appliance is the Router, and an inferred switch is named after the port it is
+             *     behind.
              * @example Hall switch
              */
             name: string;
             /**
-             * @description Whether it is trusted: set up by hand, checked by the appliance, and Reported. The appliance
-             *     shows it and reports what it can read from it, but never configures it.
+             * @description Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and
+             *     Reported. The appliance shows it and reports what it can read from it, but never configures
+             *     it. Null for the appliance and an inferred switch.
              */
-            trusted: boolean;
+            trusted?: boolean | null;
         };
         /**
          * @description A change to a switch's or an access point's spec, as a client writes it. A field left out stays
@@ -1592,7 +1683,7 @@ export interface components {
              */
             trusted?: boolean | null;
         };
-        /** @description What the appliance observes about a switch or an access point. Only the appliance writes it. */
+        /** @description What the appliance observes about an item of infrastructure. Only the appliance writes it. */
         InfrastructureStatus: {
             /**
              * @description Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
@@ -1600,43 +1691,46 @@ export interface components {
              *     hand.
              */
             adoptable: boolean;
-            /**
-             * @description The appliance's latest check of it since the appliance started (`POST
-             *     /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted only
-             *     once a check has passed.
-             */
-            check: components["schemas"]["Check"];
+            check?: components["schemas"]["Check"] | null;
             /**
              * Format: date-time
-             * @description When a scan first found it.
+             * @description When a scan first found a switch or an access point.
              */
-            first_seen: string;
+            first_seen?: string | null;
             /**
-             * @description Its hardware (MAC) address.
+             * @description A switch's or an access point's hardware (MAC) address.
              * @example 02:00:00:00:00:21
              */
-            hardware_address: string;
+            hardware_address?: string | null;
             /**
-             * @description Its IPv4 address: where a scan last found it, or its latest lease when it asks for one since.
+             * @description Its IPv4 address: a switch's or an access point's where a scan last found it, or its latest
+             *     lease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.
              * @example 192.0.2.21
              */
-            ip_address: string;
+            ip_address?: string | null;
             /**
              * Format: date-time
-             * @description When a scan last found it.
+             * @description When a scan last found a switch or an access point.
              */
-            last_seen: string;
+            last_seen?: string | null;
             /**
              * @description Its make and model, as it describes itself.
              * @example Example GS-8 8-port switch
              */
             model?: string | null;
             /**
-             * @description Whether it is reachable now: the appliance sees its hardware address on the network, as it
-             *     sees a device's (`online` of a device). False while no HAL is connected, since then the
-             *     appliance sees nothing.
+             * @description Whether it is reachable now: the appliance sees a switch's or an access point's hardware
+             *     address on the network, as it sees a device's (`online` of a device); an inferred switch while
+             *     any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
+             *     is connected, since then the appliance sees nothing.
              */
             online: boolean;
+            /**
+             * @description Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
+             *     names (none while no HAL is connected). A switch's are not read yet, and an inferred switch's
+             *     can't be.
+             */
+            ports: components["schemas"]["Port"][];
         };
         /**
          * @description A change to a switch or an access point: the fields of its `spec` to change. Fields left out stay
@@ -1697,6 +1791,20 @@ export interface components {
          * @enum {string}
          */
         InstallPhase: "erasing" | "copying" | "finishing" | "remove_stick";
+        /** @description A port on an item of infrastructure: an end of a link, or a device's attachment point. */
+        ItemPort: {
+            /**
+             * @description The item, by its id: `appliance` for the appliance itself.
+             * @example appliance
+             */
+            item: string;
+            /**
+             * Format: int32
+             * @description The port on it, by the number printed on it; absent where the appliance can't tell which
+             *     (an inferred switch's, or a switch's port that nothing reads yet).
+             */
+            port?: number | null;
+        };
         /**
          * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
          *     with the job, and followed on the `jobs` topic until it is done.
@@ -1742,6 +1850,51 @@ export interface components {
             started_by?: components["schemas"]["Author"] | null;
             /** @description Whether it runs, is done, or failed. */
             state: components["schemas"]["JobState"];
+        };
+        /**
+         * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
+         *     The appliance works links out by itself ([`crate::wiring`]); nobody sets one yet.
+         */
+        Link: {
+            /**
+             * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
+             *     one link at most. It stays while the link does.
+             * @example appliance:3
+             */
+            id: string;
+            status: components["schemas"]["LinkStatus"];
+        };
+        /** @description Every link the appliance worked out. */
+        LinkList: {
+            items: components["schemas"]["Link"][];
+        };
+        /**
+         * @description Where the appliance worked a link out from.
+         * @enum {string}
+         */
+        LinkSource: "box_port" | "several_addresses";
+        /** @description What the appliance worked out about a link. Only the appliance writes it. */
+        LinkStatus: {
+            /**
+             * Format: int32
+             * @description The fastest speed both ends advertise, in Mbit/s, where an end tells (on the appliance's own
+             *     port, where its NIC hears what the far end advertises): what the cable could run at.
+             */
+            both_can_mbps?: number | null;
+            /**
+             * @description Whether the owner confirmed it. Nobody can yet, so it is always false: every link is one the
+             *     appliance worked out by itself.
+             */
+            confirmed: boolean;
+            /** @description Its two ends: first the one nearer the appliance, then the other. */
+            ends: components["schemas"]["ItemPort"][];
+            /** @description Where the appliance worked it out from. */
+            source: components["schemas"]["LinkSource"];
+            /**
+             * Format: int32
+             * @description The speed it runs at now, in Mbit/s, where an end tells: the appliance's own port does.
+             */
+            speed_mbps?: number | null;
         };
         /**
          * Format: date-time
@@ -1855,6 +2008,35 @@ export interface components {
          * @enum {string}
          */
         OverrideKind: "skip" | "delay" | "end";
+        /** @description One port of an item of infrastructure: what it runs at, and what is on it. */
+        Port: {
+            /**
+             * Format: int32
+             * @description The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.
+             *     Absent where its NIC doesn't tell.
+             */
+            both_can_mbps?: number | null;
+            /** @description The one device alone on it, by id. */
+            device?: string | null;
+            /**
+             * @description The item its link is to, by id: a switch, an access point or an inferred switch (see
+             *     `links`).
+             */
+            link?: string | null;
+            /**
+             * Format: int32
+             * @description Its number, as printed on the item.
+             */
+            port: number;
+            /**
+             * Format: int32
+             * @description The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC doesn't
+             *     tell.
+             */
+            speed_mbps?: number | null;
+            /** @description Whether it is the WAN's port. */
+            wan: boolean;
+        };
         /**
          * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
          *     is the changeset with `base` filled in, ready to apply as it is.
@@ -2130,6 +2312,12 @@ export interface components {
         ScheduleUpdate: {
             spec: components["schemas"]["ScheduleSpecPatch"];
         };
+        /**
+         * @description How strongly a device's attachment point keeps its access group's devices apart from other
+         *     groups' devices.
+         * @enum {string}
+         */
+        Separation: "strong" | "weak";
         /** @description What the server sends on the socket, by topic, and the heartbeat, which is none. */
         ServerMessage: (components["schemas"]["CollectionEvent_Device"] & {
             /** @enum {string} */
@@ -2155,6 +2343,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Infrastructure"] & {
             /** @enum {string} */
             topic: "infrastructure";
+        }) | (components["schemas"]["CollectionEvent_Link"] & {
+            /** @enum {string} */
+            topic: "links";
         }) | (components["schemas"]["CollectionEvent_Job"] & {
             /** @enum {string} */
             topic: "jobs";
@@ -2267,7 +2458,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "jobs" | "wifi" | "revert_notice";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "jobs" | "wifi" | "revert_notice";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -3246,6 +3437,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkList"];
+                };
+            };
+        };
+    };
+    get_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The link's id: its end nearer the appliance, as `item:port` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Link"];
                 };
             };
             404: {

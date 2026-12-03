@@ -32,6 +32,7 @@ pub mod events;
 mod groups;
 mod infrastructure;
 mod jobs;
+mod links;
 mod revisions;
 mod schedules;
 mod session;
@@ -111,6 +112,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(changesets::routes())
         .merge(schedules::routes())
         .merge(infrastructure::routes())
+        .merge(links::routes())
         .merge(jobs::routes())
         .merge(wifi::routes())
         .merge(events::routes())

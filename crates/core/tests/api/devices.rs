@@ -33,6 +33,9 @@ async fn a_reported_device_is_listed_in_untrusted() {
                 "first_seen": "2030-05-06T07:08:09Z",
                 "last_seen": "2030-05-06T07:08:09Z",
                 "this_device": false,
+                "attachment_point": null,
+                "separation": null,
+                "link_speed_mbps": null,
             },
         }]})
     );

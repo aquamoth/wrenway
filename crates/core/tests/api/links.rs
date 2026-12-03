@@ -1,0 +1,182 @@
+//! The wiring the API shows: the appliance's ports in `/api/v1/infrastructure`, the inferred
+//! switches, `/api/v1/links`, and each device's attachment point and separation.
+
+use serde_json::{Value, json};
+
+use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed};
+
+use crate::support::{Kind, TestCore};
+
+const TABLET: &str = "02:00:00:00:00:01";
+const LAPTOP: &str = "02:00:00:00:00:02";
+const DESKTOP: &str = "02:00:00:00:00:03";
+const A_VIRTUAL_MACHINE: &str = "02:00:00:00:00:99";
+const HALL_SWITCH: &str = "02:00:00:00:00:21";
+
+fn heard(on: &[(&str, u32)]) -> Observation {
+    let addresses = on.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
+    Observation::heard(Heard { addresses })
+}
+
+fn running(port: u32, speed: u32, both_can: u32) -> Observation {
+    Observation::port_speed(PortSpeed {
+        port,
+        speed_mbps: Some(speed),
+        advertised_mbps: vec![1000, 100, 10],
+        partner_mbps: [both_can, 100, 10].into(),
+    })
+}
+
+fn item<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap_or_else(|| panic!("no {id} in {list}"))
+}
+
+/// The household: the modem on port 1; the tablet alone on port 2; the laptop and a computer running a
+/// virtual machine behind an unmanaged switch on port 3, whose cable runs at 100 Mbit/s although both
+/// ends can do 1 Gbit/s; the hall switch, set up by hand and trusted, with the desktop behind it, on
+/// port 4.
+async fn the_household() -> (TestCore, Value) {
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    let tablet = core.report_lease(TABLET, "tablet").await;
+    core.report_lease(LAPTOP, "laptop").await;
+    core.report_lease(DESKTOP, "desktop").await;
+    core.answering("127.0.5.2", Kind::Switch, HALL_SWITCH, "hall-switch", "Example GS-8").await;
+    core.scanned().await;
+    let (_, list) = core.get("/api/v1/infrastructure").await;
+    let switch = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == "hall-switch").unwrap();
+    let path = format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap());
+    core.post(&format!("{path}/check"), json!({})).await;
+    let (status, _) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!(status, 200, "trusting the hall switch");
+    core.mock.report(running(2, 1000, 1000));
+    core.mock.report(running(3, 100, 1000));
+    core.mock.report(heard(&[(TABLET, 2), (LAPTOP, 3), (A_VIRTUAL_MACHINE, 3), (HALL_SWITCH, 4), (DESKTOP, 4)]));
+    core.get_until("/api/v1/links", |links| links["items"].as_array().unwrap().len() == 2).await;
+    core.get_until("/api/v1/infrastructure/appliance", |router| router["status"]["ports"][2]["speed_mbps"] == 100)
+        .await;
+    (core, tablet)
+}
+
+#[tokio::test]
+async fn the_router_lists_its_ports_with_their_speeds_and_what_is_on_each() {
+    let (core, tablet) = the_household().await;
+
+    let (status, router) = core.get("/api/v1/infrastructure/appliance").await;
+
+    assert_eq!(status, 200);
+    let switch_id = item(&core.get("/api/v1/infrastructure").await.1, "1")["id"].clone();
+    assert_eq!(router["spec"], json!({ "kind": "appliance", "name": "Router", "group": null, "trusted": null }));
+    assert_eq!(router["status"]["online"], true);
+    assert_eq!(
+        router["status"]["ports"],
+        json!([
+            { "port": 1, "wan": true, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null },
+            { "port": 2, "wan": false, "speed_mbps": 1000, "both_can_mbps": 1000, "link": null, "device": tablet["id"] },
+            {
+                "port": 3, "wan": false, "speed_mbps": 100, "both_can_mbps": 1000,
+                "link": "inferred-appliance-3", "device": null
+            },
+            { "port": 4, "wan": false, "speed_mbps": null, "both_can_mbps": null, "link": switch_id, "device": null },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn several_addresses_behind_a_port_are_an_inferred_switch_of_its_own_kind() {
+    let (core, _) = the_household().await;
+
+    let (status, inferred) = core.get("/api/v1/infrastructure/inferred-appliance-3").await;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        inferred["spec"],
+        json!({ "kind": "inferred_switch", "name": "Inferred switch on port 3", "group": null, "trusted": null })
+    );
+    assert_eq!(inferred["status"]["ports"], json!([]), "nobody can tell its ports");
+    let (status, refusal) =
+        core.patch("/api/v1/infrastructure/inferred-appliance-3", json!({ "spec": { "name": "Desk" } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_set_up_by_hand")));
+    let (status, refusal) = core.post("/api/v1/infrastructure/appliance/check", json!({})).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_set_up_by_hand")));
+}
+
+#[tokio::test]
+async fn the_links_are_listed_with_their_ends_their_source_and_their_speed() {
+    let (core, _) = the_household().await;
+
+    let (status, links) = core.get("/api/v1/links").await;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        links,
+        json!({ "items": [
+            {
+                "id": "appliance:3",
+                "status": {
+                    "ends": [{ "item": "appliance", "port": 3 }, { "item": "inferred-appliance-3", "port": null }],
+                    "source": "several_addresses",
+                    "confirmed": false,
+                    "speed_mbps": 100,
+                    "both_can_mbps": 1000,
+                },
+            },
+            {
+                "id": "appliance:4",
+                "status": {
+                    "ends": [{ "item": "appliance", "port": 4 }, { "item": "1", "port": null }],
+                    "source": "box_port",
+                    "confirmed": false,
+                    "speed_mbps": null,
+                    "both_can_mbps": null,
+                },
+            },
+        ]})
+    );
+    assert_eq!(core.get("/api/v1/links/appliance:4").await, (200, links["items"][1].clone()));
+    let (status, refusal) = core.get("/api/v1/links/appliance:2").await;
+    assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_link")), "a device has no link");
+}
+
+#[tokio::test]
+async fn each_device_has_its_attachment_point_its_separation_and_its_link_speed() {
+    let (core, _) = the_household().await;
+
+    let (_, devices) = core.get("/api/v1/devices").await;
+    let device = |mac: &str| {
+        let found = devices["items"].as_array().unwrap().iter().find(|d| d["status"]["hardware_addresses"][0] == mac);
+        let status = &found.unwrap()["status"];
+        (status["attachment_point"].clone(), status["separation"].clone(), status["link_speed_mbps"].clone())
+    };
+
+    assert_eq!(device(TABLET), (json!({ "item": "appliance", "port": 2 }), json!("strong"), json!(1000)));
+    assert_eq!(
+        device(LAPTOP),
+        (json!({ "item": "inferred-appliance-3", "port": null }), json!("weak"), Value::Null),
+        "behind an inferred switch"
+    );
+    assert_eq!(
+        device(DESKTOP),
+        (json!({ "item": "1", "port": null }), json!("weak"), Value::Null),
+        "behind the hall switch, on the LAN untagged"
+    );
+}
+
+#[tokio::test]
+async fn the_links_arrive_on_the_live_updates_and_again_when_they_change() {
+    let (core, _) = the_household().await;
+    let mut live = core.live().await;
+    live.subscribe("links").await;
+    let snapshot = live.next().await;
+    assert_eq!((snapshot["topic"].as_str(), snapshot["kind"].as_str()), (Some("links"), Some("snapshot")));
+    assert_eq!(snapshot["items"], core.get("/api/v1/links").await.1["items"]);
+
+    // The laptop moves to port 2, next to the tablet: an inferred switch there now, none on port 3
+    // but the virtual machine's host.
+    core.mock.report(heard(&[(TABLET, 2), (LAPTOP, 2), (A_VIRTUAL_MACHINE, 3), (HALL_SWITCH, 4), (DESKTOP, 4)]));
+
+    let next = live.next().await;
+    assert_eq!((next["topic"].as_str(), next["kind"].as_str()), (Some("links"), Some("snapshot")));
+    let ids: Vec<&str> = next["items"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["appliance:2", "appliance:4"]);
+}
