@@ -1,0 +1,56 @@
+// An item of infrastructure's links, in its sheet: one row per port with a cable to another item,
+// in port order, each with the item and port at the other end, and under it where the appliance
+// worked it out from and the speed it runs at. The router's WAN port is the Internet's. Under them,
+// how many devices are directly on it. Nothing shows while it has neither.
+import type { Infrastructure, Schemas } from '../api/client'
+import { useLive } from '../api/live'
+import { plural } from '../ui/plural'
+import { Section } from '../ui/Section'
+
+const SOURCE: Record<Schemas['LinkSource'], string> = {
+  box_port: "Heard on the router's own port",
+  lldp: 'From LLDP',
+  forwarding_table: 'From a forwarding table',
+  several_addresses: 'Several devices behind one port, no LLDP',
+}
+
+/** A speed in Mbit/s, as people say it. */
+export const speedText = (mbps: number) => (mbps >= 1000 ? `${mbps / 1000} Gbit/s` : `${mbps} Mbit/s`)
+
+type Row = { key: string; port?: number | null; other: string; about?: string }
+
+export function ItemLinks({ item }: { item: Infrastructure }) {
+  const links = useLive('links') ?? []
+  const infrastructure = useLive('infrastructure') ?? []
+  const devices = useLive('devices') ?? []
+  const name = (id: string) => infrastructure.find((i) => i.id === id)?.spec.name ?? id
+  const at = (id: string, port?: number | null) => (port ? `${name(id)}, port ${port}` : name(id))
+
+  const rows: Row[] = item.status.ports.filter((p) => p.wan).map((p) => ({ key: 'wan', port: p.port, other: 'Internet' }))
+  for (const { id, status } of links) {
+    const [near, far] = status.ends
+    const about = [SOURCE[status.source], status.speed_mbps ? speedText(status.speed_mbps) : undefined].filter(Boolean).join(' · ')
+    if (near.item === item.id) rows.push({ key: id, port: near.port, other: at(far.item, far.port), about })
+    else if (far.item === item.id) rows.push({ key: id, port: far.port, other: at(near.item, near.port), about })
+  }
+  rows.sort((a, b) => (a.port ?? Infinity) - (b.port ?? Infinity))
+  const direct = devices.filter((d) => d.status.attachment_point?.item === item.id).length
+  if (!rows.length && !direct) return null
+
+  return (
+    <Section title="Links">
+      <ul className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
+        {rows.map((r) => (
+          <li key={r.key} className="py-2">
+            <div className="flex justify-between gap-4">
+              <span className="shrink-0 text-slate-500">{r.port ? `Port ${r.port}` : 'Unknown port'}</span>
+              <span className="truncate font-medium">{r.other}</span>
+            </div>
+            {r.about && <p className="text-xs text-slate-500">{r.about}</p>}
+          </li>
+        ))}
+        {direct > 0 && <li className="py-2 text-slate-500">{plural(direct, 'device')} directly on it</li>}
+      </ul>
+    </Section>
+  )
+}

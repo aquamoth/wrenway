@@ -1,16 +1,29 @@
-// The Network tab of the daily view at phone width: the internet, the router and every trusted switch
-// and access point, each with a dot that says whether it is reachable, live; and the household's
-// Wi-Fi, its name and password with a QR code to join it, to share with a visitor. In this build
-// switches and access points show only as reachable: no speed test, no links. The Router's row shows
-// the Settings tab, tested in settings.spec.ts.
+// The Network tab of the daily view at phone width: the wiring scheme of the box's ports, live. The
+// router drawn large with the Internet on its WAN port and what is plugged into its LAN ports under
+// it (a device alone, a reported switch, an inferred switch); a tap on a neighbour moves the scheme
+// to it, and the path on top back; a neighbour's own neighbours unfold in place; filters pick which
+// devices it draws. The Internet, the router and each switch and access point keep the dot that says
+// whether they are reachable. Under the scheme, the household's Wi-Fi to share with a visitor. That
+// no two cables cross, and each runs from its port to its neighbour's uplink, is the layout's unit
+// tests' (src/pages/network/layout.test.ts).
 import type { Page } from '@playwright/test'
 import { qrCode } from '../src/pages/network/wifiCode'
 import { expect, test, type Testbed } from './testbed'
 
-const rows = (page: Page) => page.getByRole('list', { name: 'Network' }).getByRole('listitem')
-const row = (page: Page, name: string) => rows(page).filter({ hasText: name })
-const reachable = (page: Page, name: string) => row(page, name).getByRole('img', { name: 'Reachable' })
-const unreachable = (page: Page, name: string) => row(page, name).getByRole('img', { name: 'Not reachable' })
+const DESKTOP = '02:00:00:00:00:01'
+const LAPTOP = '02:00:00:00:00:02'
+const A_VIRTUAL_MACHINE = '02:00:00:00:00:03'
+const PRINTER = '02:00:00:00:00:04'
+const HALL_SWITCH = '02:00:00:00:00:21'
+
+const scheme = (page: Page) => page.getByRole('list', { name: 'Network' })
+/** The item of the scheme named `name`: a switch, an access point or the router by its name, a device by its name and its group's. */
+const item = (page: Page, name: string | RegExp) => scheme(page).getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) })
+const internet = (page: Page) => scheme(page).getByRole('listitem').filter({ hasText: 'Internet' })
+const reachable = (place: ReturnType<typeof item>) => place.getByRole('img', { name: 'Reachable' })
+const unreachable = (place: ReturnType<typeof item>) => place.getByRole('img', { name: 'Not reachable' })
+const device = (page: Page, name: string) => scheme(page).getByRole('button', { name: new RegExp(`^${name} `) })
+const path = (page: Page) => page.getByRole('navigation', { name: 'Path' })
 const wifiSection = (page: Page) => page.getByRole('region', { name: 'Wi-Fi' })
 
 type Item = { id: string; spec: { name: string } }
@@ -21,15 +34,20 @@ type Item = { id: string; spec: { name: string } }
  */
 async function scanAndTrust(testbed: Testbed, trust: string[], blackHole: string[] = []) {
   const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
-  const path = `/api/v1/jobs/${(job as { id: string }).id}`
-  await expect.poll(async () => ((await testbed.get(path)).body as { status: { state: string } }).status.state).not.toBe('running')
+  const jobPath = `/api/v1/jobs/${(job as { id: string }).id}`
+  await expect.poll(async () => ((await testbed.get(jobPath)).body as { status: { state: string } }).status.state).not.toBe('running')
   const items = ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items
   for (const name of [...trust, ...blackHole]) {
-    const item = items.find((i) => i.spec.name === name)!
-    expect((await testbed.request('POST', `/api/v1/infrastructure/${item.id}/check`)).status).toBe(200)
+    const found = items.find((i) => i.spec.name === name)!
+    expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
     const spec = trust.includes(name) ? { trusted: true } : { trusted: true, group: 'black_hole' }
-    expect((await testbed.request('PATCH', `/api/v1/infrastructure/${item.id}`, { spec })).status).toBe(200)
+    expect((await testbed.request('PATCH', `/api/v1/infrastructure/${found.id}`, { spec })).status).toBe(200)
   }
+}
+
+/** A switch or an access point answering SNMP, plugged into port `port` of the box. */
+async function plugged(testbed: Testbed, kind: 'switch' | 'access-point', ipAddress: string, hardwareAddress: string, name: string, model: string, port: number) {
+  await testbed.sim('snmp', kind, ipAddress, hardwareAddress, '--name', name, '--model', model, '--port', String(port))
 }
 
 /** A signed-in phone on the Network tab of an activated appliance. */
@@ -40,77 +58,175 @@ async function networkTab(testbed: Testbed): Promise<Page> {
   return page
 }
 
-test('the tab lists the internet, the router and each trusted switch and access point, and one leaving and coming back shows live', async ({ testbed }) => {
+/**
+ * The household: the modem on port 1, the WAN; the desktop alone on port 2; the hall switch, set up
+ * by hand and trusted, on port 3, with the printer on its port 2; the laptop and a computer's virtual
+ * machine on port 4, behind something that doesn't say what it is: an inferred switch.
+ */
+async function household(testbed: Testbed): Promise<Page> {
   await testbed.start()
-  await testbed.sim('upstream', '2', '--internet')
-  await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
-  await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await testbed.answering('switch', '127.0.3.12', '02:00:00:00:00:23', 'desk-switch', 'Example GS-5')
+  await testbed.sim('upstream', '1', '--internet')
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await testbed.activate()
+  await testbed.device(DESKTOP, 'desktop', 'home')
+  await testbed.sim('lease', DESKTOP, '--port', '2')
+  await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--port', '4')
+  await testbed.sim('lease', A_VIRTUAL_MACHINE, '--hostname', 'build-vm', '--port', '4')
+  await testbed.sim('lease', PRINTER, '--hostname', 'printer', '--on', HALL_SWITCH, '--port', '2')
+  await testbed.sim('speed', '2', '1000', '--can', '1000')
+  await scanAndTrust(testbed, ['hall-switch'])
+  return networkTab(testbed)
+}
+
+test('the router is drawn with the Internet on its WAN port, and a device, a reported switch and an inferred switch on its ports', async ({ testbed }) => {
+  const page = await household(testbed)
+
+  await expect(path(page)).toHaveText('Router')
+  await expect(reachable(internet(page))).toBeVisible()
+  await expect(reachable(item(page, 'Router'))).toBeVisible()
+  await expect(reachable(item(page, 'hall-switch'))).toBeVisible()
+  await expect(item(page, 'Inferred switch on port 4')).toBeVisible()
+  await expect(device(page, 'desktop')).toHaveText(/desktop.*Home/)
+  // What is behind the hall switch and the inferred switch is folded away, counted.
+  await expect(item(page, 'hall-switch').getByRole('button', { name: "Show what's on hall-switch" })).toHaveText('+1')
+  await expect(item(page, 'Inferred switch on port 4').getByRole('button', { name: "Show what's on Inferred switch on port 4" })).toHaveText('+2')
+  await expect(device(page, 'printer')).toHaveCount(0)
+  await expect(device(page, 'laptop')).toHaveCount(0)
+
+  // A device's sheet says where it is and how strongly it is kept apart there.
+  await device(page, 'desktop').click()
+  const sheet = page.getByRole('dialog', { name: 'desktop' })
+  await expect(sheet.getByText('Router, port 2')).toBeVisible()
+  await expect(sheet.getByText('Strong')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // The router's own sheet lists its links, and shows the Settings tab.
+  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
+  const router = page.getByRole('dialog', { name: 'Router' })
+  const links = router.getByRole('region', { name: 'Links' })
+  await expect(links.getByRole('listitem').filter({ hasText: 'Port 1' })).toContainText('Internet')
+  await expect(links.getByRole('listitem').filter({ hasText: 'Port 3' })).toContainText('hall-switch')
+  await expect(links.getByRole('listitem').filter({ hasText: 'Port 4' })).toContainText('Inferred switch on port 4')
+  await router.getByRole('button', { name: 'Settings' }).click()
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
+  await expect(page).toHaveURL(/#settings$/)
+})
+
+test('a tap on a neighbour moves the scheme to it, with the way back on top; a neighbour unfolds in place', async ({ testbed }) => {
+  const page = await household(testbed)
+
+  await item(page, 'hall-switch').getByRole('button', { name: 'hall-switch', exact: true }).click()
+  await expect(path(page)).toHaveText('Router›hall-switch')
+  // What it hangs off is above it, and what hangs off it below; the Internet is the router's.
+  await expect(item(page, 'Router')).toBeVisible()
+  await expect(device(page, 'printer')).toBeVisible()
+  await expect(internet(page)).toHaveCount(0)
+  await expect(device(page, 'desktop')).toHaveCount(0)
+
+  // The inferred switch is a neighbour of the router's: walk there through the router above.
+  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
+  await expect(path(page)).toHaveText('Router')
+  await item(page, 'Inferred switch on port 4').getByRole('button', { name: 'Inferred switch on port 4', exact: true }).click()
+  await expect(path(page)).toHaveText('Router›Inferred switch on port 4')
+  await expect(device(page, 'laptop')).toBeVisible()
+  await expect(device(page, 'build-vm')).toBeVisible()
+  await item(page, 'Inferred switch on port 4').getByRole('button', { name: 'Inferred switch on port 4', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Inferred switch on port 4' })).toContainText('unmanaged switch')
+  await page.keyboard.press('Escape')
+
+  // Back along the path, and the hall switch unfolded where it is.
+  await path(page).getByRole('button', { name: 'Router' }).click()
+  await expect(path(page)).toHaveText('Router')
+  await item(page, 'hall-switch').getByRole('button', { name: "Show what's on hall-switch" }).click()
+  await expect(device(page, 'printer')).toBeVisible()
+  await expect(item(page, 'hall-switch').getByRole('button', { name: "Hide what's on hall-switch" })).toHaveAttribute('aria-expanded', 'true')
+  await item(page, 'hall-switch').getByRole('button', { name: "Hide what's on hall-switch" }).click()
+  await expect(device(page, 'printer')).toHaveCount(0)
+})
+
+test('the filters draw online, offline or all known devices, and hide an access group’s, but never a switch', async ({ testbed }) => {
+  const page = await household(testbed)
+  await testbed.sim('leave', A_VIRTUAL_MACHINE)
+  await item(page, 'Inferred switch on port 4').getByRole('button', { name: "Show what's on Inferred switch on port 4" }).click()
+  await expect(device(page, 'build-vm')).toBeVisible()
+  const filters = page.getByRole('group', { name: 'Devices shown' })
+  await expect(filters.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
+
+  await filters.getByRole('button', { name: 'Online' }).click()
+  await expect(device(page, 'build-vm')).toHaveCount(0)
+  await expect(device(page, 'laptop')).toBeVisible()
+  await expect(device(page, 'desktop')).toBeVisible()
+
+  await filters.getByRole('button', { name: 'Offline' }).click()
+  await expect(device(page, 'build-vm')).toBeVisible()
+  await expect(device(page, 'laptop')).toHaveCount(0)
+  await expect(device(page, 'desktop')).toHaveCount(0)
+  await expect(item(page, 'hall-switch')).toBeVisible()
+
+  // Home's devices hidden: the desktop goes, Untrusted's stay, and so does every switch.
+  await filters.getByRole('button', { name: 'All' }).click()
+  await filters.getByRole('button', { name: 'Home' }).click()
+  await expect(filters.getByRole('button', { name: 'Home' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(device(page, 'desktop')).toHaveCount(0)
+  await expect(device(page, 'laptop')).toBeVisible()
+  await expect(item(page, 'hall-switch')).toBeVisible()
+  await filters.getByRole('button', { name: 'Home' }).click()
+  await expect(device(page, 'desktop')).toBeVisible()
+})
+
+test('each trusted switch and access point shows whether it is reachable, live, and one leaving and coming back shows', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 2)
+  await plugged(testbed, 'access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2', 3)
+  await plugged(testbed, 'switch', '127.0.3.12', '02:00:00:00:00:23', 'desk-switch', 'Example GS-5', 4)
   await testbed.answering('switch', '127.0.3.13', '02:00:00:00:00:24', 'old-switch', 'Example GS-4')
   await testbed.activate()
   // The desk switch is found but never trusted; the old one is trusted but in the Black hole.
   await scanAndTrust(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
   const page = await networkTab(testbed)
 
-  // The internet and the router first, then the switches and access points in the order the scan found
-  // them, which for two found by one scan is whichever answered first.
-  await expect(rows(page)).toHaveCount(4)
-  await expect(rows(page).nth(0)).toHaveText(/Internet/)
-  await expect(rows(page).nth(1)).toHaveText(/Router/)
-  for (const name of ['Internet', 'Router', 'hall-switch', 'attic-ap']) await expect(reachable(page, name)).toBeVisible()
-  // Only the Router's row opens something (the Settings tab: settings.spec.ts), and nothing is
-  // tested: no chevron on the others, no speed, no links.
-  await expect(rows(page).getByRole('button')).toHaveCount(1)
-  await expect(row(page, 'Router').getByRole('button')).toBeVisible()
-  await expect(page.getByText(/Mbps|speed|link/i)).toHaveCount(0)
+  for (const name of ['Router', 'hall-switch', 'attic-ap']) await expect(reachable(item(page, name))).toBeVisible()
+  await expect(reachable(internet(page))).toBeVisible()
+  await expect(item(page, 'desk-switch')).toHaveCount(0)
+  await expect(item(page, 'old-switch')).toHaveCount(0)
 
-  await testbed.sim('leave', '02:00:00:00:00:21')
-  await expect(unreachable(page, 'hall-switch')).toBeVisible()
-  await expect(reachable(page, 'attic-ap')).toBeVisible()
+  await testbed.sim('leave', HALL_SWITCH)
+  await expect(unreachable(item(page, 'hall-switch'))).toBeVisible()
+  await expect(reachable(item(page, 'attic-ap'))).toBeVisible()
 
-  await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
-  await expect(reachable(page, 'hall-switch')).toBeVisible()
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 2)
+  await expect(reachable(item(page, 'hall-switch'))).toBeVisible()
 })
 
-test('the internet row follows the internet going down and coming back up', async ({ testbed }) => {
+test('the Internet follows the internet going down and coming back up', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '2', '--internet')
   await testbed.activate()
   const page = await networkTab(testbed)
-  await expect(reachable(page, 'Internet')).toBeVisible()
+  await expect(reachable(internet(page))).toBeVisible()
 
   await testbed.sim('internet', '2', 'down')
-  await expect(unreachable(page, 'Internet')).toBeVisible()
+  await expect(unreachable(internet(page))).toBeVisible()
 
   await testbed.sim('internet', '2', 'up')
-  await expect(reachable(page, 'Internet')).toBeVisible()
+  await expect(reachable(internet(page))).toBeVisible()
 })
 
-test('the router row is reachable while the page reaches the appliance, and nothing else is known meanwhile', async ({ testbed }) => {
+test('the router is reachable while the page reaches the appliance, and nothing else is known meanwhile', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '2', '--internet')
   await testbed.activate()
   const page = await networkTab(testbed)
-  await expect(reachable(page, 'Router')).toBeVisible()
+  await expect(reachable(item(page, 'Router'))).toBeVisible()
 
   await testbed.stopCore()
-  await expect(unreachable(page, 'Router')).toBeVisible()
-  await expect(row(page, 'Internet').getByRole('img', { name: 'Unknown' })).toBeVisible()
+  await expect(unreachable(item(page, 'Router'))).toBeVisible()
+  await expect(internet(page).getByRole('img', { name: 'Unknown' })).toBeVisible()
 
   await testbed.startCore()
-  await expect(reachable(page, 'Router')).toBeVisible()
-  await expect(reachable(page, 'Internet')).toBeVisible()
-})
-
-test('the Router row shows the Settings tab', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.activate()
-  const page = await networkTab(testbed)
-
-  await row(page, 'Router').getByRole('button').click()
-  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
-  await expect(page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
-  await expect(page).toHaveURL(/#settings$/)
+  await expect(reachable(item(page, 'Router'))).toBeVisible()
+  await expect(reachable(internet(page))).toBeVisible()
 })
 
 test('with no Wi-Fi there is no Wi-Fi section', async ({ testbed }) => {
@@ -118,7 +234,7 @@ test('with no Wi-Fi there is no Wi-Fi section', async ({ testbed }) => {
   await testbed.activate()
   const page = await networkTab(testbed)
 
-  await expect(row(page, 'Router')).toBeVisible()
+  await expect(item(page, 'Router')).toBeVisible()
   await expect(wifiSection(page)).toHaveCount(0)
 })
 
