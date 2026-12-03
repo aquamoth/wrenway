@@ -148,7 +148,7 @@ Charted on [Map: the Debian HAL on the first platform](https://github.com/aquamo
 
 The decisions the first build doesn't need. Too much for one map, so it is split into maps of their own, each charted with `/wayfinder` when its work starts (the owner, 2026-12-02). Things share a map only when there is a reason, given below. **VLAN support is next**; the order after it is open.
 
-- **VLAN support:** the owner's configuration of interfaces and VLANs, and **a minimum separation** below which the appliance refuses to place a device, since strong separation is what VLANs give. It comes before switch adoption (map 5).
+- **VLAN support:** charted on [Map: a subnet per access group, and VLANs behind known switches](https://github.com/aquamoth/wrenway/issues/134), which ends in [PRD: a subnet per access group, and VLANs behind known switches](https://github.com/aquamoth/wrenway/issues/141): a group subnet per access group, group VLANs behind reported or adopted switches with RADIUS on the box, links the appliance works out, anomalies in place of a minimum separation, and the network view as a wiring scheme. It comes before switch adoption (map 5).
 - **Access group configuration:** creating and editing access groups and what each may reach, with the settings on the same pages: UPnP and NAT-PMP/PCP per access group; IoT devices with less access than Visitors without making it harder for kids' friends; whether Visitors may reach any home device; better names for the built-in groups; prioritizing a device. A non-AI path covers all of the owner's configuration, offline included.
 - **Identity beyond the root account:**
   - household members' accounts and enrolling their phones;
