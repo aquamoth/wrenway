@@ -1,5 +1,5 @@
 // The hardware simulator's command line against the real core, without the web UI.
-import { expect, networksArea, test } from './testbed'
+import { dhcpArea, expect, networksArea, test } from './testbed'
 
 test('a device reported from the command line is in Untrusted, and the simulator shows it in the captive setup group', async ({ testbed }) => {
   await testbed.start()
@@ -26,7 +26,7 @@ test('a device reported from the command line is in Untrusted, and the simulator
       paused: [],
     },
     rate_limits: { groups: [{ id: 'untrusted', devices: [], download_kbps: 1000, upload_kbps: 1000 }] },
-    dhcp: { ports: [1, 2, 3, 4] },
+    dhcp: dhcpArea([1, 2, 3, 4]),
     internet_off: { groups: [] },
     alarm: { wake_at: null },
     // Nothing answers SNMP until `wrenway-sim snmp` says so, and the box hasn't restarted. It isn't

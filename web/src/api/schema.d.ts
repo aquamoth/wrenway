@@ -1483,6 +1483,22 @@ export interface components {
              *     in it.
              */
             paused: boolean;
+            /**
+             * @description Its group subnet, technical: the subnet the appliance's DHCP server hands its devices
+             *     addresses from, by their hardware address, from Activate on, with the appliance on its first
+             *     address. The appliance picks it by itself, as it picks the LAN subnet: a random
+             *     `192.168.x.0/24`, apart from the LAN subnet and every other group's. Left out until it has.
+             * @example 192.168.42.0/24
+             */
+            subnet?: string | null;
+            /**
+             * Format: int32
+             * @description Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or
+             *     adopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the
+             *     order the groups came, never 1 (the LAN subnet's, untagged). Left out until it has.
+             * @example 10
+             */
+            vlan?: number | null;
         };
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {

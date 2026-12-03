@@ -6,6 +6,7 @@ use super::*;
 mod activate;
 mod changesets;
 mod devices;
+mod group_subnets;
 mod groups;
 mod infrastructure;
 mod lan;
@@ -26,8 +27,8 @@ use {
 };
 
 use wrenway_hal::{
-    AccessGroup, ClockReading, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Lease, Presence, RateLimits,
-    Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, ClockReading, Dhcp, DhcpGroup, GroupRateLimit, InternetOff, InternetOffGroup, Lease, Presence,
+    RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{Call, MockHal},
 };
 
@@ -103,6 +104,25 @@ pub(super) fn activated_area(groups: Vec<AccessGroup>, black_hole: &[&str]) -> R
         default_group: "untrusted".into(),
         black_hole: black_hole.iter().map(|a| a.to_string()).collect(),
         paused: vec![],
+    }
+}
+
+/// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
+/// hardware addresses served from Home's, Visitors' and Untrusted's subnets, and nobody from the
+/// Black hole's.
+pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Dhcp {
+    let group = |id: &str, devices: &[&str]| DhcpGroup {
+        id: id.into(),
+        devices: devices.iter().map(|d| d.to_string()).collect(),
+    };
+    Dhcp {
+        ports: BOX.to_vec(),
+        groups: vec![
+            group("home", home),
+            group("visitors", visitors),
+            group("untrusted", untrusted),
+            group("black_hole", &[]),
+        ],
     }
 }
 

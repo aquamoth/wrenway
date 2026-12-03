@@ -14,7 +14,7 @@ use super::drift::SOON;
 pub(crate) const LAN: &str = "192.168.37.1";
 
 pub(crate) fn networks(wan: Option<u32>) -> Networks {
-    Networks { wan, lan_address: LAN.into(), lan_prefix: 24 }
+    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![] }
 }
 
 /// The lease `port` reports, among the observations after the first `since`, within seconds.
@@ -47,7 +47,7 @@ async fn the_wans_lease_is_reported_and_a_client_on_the_lan_reaches_the_internet
 
     core.apply_networks(networks(Some(1))).await.expect("the networks area converges");
     core.apply_reachability(everyone_at_home()).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.expect("the bridge follows the DHCP area");
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.expect("the bridge follows the DHCP area");
     let lease = lease_on(&core, 1, 0).await;
     let mut flow = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
 
@@ -65,7 +65,7 @@ async fn setting_the_wan_by_hand_moves_nat_and_the_default_route_without_a_reboo
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
     let first = lease_on(&core, 1, 0).await;
     let mut before = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
     assert_eq!(before.exchange("before").await, Ok(format!("before from {}", first.address)));
@@ -76,7 +76,7 @@ async fn setting_the_wan_by_hand_moves_nat_and_the_default_route_without_a_reboo
     let second = lease_on(&core, 3, moved).await;
     no_lease_on(&core, 1, moved).await;
     core.apply_networks(networks(Some(3))).await.expect("the WAN moves");
-    core.apply_dhcp(Dhcp { ports: vec![1, 2] }).await.expect("port 1 joins the bridge");
+    core.apply_dhcp(Dhcp { ports: vec![1, 2], groups: vec![] }).await.expect("port 1 joins the bridge");
     let mut after = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
 
     assert_eq!(after.exchange("after").await, Ok(format!("after from {}", second.address)));
@@ -92,7 +92,7 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     let lease = lease_on(&core, 1, 0).await;
     bed.serve_as_core().await;
     let laptops = address_in(&bed, &laptop, LAN, Duration::from_secs(15)).await;
@@ -104,7 +104,7 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
 
     core.apply_networks(networks(Some(1))).await.unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     let after_a_reapply = (to_the_box.exchange("again").await, to_the_internet.exchange("again").await);
     // After a restart the HAL remembers nothing, and the core hands every area over again.
     let restarted = core.heard_so_far();
@@ -112,7 +112,7 @@ async fn a_reapply_of_the_same_state_changes_nothing_and_keeps_open_connections_
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     let after_a_restart = (to_the_box.exchange("still").await, to_the_internet.exchange("still").await);
     let heard_again = lease_on(&core, 1, restarted).await;
 
@@ -135,7 +135,7 @@ async fn another_router_on_a_served_port_is_reported_and_the_box_takes_nothing_f
 
     core.apply_networks(networks(Some(1))).await.unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     let wan = lease_on(&core, 1, 0).await;
     let offered = lease_on(&core, 3, 0).await;
     let mut flow = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
@@ -158,7 +158,7 @@ async fn the_boxs_own_dhcp_server_is_no_other_router() {
     core.connect().await.unwrap();
 
     core.apply_networks(networks(Some(1))).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     let (tablets, phones) = tokio::join!(bed.ask_for_address(&tablet), bed.ask_for_address(&phone));
     let reported =
         core.heard(0, Duration::from_secs(2), |o| o.upstream.as_ref().is_some_and(|u| u.lease.is_some())).await;
@@ -174,7 +174,7 @@ const MOVED: &str = "192.168.38.1";
 const MOVED_AGAIN: &str = "192.168.39.1";
 
 fn networks_at(lan_address: &str) -> Networks {
-    Networks { wan: None, lan_address: lan_address.into(), lan_prefix: 24 }
+    Networks { wan: None, lan_address: lan_address.into(), lan_prefix: 24, groups: vec![] }
 }
 
 /// The address `client` holds in the /24 of `lan`, once it holds one, within `within`.
@@ -197,7 +197,7 @@ async fn address_in(bed: &Testbed, client: &Client, lan: &str, within: Duration)
 async fn hand_over_at(core: &Core, lan_address: &str) {
     core.apply_networks(networks_at(lan_address)).await.expect("the networks area converges");
     core.apply_reachability(everyone_at_home()).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.expect("the DHCP area converges");
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.expect("the DHCP area converges");
 }
 
 #[tokio::test]

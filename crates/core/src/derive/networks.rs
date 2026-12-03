@@ -1,14 +1,23 @@
-use wrenway_hal::Networks;
+use wrenway_hal::{GroupNetwork, Networks};
 
 use super::wan_port;
 use crate::{observations::PortLeases, state::State};
 
-/// The networks area: the WAN port, the one set by hand or else the one the WAN pick chose, and
-/// the LAN subnet the appliance picked, with its own address in it, the subnet's first. The engine
-/// picks the subnet before it hands the HAL anything; until then both LAN fields are empty.
+/// The networks area: the WAN port, the one set by hand or else the one the WAN pick chose; the
+/// LAN subnet the appliance picked, with its own address in it, the subnet's first; and each access
+/// group's group subnet, with the appliance on its first address too, before Activate as well (no
+/// device is served from one until then, see [`super::dhcp`]). The engine picks the subnets before
+/// it hands the HAL anything; until then the LAN fields are empty and there are no groups.
 pub fn networks(state: &State, leases: &PortLeases) -> Networks {
     let (lan_address, lan_prefix) = state.lan.map(|lan| (lan.address().to_string(), lan.prefix)).unwrap_or_default();
-    Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix }
+    let groups = super::groups(state, None)
+        .into_iter()
+        .filter_map(|group| {
+            let subnet = group.spec.subnet?;
+            Some(GroupNetwork { id: group.id.0, address: subnet.address().to_string(), prefix: subnet.prefix })
+        })
+        .collect();
+    Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix, groups }
 }
 
 #[cfg(test)]
@@ -16,7 +25,7 @@ mod tests {
     use wrenway_hal::{Time, UpstreamLease};
 
     use super::*;
-    use crate::state::LanSubnet;
+    use crate::state::{GroupId, GroupSpec, LanSubnet};
 
     fn modem_on(port: u32) -> PortLeases {
         let now = Time("2030-01-01T10:00:00Z".parse().unwrap());
@@ -59,5 +68,21 @@ mod tests {
         let area = networks(&state, &modem_on(2));
 
         assert_eq!((area.lan_address.as_str(), area.lan_prefix), ("192.168.37.1", 24));
+    }
+
+    #[test]
+    fn each_group_with_a_subnet_is_there_with_the_appliance_on_its_first_address_before_activate_too() {
+        let mut state = State { lan: Some(LanSubnet::slash_24(192, 168, 37)), ..State::default() };
+        let home =
+            GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, 42)), ..GroupId::home().default_spec().unwrap() };
+        state.groups.insert(GroupId::home(), home);
+
+        let area = networks(&state, &modem_on(2));
+
+        assert_eq!(
+            area.groups,
+            [GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24 }],
+            "only the groups that have one"
+        );
     }
 }

@@ -2,13 +2,13 @@
 //!
 //! - The file is written only when it differs, whole, in one rename.
 //! - Unbound is started through PID 1 when it isn't running, and restarted only when the part of
-//!   the file that isn't the forwarders changed (the LAN subnet). It runs in Debian's unit, not
+//!   the file that isn't the forwarders changed (the LAN subnet, or a group subnet). It runs in Debian's unit, not
 //!   tied to the HAL, so a HAL restart doesn't stop it, and the unit restarts it after a crash.
 //! - New forwarders reach a running Unbound through `unbound-control forward`, which keeps the
 //!   cache.
 //!
-//! Then it reads Unbound back over its control socket (its forwarders, its local data and its
-//! captive view's), and a difference fails the convergence.
+//! Then it reads Unbound back over its control socket (its forwarders, its local data, its captive
+//! view's and each group view's), and a difference fails the convergence.
 
 use std::collections::BTreeSet;
 
@@ -92,7 +92,12 @@ async fn read_back(unbound: &Unbound) -> Result<Vec<String>, String> {
     let forwarders = readback::unbound::forwarders(&control(&["forward"]).await?)?;
     let local_data = readback::unbound::local_data(&control(&["list_local_data"]).await?)?;
     let captive_data = readback::unbound::local_data(&control(&["view_list_local_data", VIEW]).await?)?;
-    Ok(readback::unbound::resolver(unbound, &forwarders, &local_data, &captive_data))
+    let mut group_data = std::collections::BTreeMap::new();
+    for view in unbound.group_data.keys() {
+        let listed = readback::unbound::local_data(&control(&["view_list_local_data", view]).await?)?;
+        group_data.insert(view.clone(), listed);
+    }
+    Ok(readback::unbound::resolver(unbound, &forwarders, &local_data, &captive_data, &group_data))
 }
 
 /// How Unbound differs from `unbound` now, for the drift loop: its unit, its file (edited but not
@@ -151,7 +156,7 @@ mod tests {
     use crate::render::unbound::render;
 
     fn unbound(lan: &str, forwarder: u8) -> Unbound {
-        render(lan.parse().unwrap(), &[std::net::Ipv4Addr::new(198, 51, 100, forwarder)])
+        render(lan.parse().unwrap(), &[], &[std::net::Ipv4Addr::new(198, 51, 100, forwarder)])
     }
 
     #[test]

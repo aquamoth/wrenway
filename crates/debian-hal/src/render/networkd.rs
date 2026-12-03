@@ -1,8 +1,9 @@
 //! networkd's files, as the HAL writes them into `/run/systemd/network/`: the LAN bridge, and one
 //! `.network` file per port whose interface has a name in this run.
 //!
-//! - **The bridge** (`10-wrenway-lan.netdev` and `.network`) holds the LAN address, with or without
-//!   carrier.
+//! - **The bridge** (`10-wrenway-lan.netdev` and `.network`) holds the LAN address first, then the
+//!   appliance's address in each group subnet, with or without carrier. The LAN address comes
+//!   first, so it is the bridge's first address, which the firewall's captive redirect lands on.
 //! - **A served port** joins the bridge, configured without carrier too.
 //! - **Every other port** runs a DHCP client: its lease's routes go into a table of their own
 //!   ([`super::TABLES`] + the port), which only the WAN's rule picks, and offers from the box's own
@@ -51,15 +52,16 @@ pub struct Link {
     pub dhcp_client: bool,
 }
 
-/// The files for `lan`, with each of `ports` in the bridge when it is `served`.
-pub fn files(lan: &Lan, ports: &[Port], served: impl Fn(&Port) -> bool) -> Files {
+/// The files for `lan` and the group subnets (`groups`), with each of `ports` in the bridge when it is
+/// `served`.
+pub fn files(lan: &Lan, groups: &[Lan], ports: &[Port], served: impl Fn(&Port) -> bool) -> Files {
     let mut out = Files::default();
     out.files.insert(format!("10-wrenway-{BRIDGE}.netdev"), format!("[NetDev]\nName={BRIDGE}\nKind=bridge\n"));
     out.add(
         BRIDGE,
         format!("10-wrenway-{BRIDGE}.network"),
         false,
-        format!("{}[Network]\nAddress={}/{}\n{}", head(BRIDGE, LAN_UP), lan.address, lan.prefix, LAN_SIDE),
+        format!("{}[Network]\n{}{}", head(BRIDGE, LAN_UP), addresses(lan, groups), LAN_SIDE),
     );
     for port in ports {
         let Some(interface) = &port.name else { continue };
@@ -78,6 +80,11 @@ pub fn files(lan: &Lan, ports: &[Port], served: impl Fn(&Port) -> bool) -> Files
         out.files.insert(name, text);
     }
     out
+}
+
+/// The bridge's `Address=` lines: the LAN's, then each group subnet's.
+fn addresses(lan: &Lan, groups: &[Lan]) -> String {
+    std::iter::once(lan).chain(groups).map(|l| format!("Address={}/{}\n", l.address, l.prefix)).collect()
 }
 
 /// The name of port `number`'s `.network` file.
@@ -121,7 +128,7 @@ mod tests {
 
     #[test]
     fn the_bridge_holds_the_lan_address_with_or_without_carrier() {
-        let files = files(&lan(), &ports(), |_| false);
+        let files = files(&lan(), &[], &ports(), |_| false);
 
         assert_eq!(files.files["10-wrenway-lan.netdev"], "[NetDev]\nName=lan\nKind=bridge\n");
         assert_eq!(
@@ -133,8 +140,25 @@ mod tests {
     }
 
     #[test]
+    fn the_bridge_holds_the_lan_address_first_then_the_appliances_address_in_each_group_subnet() {
+        let groups = [
+            Lan { address: "192.168.42.1".parse().unwrap(), prefix: 24 },
+            Lan { address: "192.168.43.1".parse().unwrap(), prefix: 24 },
+        ];
+
+        let files = files(&lan(), &groups, &ports(), |_| false);
+
+        assert!(
+            files.files["10-wrenway-lan.network"]
+                .contains("[Network]\nAddress=192.168.37.1/24\nAddress=192.168.42.1/24\nAddress=192.168.43.1/24\n"),
+            "{}",
+            files.files["10-wrenway-lan.network"]
+        );
+    }
+
+    #[test]
     fn a_served_port_joins_the_bridge_brought_up_and_configured_without_carrier() {
-        let files = files(&lan(), &ports(), |p| p.number == 2);
+        let files = files(&lan(), &[], &ports(), |p| p.number == 2);
 
         assert_eq!(
             files.files["20-wrenway-port-2.network"],
@@ -146,7 +170,7 @@ mod tests {
 
     #[test]
     fn every_other_port_runs_a_dhcp_client_with_its_lease_in_its_own_table_denying_the_boxs_own_server() {
-        let files = files(&lan(), &ports(), |p| p.number == 2);
+        let files = files(&lan(), &[], &ports(), |p| p.number == 2);
 
         assert_eq!(
             files.files["20-wrenway-port-3.network"],
@@ -164,7 +188,7 @@ mod tests {
         ports[1].interface = None;
         ports[1].name = None;
 
-        let files = files(&lan(), &ports, |_| true);
+        let files = files(&lan(), &[], &ports, |_| true);
 
         let names: Vec<&str> = files.files.keys().map(String::as_str).collect();
         assert_eq!(

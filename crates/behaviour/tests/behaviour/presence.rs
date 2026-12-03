@@ -21,7 +21,7 @@ async fn the_box() -> (Testbed, Core, Client) {
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(None)).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     (bed, core, tablet)
 }
 

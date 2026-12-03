@@ -5,8 +5,8 @@
 //! So far it renders the networks area (with the DHCP area's ports, which form the LAN bridge), the
 //! reachability area and the internet off area:
 //!
-//! - **networkd's files** ([`networkd`]): the LAN bridge holding the LAN address, each served port
-//!   in it, and a DHCP client on every other port, each lease in a routing table of its own;
+//! - **networkd's files** ([`networkd`]): the LAN bridge holding the LAN address and the appliance's
+//!   address in each group subnet, each served port in it, and a DHCP client on every other port, each lease in a routing table of its own;
 //! - **the routing rules** the HAL owns: the connected routes in `main` first, then the WAN's
 //!   table, so the WAN port's lease is the one default route; and for each port with a DHCP client,
 //!   its own table for sockets bound to it, which the internet check uses;
@@ -18,7 +18,7 @@
 //! the DHCP area's server:
 //!
 //! - **dnsmasq's configuration** ([`dnsmasq`]): DHCPv4 only, on the bridge, from the rest of the
-//!   LAN subnet;
+//!   LAN subnet, and from the rest of each group subnet to the devices the DHCP area names there;
 //!
 //! and the rate limits area ([`rate_limits`]):
 //!
@@ -106,15 +106,19 @@ pub struct Os {
     pub sysctls: Vec<Sysctl>,
     /// dnsmasq's configuration file: the DHCP server on the LAN bridge.
     pub dnsmasq: String,
+    /// dnsmasq's hosts file: the devices it serves from their group's subnet.
+    pub dnsmasq_hosts: String,
 }
 
 /// The LAN bridge as it should be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bridge {
-    /// The appliance's own address on the LAN, the only IPv4 address on the bridge.
+    /// The appliance's own address on the LAN, the bridge's first IPv4 address.
     pub address: Ipv4Addr,
     /// The LAN subnet's prefix length.
     pub prefix: u8,
+    /// The appliance's address in each group subnet, the bridge's other IPv4 addresses.
+    pub groups: Vec<networkd::Lan>,
     /// The interfaces of the served ports that are plugged in now.
     pub members: BTreeSet<String>,
 }
@@ -192,16 +196,56 @@ pub fn lan(networks: &Networks) -> Result<networkd::Lan, String> {
     Ok(networkd::Lan { address, prefix: networks.lan_prefix })
 }
 
+/// The group subnets a networks area holds, each with its group's id. Refuses one whose address isn't
+/// an IPv4 address with a prefix length from 1 to 30, whose id dnsmasq can't take as a tag
+/// ([`dnsmasq::valid_id`]) or another group has too, or whose subnet overlaps the LAN's or another
+/// group's.
+pub fn group_subnets(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>, String> {
+    let lan = lan(networks)?;
+    let subnet = |l: &networkd::Lan| (u32::from(l.address) & (u32::MAX << (32 - l.prefix)), l.prefix);
+    let overlap = |a: &networkd::Lan, b: &networkd::Lan| {
+        let ((a_net, a_len), (b_net, b_len)) = (subnet(a), subnet(b));
+        let shorter = a_len.min(b_len);
+        let mask = u32::MAX << (32 - shorter);
+        a_net & mask == b_net & mask
+    };
+    let mut groups: Vec<(String, networkd::Lan)> = Vec::new();
+    for group in &networks.groups {
+        let address: Ipv4Addr = group
+            .address
+            .parse()
+            .map_err(|_| format!("the address {:?} of group {:?} isn't an IPv4 address", group.address, group.id))?;
+        if !(1..=30).contains(&group.prefix) {
+            return Err(format!("the prefix length {} of group {:?} isn't from 1 to 30", group.prefix, group.id));
+        }
+        if !dnsmasq::valid_id(&group.id) {
+            return Err(format!("the group id {:?} isn't letters, digits, _ and - only", group.id));
+        }
+        let this = networkd::Lan { address, prefix: group.prefix };
+        if overlap(&this, &lan) {
+            return Err(format!("the subnet of group {:?} overlaps the LAN subnet", group.id));
+        }
+        if let Some((other, _)) = groups.iter().find(|(id, other)| *id == group.id || overlap(&this, other)) {
+            return Err(format!("the subnets of groups {other:?} and {:?} overlap", group.id));
+        }
+        groups.push((group.id.clone(), this));
+    }
+    Ok(groups)
+}
+
 /// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
 /// LAN address isn't an IPv4 address with a prefix length from 1 to 30 ([`lan`]).
 pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let networks = &desired.networks;
     let lan = lan(networks)?;
     let address = lan.address;
+    let groups = group_subnets(networks)?;
+    let group_lans: Vec<networkd::Lan> = groups.iter().map(|(_, l)| *l).collect();
+    let served_groups: BTreeSet<&str> = groups.iter().map(|(id, _)| id.as_str()).collect();
     let wan = networks.wan.and_then(|wan| ports.iter().find(|p| p.number == wan));
     let served = |port: &Port| Some(port.number) != networks.wan && desired.dhcp.ports.contains(&port.number);
 
-    let networkd = networkd::files(&lan, ports, served);
+    let networkd = networkd::files(&lan, &group_lans, ports, served);
     let members: BTreeSet<String> = ports.iter().filter(|p| served(p)).filter_map(|p| p.interface.clone()).collect();
 
     let mut rules = BTreeSet::from([Rule { suppress_prefixlength: Some(0), ..Rule::lookup(MAIN_FIRST, MAIN) }]);
@@ -244,11 +288,12 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
 
     Ok(Os {
         networkd,
-        bridge: Bridge { address, prefix: networks.lan_prefix, members },
+        bridge: Bridge { address, prefix: networks.lan_prefix, groups: group_lans, members },
         rules,
         firewall,
         shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
-        dnsmasq: dnsmasq::config(address, networks.lan_prefix),
+        dnsmasq: dnsmasq::config(&lan, &groups),
+        dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
         sysctls: sysctls(ports),
     })
 }
@@ -264,6 +309,10 @@ fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
         Sysctl::set("net/ipv4/ip_forward", "1"),
         Sysctl::set("net/ipv4/conf/all/rp_filter", "0"),
         Sysctl::set("net/ipv4/conf/default/rp_filter", "0"),
+        // Traffic between the LAN's subnets is routed through the box: no redirect sends a device
+        // around it.
+        Sysctl::set("net/ipv4/conf/all/send_redirects", "0"),
+        Sysctl::set("net/ipv4/conf/default/send_redirects", "0"),
     ];
     let interfaces = ports.iter().filter_map(|p| p.name.as_deref()).chain([BRIDGE]);
     sysctls.extend(
@@ -272,6 +321,10 @@ fn sysctls(ports: &[Port]) -> Vec<Sysctl> {
             ..Sysctl::set(format!("net/ipv4/conf/{i}/rp_filter"), "0")
         }),
     );
+    sysctls.push(Sysctl {
+        if_missing: IfMissing::Skip,
+        ..Sysctl::set(format!("net/ipv4/conf/{BRIDGE}/send_redirects"), "0")
+    });
     sysctls.extend([
         Sysctl::set("net/ipv6/conf/all/disable_ipv6", "1"),
         Sysctl::set("net/ipv6/conf/default/disable_ipv6", "1"),
@@ -307,8 +360,8 @@ pub(crate) mod tests {
 
     pub fn desired(wan: Option<u32>, served: &[u32]) -> Desired {
         Desired {
-            networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24 },
-            dhcp: Dhcp { ports: served.to_vec() },
+            networks: Networks { wan, lan_address: "192.168.37.1".into(), lan_prefix: 24, groups: vec![] },
+            dhcp: Dhcp { ports: served.to_vec(), groups: vec![] },
             reachability: None,
             internet_off: BTreeSet::new(),
             rate_limits: None,
@@ -353,6 +406,7 @@ pub(crate) mod tests {
             Bridge {
                 address: "192.168.37.1".parse().unwrap(),
                 prefix: 24,
+                groups: vec![],
                 members: ["wp2".to_string(), "wp3".to_string()].into()
             }
         );
@@ -453,7 +507,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn forwarding_is_on_reverse_path_filtering_off_on_every_interface_ipv6_off_and_lan_entries_confirmed_often() {
+    fn forwarding_is_on_reverse_path_filtering_and_redirects_off_ipv6_off_and_lan_entries_confirmed_often() {
         let os = render(&desired(Some(1), &[2]), &ports()).unwrap();
 
         let set: Vec<String> = os.sysctls.iter().map(|s| format!("{}={}", s.path, s.value)).collect();
@@ -463,10 +517,13 @@ pub(crate) mod tests {
                 "net/ipv4/ip_forward=1",
                 "net/ipv4/conf/all/rp_filter=0",
                 "net/ipv4/conf/default/rp_filter=0",
+                "net/ipv4/conf/all/send_redirects=0",
+                "net/ipv4/conf/default/send_redirects=0",
                 "net/ipv4/conf/wp1/rp_filter=0",
                 "net/ipv4/conf/wp2/rp_filter=0",
                 "net/ipv4/conf/wp3/rp_filter=0",
                 "net/ipv4/conf/lan/rp_filter=0",
+                "net/ipv4/conf/lan/send_redirects=0",
                 "net/ipv6/conf/all/disable_ipv6=1",
                 "net/ipv6/conf/default/disable_ipv6=1",
                 "net/ipv4/neigh/default/gc_thresh1=512",
@@ -477,7 +534,7 @@ pub(crate) mod tests {
             os.sysctls.iter().filter(|s| s.if_missing == IfMissing::Warn).map(|s| s.path.as_str()).collect();
         assert_eq!(warn, ["net/ipv4/neigh/default/gc_thresh1"], "a container has no neighbour thresholds");
         let skip = os.sysctls.iter().filter(|s| s.if_missing == IfMissing::Skip).count();
-        assert_eq!(skip, 5, "the ports' and the bridge's own, while they aren't there");
+        assert_eq!(skip, 6, "the ports' and the bridge's own, while they aren't there");
     }
 
     #[test]
@@ -489,6 +546,59 @@ pub(crate) mod tests {
         let mut bad = desired(None, &[]);
         bad.networks.lan_prefix = 31;
         assert_eq!(render(&bad, &ports()), Err("the LAN prefix length 31 isn't from 1 to 30".into()));
+    }
+
+    fn group(id: &str, address: &str, prefix: u8) -> wrenway_hal::GroupNetwork {
+        wrenway_hal::GroupNetwork { id: id.into(), address: address.into(), prefix }
+    }
+
+    #[test]
+    fn the_group_subnets_join_the_bridge_and_dnsmasq_serves_each_to_the_devices_the_dhcp_area_names() {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.networks.groups = vec![group("home", "192.168.42.1", 24), group("visitors", "192.168.43.1", 24)];
+        desired.dhcp.groups =
+            vec![wrenway_hal::DhcpGroup { id: "home".into(), devices: vec!["02:00:00:00:00:01".into()] }];
+
+        let os = render(&desired, &ports()).unwrap();
+
+        let held: Vec<String> = os.bridge.groups.iter().map(|g| format!("{}/{}", g.address, g.prefix)).collect();
+        assert_eq!(held, ["192.168.42.1/24", "192.168.43.1/24"]);
+        assert!(os.dnsmasq.contains("dhcp-range=tag:group-visitors,192.168.43.2,192.168.43.254,255.255.255.0\n"));
+        assert_eq!(dnsmasq::host_lines(&os.dnsmasq_hosts), ["02:00:00:00:00:01,set:group-home"]);
+    }
+
+    #[test]
+    fn a_group_subnet_that_isnt_one_or_overlaps_the_lan_or_another_is_refused() {
+        let refused = |groups: Vec<wrenway_hal::GroupNetwork>| {
+            let mut bad = desired(None, &[]);
+            bad.networks.groups = groups;
+            render(&bad, &ports()).unwrap_err()
+        };
+
+        assert_eq!(
+            refused(vec![group("home", "router", 24)]),
+            "the address \"router\" of group \"home\" isn't an IPv4 address"
+        );
+        assert_eq!(
+            refused(vec![group("home", "192.168.42.1", 31)]),
+            "the prefix length 31 of group \"home\" isn't from 1 to 30"
+        );
+        assert_eq!(
+            refused(vec![group("home", "192.168.37.9", 24)]),
+            "the subnet of group \"home\" overlaps the LAN subnet"
+        );
+        assert_eq!(
+            refused(vec![group("home", "192.168.42.1", 24), group("kids", "192.168.0.1", 16)]),
+            "the subnet of group \"kids\" overlaps the LAN subnet"
+        );
+        assert_eq!(
+            refused(vec![group("home", "192.168.42.1", 24), group("kids", "192.168.42.129", 25)]),
+            "the subnets of groups \"home\" and \"kids\" overlap"
+        );
+        assert_eq!(
+            refused(vec![group("home, set:x", "192.168.42.1", 24)]),
+            "the group id \"home, set:x\" isn't letters, digits, _ and - only"
+        );
     }
 
     #[test]

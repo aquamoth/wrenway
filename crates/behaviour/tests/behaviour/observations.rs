@@ -12,7 +12,7 @@ use wrenway_hal::{Dhcp, Hal, Networks, Observation, UpstreamLease};
 const LAN: &str = "192.168.37.1";
 
 fn networks(wan: Option<u32>) -> Networks {
-    Networks { wan, lan_address: LAN.into(), lan_prefix: 24 }
+    Networks { wan, lan_address: LAN.into(), lan_prefix: 24, groups: vec![] }
 }
 
 /// Whether `observation` is a report of a lease on `port` that `matches`.
@@ -48,7 +48,7 @@ async fn the_wan_reports_internet_once_the_check_passes_and_none_while_https_is_
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
 
     let up = heard_on(&core, 1, 0, 15, |l| l.internet).await;
     let stopped = core.heard_so_far();
@@ -69,7 +69,7 @@ async fn a_certificate_the_trust_store_doesnt_know_is_no_internet() {
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     heard_on(&core, 1, 0, 10, |_| true).await;
 
     // Long enough for the first check and the next.
@@ -93,7 +93,7 @@ async fn each_port_is_checked_over_its_own_lease_never_through_the_default_route
     // The WAN set by hand to the dead modem: the default route leads nowhere, and port 1's check
     // passes over its own lease only.
     core.apply_networks(networks(Some(3))).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
     let isp = heard_on(&core, 1, 0, 15, |l| l.internet).await;
     heard_on(&core, 3, 0, 10, |_| true).await;
     // The WAN back on the ISP: the default route reaches the internet, and port 3's check still

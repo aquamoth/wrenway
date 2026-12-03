@@ -125,11 +125,13 @@ async fn a_restart_of_the_hal_turns_nobodys_internet_on() {
     // internet off area after the reachability area.
     bed.restart_hal().await;
     core.connect().await.unwrap();
-    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24 }).await.unwrap();
+    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] })
+        .await
+        .unwrap();
     core.apply_reachability(at_home()).await.unwrap();
     expect(&bed, still_off("after a restart, before the internet off area")).await;
     core.apply_internet_off(home_off(None)).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
 
     expect(&bed, still_off("after a restart")).await;
 }

@@ -1,8 +1,12 @@
 //! The resolver as Unbound reports it over its control socket: where it forwards (`unbound-control
-//! forward`), its local data (`unbound-control list_local_data`) and its captive view's
-//! (`unbound-control view_list_local_data captive`), compared with what the renderer says.
+//! forward`), its local data (`unbound-control list_local_data`), its captive view's
+//! (`unbound-control view_list_local_data captive`) and each group's view's, compared with what the
+//! renderer says.
 
-use std::{collections::BTreeSet, net::Ipv4Addr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+};
 
 use crate::render::unbound::{Record, Unbound, VIEW, ZONE};
 
@@ -36,7 +40,8 @@ pub fn local_data(text: &str) -> Result<Vec<Record>, String> {
 }
 
 /// How Unbound differs from `unbound`, in the HAL's words; empty when it doesn't. `local_data` is
-/// its global local data, and `captive_data` its captive view's. Only the local data in [`ZONE`]
+/// its global local data, `captive_data` its captive view's, and `group_data` each group view's, by
+/// the view's name. Only the local data in [`ZONE`]
 /// (and in the captive view, at the root) is the HAL's; Unbound's own (`localhost.` and the like)
 /// is left alone.
 pub fn resolver(
@@ -44,6 +49,7 @@ pub fn resolver(
     forwarders: &BTreeSet<Ipv4Addr>,
     local_data: &[Record],
     captive_data: &[Record],
+    group_data: &BTreeMap<String, Vec<Record>>,
 ) -> Vec<String> {
     let mut differences = Vec::new();
     if forwarders != &unbound.forwarders {
@@ -52,6 +58,10 @@ pub fn resolver(
     compare("", &unbound.local_data, local_data.iter().filter(|r| in_zone(&r.name)), &mut differences);
     let captive = captive_data.iter().filter(|r| r.name == "." || in_zone(&r.name));
     compare(&format!(" in its {VIEW} view"), &unbound.captive_data, captive, &mut differences);
+    for (view, desired) in &unbound.group_data {
+        let seen = group_data.get(view).into_iter().flatten().filter(|r| in_zone(&r.name));
+        compare(&format!(" in its {view} view"), desired, seen, &mut differences);
+    }
     differences
 }
 
@@ -104,7 +114,7 @@ mod tests {
     }
 
     fn recorded() -> Unbound {
-        render("192.168.37.1".parse().unwrap(), &[isp(53)])
+        render("192.168.37.1".parse().unwrap(), &[], &[isp(53)])
     }
 
     fn captive() -> Vec<Record> {
@@ -126,7 +136,10 @@ mod tests {
         assert!(records.iter().any(|r| r.name == "localhost." && r.kind == "A" && r.data == "127.0.0.1"));
         assert!(records.iter().any(|r| r.kind == "SOA" && r.data.starts_with("localhost. nobody.invalid. 1")));
         assert!(captive().iter().any(|r| r.name == "." && r.data == "192.168.37.1"));
-        assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records, &captive()), Vec::<String>::new());
+        assert_eq!(
+            resolver(&recorded(), &[isp(53)].into(), &records, &captive(), &BTreeMap::new()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -135,7 +148,7 @@ mod tests {
         records.retain(|r| r.name != "router.home.arpa.");
         records.push(Record { name: "Printer.Home.Arpa.".into(), kind: "A".into(), data: "192.168.37.9".into() });
 
-        let differences = resolver(&recorded(), &BTreeSet::new(), &records, &captive());
+        let differences = resolver(&recorded(), &BTreeSet::new(), &records, &captive(), &BTreeMap::new());
 
         assert_eq!(
             differences,
@@ -155,13 +168,34 @@ mod tests {
         moved.push(Record { name: ".".into(), kind: "A".into(), data: "192.168.38.1".into() });
 
         assert_eq!(
-            resolver(&recorded(), &[isp(53)].into(), &records, &moved),
+            resolver(&recorded(), &[isp(53)].into(), &records, &moved, &BTreeMap::new()),
             [
                 "Unbound answers . A 192.168.38.1 in its captive view, which isn't the HAL's",
                 "Unbound doesn't answer . A 192.168.37.1 in its captive view",
             ]
         );
-        assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records, &[]).len(), 2, "no view");
+        assert_eq!(resolver(&recorded(), &[isp(53)].into(), &records, &[], &BTreeMap::new()).len(), 2, "no view");
+    }
+
+    #[test]
+    fn a_group_view_that_names_the_appliance_elsewhere_or_is_missing_differs() {
+        let records = local_data(LOCAL_DATA).unwrap();
+        let unbound = render("192.168.37.1".parse().unwrap(), &[("home".into(), "192.168.42.1".parse().unwrap())], &[]);
+        let at = |data: &str| Record { name: "router.home.arpa.".into(), kind: "A".into(), data: data.into() };
+        let seen = |data: &str| BTreeMap::from([("group-home".to_string(), vec![at(data)])]);
+
+        assert_eq!(
+            resolver(&unbound, &BTreeSet::new(), &records, &captive(), &seen("192.168.42.1")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            resolver(&unbound, &BTreeSet::new(), &records, &captive(), &seen("192.168.37.1")),
+            [
+                "Unbound answers router.home.arpa. A 192.168.37.1 in its group-home view, which isn't the HAL's",
+                "Unbound doesn't answer router.home.arpa. A 192.168.42.1 in its group-home view",
+            ]
+        );
+        assert_eq!(resolver(&unbound, &BTreeSet::new(), &records, &captive(), &BTreeMap::new()).len(), 1, "no view");
     }
 
     #[test]

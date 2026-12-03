@@ -1,7 +1,9 @@
-//! dnsmasq: its configuration file written only when it differs, and its unit started through PID 1
-//! when it isn't running. dnsmasq reads its configuration only when it starts, so a new file means
-//! a restart; and since the file follows only the LAN subnet, dnsmasq is restarted only when the
-//! subnet changes. Leases live through a restart anyway, in the lease file on `/var`.
+//! dnsmasq: its configuration file and its hosts file written only when they differ, and its unit
+//! started through PID 1 when it isn't running. dnsmasq reads its configuration only when it starts,
+//! so a new file means a restart; and since the file follows only the LAN subnet and the group
+//! subnets, dnsmasq is restarted only when one of them changes. The hosts file, which changes with
+//! every device moved between groups, it reads again on SIGHUP, which the HAL sends through PID 1.
+//! Leases live through a restart anyway, in the lease file on `/var`.
 //!
 //! The unit isn't tied to the HAL: a HAL that stops or restarts leaves DHCP running.
 
@@ -11,7 +13,7 @@ use crate::{
     readback::{self, SeenDhcp},
     render::{
         Os,
-        dnsmasq::{CONFIG, UNIT, moves, settings},
+        dnsmasq::{CONFIG, HOSTS, UNIT, host_lines, moves, settings},
     },
     tools,
 };
@@ -24,6 +26,8 @@ const START_WITHIN: Duration = Duration::from_secs(5);
 pub struct Plan {
     /// Whether to write the configuration file.
     pub write: bool,
+    /// Whether to write the hosts file.
+    pub write_hosts: bool,
     /// What to have systemd do with dnsmasq's unit.
     pub unit: Unit,
 }
@@ -37,28 +41,38 @@ pub enum Unit {
     Start,
     /// Restart it: it runs on a configuration that is no longer the HAL's.
     Restart,
+    /// Have it read the hosts file again (SIGHUP): only the hosts changed.
+    Reload,
 }
 
-/// What to change, with the file `on_disk` (if there is one), the `rendered` one, and whether the
-/// unit is `active` now.
-pub fn plan(on_disk: Option<&str>, rendered: &str, active: bool) -> Plan {
-    let write = on_disk.is_none_or(|now| settings(now) != settings(rendered));
-    let unit = match (active, write) {
-        (false, _) => Unit::Start,
-        (true, true) => Unit::Restart,
-        (true, false) => Unit::Leave,
+/// What to change, with the files `on_disk` (each if it is there: the configuration, then the hosts
+/// file), the `rendered` ones, and whether the unit is `active` now.
+pub fn plan(on_disk: (Option<&str>, Option<&str>), rendered: (&str, &str), active: bool) -> Plan {
+    let write = on_disk.0.is_none_or(|now| settings(now) != settings(rendered.0));
+    let write_hosts = on_disk.1.is_none_or(|now| host_lines(now) != host_lines(rendered.1));
+    let unit = match (active, write, write_hosts) {
+        (false, _, _) => Unit::Start,
+        (true, true, _) => Unit::Restart,
+        (true, false, true) => Unit::Reload,
+        (true, false, false) => Unit::Leave,
     };
-    Plan { write, unit }
+    Plan { write, write_hosts, unit }
 }
 
 /// Brings dnsmasq to `os`, then reads it back. Fails, saying how it still differs, when it doesn't
 /// match.
 pub async fn converge(os: &Os) -> Result<(), String> {
     let before = seen().await?;
-    let plan = plan(before.config.as_deref(), &os.dnsmasq, before.unit == "active");
+    let on_disk = (before.config.as_deref(), before.hosts.as_deref());
+    let plan = plan(on_disk, (&os.dnsmasq, &os.dnsmasq_hosts), before.unit == "active");
+    // The hosts file first: dnsmasq reads it as it starts.
+    if plan.write_hosts {
+        tracing::info!("dnsmasq: writing {HOSTS}");
+        write(HOSTS, &os.dnsmasq_hosts)?;
+    }
     if plan.write {
         tracing::info!("dnsmasq: writing {CONFIG}");
-        write(&os.dnsmasq)?;
+        write(CONFIG, &os.dnsmasq)?;
     }
     match plan.unit {
         Unit::Leave => {}
@@ -73,6 +87,10 @@ pub async fn converge(os: &Os) -> Result<(), String> {
         Unit::Restart => {
             tracing::info!("restarting {UNIT}: its configuration changed");
             systemctl("restart").await?;
+        }
+        Unit::Reload => {
+            tracing::info!("{UNIT}: reading its hosts again");
+            tools::run("systemctl", &["kill", "--signal=SIGHUP", "--kill-whom=main", UNIT]).await?;
         }
     }
     let differences = readback::dhcp(os, &seen().await?);
@@ -108,60 +126,83 @@ async fn systemctl(verb: &str) -> Result<(), String> {
     }
 }
 
-/// The file, written aside and renamed, so dnsmasq never reads half of it.
-fn write(text: &str) -> Result<(), String> {
-    let path = std::path::Path::new(CONFIG);
+/// A file at `at`, written aside and renamed, so dnsmasq never reads half of it.
+fn write(at: &str, text: &str) -> Result<(), String> {
+    let path = std::path::Path::new(at);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let aside = format!("{CONFIG}.new");
+    let aside = format!("{at}.new");
     std::fs::write(&aside, text).map_err(|e| format!("{aside}: {e}"))?;
-    std::fs::rename(&aside, CONFIG).map_err(|e| format!("{CONFIG}: {e}"))
+    std::fs::rename(&aside, at).map_err(|e| format!("{at}: {e}"))
 }
 
-/// The configuration file as it is, and the unit's state.
+/// The file at `at`, or `None` when it isn't there.
+fn read(at: &str) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(at) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{at}: {e}")),
+    }
+}
+
+/// The configuration and hosts files as they are, and the unit's state.
 async fn seen() -> Result<SeenDhcp, String> {
-    let config = match std::fs::read_to_string(CONFIG) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{CONFIG}: {e}")),
-    };
+    let (config, hosts) = (read(CONFIG)?, read(HOSTS)?);
     let unit = tools::run("systemctl", &["show", "--property=ActiveState", "--value", UNIT]).await?;
-    Ok(SeenDhcp { config, unit: unit.trim().into() })
+    Ok(SeenDhcp { config, hosts, unit: unit.trim().into() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::dnsmasq::config;
+    use crate::render::{dnsmasq::config, networkd::Lan};
 
     fn on(address: &str) -> String {
-        config(address.parse().unwrap(), 24)
+        config(&Lan { address: address.parse().unwrap(), prefix: 24 }, &[])
     }
 
+    const HOSTS: &str = "02:00:00:00:00:01,set:group-home\n";
+
     #[test]
-    fn the_same_file_with_dnsmasq_running_changes_nothing() {
+    fn the_same_files_with_dnsmasq_running_change_nothing() {
         let rendered = on("192.168.37.1");
 
         assert_eq!(
-            plan(Some(&format!("# a note\n{rendered}")), &rendered, true),
-            Plan { write: false, unit: Unit::Leave }
+            plan((Some(&format!("# a note\n{rendered}")), Some(HOSTS)), (&rendered, HOSTS), true),
+            Plan { write: false, write_hosts: false, unit: Unit::Leave }
         );
     }
 
     #[test]
     fn a_new_lan_subnet_rewrites_the_file_and_restarts_dnsmasq() {
         assert_eq!(
-            plan(Some(&on("192.168.37.1")), &on("192.168.38.1"), true),
-            Plan { write: true, unit: Unit::Restart }
+            plan((Some(&on("192.168.37.1")), Some(HOSTS)), (&on("192.168.38.1"), HOSTS), true),
+            Plan { write: true, write_hosts: false, unit: Unit::Restart }
         );
     }
 
     #[test]
-    fn dnsmasq_that_isnt_running_is_started_with_its_file_written_first_when_it_differs() {
+    fn a_device_moved_between_groups_rewrites_only_the_hosts_which_dnsmasq_reads_again_on_sighup() {
         let rendered = on("192.168.37.1");
 
-        assert_eq!(plan(None, &rendered, false), Plan { write: true, unit: Unit::Start });
-        assert_eq!(plan(Some(&rendered), &rendered, false), Plan { write: false, unit: Unit::Start });
+        assert_eq!(
+            plan((Some(&rendered), Some("")), (&rendered, HOSTS), true),
+            Plan { write: false, write_hosts: true, unit: Unit::Reload }
+        );
+    }
+
+    #[test]
+    fn dnsmasq_that_isnt_running_is_started_with_its_files_written_first_when_they_differ() {
+        let rendered = on("192.168.37.1");
+
+        assert_eq!(
+            plan((None, None), (&rendered, HOSTS), false),
+            Plan { write: true, write_hosts: true, unit: Unit::Start }
+        );
+        assert_eq!(
+            plan((Some(&rendered), Some(HOSTS)), (&rendered, HOSTS), false),
+            Plan { write: false, write_hosts: false, unit: Unit::Start }
+        );
     }
 }
