@@ -526,10 +526,26 @@ export const test = base.extend<{ testbed: Testbed; transport: Transport; timeZo
 
 export { expect }
 
+/** The access groups, in the order the core lists them, each with a subnet of its own. */
+const GROUPS = ['home', 'visitors', 'untrusted', 'black_hole'] as const
+
 /**
- * The networks area as the core hands it to the simulator: the WAN port (`null` for none), and the
- * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address.
+ * The networks area as the core hands it to the simulator: the WAN port (`null` for none), the
+ * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address, and
+ * each access group's subnet, picked the same way.
  */
 export function networksArea(wan: number | null) {
-  return { wan, lan_address: expect.stringMatching(/^192\.168\.\d{1,3}\.1$/), lan_prefix: 24 }
+  const appliance = () => expect.stringMatching(/^192\.168\.\d{1,3}\.1$/)
+  const groups = GROUPS.map((id) => ({ id, address: appliance(), prefix: 24 }))
+  return { wan, lan_address: appliance(), lan_prefix: 24, groups }
+}
+
+/**
+ * The DHCP area as the core hands it to the simulator: the ports it serves, and from Activate on
+ * (`served` given) the devices it serves from each access group's subnet, by hardware address.
+ * Before Activate it serves every device from the LAN subnet.
+ */
+export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>) {
+  const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
+  return { ports, groups }
 }

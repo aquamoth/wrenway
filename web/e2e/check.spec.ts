@@ -2,7 +2,7 @@
 // hardware simulator reports on each port, and the page follows it live. The owner can set the WAN
 // by hand, and another router handing out addresses on a port is named.
 import type { Locator, Page } from '@playwright/test'
-import { expect, networksArea, test } from './testbed'
+import { dhcpArea, expect, networksArea, test } from './testbed'
 
 test('with no lease the check asks for the internet cable; a lease, then the internet, turn it green without a refresh', async ({ testbed }) => {
   await testbed.start()
@@ -168,19 +168,19 @@ test('an old router left on a LAN port is named on the check page, and gets no D
   await testbed.sim('upstream', '2', '--internet')
   await expect(page.getByText('Port 2 · Connected')).toBeVisible()
   const dhcp = async () => JSON.parse(await testbed.sim('show')).dhcp
-  await expect.poll(dhcp).toEqual({ ports: [1, 3, 4] })
+  await expect.poll(dhcp).toEqual(dhcpArea([1, 3, 4]))
 
   // An old router left on the LAN side hands out addresses on port 3; it has no internet of its own.
   await testbed.sim('upstream', '3')
 
   await expect(otherRouter(page, 3)).toBeVisible()
   await expect(page.getByText('Port 2 · Connected')).toBeVisible()
-  await expect.poll(dhcp).toEqual({ ports: [1, 4] })
+  await expect.poll(dhcp).toEqual(dhcpArea([1, 4]))
 
   // Unplugged, it is no longer named, and port 3 gets addresses from the appliance again.
   await testbed.sim('unplug', '3')
   await expect(page.getByText('Another router is handing out addresses on this port')).toHaveCount(0)
-  await expect.poll(dhcp).toEqual({ ports: [1, 3, 4] })
+  await expect.poll(dhcp).toEqual(dhcpArea([1, 3, 4]))
 })
 
 test('the firmware row, under the internet check, shows the installed version alone, the same with internet and without', async ({ testbed }) => {
