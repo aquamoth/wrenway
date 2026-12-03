@@ -12,8 +12,8 @@ use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, Presence,
-    RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, Disk, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, PortSpeed,
+    Presence, RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -25,9 +25,14 @@ pub const PORTS: std::ops::RangeInclusive<u32> = 1..=4;
 /// core tells devices apart by the source address, as on a real appliance.
 const FIRST_DEVICE_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 2, 100);
 
-/// The port every device, switch, access point and printer the simulator puts on the network is
-/// heard on: as if all of them were behind one cable. Upstreams have ports of their own.
+/// The port a device, switch, access point or printer the simulator puts on the network is heard on
+/// unless it is plugged into another (`--port`): as if all of them were behind one cable. Upstreams
+/// have ports of their own.
 pub const HEARD_ON: u32 = 1;
+
+/// The speeds a simulated port and the far end advertise, fastest first: each port advertises
+/// those up to what it was given (`speed --can`).
+const SPEEDS: [u32; 6] = [10000, 5000, 2500, 1000, 100, 10];
 
 #[derive(Debug)]
 pub struct World {
@@ -68,9 +73,12 @@ struct Inner {
     reboots: u32,
     /// How long ago the box booted: this much when `booted` was, and it runs on from there.
     since_boot: (SignedDuration, Instant),
-    /// Every hardware address the HAL heard since the box booted, in the order it first did. A core
-    /// that connects hears them first.
+    /// Every hardware address the HAL heard since the box booted, in the order it first did, with the
+    /// port it was last heard on. A core that connects hears them first.
     heard: Vec<HeardAddress>,
+    /// What each port runs at, as `speed` set it: a port it never set has no link the NIC tells of.
+    /// A core that connects hears every port's first.
+    speeds: BTreeMap<u32, PortSpeed>,
     /// Whether the box runs live, from the install stick.
     live: bool,
     /// The disks put in the box (`disk`), in the order of their slots.
@@ -94,6 +102,7 @@ impl Default for Inner {
             reboots: 0,
             since_boot: (SignedDuration::ZERO, Instant::now()),
             heard: Vec::new(),
+            speeds: BTreeMap::new(),
             live: false,
             disks: Vec::new(),
             installing: None,
@@ -153,7 +162,9 @@ impl World {
     /// again gets its lease again, with its new hostname.
     /// A device that asks is on the network, so it is online from then on, and the core hears that
     /// too, after the lease.
-    pub fn lease(&self, hardware_address: String, hostname: Option<String>) -> Lease {
+    /// It is plugged into `box_port` when that is given, which moves it there; otherwise it stays
+    /// where it was heard, or is heard on [`HEARD_ON`] when new.
+    pub fn lease(&self, hardware_address: String, hostname: Option<String>, box_port: Option<u32>) -> Lease {
         let mut inner = self.lock();
         let known = inner.leases.iter().position(|l| l.hardware_address == hardware_address);
         let n = known.unwrap_or(inner.leases.len());
@@ -164,7 +175,7 @@ impl World {
             None => inner.leases.push(lease.clone()),
         }
         let _ = self.live.send(Observation::lease(lease.clone()));
-        self.hear(&mut inner, &hardware_address);
+        self.hear(&mut inner, &hardware_address, box_port);
         if inner.online.insert(hardware_address.clone()) {
             let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
         }
@@ -234,6 +245,7 @@ impl World {
         hardware_address: String,
         name: String,
         model: String,
+        box_port: Option<u32>,
     ) -> std::io::Result<Answering> {
         let bytes: Vec<u8> = hardware_address.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
         let bytes: [u8; 6] = bytes.try_into().map_err(|_| std::io::Error::other("a hardware address of six bytes"))?;
@@ -249,7 +261,7 @@ impl World {
         };
         let mut inner = self.lock();
         inner.snmp.push((answering.clone(), agent));
-        self.hear(&mut inner, &hardware_address);
+        self.hear(&mut inner, &hardware_address, box_port);
         if inner.online.insert(hardware_address.clone()) {
             let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
         }
@@ -324,7 +336,25 @@ impl World {
         });
         // It has listened from the start too, and says what it heard, nobody included.
         let heard = Observation::heard(Heard { addresses: inner.heard.clone() });
-        (leases.chain(online).chain(upstreams).chain([heard]).collect(), self.live.subscribe())
+        let speeds = PORTS.map(|port| Observation::port_speed(speed_of(&inner, port)));
+        (leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).collect(), self.live.subscribe())
+    }
+
+    /// Port `port` runs at `speed_mbps` (`None`: it has no link), and it and the far end both
+    /// advertise the speeds up to `can_mbps`, which the NIC tells (`None`: it tells none, as a virtual
+    /// NIC). The core hears it at once.
+    pub fn set_speed(&self, port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> PortSpeed {
+        let mut inner = self.lock();
+        let up_to = |most: u32| SPEEDS.into_iter().filter(|s| *s <= most).collect::<Vec<_>>();
+        let advertised_mbps = can_mbps.map(|can| up_to(can.max(speed_mbps.unwrap_or(0)))).unwrap_or_default();
+        let partner_mbps = match speed_mbps {
+            Some(_) => can_mbps.map(up_to).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let speed = PortSpeed { port, speed_mbps, advertised_mbps, partner_mbps };
+        inner.speeds.insert(port, speed.clone());
+        let _ = self.live.send(Observation::port_speed(speed.clone()));
+        speed
     }
 
     // ---- the clock ----
@@ -525,10 +555,14 @@ impl World {
         let mut inner = self.lock();
         inner.areas = Areas::default();
         inner.since_boot = (SignedDuration::ZERO, Instant::now());
+        let was = std::mem::take(&mut inner.heard);
         inner.heard = inner
             .online
             .iter()
-            .map(|address| HeardAddress { hardware_address: address.clone(), port: HEARD_ON })
+            .map(|address| {
+                let port = was.iter().find(|h| h.hardware_address == *address).map_or(HEARD_ON, |h| h.port);
+                HeardAddress { hardware_address: address.clone(), port }
+            })
             .collect();
         self.rearm.notify_one();
     }
@@ -553,13 +587,18 @@ impl World {
         drift
     }
 
-    /// The HAL heard `hardware_address` on [`HEARD_ON`]: every observing core hears what it heard,
-    /// when it is new. Called under the lock, as [`World::report`] is.
-    fn hear(&self, inner: &mut Inner, hardware_address: &str) {
-        if inner.heard.iter().any(|h| h.hardware_address == hardware_address) {
-            return;
+    /// The HAL heard `hardware_address` on `box_port`, or where it was heard before when that isn't
+    /// given, or on [`HEARD_ON`] when it is new: every observing core hears what it heard, when it is
+    /// new or on another port (it moved). Called under the lock, as [`World::report`] is.
+    fn hear(&self, inner: &mut Inner, hardware_address: &str, box_port: Option<u32>) {
+        match inner.heard.iter_mut().find(|h| h.hardware_address == hardware_address) {
+            Some(heard) if box_port.is_none_or(|port| port == heard.port) => return,
+            Some(heard) => heard.port = box_port.unwrap_or(HEARD_ON),
+            None => inner.heard.push(HeardAddress {
+                hardware_address: hardware_address.to_string(),
+                port: box_port.unwrap_or(HEARD_ON),
+            }),
         }
-        inner.heard.push(HeardAddress { hardware_address: hardware_address.to_string(), port: HEARD_ON });
         let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
     }
 
@@ -612,4 +651,9 @@ fn stick() -> Disk {
         has_partitions: true,
         boot: true,
     }
+}
+
+/// What `port` runs at, as `speed` last set it: with no link until it has.
+fn speed_of(inner: &Inner, port: u32) -> PortSpeed {
+    inner.speeds.get(&port).cloned().unwrap_or(PortSpeed { port, ..PortSpeed::default() })
 }

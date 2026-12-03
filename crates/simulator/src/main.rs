@@ -77,6 +77,10 @@ enum Command {
         /// The name the device gives for itself.
         #[arg(long)]
         hostname: Option<String>,
+        /// The port of the box it is plugged into, 1 to 4, which moves it there. Left out, it stays
+        /// where it is, or is plugged into port 1 when new.
+        #[arg(long)]
+        port: Option<u32>,
     },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
@@ -134,6 +138,21 @@ enum Command {
         /// Its make and model, as it describes itself.
         #[arg(long)]
         model: String,
+        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        #[arg(long)]
+        port: Option<u32>,
+    },
+    /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
+    /// reports as JSON.
+    Speed {
+        /// The port, by its number on the box, from 1 to 4.
+        port: u32,
+        /// The speed it runs at, in Mbit/s. Left out, it has no link.
+        speed: Option<u32>,
+        /// The fastest speed both it and the far end advertise, in Mbit/s: they advertise every
+        /// speed up to it. Left out, the NIC tells none, as a virtual one.
+        #[arg(long, value_name = "MBPS")]
+        can: Option<u32>,
     },
     /// A disk is put in the box: an NVMe disk, in the next slot on the board, which the HAL lists while
     /// the box runs live (`run --live`). It prints the disk as JSON.
@@ -241,7 +260,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let says = Says { contract_version, box_id, live };
             serve(cli.socket, cli.control, says, core_https, snmp_port, since_boot).await
         }
-        Command::Snmp { kind, ip_address, hardware_address, name, model } => {
+        Command::Snmp { kind, ip_address, hardware_address, name, model, port } => {
             let kind = match kind {
                 SnmpKind::Switch => wrenway_snmp::Kind::Switch,
                 SnmpKind::AccessPoint => wrenway_snmp::Kind::AccessPoint,
@@ -250,17 +269,17 @@ async fn run(cli: Cli) -> Result<(), String> {
             .name();
             let mut conn = control::connect(&cli.control).await?;
             let answered = conn
-                .answer(kind, &ip_address, &hardware_address, &name, &model)
+                .answer(kind, &ip_address, &hardware_address, &name, &model, port)
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Lease { hardware_address, hostname } => {
+        Command::Lease { hardware_address, hostname, port } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
-                .lease(&hardware_address, hostname.as_deref())
+                .lease(&hardware_address, hostname.as_deref(), port)
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
@@ -292,6 +311,13 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::Internet { port, state } => {
             let mut conn = control::connect(&cli.control).await?;
             print_upstream(conn.internet(port, matches!(state, UpOrDown::Up)).await)
+        }
+        Command::Speed { port, speed, can } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let running =
+                conn.speed(port, speed, can).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&running.port_speed).expect("JSON"));
+            Ok(())
         }
         Command::Disk { model, size, serial } => {
             let mut conn = control::connect(&cli.control).await?;

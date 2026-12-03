@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{Lease, Presence};
 
-use crate::world::{NoBrowser, World};
+use crate::world::{NoBrowser, PORTS, World};
 
 pub struct DevicesInterface(pub Arc<World>);
 
@@ -41,11 +41,21 @@ pub struct Present {
 #[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, Presence, Browser])]
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
-    /// reports to the core. The device is on the network from then on, which it reports too.
-    async fn lease(&self, hardware_address: String, hostname: Option<String>) -> Result<Leased, DevicesError> {
+    /// reports to the core. The device is on the network from then on, which it reports too. With
+    /// `box_port` it is plugged into that port of the box (1 to 4), and heard there; otherwise it stays
+    /// where it was heard, or is heard on port 1 when new.
+    async fn lease(
+        &self,
+        hardware_address: String,
+        hostname: Option<String>,
+        box_port: Option<u32>,
+    ) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
-        let lease = self.0.lease(hardware_address, hostname);
+        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+            return Err(DevicesError::InvalidPort { port });
+        }
+        let lease = self.0.lease(hardware_address, hostname, box_port);
         println!("reported lease: {}", serde_json::to_string(&lease).unwrap_or_default());
         Ok(Leased { lease })
     }
@@ -84,6 +94,7 @@ pub trait DevicesProxy {
         &mut self,
         hardware_address: &str,
         hostname: Option<&str>,
+        box_port: Option<u32>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
@@ -106,4 +117,6 @@ pub enum DevicesError {
     NoSuchDevice { hardware_address: String },
     /// The browser's port couldn't be opened.
     CantOpenBrowser { reason: String },
+    /// The simulated box has no such port: its ports are 1 to 4.
+    InvalidPort { port: u32 },
 }
