@@ -6,6 +6,7 @@
   "description": "The web UI of a Wrenway appliance: React, Vite and Tailwind, built into static files that the core serves.",
   "scripts": {
     "dev": "vite",
+    "prototype:network": "vite --open /?prototype=network-wiring",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --max-warnings 0 .",
