@@ -532,12 +532,14 @@ const GROUPS = ['home', 'visitors', 'untrusted', 'black_hole'] as const
 /**
  * The networks area as the core hands it to the simulator: the WAN port (`null` for none), the
  * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address, and
- * each access group's subnet, picked the same way.
+ * each access group's subnet, picked the same way, with its group VLAN (10, 20, 30 and 40, in the
+ * groups' order). No port carries the group VLANs (`trunks`): no switch here is one the core knows on
+ * a port of the box.
  */
 export function networksArea(wan: number | null) {
   const appliance = () => expect.stringMatching(/^192\.168\.\d{1,3}\.1$/)
-  const groups = GROUPS.map((id) => ({ id, address: appliance(), prefix: 24 }))
-  return { wan, lan_address: appliance(), lan_prefix: 24, groups }
+  const groups = GROUPS.map((id, i) => ({ id, address: appliance(), prefix: 24, vlan: 10 * (i + 1) }))
+  return { wan, lan_address: appliance(), lan_prefix: 24, groups, trunks: [] }
 }
 
 /**

@@ -1,6 +1,7 @@
 // One access group in a bottom sheet, grown from the group page of prototype/daily-phone-ui (variant
 // A): its head (icon and name, renamed in place unless the appliance keeps the name fixed), its pause
-// button, a word on what the group is for, and its devices, each opening its own sheet over this one.
+// button, a word on what the group is for, its devices, each opening its own sheet over this one, and
+// its technical details (its VLAN ID, for setting up a switch by hand).
 // Each part is a component of its own, in the order the sheet shows them; a control for the group goes
 // in under the head, and a section of its own (such as its schedules) above its devices.
 import { api, MAX_NAME, type Group } from '../api/client'
@@ -29,6 +30,7 @@ export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
       <GroupAbout group={group} />
       <GroupSchedules group={group} />
       <GroupDevices group={group} />
+      <GroupDetails group={group} />
     </BottomSheet>
   )
 }
@@ -77,6 +79,23 @@ function GroupDevices({ group }: { group: Group }) {
   return (
     <Section title="Devices">
       <DeviceList devices={devices} empty="No devices." />
+    </Section>
+  )
+}
+
+/** What the appliance picked for the group, technical: its VLAN ID, which a switch set up by hand needs. */
+function GroupDetails({ group }: { group: Group }) {
+  const rows: [string, string][] = [['VLAN ID', group.spec.vlan?.toString() ?? '—']]
+  return (
+    <Section title="Details">
+      <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-4 py-2">
+            <span className="text-slate-500">{k}</span>
+            <span className="truncate font-medium">{v}</span>
+          </div>
+        ))}
+      </div>
     </Section>
   )
 }

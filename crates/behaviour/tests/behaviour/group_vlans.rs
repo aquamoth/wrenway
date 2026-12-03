@@ -33,7 +33,15 @@ fn trunked(trunks: &[u32]) -> Networks {
 /// Home and served from its subnet by hardware address, Visitors the default group, and a core
 /// observing it once the WAN has its lease.
 async fn the_box(trunks: &[u32], home: &[&str]) -> (Testbed, Core) {
+    the_box_reading_back(trunks, home, None).await
+}
+
+/// As [`the_box`], its HAL reading back every `period` seconds when given one.
+async fn the_box_reading_back(trunks: &[u32], home: &[&str], period: Option<u64>) -> (Testbed, Core) {
     let bed = Testbed::start().await;
+    if let Some(seconds) = period {
+        bed.read_back_every(seconds).await;
+    }
     bed.plug_isp(1).await;
     let core = bed.core();
     core.connect().await.unwrap();
@@ -194,4 +202,21 @@ async fn the_black_hole_the_pause_and_the_rate_limits_hold_on_a_groups_vlan() {
     assert!(down[0] as f64 <= f64::from(LIMIT) * 1.3, "{down:?} kbit/s down, held to {LIMIT}");
     assert!(down[1] >= 8 * u64::from(LIMIT), "{down:?} kbit/s down, the free one unthrottled");
     assert!(up[0] as f64 <= f64::from(LIMIT) * 1.3, "{up:?} kbit/s up, held to {LIMIT}");
+}
+
+#[tokio::test]
+async fn a_group_vlan_taken_off_a_trunk_by_hand_is_put_back_and_reported() {
+    use crate::drift::{SOON, drift, within};
+    let (bed, core) = the_box_reading_back(&[2], &[LAPTOP], Some(SOON)).await;
+    let switch = bed.plug_vlan_switch(2, &[HOME_VLAN]).await;
+    let laptop = bed.plug_dhcp_client_on_vlan(&switch, "laptop", LAPTOP, HOME_VLAN).await;
+    address_of(&bed, &laptop).await;
+    let since = core.heard_so_far();
+
+    bed.take_vlan_off_by_hand(2, HOME_VLAN).await;
+
+    let drift = drift(&core, since, "networks", within(SOON)).await;
+    assert!(drift.repaired, "{drift:?}");
+    let laptops = address_of(&bed, &laptop).await;
+    assert!(in_subnet_of(&laptops, HOME), "{laptops}: the trunk carries Home's VLAN again");
 }
