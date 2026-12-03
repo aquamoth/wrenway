@@ -2,9 +2,10 @@ use std::{fmt, net::Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
-/// The LAN subnet: the network on the appliance's LAN ports, which its DHCP server hands out
-/// addresses from. The appliance picks it by itself ([`crate::lan_pick`]), and takes its first
-/// address. Saved as `{ "network": "192.168.37.0", "prefix": 24 }`.
+/// A subnet the appliance picks for itself: the LAN subnet, the network on the appliance's LAN ports
+/// which its DHCP server hands out addresses from ([`crate::lan_pick`]), or an access group's group
+/// subnet ([`crate::group_addressing`]). The appliance takes its first address. The LAN subnet is
+/// saved as `{ "network": "192.168.37.0", "prefix": 24 }`, a group's as text ([`as_text`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanSubnet {
     /// The network's own address, its host part zero: `192.168.37.0`.
@@ -34,6 +35,56 @@ impl LanSubnet {
 impl fmt::Display for LanSubnet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.network, self.prefix)
+    }
+}
+
+impl std::str::FromStr for LanSubnet {
+    type Err = String;
+
+    /// A subnet as written, `192.168.42.0/24`: its network's address, with no bit of the host part
+    /// set, and a prefix length from 1 to 30.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let wrong = || format!("{text:?} isn't a subnet written as 192.168.42.0/24");
+        let (network, prefix) = text.trim().split_once('/').ok_or_else(wrong)?;
+        let (network, prefix): (Ipv4Addr, u8) =
+            (network.parse().map_err(|_| wrong())?, prefix.parse().map_err(|_| wrong())?);
+        let subnet = LanSubnet { network, prefix };
+        if !(1..=30).contains(&prefix) || !subnet.contains(network) || subnet.network != subnet.network_address() {
+            return Err(wrong());
+        }
+        Ok(subnet)
+    }
+}
+
+impl LanSubnet {
+    /// The network's own address, with every bit of the host part zero.
+    fn network_address(&self) -> Ipv4Addr {
+        let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
+        Ipv4Addr::from(u32::from(self.network) & mask)
+    }
+
+    /// Whether this subnet and `other` share any address.
+    pub fn overlaps(&self, other: &LanSubnet) -> bool {
+        self.contains(other.network) || other.contains(self.network)
+    }
+}
+
+/// A subnet saved and served as text, `"192.168.42.0/24"`, as a group's spec holds it: the form
+/// people read and write. (The LAN subnet itself is saved as its network and prefix.)
+pub mod as_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::LanSubnet;
+
+    pub fn serialize<S: Serializer>(subnet: &Option<LanSubnet>, to: S) -> Result<S::Ok, S::Error> {
+        match subnet {
+            Some(subnet) => to.serialize_str(&subnet.to_string()),
+            None => to.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<LanSubnet>, D::Error> {
+        Option::<String>::deserialize(from)?.map(|text| text.parse().map_err(serde::de::Error::custom)).transpose()
     }
 }
 
@@ -67,5 +118,24 @@ mod tests {
 
         assert_eq!(saved, serde_json::json!({ "network": "192.168.37.0", "prefix": 24 }));
         assert_eq!(serde_json::from_value::<LanSubnet>(saved).unwrap(), lan);
+    }
+
+    #[test]
+    fn as_text_it_reads_back_and_only_a_network_with_its_prefix_reads() {
+        let subnet = LanSubnet::slash_24(192, 168, 42);
+
+        assert_eq!(subnet.to_string().parse(), Ok(subnet));
+        for wrong in ["192.168.42.1/24", "192.168.42.0", "192.168.42.0/31", "192.168.42.0/x", "router/24"] {
+            assert!(wrong.parse::<LanSubnet>().is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn two_subnets_overlap_when_they_share_an_address() {
+        let lan = LanSubnet::slash_24(192, 168, 37);
+
+        assert!(lan.overlaps(&lan));
+        assert!(lan.overlaps(&LanSubnet { network: Ipv4Addr::new(192, 168, 0, 0), prefix: 16 }));
+        assert!(!lan.overlaps(&LanSubnet::slash_24(192, 168, 38)));
     }
 }

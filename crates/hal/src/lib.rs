@@ -30,9 +30,13 @@
 //!   traffic.
 //! - **The internet check's host is a constant of the HAL**: `github.com` for the alpha. The check
 //!   runs over each lease, as [`Upstream`] reports it.
-//! - **A resolver** on the LAN address forwards to the DNS servers the WAN lease names, and answers
-//!   `router.home.arpa` with the LAN address.
-//! - **An mDNS responder** answers `router.local` on the LAN, and never on the WAN.
+//! - **A resolver** on the LAN address, and on the appliance's address in each group subnet,
+//!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` with the
+//!   address it was asked at: the appliance's address in the asking device's own subnet.
+//! - **An mDNS responder** answers `router.local` on the LAN, with the appliance's addresses there
+//!   (the asking device picks the one in its own subnet), and never on the WAN.
+//! - **Traffic between the LAN's subnets is routed** through the appliance, never redirected: the
+//!   appliance sends no ICMP redirect that would have a device bypass it.
 //! - **Presence counts only confirmed neighbours** ([`Presence`]): a hardware address the box only
 //!   asked for, as a sweep of the subnet does, is never online.
 //! - **Every port is listened on, from the HAL's start** ([`Heard`]): every hardware address a frame
@@ -56,7 +60,8 @@ pub mod varlink;
 pub mod mock;
 
 pub use areas::{
-    AccessGroup, Alarm, Dhcp, GroupRateLimit, InternetOff, InternetOffGroup, Networks, RateLimits, Reachability,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks, RateLimits,
+    Reachability,
 };
 pub use error::HalError;
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
@@ -70,7 +75,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 16;
+pub const CONTRACT_VERSION: u32 = 17;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

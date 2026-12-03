@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Done, checked_name};
+use super::{Done, LanSubnet, checked_name};
 use crate::refusal::Refusal;
 
 /// An access group's id: a short, stable string of the appliance's own. The built-in groups are
@@ -86,7 +86,7 @@ impl GroupId {
             "black_hole" => "Black hole",
             _ => return None,
         };
-        Some(GroupSpec { name: name.into(), paused: false, management: self.has_management_by_default() })
+        Some(GroupSpec { name: name.into(), paused: false, management: self.has_management_by_default(), subnet: None, vlan: None })
     }
 
     /// Whether this group's devices reach the appliance's management until someone changes it: only
@@ -151,6 +151,21 @@ pub struct GroupSpec {
     /// Management access: whether its devices may reach the appliance's management (the web UI,
     /// the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
     pub management: bool,
+    /// Its group subnet, technical: the subnet the appliance's DHCP server hands its devices
+    /// addresses from, by their hardware address, from Activate on, with the appliance on its first
+    /// address. The appliance picks it by itself, as it picks the LAN subnet: a random
+    /// `192.168.x.0/24`, apart from the LAN subnet and every other group's. Left out until it has.
+    // Saved as text, as clients see it. Saved documents from before group subnets have none: the
+    // appliance picks one for each group (`group_addressing`).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "super::lan::as_text")]
+    #[schema(value_type = Option<String>, example = "192.168.42.0/24")]
+    pub subnet: Option<LanSubnet>,
+    /// Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or
+    /// adopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the
+    /// order the groups came, never 1 (the LAN subnet's, untagged). Left out until it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 10)]
+    pub vlan: Option<u16>,
 }
 
 /// The access groups as a saved state document holds them. A document saved before management
@@ -165,13 +180,17 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
         #[serde(default)]
         paused: bool,
         management: Option<bool>,
+        #[serde(default, with = "super::lan::as_text")]
+        subnet: Option<LanSubnet>,
+        #[serde(default)]
+        vlan: Option<u16>,
     }
     let groups = std::collections::BTreeMap::<GroupId, Saved>::deserialize(saved)?;
     Ok(groups
         .into_iter()
-        .map(|(id, Saved { name, paused, management })| {
+        .map(|(id, Saved { name, paused, management, subnet, vlan })| {
             let management = management.unwrap_or_else(|| id.has_management_by_default());
-            (id, GroupSpec { name, paused, management })
+            (id, GroupSpec { name, paused, management, subnet, vlan })
         })
         .collect())
 }
@@ -309,14 +328,14 @@ mod tests {
     }
 
     fn home() -> GroupSpec {
-        GroupSpec { name: "Home".into(), paused: false, management: true }
+        GroupSpec { name: "Home".into(), paused: false, management: true, subnet: None, vlan: None }
     }
 
     #[test]
     fn home_can_be_renamed_and_the_new_name_is_trimmed() {
         let renamed = rename("  Family ").apply_to(&GroupId::home(), &home()).unwrap();
 
-        assert_eq!(renamed, GroupSpec { name: "Family".into(), paused: false, management: true });
+        assert_eq!(renamed, GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None });
     }
 
     #[test]
@@ -351,7 +370,7 @@ mod tests {
     fn the_black_hole_can_be_renamed_like_home() {
         let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &GroupId::black_hole().default_spec().unwrap());
 
-        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into(), paused: false, management: false }));
+        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into(), paused: false, management: false, subnet: None, vlan: None }));
     }
 
     #[test]
@@ -422,7 +441,7 @@ mod tests {
 
         assert_eq!(
             state.groups[&GroupId::home()],
-            GroupSpec { name: "Family".into(), paused: false, management: true }
+            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None }
         );
         assert!(!state.groups[&GroupId::untrusted()].management);
     }
@@ -430,7 +449,7 @@ mod tests {
     #[test]
     fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
         let paused = GroupSpec { paused: true, ..home() };
-        let renamed_and_paused = GroupSpec { name: "Family".into(), paused: true, management: true };
+        let renamed_and_paused = GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None };
 
         assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
         assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");

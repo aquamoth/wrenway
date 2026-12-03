@@ -24,8 +24,8 @@ impl Engine {
         ports.sort_unstable();
         ports.dedup();
         let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, ..Ports::default() }))?;
-        // At first start the LAN subnet is picked here, before the HAL is handed anything.
-        self.pick_lan()?;
+        // At first start the subnets are picked here, before the HAL is handed anything.
+        changed.extend(self.pick_subnets()?);
         changed.extend(self.change_online(Online::clear)?);
         let reading = self.read_clock(&conn).await;
         if let Some(reading) = &reading {
@@ -155,8 +155,8 @@ impl Engine {
                     false => known.listened.remove(&upstream.port),
                 };
             })?);
-            // Before Activate, a lease that landed in the LAN subnet moves it.
-            settled = self.pick_lan();
+            // Before Activate, a lease that landed in a subnet moves it.
+            settled = self.pick_subnets().map(|picked| changed.extend(picked));
         }
         let handed = match settled.and_then(|()| self.desired()) {
             Ok(desired) => hand_over(&mut conn, desired).await.map_err(Error::from),
@@ -212,27 +212,47 @@ impl Engine {
         Ok(devices.chain(items).collect())
     }
 
-    /// Runs the LAN subnet pick ([`lan_pick::pick`]) on what the ports see upstream now, and saves
-    /// the subnet when it is new: at first start, and before Activate when an upstream lease landed
-    /// in it. It is saved as the state, not as a revision: from Activate on it only stays. The HAL
-    /// gets it with the networks area, and the scan reads it.
-    pub(super) fn pick_lan(&self) -> Result<(), Error> {
+    /// Runs the LAN subnet pick ([`lan_pick::pick`]) and then the group addressing
+    /// ([`group_addressing::pick`]) on what the ports see upstream now, and saves whatever is new:
+    /// at first start, before Activate when an upstream lease landed in a subnet, and once for every
+    /// access group that has no subnet or VLAN yet (every group of a store from before group
+    /// subnets). It is saved as the state, not as a revision: the appliance sets it for itself, and
+    /// from Activate on it only stays (a rollback to a revision from before keeps it,
+    /// [`group_addressing::kept_from`]). The HAL gets the subnets with the networks area, and the
+    /// scan reads the LAN subnet. Gives what clients must hear: each group whose subnet or VLAN is
+    /// new.
+    pub(super) fn pick_subnets(&self) -> Result<Vec<Changed>, Error> {
         let mut store = self.store();
-        let mut state = store.state()?;
+        let before = store.state()?;
+        let mut state = before.clone();
         let leases = self.ports().as_ref().map(|p| p.leases.clone()).unwrap_or_default();
-        let lan = lan_pick::pick(state.lan, &leases, state.activated, random::below);
-        if state.lan == Some(lan) {
-            return Ok(());
-        }
+        let groups: Vec<state::LanSubnet> = state.groups.values().filter_map(|g| g.subnet).collect();
+        let lan = lan_pick::pick(state.lan, &leases, state.activated, &groups, random::below);
         match state.lan {
+            Some(before) if before == lan => {}
             Some(before) => {
                 tracing::warn!("an upstream lease is in the LAN subnet {before}, so the LAN moves to {lan}")
             }
             None => tracing::info!("the LAN subnet is {lan}"),
         }
         state.lan = Some(lan);
+        let picked = group_addressing::pick(&state, &leases, random::below);
+        group_addressing::apply(&mut state, &picked);
+        if state == before {
+            return Ok(vec![]);
+        }
+        for (id, spec) in &state.groups {
+            let was = before.groups.get(id).map(|b| (b.subnet, b.vlan));
+            if let (Some(subnet), Some(vlan)) = (spec.subnet, spec.vlan)
+                && was != Some((spec.subnet, spec.vlan))
+            {
+                tracing::info!("access group {id} has the subnet {subnet} and the VLAN {vlan}");
+            }
+        }
         store.save_state(&state)?;
-        Ok(())
+        drop(store);
+        let now = self.now();
+        Ok(differences((&before, now.as_ref()), (&state, now.as_ref())))
     }
 }
 

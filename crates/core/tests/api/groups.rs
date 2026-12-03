@@ -1,13 +1,40 @@
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::support::TestCore;
 
-fn group(id: &str, name: &str, fixed: bool) -> serde_json::Value {
+/// The VLAN the appliance gives each built-in group: 10, 20, 30 and 40, in the order they are offered.
+fn vlan(id: &str) -> u16 {
+    match id {
+        "home" => 10,
+        "visitors" => 20,
+        "untrusted" => 30,
+        _ => 40,
+    }
+}
+
+fn group(id: &str, name: &str, fixed: bool) -> Value {
     json!({
         "id": id,
-        "spec": { "name": name, "paused": false, "management": id == "home" },
+        "spec": { "name": name, "paused": false, "management": id == "home", "vlan": vlan(id) },
         "status": { "built_in": true, "fixed": fixed, "access": "free", "limited_by": null, "next_block": null },
     })
+}
+
+/// An answer with each group's subnet left out (a group, a list of them, or a live message), since
+/// the appliance picks them at random; each must be there.
+fn without_subnets((status, mut answer): (u16, Value)) -> (u16, Value) {
+    let groups: Vec<&mut Value> = if answer.get("items").is_some() {
+        answer["items"].as_array_mut().into_iter().flatten().collect()
+    } else if answer.get("item").is_some() {
+        vec![&mut answer["item"]]
+    } else {
+        vec![&mut answer]
+    };
+    for group in groups {
+        let subnet = group["spec"].as_object_mut().and_then(|spec| spec.remove("subnet"));
+        assert!(subnet.as_ref().is_some_and(Value::is_string), "a subnet in {group}");
+    }
+    (status, answer)
 }
 
 #[tokio::test]
@@ -20,14 +47,14 @@ async fn the_built_in_access_groups_are_listed_in_the_order_they_are_offered() {
         group("untrusted", "Untrusted", true),
         group("black_hole", "Black hole", false),
     ]});
-    assert_eq!(core.get("/api/v1/groups").await, (200, expected));
+    assert_eq!(without_subnets(core.get("/api/v1/groups").await), (200, expected));
 }
 
 #[tokio::test]
 async fn one_group_is_read_by_its_id_and_one_that_does_not_exist_is_not_found() {
     let core = TestCore::start().await;
 
-    assert_eq!(core.get("/api/v1/groups/untrusted").await, (200, group("untrusted", "Untrusted", true)));
+    assert_eq!(without_subnets(core.get("/api/v1/groups/untrusted").await), (200, group("untrusted", "Untrusted", true)));
     let expected = json!({ "code": "no_such_group", "message": "There is no access group garage." });
     assert_eq!(core.get("/api/v1/groups/garage").await, (404, expected.clone()));
     assert_eq!(core.patch("/api/v1/groups/garage", json!({ "spec": { "name": "Garage" } })).await, (404, expected));
@@ -37,10 +64,10 @@ async fn one_group_is_read_by_its_id_and_one_that_does_not_exist_is_not_found() 
 async fn home_is_renamed_in_place_and_the_new_name_stays() {
     let core = TestCore::start().await;
 
-    let (status, renamed) = core.patch("/api/v1/groups/home", json!({ "spec": { "name": " Family " } })).await;
+    let (status, renamed) = without_subnets(core.patch("/api/v1/groups/home", json!({ "spec": { "name": " Family " } })).await);
 
     assert_eq!((status, &renamed), (200, &group("home", "Family", false)));
-    assert_eq!(core.get("/api/v1/groups/home").await, (200, renamed));
+    assert_eq!(without_subnets(core.get("/api/v1/groups/home").await), (200, renamed));
 }
 
 #[tokio::test]
@@ -51,6 +78,36 @@ async fn visitors_and_untrusted_keep_their_names() {
 
     assert_eq!(status, 422);
     assert_eq!(error, json!({ "code": "fixed_group", "message": "Visitors is built in: it keeps its name." }));
+}
+
+#[tokio::test]
+async fn each_group_shows_its_own_subnet_a_192_168_x_0_24_apart_from_the_lan_and_every_other_groups() {
+    let core = TestCore::start().await;
+
+    let (_, list) = core.get("/api/v1/groups").await;
+
+    let subnets: Vec<&str> = list["items"].as_array().unwrap().iter().map(|g| g["spec"]["subnet"].as_str().unwrap()).collect();
+    let networks = core.mock.networks().unwrap();
+    let handed: Vec<&str> = networks.groups.iter().map(|g| g.address.as_str()).collect();
+    for (n, subnet) in subnets.iter().enumerate() {
+        let (network, prefix) = subnet.split_once('/').unwrap();
+        let octets: Vec<&str> = network.split('.').collect();
+        assert_eq!((&octets[..2], octets[3], prefix), (&["192", "168"][..], "0", "24"), "{subnet}");
+        let appliance = format!("{}.1", octets[..3].join("."));
+        assert_ne!(networks.lan_address, appliance, "{subnet} is the LAN's");
+        assert_eq!(handed[n], appliance, "the HAL has the appliance on its first address");
+        assert!(!subnets[n + 1..].contains(subnet), "{subnet} twice");
+    }
+}
+
+#[tokio::test]
+async fn a_groups_subnet_and_vlan_are_not_changed_by_clients_yet() {
+    let core = TestCore::start().await;
+
+    for spec in [json!({ "subnet": "192.168.42.0/24" }), json!({ "vlan": 70 })] {
+        let (status, error) = core.patch("/api/v1/groups/home", json!({ "spec": spec })).await;
+        assert_eq!((status, error["code"].as_str()), (422, Some("invalid_request")), "{spec}");
+    }
 }
 
 #[tokio::test]
@@ -109,21 +166,21 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
     live.subscribe("groups").await;
     live.next().await;
 
-    let (status, paused) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": true } })).await;
+    let (status, paused) = without_subnets(core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": true } })).await);
 
     let expected = json!({
         "id": "untrusted",
-        "spec": { "name": "Untrusted", "paused": true, "management": false },
+        "spec": { "name": "Untrusted", "paused": true, "management": false, "vlan": 30 },
         "status": { "built_in": true, "fixed": true, "access": "paused", "limited_by": null, "next_block": null },
     });
     assert_eq!((status, &paused), (200, &expected));
-    assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": expected }));
-    assert_eq!(core.get("/api/v1/groups/untrusted").await, (200, expected));
+    assert_eq!(without_subnets((0, live.next().await)).1, json!({ "topic": "groups", "kind": "changed", "item": expected }));
+    assert_eq!(without_subnets(core.get("/api/v1/groups/untrusted").await), (200, expected));
 
-    let (status, resumed) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": false } })).await;
+    let (status, resumed) = without_subnets(core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": false } })).await);
 
     assert_eq!((status, &resumed), (200, &group("untrusted", "Untrusted", true)));
-    assert_eq!(live.next().await, json!({ "topic": "groups", "kind": "changed", "item": resumed }));
+    assert_eq!(without_subnets((0, live.next().await)).1, json!({ "topic": "groups", "kind": "changed", "item": resumed }));
 }
 
 // ---- the lockout rules: nobody pauses the access group the device they are using is in ----

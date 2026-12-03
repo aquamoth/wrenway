@@ -15,6 +15,7 @@
 //!   what changed, announces it live.
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
 //! - [`lan_pick`] and [`wan_pick`]: which subnet the LAN is on, and which port is the WAN (pure).
+//! - [`group_addressing`]: each access group's group subnet and group VLAN (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
@@ -41,6 +42,7 @@ pub mod derive;
 pub mod disks;
 pub mod engine;
 pub mod factory_reset;
+pub mod group_addressing;
 pub mod hal_link;
 pub mod lan_pick;
 pub mod observations;

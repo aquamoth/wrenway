@@ -26,11 +26,11 @@ pub const SKIPPED: [u8; 29] = [
 ];
 
 /// The LAN subnet, from the one picked before (`current`, `None` at first start), the leases every
-/// port got from upstream, whether the appliance is activated, and `draw`, which draws a random
-/// number below the one it is given ([`crate::random::below`]).
+/// port got from upstream, whether the appliance is activated, the access groups' subnets (`taken`),
+/// and `draw`, which draws a random number below the one it is given ([`crate::random::below`]).
 ///
-/// - At first start: a random `192.168.x.0/24`, never one of [`SKIPPED`], and none an upstream
-///   lease is in.
+/// - At first start: a random `192.168.x.0/24`, never one of [`SKIPPED`], none an upstream lease is
+///   in, and none of `taken`.
 /// - Before Activate, a subnet an upstream lease is in is picked again, the same way: the appliance
 ///   may sit behind another router whose network it is.
 /// - From Activate on the subnet stays, whatever lands in it. (A clash then waits for the owner's
@@ -39,23 +39,14 @@ pub fn pick(
     current: Option<LanSubnet>,
     leases: &PortLeases,
     activated: bool,
+    taken: &[LanSubnet],
     draw: impl FnOnce(usize) -> usize,
 ) -> LanSubnet {
-    let clashes = |lan: &LanSubnet| {
-        leases.values().any(|lease| {
-            let addresses = std::iter::once(&lease.address).chain(&lease.gateway);
-            addresses.filter_map(|a| a.parse::<Ipv4Addr>().ok()).any(|a| lan.contains(a))
-        })
-    };
     match current {
-        Some(lan) if activated || !clashes(&lan) => return lan,
+        Some(lan) if activated || !clashes(&lan, leases) => return lan,
         _ => {}
     }
-    let free: Vec<LanSubnet> = (0..=u8::MAX)
-        .filter(|x| !SKIPPED.contains(x))
-        .map(|x| LanSubnet::slash_24(192, 168, x))
-        .filter(|lan| !clashes(lan))
-        .collect();
+    let free = free(leases, taken);
     // There are 227 to pick from, and a box has a handful of ports, so one is always free. Should
     // none be, the subnet stays, or is the first there is.
     let fallback = || current.unwrap_or(LanSubnet::slash_24(192, 168, 4));
@@ -63,6 +54,25 @@ pub fn pick(
         0 => fallback(),
         n => free[draw(n)],
     }
+}
+
+/// Whether an upstream lease (its address or its gateway) is in `subnet`: the network upstream is
+/// the same one.
+pub fn clashes(subnet: &LanSubnet, leases: &PortLeases) -> bool {
+    leases.values().any(|lease| {
+        let addresses = std::iter::once(&lease.address).chain(&lease.gateway);
+        addresses.filter_map(|a| a.parse::<Ipv4Addr>().ok()).any(|a| subnet.contains(a))
+    })
+}
+
+/// Every `192.168.x.0/24` a pick may take: none of [`SKIPPED`], none an upstream lease is in, and
+/// none that overlaps any of `taken`.
+pub fn free(leases: &PortLeases, taken: &[LanSubnet]) -> Vec<LanSubnet> {
+    (0..=u8::MAX)
+        .filter(|x| !SKIPPED.contains(x))
+        .map(|x| LanSubnet::slash_24(192, 168, x))
+        .filter(|subnet| !clashes(subnet, leases) && !taken.iter().any(|t| t.overlaps(subnet)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -95,7 +105,7 @@ mod tests {
 
     #[test]
     fn at_first_start_it_is_a_192_168_x_0_24() {
-        let lan = pick(None, &PortLeases::new(), false, drawn(7));
+        let lan = pick(None, &PortLeases::new(), false, &[], drawn(7));
 
         assert_eq!((lan.network.octets()[..2].to_vec(), lan.network.octets()[3], lan.prefix), (vec![192, 168], 0, 24));
     }
@@ -105,7 +115,7 @@ mod tests {
         let ten: LanSubnet = LanSubnet { network: Ipv4Addr::new(10, 0, 0, 0), prefix: 8 };
         let mut picked = std::collections::BTreeSet::new();
         for random in 0..2000 {
-            let lan = pick(None, &PortLeases::new(), false, drawn(random));
+            let lan = pick(None, &PortLeases::new(), false, &[], drawn(random));
             assert!(!SKIPPED.contains(&third_octet(lan)), "{lan} is skipped");
             assert!(!ten.contains(lan.network) && !ten.contains(lan.address()), "{lan} is in 10.0.0.0/8");
             picked.insert(third_octet(lan));
@@ -115,16 +125,16 @@ mod tests {
 
     #[test]
     fn the_random_number_decides_which() {
-        assert_ne!(pick(None, &PortLeases::new(), false, drawn(1)), pick(None, &PortLeases::new(), false, drawn(2)));
-        assert_eq!(pick(None, &PortLeases::new(), false, drawn(5)), pick(None, &PortLeases::new(), false, drawn(5)));
+        assert_ne!(pick(None, &PortLeases::new(), false, &[], drawn(1)), pick(None, &PortLeases::new(), false, &[], drawn(2)));
+        assert_eq!(pick(None, &PortLeases::new(), false, &[], drawn(5)), pick(None, &PortLeases::new(), false, &[], drawn(5)));
     }
 
     #[test]
     fn at_first_start_no_subnet_an_upstream_lease_is_in_is_picked() {
-        let fresh = pick(None, &PortLeases::new(), false, drawn(0));
+        let fresh = pick(None, &PortLeases::new(), false, &[], drawn(0));
         let upstream = lease_at(2, &format!("192.168.{}.50", third_octet(fresh)));
 
-        let lan = pick(None, &upstream, false, drawn(0));
+        let lan = pick(None, &upstream, false, &[], drawn(0));
 
         assert_ne!(lan, fresh);
     }
@@ -133,8 +143,8 @@ mod tests {
     fn a_subnet_that_clashes_with_nothing_stays() {
         let current = LanSubnet::slash_24(192, 168, 37);
 
-        assert_eq!(pick(Some(current), &PortLeases::new(), false, drawn(99)), current);
-        assert_eq!(pick(Some(current), &lease_at(1, "198.51.100.102"), false, drawn(99)), current);
+        assert_eq!(pick(Some(current), &PortLeases::new(), false, &[], drawn(99)), current);
+        assert_eq!(pick(Some(current), &lease_at(1, "198.51.100.102"), false, &[], drawn(99)), current);
     }
 
     #[test]
@@ -142,7 +152,7 @@ mod tests {
         let current = LanSubnet::slash_24(192, 168, 37);
 
         for random in 0..300 {
-            let lan = pick(Some(current), &lease_at(2, "192.168.37.20"), false, drawn(random));
+            let lan = pick(Some(current), &lease_at(2, "192.168.37.20"), false, &[], drawn(random));
             assert_ne!(lan, current);
             assert!(!SKIPPED.contains(&third_octet(lan)));
         }
@@ -154,20 +164,33 @@ mod tests {
         let mut leases = lease_at(2, "198.51.100.102");
         leases.get_mut(&2).unwrap().gateway = Some("192.168.37.1".into());
 
-        assert_ne!(pick(Some(current), &leases, false, drawn(0)), current);
+        assert_ne!(pick(Some(current), &leases, false, &[], drawn(0)), current);
     }
 
     #[test]
     fn after_activate_the_subnet_stays_even_when_an_upstream_lease_lands_in_it() {
         let current = LanSubnet::slash_24(192, 168, 37);
 
-        assert_eq!(pick(Some(current), &lease_at(2, "192.168.37.20"), true, drawn(0)), current);
+        assert_eq!(pick(Some(current), &lease_at(2, "192.168.37.20"), true, &[], drawn(0)), current);
+    }
+
+    #[test]
+    fn the_pick_never_takes_a_subnet_an_access_group_has() {
+        let groups: Vec<LanSubnet> = (0..=u8::MAX)
+            .filter(|x| !SKIPPED.contains(x) && *x != 37)
+            .map(|x| LanSubnet::slash_24(192, 168, x))
+            .collect();
+
+        for random in 0..50 {
+            let lan = pick(None, &PortLeases::new(), false, &groups, drawn(random));
+            assert_eq!(lan, LanSubnet::slash_24(192, 168, 37), "the only one left");
+        }
     }
 
     #[test]
     fn an_upstream_address_that_does_not_read_clashes_with_nothing() {
         let current = LanSubnet::slash_24(192, 168, 37);
 
-        assert_eq!(pick(Some(current), &lease_at(2, "not an address"), false, drawn(0)), current);
+        assert_eq!(pick(Some(current), &lease_at(2, "not an address"), false, &[], drawn(0)), current);
     }
 }
