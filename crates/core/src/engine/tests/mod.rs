@@ -18,6 +18,7 @@ mod schedules;
 mod wan;
 mod wifi;
 mod window;
+mod wiring;
 
 // Each part's helpers, for every other part. `summaries` is the History's, not the confirm window's.
 use activate::summaries;
@@ -41,6 +42,12 @@ use crate::{
 
 /// The box's ports, as a HAL names them when it connects.
 pub(super) const BOX: &[u32] = &[1, 2, 3, 4];
+
+/// Every switch and access point a scan found, as clients see them: the infrastructure, but the
+/// appliance and the inferred switches.
+pub(super) fn scanned(engine: &Engine) -> Vec<Infrastructure> {
+    engine.infrastructure().unwrap().into_iter().filter(|i| i.status.check.is_some()).collect()
+}
 
 pub(super) async fn connected_engine() -> (Arc<Engine>, Arc<MockHal>) {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());

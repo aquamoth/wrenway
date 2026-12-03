@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::UpstreamLease;
+use wrenway_hal::{PortSpeed, UpstreamLease};
 
 use crate::{
     recovery::Hearing,
@@ -70,8 +70,8 @@ pub type Online = BTreeSet<String>;
 pub type PortLeases = BTreeMap<u32, UpstreamLease>;
 
 /// The box's ports as the connected HAL sees them: which ports the box has, what each one sees
-/// upstream, which ones the HAL has listened on long enough to tell, and every hardware address it
-/// heard on them.
+/// upstream, which ones the HAL has listened on long enough to tell, every hardware address it
+/// heard on them, and what each runs at.
 ///
 /// This is live state: the engine keeps it in memory for as long as one HAL is connected, never in
 /// the store, and the next HAL names and reports it afresh. So the WAN check runs again after every
@@ -90,6 +90,9 @@ pub struct Ports {
     /// the HAL first reports it, so a HAL that isn't listening admits nobody to the recovery
     /// ([`crate::recovery`]).
     pub hearing: Option<Hearing>,
+    /// What each port runs at, and what it and the far end advertise, as the HAL last reported it;
+    /// a port it hasn't reported has no entry.
+    pub speeds: BTreeMap<u32, PortSpeed>,
 }
 
 /// Whether the appliance's latest check of each switch and access point passed, by its id: one it

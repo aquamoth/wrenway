@@ -67,16 +67,16 @@ pub(super) async fn a_scan_with_no_range_of_its_own_reads_the_lan_subnet_and_fol
     let job = engine.scan(root()).await.unwrap();
     assert_eq!(job.status.progress.total, 254, "every host of the /24");
     ended(&engine, &job.id).await;
-    let found_at = || engine.infrastructure().unwrap()[0].status.ip_address.clone();
+    let found_at = || scanned(&engine)[0].status.ip_address.clone();
     let [a, b, c, _] = first.network.octets();
-    assert_eq!(found_at(), format!("{a}.{b}.{c}.21"));
+    assert_eq!(found_at(), Some(format!("{a}.{b}.{c}.21")));
 
     engine.observed(upstream_in(2, first)).await.unwrap();
     let job = engine.scan(root()).await.unwrap();
     ended(&engine, &job.id).await;
 
     let [a, b, c, _] = lan(&mock).network.octets();
-    assert_eq!(found_at(), format!("{a}.{b}.{c}.21"), "found again in the new subnet");
+    assert_eq!(found_at(), Some(format!("{a}.{b}.{c}.21")), "found again in the new subnet");
 }
 
 /// Job `id` once it has ended.
@@ -112,7 +112,7 @@ pub(super) async fn a_scan_is_a_job_that_finds_the_switches_and_access_points_an
     let done = ended(&engine, &job.id).await;
     assert_eq!(done.status.state, JobState::Done);
     assert_eq!(done.status.progress, Progress { done: 14, total: 14 });
-    let found = engine.infrastructure().unwrap();
+    let found: Vec<_> = scanned(&engine);
     let kinds: Vec<_> = found.iter().map(|i| (i.spec.name.as_str(), i.spec.kind)).collect();
     assert_eq!(kinds.len(), 2);
     assert!(kinds.contains(&("hall-switch", state::InfrastructureKind::Switch)));
@@ -122,7 +122,7 @@ pub(super) async fn a_scan_is_a_job_that_finds_the_switches_and_access_points_an
     ids.sort();
     result.infrastructure.sort();
     assert_eq!(result, ScanResult { infrastructure: ids, devices: vec![] });
-    assert!(found.iter().all(|i| i.status.first_seen == started_at && !i.status.adoptable));
+    assert!(found.iter().all(|i| i.status.first_seen == Some(started_at) && !i.status.adoptable));
     assert_eq!(engine.devices().unwrap(), vec![], "a switch or an access point is no device");
 }
 
@@ -142,7 +142,7 @@ pub(super) async fn a_device_with_a_fixed_address_that_the_scan_found_lands_in_u
     assert_eq!(devices[0].status.hardware_addresses, vec!["02:00:00:00:00:1d".to_string()]);
     assert_eq!(done.status.result.unwrap().devices, vec![devices[0].id.clone()]);
     assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:1d"])));
-    assert_eq!(engine.infrastructure().unwrap(), vec![]);
+    assert_eq!(scanned(&engine), vec![]);
 }
 
 #[tokio::test]

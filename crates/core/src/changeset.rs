@@ -210,6 +210,9 @@ impl Operation {
                 summary
             }
             Operation::UpdateInfrastructure { id, spec: patch } => {
+                if let Some(refusal) = not_set_up_by_hand(id) {
+                    return Err(refusal);
+                }
                 let seen =
                     context.infrastructure.iter().find(|seen| seen.id == *id).ok_or_else(|| no_infrastructure(id))?;
                 let current = derive::infrastructure_spec(state, seen);
@@ -268,7 +271,13 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// API lists them: devices, access groups, WANs, schedules, switches and access points, the Wi-Fi.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks } = *context;
-    let devices = changed(derive::devices(before, seen, online), derive::devices(after, seen, online), |d| &d.id);
+    let wired = |state| derive::wiring(state, seen, infrastructure, ports);
+    let (wiring_before, wiring_after) = (wired(before), wired(after));
+    let devices = changed(
+        derive::devices(before, seen, online, &wiring_before),
+        derive::devices(after, seen, online, &wiring_after),
+        |d| &d.id,
+    );
     let groups = changed(derive::groups(before, now), derive::groups(after, now), |g| &g.id);
     let wans = changed(derive::wans(before, ports), derive::wans(after, ports), |w| &w.id);
     let mut diff: Vec<Difference> = devices
@@ -286,8 +295,8 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     }));
     let checks = checks.cloned().unwrap_or_default();
     let infrastructure = changed(
-        derive::infrastructure(before, infrastructure, &checks, online),
-        derive::infrastructure(after, infrastructure, &checks, online),
+        derive::infrastructure(before, infrastructure, &checks, online, &wiring_before, ports.is_some()),
+        derive::infrastructure(after, infrastructure, &checks, online, &wiring_after, ports.is_some()),
         |item| &item.id,
     );
     diff.extend(infrastructure.map(|(before, after)| Difference::Infrastructure {
@@ -430,8 +439,20 @@ pub(crate) fn no_schedule(id: &ScheduleId) -> Refusal {
     Refusal::not_found("no_such_schedule", format!("There is no schedule {id}."))
 }
 
+/// Refused, with 422 `not_set_up_by_hand`, for the appliance and an inferred switch, which the
+/// appliance works out by itself: only a switch or an access point a scan found is set up by hand,
+/// so only one can be changed or checked.
+pub(crate) fn not_set_up_by_hand(id: &InfrastructureId) -> Option<Refusal> {
+    (id.0 == crate::wiring::APPLIANCE || id.0.starts_with("inferred-")).then(|| {
+        Refusal::invalid(
+            "not_set_up_by_hand",
+            "Only a switch or an access point set up by hand can be changed or checked.",
+        )
+    })
+}
+
 pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
-    Refusal::not_found("no_such_infrastructure", format!("There is no switch or access point {id}."))
+    Refusal::not_found("no_such_infrastructure", format!("There is no item of infrastructure {id}."))
 }
 
 pub(crate) fn no_wifi() -> Refusal {

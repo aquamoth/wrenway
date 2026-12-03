@@ -1,5 +1,5 @@
-//! What the HAL does on its own, for as long as it runs: it looks at what each port sees upstream,
-//! probes for another router, hears every hardware address on the ports, and follows the DHCP
+//! What the HAL does on its own, for as long as it runs: it looks at what each port sees upstream
+//! and what it runs at, probes for another router, hears every hardware address on the ports, and follows the DHCP
 //! server's leases, the neighbour table and the WAN lease's DNS servers.
 
 use std::{
@@ -14,6 +14,7 @@ use super::{DebianHal, LOOK_UPSTREAM_EVERY};
 use crate::{
     hearing::{self, Frame, Hearing},
     internet::{self, Schedule},
+    link_speed::{self, LinkSettings},
     listening::{self, Listening},
     ports::Port,
     probe::{self, Heard},
@@ -22,8 +23,8 @@ use crate::{
 };
 
 impl DebianHal {
-    /// Looks at what each port sees upstream every [`LOOK_UPSTREAM_EVERY`], and as each internet
-    /// check ends, for as long as the HAL runs, and reports each change. The internet check runs
+    /// Looks at what each port sees upstream, and what it runs at, every [`LOOK_UPSTREAM_EVERY`], and
+    /// as each internet check ends, for as long as the HAL runs, and reports each change. The internet check runs
     /// over each lease when [`Schedule`] says. What the HAL knows of each lease is kept in `kept` (a
     /// file in its runtime directory) when there is one, so it survives the HAL's restarts.
     pub async fn watch_upstream(&self, kept: Option<PathBuf>) {
@@ -78,6 +79,12 @@ impl DebianHal {
                 // A link came up: the probe asks there at once.
                 self.ask_now.notify_one();
             }
+            let speeds = ports.iter().map(|port| {
+                let link = port.interface.as_ref().and_then(|i| links.iter().find(|l| &l.name == i));
+                let settings = link.filter(|l| l.carrier).and_then(|l| link_settings(&l.name));
+                link_speed::port_speed(port.number, link.is_some_and(|l| l.carrier), settings.as_ref())
+            });
+            self.observations.speeds(speeds.collect());
             for held in schedule.due(&upstream::held(&ports, &links), Instant::now()) {
                 checks.push(Box::pin(async move {
                     let result = internet::check(&held).await;
@@ -168,8 +175,9 @@ impl DebianHal {
 
     /// Hears every hardware address a frame comes in from on the box's ports, for as long as the HAL
     /// runs, and reports what it heard: once as soon as it listens, with nobody in it, and again each
-    /// time it hears someone new ([`crate::hearing`]). The links are listed again when a frame comes
-    /// in on an interface the HAL doesn't know, which a NIC plugged in since makes.
+    /// time it hears someone new, or someone heard already on another port ([`crate::hearing`]). The
+    /// links are listed again when a frame comes in on an interface the HAL doesn't know, which a NIC
+    /// plugged in since makes.
     #[cfg(target_os = "linux")]
     pub async fn hear(&self) {
         use crate::{packet::PacketSocket, readback::ip};
@@ -207,8 +215,12 @@ impl DebianHal {
                     self.hearing().elsewhere(source);
                 }
             }
-            if heard == Frame::New {
-                tracing::info!("heard {source} on a port");
+            match heard {
+                Frame::New => tracing::info!("heard {source} on a port"),
+                Frame::Moved => tracing::info!("heard {source} on another port"),
+                Frame::Known | Frame::NoPort => {}
+            }
+            if matches!(heard, Frame::New | Frame::Moved) {
                 self.observations.heard(self.hearing().report());
             }
             if heard != Frame::Known
@@ -257,4 +269,14 @@ impl DebianHal {
         // A failure is logged; the next change, or the core's next call, converges it again.
         let _ = self.converge_resolver(&mut areas).await;
     }
+}
+
+/// What the kernel tells of `interface`'s link, or `None` when it can't be read (logged at debug,
+/// since a NIC that tells nothing is no fault).
+fn link_settings(interface: &str) -> Option<LinkSettings> {
+    #[cfg(target_os = "linux")]
+    let read = crate::interfaces::link_settings(interface);
+    #[cfg(not(target_os = "linux"))]
+    let read: std::io::Result<LinkSettings> = Err(std::io::Error::other("Linux only"));
+    read.map_err(|e| tracing::debug!("{interface}: can't read its link: {e}")).ok()
 }

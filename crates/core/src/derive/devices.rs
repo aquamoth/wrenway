@@ -2,11 +2,14 @@ use crate::{
     observations::{Online, SeenDevice},
     resources::{Device, DeviceStatus},
     state::{DeviceSpec, GroupId, State},
+    wiring::Wiring,
 };
 
 /// A device as clients see it: its spec (see [`spec`]), and what was observed: it is online while
-/// the HAL sees any of its hardware addresses on the network (`online`).
-pub fn device(state: &State, seen: &SeenDevice, online: &Online) -> Device {
+/// the HAL sees any of its hardware addresses on the network (`online`), and it is where `wiring`
+/// has it.
+pub fn device(state: &State, seen: &SeenDevice, online: &Online, wiring: &Wiring) -> Device {
+    let attachment = wiring.attachments.get(&seen.id);
     Device {
         id: seen.id.clone(),
         spec: spec(state, seen),
@@ -19,6 +22,9 @@ pub fn device(state: &State, seen: &SeenDevice, online: &Online) -> Device {
             last_seen: seen.last_seen,
             // Whose device it is depends on who asks: the API marks it for each caller.
             this_device: false,
+            attachment_point: attachment.map(|a| a.point.clone()),
+            separation: attachment.map(|a| a.separation),
+            link_speed_mbps: attachment.and_then(|a| a.link_speed_mbps),
         },
     }
 }
@@ -60,8 +66,8 @@ fn default_spec(seen: &SeenDevice) -> DeviceSpec {
 }
 
 /// Every device, in the order they were first seen.
-pub fn devices(state: &State, seen: &[SeenDevice], online: &Online) -> Vec<Device> {
-    seen.iter().map(|s| device(state, s, online)).collect()
+pub fn devices(state: &State, seen: &[SeenDevice], online: &Online, wiring: &Wiring) -> Vec<Device> {
+    seen.iter().map(|s| device(state, s, online, wiring)).collect()
 }
 
 #[cfg(test)]
@@ -82,7 +88,7 @@ mod tests {
 
     #[test]
     fn a_device_nobody_touched_has_the_default_spec_and_what_was_observed() {
-        let d = device(&State::default(), &seen("1", "tablet"), &Online::new());
+        let d = device(&State::default(), &seen("1", "tablet"), &Online::new(), &Wiring::default());
 
         assert_eq!(d.id, DeviceId("1".into()));
         assert_eq!(d.spec, DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false });
@@ -94,8 +100,14 @@ mod tests {
 
     #[test]
     fn a_device_that_gave_no_hostname_is_named_after_the_end_of_its_hardware_address() {
-        assert_eq!(device(&State::default(), &seen("1", ""), &Online::new()).spec.name, "Device 4f:21");
-        assert_eq!(device(&State::default(), &seen("1", "  "), &Online::new()).spec.name, "Device 4f:21");
+        assert_eq!(
+            device(&State::default(), &seen("1", ""), &Online::new(), &Wiring::default()).spec.name,
+            "Device 4f:21"
+        );
+        assert_eq!(
+            device(&State::default(), &seen("1", "  "), &Online::new(), &Wiring::default()).spec.name,
+            "Device 4f:21"
+        );
     }
 
     #[test]
@@ -111,8 +123,8 @@ mod tests {
     fn a_device_is_online_while_the_hal_sees_any_of_its_hardware_addresses() {
         let online: Online = ["02:00:00:00:4f:21".to_string()].into();
 
-        assert!(device(&State::default(), &seen("1", "tablet"), &online).status.online);
-        assert!(!device(&State::default(), &seen("2", "laptop"), &online).status.online);
-        assert!(!device(&State::default(), &seen("1", "tablet"), &Online::new()).status.online);
+        assert!(device(&State::default(), &seen("1", "tablet"), &online, &Wiring::default()).status.online);
+        assert!(!device(&State::default(), &seen("2", "laptop"), &online, &Wiring::default()).status.online);
+        assert!(!device(&State::default(), &seen("1", "tablet"), &Online::new(), &Wiring::default()).status.online);
     }
 }

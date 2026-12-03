@@ -1,43 +1,104 @@
 use serde::Serialize;
 
-use crate::state::{InfrastructureId, InfrastructureSpec};
+use crate::state::{self, DeviceId, GroupId, InfrastructureId, InfrastructureKind};
 
-/// A switch or an access point: the household's infrastructure, which devices connect through.
+/// An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
+/// switch or an access point a scan found, or an inferred switch the appliance works out from what it
+/// hears on its ports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Infrastructure {
     pub id: InfrastructureId,
-    pub spec: InfrastructureSpec,
+    pub spec: Spec,
     pub status: InfrastructureStatus,
 }
 
-/// What the appliance observes about a switch or an access point. Only the appliance writes it.
+/// What is set for an item of infrastructure: what it is, its name, and for a switch or an access
+/// point a scan found, what people set for it (see [`state::InfrastructureSpec`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = InfrastructureSpec)]
+pub struct Spec {
+    /// What it is: the appliance, an inferred switch, or what a scan told from what it answered.
+    /// Nobody sets it.
+    pub kind: InfrastructureKind,
+    /// The name people know it by. A switch or an access point a scan found gives its own until people
+    /// name it; the appliance is the Router, and an inferred switch is named after the port it is
+    /// behind.
+    #[schema(example = "Hall switch")]
+    pub name: String,
+    /// A switch's or an access point's access group, by its id: `untrusted` until someone moves it.
+    /// Nothing is adopted in this build, so every switch and access point has one, and the Black hole
+    /// (`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null
+    /// for the appliance and an inferred switch, which are in none.
+    #[schema(value_type = Option<String>, example = "untrusted")]
+    pub group: Option<GroupId>,
+    /// Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and
+    /// Reported. The appliance shows it and reports what it can read from it, but never configures
+    /// it. Null for the appliance and an inferred switch.
+    pub trusted: Option<bool>,
+}
+
+impl From<state::InfrastructureSpec> for Spec {
+    fn from(spec: state::InfrastructureSpec) -> Self {
+        Spec { kind: spec.kind, name: spec.name, group: Some(spec.group), trusted: Some(spec.trusted) }
+    }
+}
+
+/// What the appliance observes about an item of infrastructure. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct InfrastructureStatus {
     /// Its make and model, as it describes itself.
     #[schema(example = "Example GS-8 8-port switch")]
     pub model: Option<String>,
-    /// Its hardware (MAC) address.
+    /// A switch's or an access point's hardware (MAC) address.
     #[schema(example = "02:00:00:00:00:21")]
-    pub hardware_address: String,
-    /// Its IPv4 address: where a scan last found it, or its latest lease when it asks for one since.
+    pub hardware_address: Option<String>,
+    /// Its IPv4 address: a switch's or an access point's where a scan last found it, or its latest
+    /// lease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.
     #[schema(example = "192.0.2.21")]
-    pub ip_address: String,
-    /// Whether it is reachable now: the appliance sees its hardware address on the network, as it
-    /// sees a device's (`online` of a device). False while no HAL is connected, since then the
-    /// appliance sees nothing.
+    pub ip_address: Option<String>,
+    /// Whether it is reachable now: the appliance sees a switch's or an access point's hardware
+    /// address on the network, as it sees a device's (`online` of a device); an inferred switch while
+    /// any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
+    /// is connected, since then the appliance sees nothing.
     pub online: bool,
     /// Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
     /// needs an adoption plugin, which comes later, so every switch and access point is set up by
     /// hand.
     pub adoptable: bool,
-    /// The appliance's latest check of it since the appliance started (`POST
-    /// /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted only
-    /// once a check has passed.
-    pub check: Check,
-    /// When a scan first found it.
-    pub first_seen: jiff::Timestamp,
-    /// When a scan last found it.
-    pub last_seen: jiff::Timestamp,
+    /// The appliance's latest check of a switch or an access point since the appliance started
+    /// (`POST /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted
+    /// only once a check has passed. Null for the appliance and an inferred switch.
+    pub check: Option<Check>,
+    /// When a scan first found a switch or an access point.
+    pub first_seen: Option<jiff::Timestamp>,
+    /// When a scan last found a switch or an access point.
+    pub last_seen: Option<jiff::Timestamp>,
+    /// Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
+    /// names (none while no HAL is connected). A switch's are not read yet, and an inferred switch's
+    /// can't be.
+    pub ports: Vec<Port>,
+}
+
+/// One port of an item of infrastructure: what it runs at, and what is on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Port {
+    /// Its number, as printed on the item.
+    pub port: u32,
+    /// Whether it is the WAN's port.
+    pub wan: bool,
+    /// The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC doesn't
+    /// tell.
+    pub speed_mbps: Option<u32>,
+    /// The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.
+    /// Absent where its NIC doesn't tell.
+    pub both_can_mbps: Option<u32>,
+    /// The item its link is to, by id: a switch, an access point or an inferred switch (see
+    /// `links`).
+    #[schema(value_type = Option<String>)]
+    pub link: Option<InfrastructureId>,
+    /// The one device alone on it, by id.
+    #[schema(value_type = Option<String>)]
+    pub device: Option<DeviceId>,
 }
 
 /// How the appliance's latest check of a switch or an access point went.

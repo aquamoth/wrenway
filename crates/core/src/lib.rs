@@ -16,6 +16,8 @@
 //! - [`hal_link`]: connects to the HAL, checks its contract version, follows its observations.
 //! - [`lan_pick`] and [`wan_pick`]: which subnet the LAN is on, and which port is the WAN (pure).
 //! - [`group_addressing`]: each access group's group subnet and group VLAN (pure).
+//! - [`wiring`]: how the network is cabled: the box's ports and links, the inferred switches, and
+//!   each device's attachment point and separation (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
@@ -58,3 +60,4 @@ pub mod state;
 pub mod store;
 pub mod wan_pick;
 pub mod web;
+pub mod wiring;

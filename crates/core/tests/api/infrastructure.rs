@@ -7,12 +7,20 @@ use wrenway_hal::{Observation, Presence};
 
 use crate::support::{Kind, TestCore};
 
-/// The items of a collection, by their `spec.name`, sorted.
+/// The names of the switches and access points a scan found in a list of infrastructure, in order of
+/// name: the appliance and the inferred switches left out.
 fn names(list: &Value) -> Vec<String> {
     let mut names: Vec<String> =
-        list["items"].as_array().unwrap().iter().map(|i| i["spec"]["name"].as_str().unwrap().to_string()).collect();
+        scanned(list).iter().map(|i| i["spec"]["name"].as_str().unwrap().to_string()).collect();
     names.sort();
     names
+}
+
+/// The switches and access points a scan found in a list of infrastructure: the appliance and the
+/// inferred switches left out.
+fn scanned(list: &Value) -> Vec<Value> {
+    let set_up_by_hand = |item: &&Value| ["switch", "access_point"].contains(&item["spec"]["kind"].as_str().unwrap());
+    list["items"].as_array().unwrap().iter().filter(set_up_by_hand).cloned().collect()
 }
 
 /// The hardware addresses the HAL was last handed in the setup group (none once it is gone).
@@ -57,6 +65,7 @@ async fn a_scan_answers_202_with_a_job_and_lists_the_switches_and_access_points_
                 "check": "unchecked",
                 "first_seen": switch["status"]["first_seen"],
                 "last_seen": switch["status"]["last_seen"],
+                "ports": [],
             }
         })
     );
@@ -80,7 +89,11 @@ async fn a_device_with_a_fixed_address_that_only_the_scan_finds_is_listed_among_
     assert_eq!(printer["status"]["hardware_addresses"], json!(["02:00:00:00:00:31"]));
     assert_eq!(printer["status"]["ip_address"], "127.0.5.4");
     assert_eq!(job["status"]["result"], json!({ "infrastructure": [], "devices": [printer["id"]] }));
-    assert_eq!(core.get("/api/v1/infrastructure").await.1["items"], json!([]), "a printer lists only as a device");
+    assert_eq!(
+        scanned(&core.get("/api/v1/infrastructure").await.1),
+        Vec::<Value>::new(),
+        "a printer lists only as a device"
+    );
     // Before Activate every device is in the setup group, by its hardware address.
     assert_eq!(in_setup(&core), ["02:00:00:00:00:31"]);
 }
@@ -93,7 +106,9 @@ async fn the_jobs_progress_and_what_it_finds_arrive_on_the_live_updates() {
     live.subscribe("jobs").await;
     assert_eq!(live.next().await, json!({ "topic": "jobs", "kind": "snapshot", "items": [] }));
     live.subscribe("infrastructure").await;
-    assert_eq!(live.next().await, json!({ "topic": "infrastructure", "kind": "snapshot", "items": [] }));
+    let first = live.next().await;
+    assert_eq!(first["kind"], "snapshot");
+    assert_eq!(scanned(&first), Vec::<Value>::new(), "nothing found yet: only the router");
 
     let (_, job) = core.post("/api/v1/infrastructure/scan", json!({})).await;
 
@@ -110,7 +125,8 @@ async fn the_jobs_progress_and_what_it_finds_arrive_on_the_live_updates() {
     assert_eq!(jobs[0], &json!({ "topic": "jobs", "kind": "changed", "item": job }), "first as it started");
     assert!(jobs.len() > 2, "then as it went, and as it ended");
     assert_eq!(jobs.last().unwrap()["item"]["status"]["state"], "done");
-    let found: Vec<&Value> = heard.iter().filter(|m| m["topic"] == "infrastructure").collect();
+    let found: Vec<&Value> =
+        heard.iter().filter(|m| m["topic"] == "infrastructure" && m["item"]["spec"]["kind"] == "switch").collect();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["kind"], "changed");
     assert_eq!(found[0]["item"]["spec"]["name"], "hall-switch");

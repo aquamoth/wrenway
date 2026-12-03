@@ -87,8 +87,8 @@ export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: st
 function Details({ item }: { item: Infrastructure }) {
   const rows: [string, string][] = [
     ['Model', item.status.model ?? '—'],
-    ['Address', item.status.ip_address],
-    ['Hardware address', item.status.hardware_address],
+    ['Address', item.status.ip_address ?? '—'],
+    ['Hardware address', item.status.hardware_address ?? '—'],
   ]
   return (
     <Section title="Details">

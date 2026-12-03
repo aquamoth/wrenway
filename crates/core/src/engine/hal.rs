@@ -99,25 +99,12 @@ impl Engine {
         }
         if let Some(lease) = &observation.lease {
             let now = hal.now().await?.now.0;
-            let mut store = self.store();
-            let seen = store.record_lease(lease, now)?;
             // A switch or an access point that asked for an address is no device: its lease is where it
-            // is now, which its check reads.
-            if store.seen_device(&seen.id)?.is_some() {
-                changed.push(Changed::Device(derive::device(&store.state()?, &seen, &self.online())));
-            } else if let Some(item) = store
-                .seen_infrastructure()?
-                .into_iter()
-                .find(|item| seen.hardware_addresses.contains(&item.hardware_address))
-            {
-                let (checks, online) = self.checks_and_online();
-                changed.push(Changed::Infrastructure(derive::infrastructure_item(
-                    &store.state()?,
-                    &item,
-                    &checks,
-                    &online,
-                )));
-            }
+            // is now, which its check reads. Either way clients hear what it changed, the wiring too: an
+            // address heard on a port may be a device's now.
+            let before = self.shown()?;
+            self.store().record_lease(lease, now)?;
+            changed.extend(before.changes(self.shown()?));
         }
         if let Some(presence) = observation.presence {
             // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
@@ -128,6 +115,11 @@ impl Engine {
                 } else {
                     online.remove(&address);
                 }
+            })?);
+        }
+        if let Some(speed) = observation.port_speed {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);
             })?);
         }
         if let Some(heard) = observation.heard {
@@ -178,38 +170,50 @@ impl Engine {
     }
 
     /// Changes what the HAL says about the ports with `change`, and gives the announcements for
-    /// every WAN that changed with it. The change is made even when the store can't be read; the
-    /// state is needed only to tell which WANs changed, since a WAN set by hand is part of each.
+    /// every WAN that changed with it, and every device, item of infrastructure and link: who was heard
+    /// where, and what each port runs at, is how the network is cabled. The change is made even when
+    /// the store can't be read; the state is needed only to tell what changed.
     pub(super) fn change_ports(&self, change: impl FnOnce(&mut Option<Ports>)) -> Result<Vec<Changed>, Error> {
-        let state = self.store().state();
-        let mut ports = self.ports();
-        let before = ports.clone();
-        change(&mut ports);
-        let state = state?;
-        let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, ports.as_ref()));
-        Ok(after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect())
+        let seen = {
+            let store = self.store();
+            (|| Ok::<_, Error>((store.state()?, store.seen_devices()?, store.seen_infrastructure()?)))()
+        };
+        let (before, after) = {
+            let mut ports = self.ports();
+            let before = ports.clone();
+            change(&mut ports);
+            (before, ports.clone())
+        };
+        let (state, devices, infrastructure) = seen?;
+        let (checks, online) = self.checks_and_online();
+        let mut changed: Vec<Changed> = {
+            let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
+            after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
+        };
+        let shown = |ports: Option<&Ports>| Shown::of(&state, &devices, &infrastructure, ports, &checks, &online);
+        changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
+        Ok(changed)
     }
 
     /// Changes which hardware addresses the HAL sees on the network with `change`, and gives the
     /// announcements for every device, switch and access point that came or went with it. As with the
     /// ports, the change is made even when the store can't be read.
     pub(super) fn change_online(&self, change: impl FnOnce(&mut Online)) -> Result<Vec<Changed>, Error> {
-        let store = self.store();
-        let (state, seen, infrastructure) = (store.state(), store.seen_devices(), store.seen_infrastructure());
+        let seen = {
+            let store = self.store();
+            (|| Ok::<_, Error>((store.state()?, store.seen_devices()?, store.seen_infrastructure()?)))()
+        };
+        let ports = self.ports().clone();
         let checks = self.checks().clone();
-        let mut online = self.online();
-        let before = online.clone();
-        change(&mut online);
-        let (state, seen, infrastructure) = (state?, seen?, infrastructure?);
-        let devices = seen
-            .iter()
-            .filter(|device| device.is_online(&before) != device.is_online(&online))
-            .map(|device| Changed::Device(derive::device(&state, device, &online)));
-        let items = infrastructure
-            .iter()
-            .filter(|item| before.contains(&item.hardware_address) != online.contains(&item.hardware_address))
-            .map(|item| Changed::Infrastructure(derive::infrastructure_item(&state, item, &checks, &online)));
-        Ok(devices.chain(items).collect())
+        let (before, after) = {
+            let mut online = self.online();
+            let before = online.clone();
+            change(&mut online);
+            (before, online.clone())
+        };
+        let (state, devices, infrastructure) = seen?;
+        let shown = |online: &Online| Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online);
+        Ok(shown(&before).changes(shown(&after)))
     }
 
     /// Runs the LAN subnet pick ([`lan_pick::pick`]) and then the group addressing

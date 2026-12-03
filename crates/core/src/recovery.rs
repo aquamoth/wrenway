@@ -52,7 +52,7 @@ pub struct Hearing {
     /// least since then. Counting from the core's first report, not the HAL's start, can only make
     /// the wait longer, never shorter: a core that restarts waits its minute again.
     pub since: SignedDuration,
-    /// Every hardware address the HAL heard, lowercase, with the port it was first heard on.
+    /// Every hardware address the HAL heard, lowercase, with the port it was last heard on.
     pub addresses: Vec<HeardAddress>,
 }
 

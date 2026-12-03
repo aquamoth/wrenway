@@ -8,6 +8,7 @@ mod devices;
 mod groups;
 mod infrastructure;
 mod jobs;
+mod links;
 mod revisions;
 mod schedules;
 mod setup;
@@ -22,8 +23,9 @@ pub use changesets::{
 };
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};
-pub use infrastructure::{Check, Infrastructure, InfrastructureStatus};
+pub use infrastructure::{Check, Infrastructure, InfrastructureStatus, Port, Spec as ItemSpec};
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress, ScanResult};
+pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};

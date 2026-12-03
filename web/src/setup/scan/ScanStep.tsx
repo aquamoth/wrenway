@@ -5,7 +5,7 @@
 // this build, so each switch and access point found is set up by hand: its row opens its bottom
 // sheet, with the steps, the router's check and Trust, or the Black hole.
 import { useLive } from '../../api/live'
-import { InfrastructureRow } from '../../infrastructure/InfrastructureRow'
+import { InfrastructureRow, isSetUpByHand } from '../../infrastructure/InfrastructureRow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
 import { scanAction, useScan } from '../../infrastructure/scan'
 import type { Action } from '../../ui/ActionBar'
@@ -13,7 +13,8 @@ import { useOpenSheet } from '../../ui/sheets'
 import { StepActions, type StepProps } from '../step'
 
 export function ScanStep({ next }: StepProps) {
-  const found = useLive('infrastructure')
+  // The router itself and the inferred switches are infrastructure too, but nobody sets them up.
+  const found = useLive('infrastructure')?.filter(isSetUpByHand)
   const scan = useScan()
   const openSheet = useOpenSheet()
   // A scan has run since the appliance started, or one found something before it restarted.

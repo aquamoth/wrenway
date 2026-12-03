@@ -14,6 +14,7 @@ mod groups;
 mod infrastructure;
 mod install;
 mod jobs;
+mod links;
 mod openapi;
 mod recovery;
 mod revisions;

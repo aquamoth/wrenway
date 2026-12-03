@@ -94,7 +94,7 @@ use crate::{
     refusal::Refusal,
     resources::{
         Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
-        InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Preview, PreviewStatus, Progress,
+        InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Link, Preview, PreviewStatus, Progress,
         REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, ScanResult,
         Schedule, Setup, System, Via, Wan, WanId, Wifi,
     },
@@ -107,6 +107,7 @@ use crate::{
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
     },
     store::{SqliteStore, Store, StoreError, WindowAfter},
+    wiring::Wiring,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -138,9 +139,14 @@ pub enum Changed {
     /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
     /// appliance was activated.
     Setup(Setup),
-    /// A switch or an access point as it is now: a scan found it, people changed it, or the appliance
-    /// checked it.
+    /// An item of infrastructure as it is now: a scan found a switch or an access point, people changed
+    /// it, the appliance checked it, or the appliance heard something new on its ports.
     Infrastructure(Infrastructure),
+    /// Every item of infrastructure, as they are now: after one is gone (an inferred switch), so that
+    /// clients drop it.
+    Infrastructures(Vec<Infrastructure>),
+    /// Every link, as they are now: whenever any came, went or changed.
+    Links(Vec<Link>),
     /// A job as it is now: it started, went on, or ended.
     Job(Job),
     /// The household's Wi-Fi as it is now: people changed it, the first trusted access point brought
@@ -390,6 +396,85 @@ impl Engine {
     fn checks_and_online(&self) -> (Checks, Online) {
         let checks = self.checks().clone();
         (checks, self.online().clone())
+    }
+
+    /// How the network is cabled in `state`, with these devices and switches and access points, by
+    /// what the HAL reports now. It takes the ports' lock: never call it holding `online` or
+    /// `checks`.
+    fn wiring_in(&self, state: &state::State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> Wiring {
+        let ports = self.ports().clone();
+        derive::wiring(state, seen, infrastructure, ports.as_ref())
+    }
+
+    /// Everything clients see of what the appliance observes, in `state`, as it is now.
+    fn shown_in(&self, state: &state::State) -> Result<Shown, Error> {
+        let (seen, infrastructure) = {
+            let store = self.store();
+            (store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let ports = self.ports().clone();
+        let (checks, online) = self.checks_and_online();
+        Ok(Shown::of(state, &seen, &infrastructure, ports.as_ref(), &checks, &online))
+    }
+
+    /// Everything clients see of what the appliance observes, as it is now.
+    fn shown(&self) -> Result<Shown, Error> {
+        let state = self.store().state()?;
+        self.shown_in(&state)
+    }
+}
+
+/// What clients see of what the appliance observes, worked out at once: every device, item of
+/// infrastructure and link. Comparing two tells clients what an observation, or a change, did to
+/// them ([`Shown::changes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shown {
+    devices: Vec<Device>,
+    infrastructure: Vec<Infrastructure>,
+    links: Vec<Link>,
+}
+
+impl Shown {
+    fn of(
+        state: &state::State,
+        seen: &[SeenDevice],
+        infrastructure: &[SeenInfrastructure],
+        ports: Option<&Ports>,
+        checks: &Checks,
+        online: &Online,
+    ) -> Shown {
+        let wiring = derive::wiring(state, seen, infrastructure, ports);
+        Shown {
+            devices: derive::devices(state, seen, online, &wiring),
+            infrastructure: derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some()),
+            links: derive::links(&wiring),
+        }
+    }
+
+    /// What clients must hear for what changed from `self` to `now`: each device and item of
+    /// infrastructure that isn't as it was, or all of them when one is gone, so that clients drop
+    /// it; and every link when any isn't as it was.
+    fn changes(&self, now: Shown) -> Vec<Changed> {
+        let mut changed = Vec::new();
+        if self.devices.iter().any(|d| !now.devices.iter().any(|n| n.id == d.id)) {
+            changed.push(Changed::Devices(now.devices));
+        } else {
+            changed.extend(now.devices.into_iter().filter(|d| !self.devices.contains(d)).map(Changed::Device));
+        }
+        if self.infrastructure.iter().any(|i| !now.infrastructure.iter().any(|n| n.id == i.id)) {
+            changed.push(Changed::Infrastructures(now.infrastructure));
+        } else {
+            changed.extend(
+                now.infrastructure
+                    .into_iter()
+                    .filter(|i| !self.infrastructure.contains(i))
+                    .map(Changed::Infrastructure),
+            );
+        }
+        if self.links != now.links {
+            changed.push(Changed::Links(now.links));
+        }
+        changed
     }
 }
 

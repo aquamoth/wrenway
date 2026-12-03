@@ -6,7 +6,7 @@ use std::{net::Ipv4Addr, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use super::devices::normalise;
-use crate::world::World;
+use crate::world::{PORTS, World};
 
 pub struct SnmpInterface(pub Arc<World>);
 
@@ -39,7 +39,8 @@ impl SnmpInterface {
     /// named `name`, with the hardware address `hardware_address`, does. It never asks the appliance
     /// for an address, so only a scan finds it; it is on the network, so the simulator reports it
     /// online. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the simulator
-    /// stops.
+    /// stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard there;
+    /// otherwise where it was heard before, or on port 1.
     async fn answer(
         &self,
         kind: String,
@@ -47,7 +48,11 @@ impl SnmpInterface {
         hardware_address: String,
         name: String,
         model: String,
+        box_port: Option<u32>,
     ) -> Result<Answered, SnmpError> {
+        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+            return Err(SnmpError::InvalidPort { port });
+        }
         let as_kind = wrenway_snmp::Kind::named(&kind).ok_or(SnmpError::UnknownKind { kind })?;
         let address = ip_address
             .parse::<Ipv4Addr>()
@@ -58,7 +63,7 @@ impl SnmpInterface {
             normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
         let answering = self
             .0
-            .answer_snmp(as_kind, address, hardware_address, name, model)
+            .answer_snmp(as_kind, address, hardware_address, name, model, box_port)
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering SNMP: {}", serde_json::to_string(&answering).unwrap_or_default());
@@ -75,6 +80,7 @@ pub trait SnmpProxy {
         hardware_address: &str,
         name: &str,
         model: &str,
+        box_port: Option<u32>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
 }
 
@@ -89,4 +95,6 @@ pub enum SnmpError {
     InvalidHardwareAddress { hardware_address: String },
     /// Its port couldn't be opened, such as when something answers there already.
     CantAnswer { reason: String },
+    /// The simulated box has no such port: its ports are 1 to 4.
+    InvalidPort { port: u32 },
 }

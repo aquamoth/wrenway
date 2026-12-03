@@ -3,7 +3,7 @@
 use std::{net::Ipv4Addr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use wrenway_hal::{Upstream, UpstreamLease};
+use wrenway_hal::{PortSpeed, Upstream, UpstreamLease};
 
 use crate::world::{PORTS, World};
 
@@ -15,7 +15,13 @@ pub struct Reported {
     pub upstream: Upstream,
 }
 
-#[zlink::interface("org.wrenway.simulator.Ports", types = [Upstream, UpstreamLease])]
+/// What a port runs at now, as the simulator reported it to the core.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Running {
+    pub port_speed: PortSpeed,
+}
+
+#[zlink::interface("org.wrenway.simulator.Ports", types = [Upstream, UpstreamLease, PortSpeed])]
 impl PortsInterface {
     /// A cable to an upstream (a modem, or another router) is in this port, and its DHCP server
     /// gives the appliance a lease. `internet` (false when left out): whether the internet comes
@@ -48,6 +54,16 @@ impl PortsInterface {
         let upstream = self.0.internet(port, up).ok_or(PortsError::NoUpstream { port })?;
         Ok(self.reported(upstream))
     }
+
+    /// This port runs at `speed_mbps` (left out: it has no link), and it and the far end both
+    /// advertise every speed up to `can_mbps`, as a NIC tells (left out: the NIC tells none, as a
+    /// virtual one).
+    async fn speed(&self, port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> Result<Running, PortsError> {
+        check_port(port)?;
+        let port_speed = self.0.set_speed(port, speed_mbps, can_mbps);
+        println!("reported port speed: {}", serde_json::to_string(&port_speed).unwrap_or_default());
+        Ok(Running { port_speed })
+    }
 }
 
 impl PortsInterface {
@@ -67,6 +83,12 @@ pub trait PortsProxy {
     ) -> zlink::Result<Result<Reported, PortsError>>;
     async fn unplug(&mut self, port: u32) -> zlink::Result<Result<Reported, PortsError>>;
     async fn internet(&mut self, port: u32, up: bool) -> zlink::Result<Result<Reported, PortsError>>;
+    async fn speed(
+        &mut self,
+        port: u32,
+        speed_mbps: Option<u32>,
+        can_mbps: Option<u32>,
+    ) -> zlink::Result<Result<Running, PortsError>>;
 }
 
 fn check_port(port: u32) -> Result<(), PortsError> {

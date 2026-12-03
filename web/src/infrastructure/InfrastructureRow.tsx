@@ -4,7 +4,13 @@
 import type { Infrastructure } from '../api/client'
 import { cx } from '../ui/cx'
 
-export const ICON = { switch: '🔀', access_point: '📡' } satisfies Record<Infrastructure['spec']['kind'], string>
+export const ICON = { switch: '🔀', access_point: '📡', appliance: '📦', inferred_switch: '🔀' } satisfies Record<Infrastructure['spec']['kind'], string>
+
+/**
+ * Whether an item of infrastructure is a switch or an access point a scan found, which the owner sets
+ * up by hand: not the router itself, nor an inferred switch, which the appliance works out.
+ */
+export const isSetUpByHand = (item: Infrastructure) => item.spec.kind === 'switch' || item.spec.kind === 'access_point'
 
 /** Where a switch or an access point stands, as its status line says it, and whether that is settled (green). */
 export function standing(item: Infrastructure): { text: string; settled: boolean } {

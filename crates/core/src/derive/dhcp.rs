@@ -71,6 +71,7 @@ mod tests {
             leases: leased.iter().map(|p| (*p, lease(*p))).collect(),
             listened: [1, 2, 3, 4].into(),
             hearing: None,
+            speeds: Default::default(),
         }
     }
 
