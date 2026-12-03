@@ -16,7 +16,7 @@ import { useFitText } from './fitText'
 import { Eye } from './PasswordField'
 import { blocked, useSend } from './send'
 
-export function InlineField({ label, value, save, maxLength, className, secret = false }: {
+export function InlineField({ label, value, save, maxLength, className, secret = false, inputMode }: {
   label: string
   /** The appliance's value. */
   value: string
@@ -25,6 +25,8 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   maxLength?: number
   className?: string
   secret?: boolean
+  /** The keyboard a phone shows for it, such as `numeric` for a number. */
+  inputMode?: 'numeric' | 'decimal'
 }) {
   const { hint } = useSend()
   const [draft, setDraft] = useState(value)
@@ -66,6 +68,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
         type={secret && !shown ? 'password' : 'text'}
         value={draft}
         maxLength={maxLength}
+        inputMode={inputMode}
         autoComplete="off"
         autoCapitalize={secret ? 'off' : undefined}
         spellCheck={false}

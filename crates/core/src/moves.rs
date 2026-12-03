@@ -1,5 +1,5 @@
-//! Moves (pure): what follows when a device moves to another access group, so that it gets an
-//! address in its new group's subnet.
+//! Moves (pure): what follows when a device moves to another access group, or its group to another
+//! subnet, so that it gets an address in its group's subnet as it is now.
 //!
 //! The new group's rules apply at once whatever follows: the firewall knows a device by its hardware
 //! address, so a pause or the Black hole never waits for its address. Only the address, and with it
@@ -11,21 +11,22 @@
 //! - **anywhere else** (behind a switch, inferred or reported): nothing. The box never drops a port
 //!   with anything else behind it, since that would take every other device there down too, and the
 //!   moved device would never see its own link drop. The DHCP server refuses to renew the address
-//!   from its old group, so the device asks again at its next renewal, halfway through its lease:
+//!   from its old subnet, so the device asks again at its next renewal, halfway through its lease:
 //!   within 5 minutes on a group subnet ([`GROUP_LEASE_SECONDS`]).
 //!
-//! A move is a device the DHCP area served from one group's subnet and now serves from another's.
-//! Being served from a group subnet for the first time (Activate, or a device the core just heard
-//! of) is no move: the device holds an address from the LAN subnet, whose short leases
-//! ([`LAN_LEASE_SECONDS`]) bring it into its group's subnet within a minute. Nor is the recovery
-//! admitting a device, which it serves from the LAN subnet.
+//! A move is a device the HAL was handed as served from one group subnet and is now handed as
+//! served from another: moved to another group, or its group's subnet changed. Being served from a
+//! group subnet for the first time (Activate, or a device the core just heard of) is no move: the
+//! device holds an address from the LAN subnet, whose short leases ([`LAN_LEASE_SECONDS`]) bring it
+//! into its group's subnet within a minute. Nor is the recovery admitting a device, which it serves
+//! from the LAN subnet.
 //!
 //! Later a device on a reported or adopted switch or access point that can take one gets a RADIUS
 //! Disconnect here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::Dhcp;
+use wrenway_hal::{Dhcp, Networks};
 
 use crate::{observations::SeenDevice, wiring::Wiring};
 
@@ -46,9 +47,17 @@ pub enum Bounce {
     Port(u32),
 }
 
-/// The bounces for the devices the DHCP area moved from one group's subnet to another's, from
-/// `before` to `after`, by where `wiring` has each of `devices`: each box port once, in order.
-pub fn bounces(before: &Dhcp, after: &Dhcp, devices: &[SeenDevice], wiring: &Wiring) -> Vec<Bounce> {
+/// What the HAL is handed that says which subnet each device is served from: the networks area,
+/// which names each group's subnet, and the DHCP area, which names each group's devices.
+#[derive(Debug, Clone, Copy)]
+pub struct Serving<'a> {
+    pub networks: &'a Networks,
+    pub dhcp: &'a Dhcp,
+}
+
+/// The bounces for the devices moved from one group subnet to another, from `before` to `after`, by
+/// where `wiring` has each of `devices`: each box port once, in order.
+pub fn bounces(before: Serving, after: Serving, devices: &[SeenDevice], wiring: &Wiring) -> Vec<Bounce> {
     let (was, is) = (served(before), served(after));
     let moved = |device: &SeenDevice| {
         device.hardware_addresses.iter().any(|address| {
@@ -66,11 +75,18 @@ pub fn bounces(before: &Dhcp, after: &Dhcp, devices: &[SeenDevice], wiring: &Wir
     bounces.into_iter().collect()
 }
 
-/// The group each hardware address is served from, lowercase.
-fn served(dhcp: &Dhcp) -> BTreeMap<String, &str> {
-    dhcp.groups
+/// The group subnet each hardware address, lowercase, is served from: the appliance's address in
+/// it, and its prefix. A device listed in a group the networks area doesn't name is served from the
+/// LAN subnet, so it has none.
+fn served(serving: Serving<'_>) -> BTreeMap<String, (&str, u8)> {
+    let subnets: BTreeMap<&str, (&str, u8)> =
+        serving.networks.groups.iter().map(|g| (g.id.as_str(), (g.address.as_str(), g.prefix))).collect();
+    serving
+        .dhcp
+        .groups
         .iter()
-        .flat_map(|group| group.devices.iter().map(|device| (device.to_ascii_lowercase(), group.id.as_str())))
+        .filter_map(|group| Some((group, *subnets.get(group.id.as_str())?)))
+        .flat_map(|(group, subnet)| group.devices.iter().map(move |device| (device.to_ascii_lowercase(), subnet)))
         .collect()
 }
 
@@ -78,7 +94,7 @@ fn served(dhcp: &Dhcp) -> BTreeMap<String, &str> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use wrenway_hal::{DhcpGroup, HeardAddress};
+    use wrenway_hal::{DhcpGroup, GroupNetwork, HeardAddress};
 
     use super::*;
     use crate::{
@@ -124,13 +140,40 @@ mod tests {
         })
     }
 
+    /// The networks and the DHCP areas, as the HAL is handed them.
+    type Areas = (Networks, Dhcp);
+
+    /// Home's subnet at `192.168.<home>.0/24` and Visitors' at `192.168.43.0/24`.
+    fn subnets(home: u8) -> Networks {
+        let group = |id: &str, third: u8| GroupNetwork {
+            id: id.into(),
+            address: format!("192.168.{third}.1"),
+            prefix: 24,
+            vlan: None,
+        };
+        Networks { groups: vec![group("home", home), group("visitors", 43)], ..Networks::default() }
+    }
+
     /// The DHCP area serving these addresses from Home's and Visitors' subnets.
-    fn serving(home: &[&str], visitors: &[&str]) -> Dhcp {
+    fn serving(home: &[&str], visitors: &[&str]) -> Areas {
         let group = |id: &str, devices: &[&str]| DhcpGroup {
             id: id.into(),
             devices: devices.iter().map(|d| d.to_string()).collect(),
         };
-        Dhcp { ports: vec![2, 3, 4], groups: vec![group("home", home), group("visitors", visitors)], ..Dhcp::default() }
+        let dhcp = Dhcp {
+            ports: vec![2, 3, 4],
+            groups: vec![group("home", home), group("visitors", visitors)],
+            ..Dhcp::default()
+        };
+        (subnets(42), dhcp)
+    }
+
+    /// The bounces from `before` to `after`.
+    fn moved(before: &Areas, after: &Areas, devices: &[SeenDevice], wiring: &Wiring) -> Vec<Bounce> {
+        fn serving((networks, dhcp): &Areas) -> Serving<'_> {
+            Serving { networks, dhcp }
+        }
+        bounces(serving(before), serving(after), devices, wiring)
     }
 
     #[test]
@@ -138,7 +181,7 @@ mod tests {
         let devices = household();
         let wiring = wired(&[(TABLET, 2)], &devices);
 
-        let bounces = bounces(&serving(&[TABLET], &[]), &serving(&[], &[TABLET]), &devices, &wiring);
+        let bounces = moved(&serving(&[TABLET], &[]), &serving(&[], &[TABLET]), &devices, &wiring);
 
         assert_eq!(bounces, [Bounce::Port(2)]);
     }
@@ -149,7 +192,7 @@ mod tests {
         let devices = household();
         let wiring = wired(&[(LAPTOP, 3), (PRINTER, 3)], &devices);
 
-        let bounces = bounces(&serving(&[LAPTOP, PRINTER], &[]), &serving(&[PRINTER], &[LAPTOP]), &devices, &wiring);
+        let bounces = moved(&serving(&[LAPTOP, PRINTER], &[]), &serving(&[PRINTER], &[LAPTOP]), &devices, &wiring);
 
         assert_eq!(bounces, [], "the printer's link never drops");
     }
@@ -159,7 +202,7 @@ mod tests {
         let devices = household();
         let wiring = wired(&[(HALL_SWITCH, 4), (LAPTOP, 4)], &devices);
 
-        let bounces = bounces(&serving(&[LAPTOP], &[]), &serving(&[], &[LAPTOP]), &devices, &wiring);
+        let bounces = moved(&serving(&[LAPTOP], &[]), &serving(&[], &[LAPTOP]), &devices, &wiring);
 
         assert_eq!(bounces, []);
     }
@@ -168,7 +211,7 @@ mod tests {
     fn a_device_never_heard_on_a_port_is_left_to_its_next_renewal() {
         let devices = household();
 
-        let bounces = bounces(&serving(&[TABLET], &[]), &serving(&[], &[TABLET]), &devices, &wired(&[], &devices));
+        let bounces = moved(&serving(&[TABLET], &[]), &serving(&[], &[TABLET]), &devices, &wired(&[], &devices));
 
         assert_eq!(bounces, []);
     }
@@ -179,7 +222,7 @@ mod tests {
         let devices = household();
         let wiring = wired(&[(TABLET, 2), (LAPTOP, 3)], &devices);
 
-        let bounces = bounces(&serving(&[TABLET, LAPTOP], &[]), &serving(&[TABLET], &[LAPTOP]), &devices, &wiring);
+        let bounces = moved(&serving(&[TABLET, LAPTOP], &[]), &serving(&[TABLET], &[LAPTOP]), &devices, &wiring);
 
         assert_eq!(bounces, [Bounce::Port(3)], "only the laptop's port");
     }
@@ -189,10 +232,10 @@ mod tests {
         // Before Activate the DHCP area serves nobody from a group subnet.
         let devices = household();
         let wiring = wired(&[(TABLET, 2), (LAPTOP, 3)], &devices);
-        let before = Dhcp { ports: vec![2, 3, 4], ..Dhcp::default() };
+        let before = (subnets(42), Dhcp { ports: vec![2, 3, 4], ..Dhcp::default() });
 
-        assert_eq!(bounces(&before, &serving(&[TABLET], &[LAPTOP]), &devices, &wiring), []);
-        assert_eq!(bounces(&serving(&[], &[]), &serving(&[TABLET], &[LAPTOP]), &devices, &wiring), []);
+        assert_eq!(moved(&before, &serving(&[TABLET], &[LAPTOP]), &devices, &wiring), []);
+        assert_eq!(moved(&serving(&[], &[]), &serving(&[TABLET], &[LAPTOP]), &devices, &wiring), []);
     }
 
     #[test]
@@ -200,7 +243,7 @@ mod tests {
         let devices = household();
         let wiring = wired(&[(TABLET, 2)], &devices);
 
-        assert_eq!(bounces(&serving(&[TABLET], &[]), &serving(&[], &[]), &devices, &wiring), []);
+        assert_eq!(moved(&serving(&[TABLET], &[]), &serving(&[], &[]), &devices, &wiring), []);
     }
 
     #[test]
@@ -210,7 +253,7 @@ mod tests {
         let devices = vec![tablet, device("2", LAPTOP)];
         let wiring = wired(&[(TABLET, 3), (LAPTOP, 2)], &devices);
 
-        let bounces = bounces(
+        let bounces = moved(
             &serving(&[TABLET, PRINTER, LAPTOP], &[]),
             &serving(&[], &[TABLET, PRINTER, LAPTOP]),
             &devices,
@@ -225,8 +268,40 @@ mod tests {
         let devices = household();
         let wiring = wired(&[(TABLET, 2)], &devices);
 
-        let bounces = bounces(&serving(&[&TABLET.to_uppercase()], &[]), &serving(&[], &[TABLET]), &devices, &wiring);
+        let bounces = moved(&serving(&[&TABLET.to_uppercase()], &[]), &serving(&[], &[TABLET]), &devices, &wiring);
 
         assert_eq!(bounces, [Bounce::Port(2)]);
+    }
+
+    #[test]
+    fn a_tablet_alone_on_a_box_port_whose_group_changed_subnet_has_that_port_bounced() {
+        let devices = household();
+        let wiring = wired(&[(TABLET, 2), (LAPTOP, 3), (PRINTER, 3)], &devices);
+        let before = serving(&[TABLET, LAPTOP, PRINTER], &[]);
+        let after = (subnets(50), before.1.clone());
+
+        assert_eq!(moved(&before, &after, &devices, &wiring), [Bounce::Port(2)], "the switch on port 3 stays up");
+    }
+
+    #[test]
+    fn another_groups_subnet_changed_bounces_nobody_in_this_one() {
+        let devices = household();
+        let wiring = wired(&[(TABLET, 2)], &devices);
+        let before = serving(&[TABLET], &[]);
+        let mut after = before.clone();
+        after.0.groups[1].address = "192.168.60.1".into();
+
+        assert_eq!(moved(&before, &after, &devices, &wiring), []);
+    }
+
+    #[test]
+    fn a_subnet_that_grew_or_shrank_is_a_move_too() {
+        let devices = household();
+        let wiring = wired(&[(TABLET, 2)], &devices);
+        let before = serving(&[TABLET], &[]);
+        let mut after = before.clone();
+        after.0.groups[0].prefix = 25;
+
+        assert_eq!(moved(&before, &after, &devices, &wiring), [Bounce::Port(2)]);
     }
 }
