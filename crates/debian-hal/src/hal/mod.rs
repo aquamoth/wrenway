@@ -211,10 +211,10 @@ impl Hal for DebianHal {
 
     /// Converges the networks area, then the DHCP server, the firewall and the shaping as far as
     /// the areas they wait for have been handed, and the resolver. A LAN the HAL can't carry is
-    /// refused, and the last networks area stands: an address that isn't an IPv4 address, or a
-    /// prefix length out of range.
+    /// refused, and the last networks area stands: an address that isn't an IPv4 address, a prefix
+    /// length out of range, group subnets that overlap, or a group VLAN out of range or two groups'.
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
-        render::lan(&desired).map_err(HalError::Failed)?;
+        render::group_vlans(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.networks = Some(desired);
         self.converge(&mut areas, &WITH_THE_NETWORKS).await?;

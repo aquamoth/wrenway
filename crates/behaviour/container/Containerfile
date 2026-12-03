@@ -14,14 +14,16 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump busybox iperf3 \
  && rm -rf /var/lib/apt/lists/*
 
-# The host's AppArmor profile for dnsmasq (/usr/{bin,sbin}/dnsmasq, on Ubuntu) confines the
-# container's dnsmasq too: it may read no configuration in /run/wrenway-hal, and it takes no signal
-# from the container's systemd, so it could be neither started nor stopped. A profile attaches by
-# the program's real path, so the binary moves, and its path stays as a link: the units run it as
-# the image does, unconfined.
+# The host's AppArmor profiles for dnsmasq and avahi-daemon (/usr/{bin,sbin}/dnsmasq and
+# /usr/sbin/avahi-daemon, on Ubuntu) confine the container's too: they may read no configuration in
+# /run/wrenway-hal, and they take no signal from the container's systemd, so they could be neither
+# started nor stopped. A profile attaches by the program's real path, so each binary moves, and its
+# path stays as a link: the units run it as the image does, unconfined.
 RUN mkdir -p /usr/lib/wrenway-testbed \
  && mv /usr/sbin/dnsmasq /usr/lib/wrenway-testbed/dnsmasq \
- && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq
+ && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq \
+ && mv /usr/sbin/avahi-daemon /usr/lib/wrenway-testbed/avahi-daemon \
+ && ln -s /usr/lib/wrenway-testbed/avahi-daemon /usr/sbin/avahi-daemon
 
 # The shipped image's own files (image/mkosi.extra): the HAL's units, its group, networkd's
 # directory. The HAL's binary is bind-mounted at /usr/libexec/wrenway/ when a test starts.
