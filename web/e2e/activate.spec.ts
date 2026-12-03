@@ -2,7 +2,7 @@
 // password, leaves the wizard for good, and from then on the core hands the simulator the
 // reachability the access groups say, with the WAN fixed where it was.
 import type { Page } from '@playwright/test'
-import { PASSWORD, dhcpArea, expect, networksArea, test, type Testbed } from './testbed'
+import { PASSWORD, dhcpArea, expect, networksArea, radiusArea, test, type Testbed } from './testbed'
 
 /** Walks a fresh appliance's wizard to the Ready page with no internet, saving the suggested password or
  *  `password`, and leaving every device in Untrusted. */
@@ -167,6 +167,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     rate_limits: throttled(['02:00:00:00:00:01']),
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01'] }),
     internet_off: { groups: [] },
+    radius: radiusArea({ untrusted: ['02:00:00:00:00:01'] }),
     alarm: { wake_at: null },
   }
   await expect.poll(() => areas(testbed)).toEqual(activated)
@@ -191,6 +192,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     internet_off: { groups: [] },
+    radius: radiusArea({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     alarm: { wake_at: null },
   })
 })
