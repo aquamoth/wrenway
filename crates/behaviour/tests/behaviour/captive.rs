@@ -86,7 +86,7 @@ async fn before_activate_box(bed: &Testbed) -> (Core, Client, Client, Client, St
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.unwrap();
     core.apply_reachability(before_activate(&[LAPTOP], &[PHONE])).await.expect("the setup state converges");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     bed.serve_as_core().await;
     lease_on(&core, 1, 0).await;
     let switch = bed.plug_switch(3).await;

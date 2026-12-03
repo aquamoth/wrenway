@@ -86,7 +86,13 @@ impl GroupId {
             "black_hole" => "Black hole",
             _ => return None,
         };
-        Some(GroupSpec { name: name.into(), paused: false, management: self.has_management_by_default(), subnet: None, vlan: None })
+        Some(GroupSpec {
+            name: name.into(),
+            paused: false,
+            management: self.has_management_by_default(),
+            subnet: None,
+            vlan: None,
+        })
     }
 
     /// Whether this group's devices reach the appliance's management until someone changes it: only
@@ -335,7 +341,10 @@ mod tests {
     fn home_can_be_renamed_and_the_new_name_is_trimmed() {
         let renamed = rename("  Family ").apply_to(&GroupId::home(), &home()).unwrap();
 
-        assert_eq!(renamed, GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None });
+        assert_eq!(
+            renamed,
+            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None }
+        );
     }
 
     #[test]
@@ -370,7 +379,10 @@ mod tests {
     fn the_black_hole_can_be_renamed_like_home() {
         let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &GroupId::black_hole().default_spec().unwrap());
 
-        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into(), paused: false, management: false, subnet: None, vlan: None }));
+        assert_eq!(
+            renamed,
+            Ok(GroupSpec { name: "Banned".into(), paused: false, management: false, subnet: None, vlan: None })
+        );
     }
 
     #[test]
@@ -449,7 +461,8 @@ mod tests {
     #[test]
     fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
         let paused = GroupSpec { paused: true, ..home() };
-        let renamed_and_paused = GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None };
+        let renamed_and_paused =
+            GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None };
 
         assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
         assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");

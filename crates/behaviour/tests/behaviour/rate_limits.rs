@@ -40,10 +40,12 @@ fn untrusted(devices: &[&str], down: u32, up: u32) -> RateLimits {
 async fn the_box(bed: &Testbed, core: &Core, rate_limits: RateLimits) {
     bed.plug_isp(1).await;
     core.connect().await.unwrap();
-    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24 }).await.unwrap();
+    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] })
+        .await
+        .unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_rate_limits(rate_limits).await.expect("the rate limits area converges");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     core.heard(0, Duration::from_secs(10), |o| o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some()))
         .await
         .expect("the WAN's lease");
@@ -128,10 +130,12 @@ async fn a_reapply_or_a_restart_of_the_hal_keeps_the_limit() {
     // After a restart the HAL remembers nothing, and the core hands every area over again.
     bed.restart_hal().await;
     core.connect().await.unwrap();
-    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24 }).await.unwrap();
+    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] })
+        .await
+        .unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_rate_limits(limits).await.expect("the limits after a restart");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     let restarted = (
         bed.throughput(&[&tablet], Direction::Download).await[0],
         bed.throughput(&[&tablet], Direction::Upload).await[0],

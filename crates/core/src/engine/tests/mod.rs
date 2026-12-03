@@ -27,8 +27,8 @@ use {
 };
 
 use wrenway_hal::{
-    AccessGroup, ClockReading, Dhcp, DhcpGroup, GroupRateLimit, InternetOff, InternetOffGroup, Lease, Presence, RateLimits,
-    Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, ClockReading, Dhcp, DhcpGroup, GroupRateLimit, InternetOff, InternetOffGroup, Lease, Presence,
+    RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{Call, MockHal},
 };
 

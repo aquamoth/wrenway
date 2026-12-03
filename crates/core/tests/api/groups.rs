@@ -54,7 +54,10 @@ async fn the_built_in_access_groups_are_listed_in_the_order_they_are_offered() {
 async fn one_group_is_read_by_its_id_and_one_that_does_not_exist_is_not_found() {
     let core = TestCore::start().await;
 
-    assert_eq!(without_subnets(core.get("/api/v1/groups/untrusted").await), (200, group("untrusted", "Untrusted", true)));
+    assert_eq!(
+        without_subnets(core.get("/api/v1/groups/untrusted").await),
+        (200, group("untrusted", "Untrusted", true))
+    );
     let expected = json!({ "code": "no_such_group", "message": "There is no access group garage." });
     assert_eq!(core.get("/api/v1/groups/garage").await, (404, expected.clone()));
     assert_eq!(core.patch("/api/v1/groups/garage", json!({ "spec": { "name": "Garage" } })).await, (404, expected));
@@ -64,7 +67,8 @@ async fn one_group_is_read_by_its_id_and_one_that_does_not_exist_is_not_found() 
 async fn home_is_renamed_in_place_and_the_new_name_stays() {
     let core = TestCore::start().await;
 
-    let (status, renamed) = without_subnets(core.patch("/api/v1/groups/home", json!({ "spec": { "name": " Family " } })).await);
+    let (status, renamed) =
+        without_subnets(core.patch("/api/v1/groups/home", json!({ "spec": { "name": " Family " } })).await);
 
     assert_eq!((status, &renamed), (200, &group("home", "Family", false)));
     assert_eq!(without_subnets(core.get("/api/v1/groups/home").await), (200, renamed));
@@ -86,7 +90,8 @@ async fn each_group_shows_its_own_subnet_a_192_168_x_0_24_apart_from_the_lan_and
 
     let (_, list) = core.get("/api/v1/groups").await;
 
-    let subnets: Vec<&str> = list["items"].as_array().unwrap().iter().map(|g| g["spec"]["subnet"].as_str().unwrap()).collect();
+    let subnets: Vec<&str> =
+        list["items"].as_array().unwrap().iter().map(|g| g["spec"]["subnet"].as_str().unwrap()).collect();
     let networks = core.mock.networks().unwrap();
     let handed: Vec<&str> = networks.groups.iter().map(|g| g.address.as_str()).collect();
     for (n, subnet) in subnets.iter().enumerate() {
@@ -166,7 +171,8 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
     live.subscribe("groups").await;
     live.next().await;
 
-    let (status, paused) = without_subnets(core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": true } })).await);
+    let (status, paused) =
+        without_subnets(core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": true } })).await);
 
     let expected = json!({
         "id": "untrusted",
@@ -174,13 +180,20 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
         "status": { "built_in": true, "fixed": true, "access": "paused", "limited_by": null, "next_block": null },
     });
     assert_eq!((status, &paused), (200, &expected));
-    assert_eq!(without_subnets((0, live.next().await)).1, json!({ "topic": "groups", "kind": "changed", "item": expected }));
+    assert_eq!(
+        without_subnets((0, live.next().await)).1,
+        json!({ "topic": "groups", "kind": "changed", "item": expected })
+    );
     assert_eq!(without_subnets(core.get("/api/v1/groups/untrusted").await), (200, expected));
 
-    let (status, resumed) = without_subnets(core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": false } })).await);
+    let (status, resumed) =
+        without_subnets(core.patch("/api/v1/groups/untrusted", json!({ "spec": { "paused": false } })).await);
 
     assert_eq!((status, &resumed), (200, &group("untrusted", "Untrusted", true)));
-    assert_eq!(without_subnets((0, live.next().await)).1, json!({ "topic": "groups", "kind": "changed", "item": resumed }));
+    assert_eq!(
+        without_subnets((0, live.next().await)).1,
+        json!({ "topic": "groups", "kind": "changed", "item": resumed })
+    );
 }
 
 // ---- the lockout rules: nobody pauses the access group the device they are using is in ----

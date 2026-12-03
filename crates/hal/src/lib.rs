@@ -60,8 +60,8 @@ pub mod varlink;
 pub mod mock;
 
 pub use areas::{
-    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks, RateLimits,
-    Reachability,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks,
+    RateLimits, Reachability,
 };
 pub use error::HalError;
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};

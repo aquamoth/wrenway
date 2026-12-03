@@ -125,8 +125,14 @@ mod tests {
 
     #[test]
     fn the_random_number_decides_which() {
-        assert_ne!(pick(None, &PortLeases::new(), false, &[], drawn(1)), pick(None, &PortLeases::new(), false, &[], drawn(2)));
-        assert_eq!(pick(None, &PortLeases::new(), false, &[], drawn(5)), pick(None, &PortLeases::new(), false, &[], drawn(5)));
+        assert_ne!(
+            pick(None, &PortLeases::new(), false, &[], drawn(1)),
+            pick(None, &PortLeases::new(), false, &[], drawn(2))
+        );
+        assert_eq!(
+            pick(None, &PortLeases::new(), false, &[], drawn(5)),
+            pick(None, &PortLeases::new(), false, &[], drawn(5))
+        );
     }
 
     #[test]

@@ -73,7 +73,8 @@ mod tests {
     #[test]
     fn each_group_with_a_subnet_is_there_with_the_appliance_on_its_first_address_before_activate_too() {
         let mut state = State { lan: Some(LanSubnet::slash_24(192, 168, 37)), ..State::default() };
-        let home = GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, 42)), ..GroupId::home().default_spec().unwrap() };
+        let home =
+            GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, 42)), ..GroupId::home().default_spec().unwrap() };
         state.groups.insert(GroupId::home(), home);
 
         let area = networks(&state, &modem_on(2));

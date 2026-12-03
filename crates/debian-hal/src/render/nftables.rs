@@ -14,7 +14,9 @@
 //!     has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
 //!     any other port nothing passes but the replies to the DHCP client there.
 //!   - `forward` (policy drop): replies pass; a new connection from the LAN goes out of the WAN port
-//!     only for a group that has the internet. Nothing is opened from outside.
+//!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
+//!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
+//!     decides whether it reaches its destination. Nothing is opened from outside.
 //!   - `postrouting`: NAT out of the WAN port.
 //!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
 //!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
@@ -30,6 +32,10 @@
 //!     multicast pass only within a group that reaches itself.
 //!   - `input` and `output`: a paused device (`@paused`) gets only ARP and DHCP from the box, and
 //!     reaches nobody, both ways, open connections included.
+//!   - `output` also sends a new connection the box routed between the LAN's subnets on by its
+//!     destination's hardware address (`@destinations`), as `forward` does between the served
+//!     ports: so a group reaches another's devices through the box only as its rules say. The
+//!     box's own connections carry no group's mark, so they pass.
 //!
 //! **What a captive group sends that is dropped** is logged first, to the kernel's log and so the
 //! journal, at most [`LOG_RATE`] packets a second per rule, with a prefix naming the group (`wrenway
@@ -408,6 +414,17 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
         accept(),
     ]);
     let mut forward = vec![vec![replies(), accept()]];
+    // Between the LAN's subnets: routed through the box, for a connection of any group. Whether its
+    // destination's group may be reached is the bridge table's to say, as the box sends it on.
+    let any_group = marks_of(&|_| true);
+    if !any_group.is_empty() {
+        forward.push(vec![
+            from_the_lan(),
+            is(meta("oifname"), json!(BRIDGE)),
+            is(ct("mark"), set(&any_group)),
+            accept(),
+        ]);
+    }
     let internet = marks_of(&|g| g.internet);
     let mut postrouting = Vec::new();
     if let Some(wan) = wan {
@@ -468,6 +485,18 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
     if let Some(default) = default {
         between.push(vec![jump(&to_chain(&default.id))]);
     }
+    // What the box sends out of the bridge: a connection a device opened, routed from one of the
+    // LAN's subnets to another, goes on to its destination by the same rules as between the served
+    // ports, by the destination's hardware address. The box's own connections carry no group's mark.
+    let mut out = paused_in("daddr", is(payload("udp", "sport"), json!(DHCP_SERVER)));
+    if !any_group.is_empty() {
+        let routed = || vec![ct_state_new(), is(ct("mark"), set(&any_group))];
+        out.push([routed(), vec![vmap(ether("daddr"), "destinations")]].concat());
+        if let Some(default) = default {
+            out.push([routed(), vec![jump(&to_chain(&default.id))]].concat());
+        }
+        out.push([routed(), vec![drop()]].concat());
+    }
     let mut bridge_chains = vec![
         base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(None)),
         base(
@@ -476,11 +505,7 @@ pub fn ruleset(wan: Option<&str>, reachability: &Reachability) -> Result<Ruleset
             paused_in("saddr", is(payload("udp", "dport"), json!(DHCP_SERVER))),
         ),
         base("forward", hook("filter", "forward", 0, "drop"), between),
-        base(
-            "output",
-            hook("filter", "output", 0, "accept"),
-            paused_in("daddr", is(payload("udp", "sport"), json!(DHCP_SERVER))),
-        ),
+        base("output", hook("filter", "output", 0, "accept"), out),
     ];
     bridge_chains.extend(group_chains);
     for group in groups {
@@ -729,7 +754,7 @@ pub(crate) mod tests {
         let management = &chain(inet, "input").rules[5];
         assert_eq!(management[1], is(payload("tcp", "dport"), json!({"set": [80, 443]})));
         assert_eq!(management[2], is(ct("mark"), json!(mark("home"))));
-        let internet = &chain(inet, "forward").rules[1];
+        let internet = &chain(inet, "forward").rules[2];
         assert_eq!(internet[1], is(meta("oifname"), json!("wp1")));
         assert_eq!(internet[2], is(ct("mark"), json!(mark("home"))));
         assert_eq!(
@@ -738,13 +763,46 @@ pub(crate) mod tests {
         );
     }
 
+    /// Every group's mark, as the rules list them: the connections a device opened.
+    fn any_group() -> Value {
+        let mut marks = [mark("home"), mark("iot")];
+        marks.sort();
+        json!({"set": marks})
+    }
+
     #[test]
-    fn with_no_wan_nothing_is_routed_or_masqueraded() {
+    fn with_no_wan_nothing_goes_out_or_is_masqueraded_but_the_lans_subnets_are_routed_between() {
         let ruleset = ruleset(None, &reachability()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
-        assert_eq!(chain(inet, "forward").rules, [vec![replies(), accept()]]);
+        let routed = vec![from_the_lan(), is(meta("oifname"), json!("lan")), is(ct("mark"), any_group()), accept()];
+        assert_eq!(chain(inet, "forward").rules, [vec![replies(), accept()], routed]);
         assert!(chain(inet, "postrouting").rules.is_empty());
+    }
+
+    #[test]
+    fn a_connection_routed_between_the_lans_subnets_reaches_its_destination_by_its_groups_rules() {
+        let ruleset = ruleset(Some("wp1"), &reachability()).unwrap();
+        let bridge = table(&ruleset, Family::Bridge);
+
+        let out = &chain(bridge, "output").rules;
+        let routed = || vec![ct_state_new(), is(ct("mark"), any_group())];
+        assert_eq!(
+            out[3..],
+            [
+                [routed(), vec![vmap(ether("daddr"), "destinations")]].concat(),
+                [routed(), vec![jump("to_iot")]].concat(),
+                [routed(), vec![drop()]].concat(),
+            ],
+            "after the pause: by the destination's hardware address, as between the ports"
+        );
+    }
+
+    #[test]
+    fn before_the_core_names_any_group_nothing_is_routed_between_the_lans_subnets() {
+        let ruleset = ruleset(Some("wp1"), &Reachability::default()).unwrap();
+
+        assert_eq!(chain(table(&ruleset, Family::Bridge), "output").rules.len(), 3, "the pause only");
     }
 
     /// Before Activate, as the core hands it: the device driving setup in Home, and the setup group,

@@ -8,9 +8,9 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit, Hal, HalError, Heard,
-    HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits,
-    Reachability, Time, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit,
+    Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation,
+    Presence, RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };

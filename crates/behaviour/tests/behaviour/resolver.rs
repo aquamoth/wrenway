@@ -25,7 +25,7 @@ async fn the_box() -> (Testbed, Core, Client, UpstreamLease) {
     let core = bed.core();
     core.connect().await.unwrap();
     core.apply_networks(networks(Some(1))).await.expect("the networks area converges, and the resolver with it");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.expect("the bridge follows the DHCP area");
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.expect("the bridge follows the DHCP area");
     let lease = lease_on(&core, 1, 0).await;
     (bed, core, tablet, lease)
 }

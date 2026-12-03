@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{
-    AccessGroup, Alarm, Dhcp, Disk, Drift, GroupRateLimit, InternetOff, InternetOffGroup, Networks, RateLimits,
-    Reachability,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup,
+    Networks, RateLimits, Reachability,
 };
 
 use super::snmp::Answering;
@@ -40,7 +40,7 @@ pub struct Reported {
 
 #[zlink::interface(
     "org.wrenway.simulator.Areas",
-    types = [Networks, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, InternetOff, InternetOffGroup, Alarm, Answering, Drift, Disk]
+    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Alarm, Answering, Drift, Disk]
 )]
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.

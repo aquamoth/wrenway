@@ -40,11 +40,7 @@ const LAST_VLAN: u16 = 4094;
 /// appliance is activated), the leases every port got from upstream, and `draw`, which draws a
 /// random number below the one it is given ([`crate::random::below`]). Every group there is gets
 /// both, unless no subnet is free, which a box with a handful of groups never meets.
-pub fn pick(
-    state: &State,
-    leases: &PortLeases,
-    mut draw: impl FnMut(usize) -> usize,
-) -> BTreeMap<GroupId, Addressing> {
+pub fn pick(state: &State, leases: &PortLeases, mut draw: impl FnMut(usize) -> usize) -> BTreeMap<GroupId, Addressing> {
     let groups: Vec<(GroupId, Option<LanSubnet>, Option<u16>)> = state
         .group_ids()
         .into_iter()

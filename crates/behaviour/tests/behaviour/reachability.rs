@@ -53,9 +53,11 @@ pub(super) fn household(home: &[&str], iot: &[&str], visitors: &[&str], paused: 
 pub(super) async fn the_box(bed: &Testbed, core: &Core, reachability: Reachability) -> String {
     bed.plug_isp(1).await;
     core.connect().await.unwrap();
-    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24 }).await.unwrap();
+    core.apply_networks(Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] })
+        .await
+        .unwrap();
     core.apply_reachability(reachability).await.expect("the reachability area converges");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     bed.serve_as_core().await;
     let heard = core
         .heard(0, Duration::from_secs(10), |o| o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some()))
@@ -263,7 +265,7 @@ async fn a_reapply_of_the_same_state_or_a_restart_of_the_hal_changes_nothing() {
     let mut laptops_download = bed.connect(&laptop, &format!("{INTERNET}:7")).await;
     let mut laptops_session = bed.connect(&laptop, &format!("{LAN}:443")).await;
     assert!(laptops_download.exchange("first").await.is_ok());
-    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24 };
+    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![] };
     let still_paused = |when: &'static str| {
         vec![(&tablet, when, tcp(format!("{INTERNET}:7")), false), (&laptop, when, tcp(format!("{INTERNET}:7")), true)]
     };
@@ -278,7 +280,7 @@ async fn a_reapply_of_the_same_state_or_a_restart_of_the_hal_changes_nothing() {
     core.apply_networks(networks).await.unwrap();
     expect(&bed, still_paused("after a restart, before the reachability area")).await;
     core.apply_reachability(state).await.unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2, 3] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
     let after_a_restart = (laptops_download.exchange("still").await.is_ok(), laptops_session.exchange("still").await);
 
     assert_eq!(after_a_reapply, (true, Ok("again".into())));
