@@ -213,3 +213,31 @@ async fn a_pause_on_a_moved_device_takes_effect_at_once_while_it_still_holds_its
     assert_eq!(still, Some(laptops), "it still holds Home's address");
     assert_eq!(after, [false, false], "paused, it reaches nothing at once, whatever its address");
 }
+
+/// The box's address in Home's new subnet, `192.168.50.0/24`, once the owner changed it.
+const HOME_MOVED: &str = "192.168.50.1";
+
+#[tokio::test]
+async fn a_laptop_behind_a_plain_switch_whose_group_changed_subnet_gets_an_address_in_the_new_one_at_its_renewal() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    let core = the_box(&bed, &[LAPTOP]).await;
+    bed.keep_lease(&laptop).await;
+    lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("a lease in Home's subnet");
+
+    // The owner gives Home another subnet: the networks area changes, the DHCP area doesn't.
+    let mut moved = networks();
+    moved.groups[0].address = HOME_MOVED.into();
+    core.apply_networks(moved).await.expect("the networks area converges with Home's new subnet");
+    bed.renew(&laptop).await;
+    let after = lease_in(&bed, &laptop, HOME_MOVED, Duration::from_secs(20)).await;
+
+    let (after, lasts) = after.expect("the laptop got an address in Home's new subnet");
+    assert!(in_subnet_of(&after, HOME_MOVED), "{after}");
+    assert_eq!(lasts, GROUP_LEASE);
+    // The box is its router and DNS server there, and serves its management there.
+    let probes = [(&laptop, Probe::Dns(HOME_MOVED.into())), (&laptop, Probe::Tcp(format!("{HOME_MOVED}:443")))];
+    assert_eq!(bed.answered(&probes).await, [true, true], "the box answers in Home's new subnet");
+    assert_eq!(bed.link_drops(&laptop).await, 0, "its link never went down");
+}

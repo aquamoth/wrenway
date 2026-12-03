@@ -21,7 +21,7 @@ use jiff::Zoned;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    derive,
+    derive, group_addressing,
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     refusal::Refusal,
     resources::{Difference, RevisionId, Wan, WanId},
@@ -158,6 +158,10 @@ impl Operation {
                 let spec = patch.apply_to(id, &current.spec)?;
                 if spec == current.spec {
                     return Ok(None);
+                }
+                let leases = context.ports.map(|ports| ports.leases.clone()).unwrap_or_default();
+                if let Some(refusal) = group_addressing::clash(state, id, &spec, &leases) {
+                    return Err(refusal);
                 }
                 let summary = spec.summary_since(&current.spec);
                 after.groups.insert(id.clone(), spec);

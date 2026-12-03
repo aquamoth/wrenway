@@ -106,13 +106,98 @@ async fn each_group_shows_its_own_subnet_a_192_168_x_0_24_apart_from_the_lan_and
 }
 
 #[tokio::test]
-async fn a_groups_subnet_and_vlan_are_not_changed_by_clients_yet() {
+async fn a_groups_subnet_and_vlan_are_changed_and_the_hal_is_handed_them() {
     let core = TestCore::start().await;
 
-    for spec in [json!({ "subnet": "192.168.42.0/24" }), json!({ "vlan": 70 })] {
-        let (status, error) = core.patch("/api/v1/groups/home", json!({ "spec": spec })).await;
-        assert_eq!((status, error["code"].as_str()), (422, Some("invalid_request")), "{spec}");
+    let (status, home) =
+        core.patch("/api/v1/groups/home", json!({ "spec": { "subnet": "10.20.30.0/24", "vlan": 70 } })).await;
+
+    assert_eq!(status, 200, "{home}");
+    assert_eq!((&home["spec"]["subnet"], &home["spec"]["vlan"]), (&json!("10.20.30.0/24"), &json!(70)));
+    assert_eq!(core.get("/api/v1/groups/home").await.1, home);
+    let networks = core.mock.networks().unwrap();
+    let handed = networks.groups.iter().find(|g| g.id == "home").unwrap();
+    assert_eq!((handed.address.as_str(), handed.prefix, handed.vlan), ("10.20.30.1", 24, Some(70)));
+}
+
+#[tokio::test]
+async fn a_subnet_that_clashes_and_vlan_1_or_another_groups_vlan_are_refused_with_words_for_people() {
+    let core = TestCore::start().await;
+    let visitors = core.get("/api/v1/groups/visitors").await.1["spec"]["subnet"].as_str().unwrap().to_string();
+    let lan_address = core.mock.networks().unwrap().lan_address;
+    let lan = format!("{}.0/24", lan_address.rsplit_once('.').unwrap().0);
+
+    for (spec, code, message) in [
+        (json!({ "subnet": lan }), "subnet_taken", format!("{lan} overlaps the LAN subnet.")),
+        (
+            json!({ "subnet": visitors }),
+            "subnet_taken",
+            format!("{visitors} overlaps the subnet of access group \"Visitors\"."),
+        ),
+        (json!({ "subnet": "192.168.0.0/16" }), "subnet_taken", "192.168.0.0/16 overlaps the LAN subnet.".into()),
+        (
+            json!({ "subnet": "198.51.100.0/24" }),
+            "invalid_subnet",
+            "198.51.100.0/24 isn't a private subnet. Use one in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16.".into(),
+        ),
+        (
+            json!({ "subnet": "10.20.30.1/24" }),
+            "invalid_subnet",
+            "\"10.20.30.1/24\" isn't a subnet written as 192.168.42.0/24.".into(),
+        ),
+        (json!({ "vlan": 1 }), "invalid_vlan", "VLAN 1 is the untagged LAN's. Use a VLAN ID from 2 to 4094.".into()),
+        (json!({ "vlan": 4095 }), "invalid_vlan", "A VLAN ID is a number from 2 to 4094.".into()),
+        (json!({ "vlan": 20 }), "vlan_taken", "VLAN 20 is in use by access group \"Visitors\".".into()),
+    ] {
+        let answer = core.patch("/api/v1/groups/home", json!({ "spec": spec })).await;
+        assert_eq!(answer, (422, json!({ "code": code, "message": message })), "{spec}");
     }
+    assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["vlan"], json!(10), "nothing changed");
+}
+
+#[tokio::test]
+async fn two_groups_given_one_subnet_in_one_changeset_are_refused_together() {
+    let core = TestCore::start().await;
+    let update = |id: &str| json!({ "op": "update_group", "id": id, "spec": { "subnet": "10.20.30.0/24" } });
+
+    let (status, refusal) = core
+        .post("/api/v1/changesets", json!({ "spec": { "operations": [update("home"), update("visitors")] } }))
+        .await;
+
+    assert_eq!(status, 422, "{refusal}");
+    assert_eq!(
+        refusal,
+        json!({
+            "code": "subnet_taken",
+            "message": "Operation 2: 10.20.30.0/24 overlaps the subnet of access group \"Home\".",
+        })
+    );
+    assert_ne!(core.get("/api/v1/groups/home").await.1["spec"]["subnet"], json!("10.20.30.0/24"), "all or none");
+}
+
+#[tokio::test]
+async fn after_activate_a_new_subnet_is_a_revision_and_a_new_vlan_for_home_is_risky() {
+    let core = TestCore::activated().await;
+
+    let subnet = core.patch("/api/v1/groups/visitors", json!({ "spec": { "subnet": "10.20.30.0/24" } })).await;
+    let (_, pending) = core.get("/api/v1/changesets/pending").await;
+    let vlan = core.patch("/api/v1/groups/home", json!({ "spec": { "vlan": 70 } })).await;
+
+    assert_eq!(subnet.0, 200, "{}", subnet.1);
+    assert_eq!(pending["code"], "not_pending", "a new subnet is not risky: {pending}");
+    assert_eq!(vlan.0, 200, "{}", vlan.1);
+    let (_, revisions) = core.get("/api/v1/revisions").await;
+    let summaries: Vec<&str> =
+        revisions["items"].as_array().unwrap().iter().map(|r| r["status"]["summary"].as_str().unwrap()).collect();
+    assert_eq!(
+        summaries[..2],
+        [
+            "Changed the VLAN ID of access group \"Home\" to 70",
+            "Changed the subnet of access group \"Visitors\" to 10.20.30.0/24",
+        ]
+    );
+    let (status, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(status, 200, "Home's new VLAN opened a confirm window: {window}");
 }
 
 #[tokio::test]

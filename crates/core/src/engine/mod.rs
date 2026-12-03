@@ -528,7 +528,7 @@ struct Handing {
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
 /// first of the areas, since the others are about the networks they name.
 ///
-/// A device the DHCP area moved to another group's subnet then gets what [`moves::bounces`] picks:
+/// A device moved to another group subnet (to another group, or with its group to a new subnet) gets what [`moves::bounces`] picks:
 /// alone on one of the box's ports, that port's link drops for a moment, after every area, so the
 /// device finds its new group's rules and subnet in place when it asks again. A bounce the HAL
 /// refuses is only logged: the device follows at its next renewal all the same.
@@ -567,12 +567,15 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), Hal
     }
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
-        let bounces = was.map(|was| moves::bounces(&was.dhcp, dhcp, &devices, &wiring)).unwrap_or_default();
-        for Bounce::Port(port) in bounces {
-            tracing::info!("a device alone on port {port} moved to another access group: bouncing the port");
-            if let Err(e) = hal.bounce_port(port).await {
-                tracing::warn!("the HAL didn't bounce port {port}; the device follows at its next renewal: {e}");
-            }
+    }
+    fn serving(desired: &Desired) -> moves::Serving<'_> {
+        moves::Serving { networks: &desired.networks, dhcp: &desired.dhcp }
+    }
+    let bounces = was.map(|was| moves::bounces(serving(was), serving(&desired), &devices, &wiring)).unwrap_or_default();
+    for Bounce::Port(port) in bounces {
+        tracing::info!("a device alone on port {port} moved to another group subnet: bouncing the port");
+        if let Err(e) = hal.bounce_port(port).await {
+            tracing::warn!("the HAL didn't bounce port {port}; the device follows at its next renewal: {e}");
         }
     }
     conn.handed = Some(desired);
