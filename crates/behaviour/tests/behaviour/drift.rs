@@ -44,7 +44,7 @@ async fn the_box(bed: &Testbed, core: &Core, period: Option<u64>, reachability: 
         .await
         .unwrap();
     core.apply_reachability(reachability).await.expect("the reachability area converges");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
     core.heard(0, Duration::from_secs(10), |o| o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some()))
         .await
         .expect("the WAN's lease");

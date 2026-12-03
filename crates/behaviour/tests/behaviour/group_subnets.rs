@@ -42,7 +42,7 @@ fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
         id: id.into(),
         devices: devices.iter().map(|d| d.to_string()).collect(),
     };
-    Dhcp { ports: vec![2, 3], groups: vec![group("home", home), group("visitors", visitors)] }
+    Dhcp { ports: vec![2, 3], groups: vec![group("home", home), group("visitors", visitors)], ..Dhcp::default() }
 }
 
 /// Home reaches itself and Visitors; Visitors reach nobody, and are the default group.

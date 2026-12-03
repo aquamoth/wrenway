@@ -47,7 +47,7 @@ async fn hand_over(core: &Core) {
         .unwrap();
     core.apply_reachability(reachability).await.expect("the reachability area converges");
     core.apply_rate_limits(limits).await.expect("the rate limits converge");
-    core.apply_dhcp(Dhcp { ports: vec![2, 3], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
 }
 
 /// The box, reading back every [`SOON`] seconds, with the core's areas handed over and the WAN's
