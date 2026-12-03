@@ -134,6 +134,14 @@ _Avoid_: connected, active, seen (a device is seen once, for good)
 Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN subnet. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
 _Avoid_: search, network discovery (as a feature name)
 
+**Link**:
+A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours and forwarding tables it reads over SNMP; the owner confirms them, or corrects one it got wrong or couldn't see. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
+_Avoid_: uplink, downlink (a link has no direction), connection
+
+**Inferred switch**:
+Something that joins several devices behind one port without saying what it is: an unmanaged switch, a computer running virtual machines, or a switch or access point that isn't reported. The appliance infers it when it hears several hardware addresses behind a port that has no LLDP neighbour; nobody adds one by hand. Its devices have weak separation.
+_Avoid_: unknown switch, hub
+
 **Attachment point**:
 Where a device joins the network: a port on the appliance or on a switch, or an access point's Wi-Fi. A device that moves keeps its access group; only its attachment point changes.
 _Avoid_: level, port (too narrow), location
