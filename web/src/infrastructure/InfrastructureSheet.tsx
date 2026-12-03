@@ -3,7 +3,12 @@
 // Nothing is adoptable in this build, so each is set up by hand from its own settings page (the
 // steps), checked by the router (it reads it over SNMP), and then trusted, which makes it Reported.
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
-// Under that, what the router knows of it: its address is where its own settings page is.
+// Under that, its links (ItemLinks), and what the router knows of it: its address is where its own
+// settings page is.
+//
+// The router itself and an inferred switch are items of infrastructure too, worked out by the
+// appliance rather than set up by hand, so their sheet has only their name, their links, and for an
+// inferred switch what it may be; the router's has a row that shows the Settings tab (`onSettings`).
 //
 // State lives in the controls: while the check runs its button says so, and a check that failed says
 // so in the button's own label. The sheet reads the item live by id, so it follows the appliance.
@@ -13,10 +18,11 @@ import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
 import type { SheetProps } from '../ui/sheets'
 import type { Action } from '../ui/ActionBar'
-import { BottomSheet } from '../ui/BottomSheet'
+import { BottomSheet, SLIDE_AWAY } from '../ui/BottomSheet'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
-import { ICON } from './InfrastructureRow'
+import { ICON, isSetUpByHand } from './InfrastructureRow'
+import { ItemLinks } from './ItemLinks'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
@@ -26,10 +32,11 @@ async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPat
   return !refusal
 }
 
-export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: string }) {
+export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProps & { id: string; onSettings?: () => void }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
   const [checking, setChecking] = useState(false)
   if (!item) return null
+  if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} />
 
   const what = item.spec.kind === 'access_point' ? 'access point' : 'switch'
   const check = async () => {
@@ -78,7 +85,34 @@ export function InfrastructureSheet({ id, open, onClose }: SheetProps & { id: st
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
       <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">{body}</div>
+      <ItemLinks item={item} />
       <Details item={item} />
+    </BottomSheet>
+  )
+}
+
+/** The router, or an inferred switch: its name, what it may be, and its links. */
+function WorkedOutSheet({ item, open, onClose, onSettings }: SheetProps & { item: Infrastructure; onSettings?: () => void }) {
+  const settings = () => {
+    onClose()
+    if (onSettings) setTimeout(onSettings, SLIDE_AWAY)
+  }
+  return (
+    <BottomSheet open={open} onClose={onClose} label={item.spec.name}>
+      <div className="flex items-center gap-3">
+        <span className="text-4xl" aria-hidden="true">{ICON[item.spec.kind]}</span>
+        <h2 className="min-w-0 flex-1 truncate text-xl font-bold">{item.spec.name}</h2>
+      </div>
+      {item.spec.kind === 'inferred_switch' && (
+        <p className="mt-4 rounded-2xl bg-white p-4 text-slate-600 shadow-sm">Several devices answer behind this port, and nothing there says what it is: an unmanaged switch, or a computer running virtual machines. Its devices are kept apart by address only.</p>
+      )}
+      <ItemLinks item={item} />
+      {onSettings && (
+        <button type="button" onClick={settings} className="mt-6 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50">
+          <span className="min-w-0 flex-1 font-medium">Settings</span>
+          <span className="text-xl text-slate-300" aria-hidden="true">›</span>
+        </button>
+      )}
     </BottomSheet>
   )
 }

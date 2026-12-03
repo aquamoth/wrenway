@@ -1,59 +1,92 @@
-// The Network tab, grown from the list view of variant A of prototype/daily-phone-ui: what the
-// household's network depends on, each row with a dot that says whether it is reachable, live, and
-// the household Wi-Fi to share (WifiCard), once there is one.
+// The Network tab: the wiring scheme of the box's ports and what is plugged into them, variant B of
+// prototype/network-wiring (#140), live; and the household Wi-Fi to share (WifiCard), once there is
+// one.
 //
-// The rows are the internet (the WAN: reachable while its lease reaches the internet), the router
-// (the appliance itself: reachable while this page reaches it), and every switch and access point the
-// owner trusted (reachable while the appliance sees it on the network). One in the Black hole is off
-// the network on purpose, so it isn't listed. While this page can't reach the appliance, nothing else
-// can be known, so the other dots turn grey.
+// The scheme (Scheme.tsx) draws one item large with its nearest neighbours: at first the router,
+// with the Internet above its WAN port and what is on its LAN ports below. A tap on a neighbour
+// moves the scheme to it, with what it hangs off above it and the way back to the router on top
+// (Path.tsx); a tap on the item in focus opens its sheet, and a tap on a device the device's. A
+// neighbour's own neighbours fold away (+N) and unfold in place. Filters above it (Filters.tsx) pick
+// which known devices it draws.
 //
-// The Router's row shows the Settings tab (pages/settings/SettingsTab.tsx), where the owner restarts,
-// saves, restores, installs or resets the router. In this build switches and access points show only
-// as reachable: the speed test and the links between them wait for adoption, and nothing opens from
-// their rows.
-import { useId } from 'react'
-import type { Infrastructure, Wan } from '../../api/client'
+// What today's list said stays: the Internet, the router and each switch and access point have a dot
+// before their names that says whether they are reachable, live (the Internet while the WAN's lease
+// reaches it, the router while this page reaches it, the rest while the appliance sees them). While
+// this page can't reach the appliance nothing else can be known, so the other dots turn grey.
+import { useMemo, useState } from 'react'
+import type { Wan } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
+import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
-import { ICON } from '../../infrastructure/InfrastructureRow'
-import { ReachableRow, type Reach } from './ReachableRow'
+import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
+import { useOpenSheet } from '../../ui/sheets'
+import { Filters } from './Filters'
+import { Path } from './Path'
+import type { Reach } from './ReachDot'
+import { Scheme } from './Scheme'
+import { EVERY_DEVICE, index, pathTo, ROUTER, scheme, type Filter, type Node } from './scheme'
 import { WifiCard } from './WifiCard'
 
+const ROUTER_KEY = `item:${ROUTER}`
+
 export function NetworkTab({ go }: TabProps) {
-  const heading = useId()
   const wan = useLive('wans')?.[0]
   const infrastructure = useLive('infrastructure')
+  const links = useLive('links')
+  const devices = useLive('devices')
   const wifi = useLive('wifi')?.[0]
   const reached = useReachable()
+  const openSheet = useOpenSheet()
+  const [filter, setFilter] = useState<Filter>(EVERY_DEVICE)
+  const [focusKey, setFocus] = useState(ROUTER_KEY)
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
+
+  const root = useMemo(() => infrastructure && links && devices && scheme(infrastructure, links, devices, filter), [infrastructure, links, devices, filter])
+  const all = useMemo(() => root && index(root), [root])
+  // An item that left the scheme (no longer trusted, say) takes the scheme back to the router.
+  const focus = all?.get(focusKey) ?? all?.get(ROUTER_KEY)
+
   const known = (reach: Reach): Reach => (reached ? reach : 'unknown')
-  const listed = (infrastructure ?? []).filter(isListed)
+  const reach = (node: Node): Reach => (node.key === ROUTER_KEY ? state(reached) : known(state(node.online)))
+  const fold = (node: Node) =>
+    setOpen((open) => {
+      const next = new Set(open)
+      if (!next.delete(node.key)) next.add(node.key)
+      return next
+    })
+  const openItem = (node: Node) => openSheet((sheet) => <InfrastructureSheet id={node.id} onSettings={node.key === ROUTER_KEY ? () => go('settings') : undefined} {...sheet} />)
+  const openDevice = (node: Node) => openSheet((sheet) => <DeviceSheet id={node.id} {...sheet} />)
 
   return (
     <div>
-      <h1 id={heading} className="mt-6 mb-3 text-2xl font-bold">Network</h1>
+      <h1 className="mt-6 mb-3 text-2xl font-bold">Network</h1>
+      <Filters filter={filter} onChange={setFilter} />
       {/* Nothing until the appliance has said. */}
-      {wan && infrastructure && (
-        <ul aria-labelledby={heading} className="divide-y divide-slate-100 rounded-2xl bg-white px-3 py-1 shadow-sm">
-          <ReachableRow icon="🌐" name="Internet" reach={known(internet(wan))} />
-          <ReachableRow icon="📦" name="Router" reach={reach(reached)} onOpen={() => go('settings')} />
-          {listed.map((item) => (
-            <ReachableRow key={item.id} icon={ICON[item.spec.kind]} name={item.spec.name} reach={known(reach(item.status.online))} />
-          ))}
-        </ul>
+      {wan && all && focus && (
+        <>
+          <Path path={pathTo(all, focus.node.key)} onMove={(node) => setFocus(node.key)} />
+          <Scheme
+            focus={focus.node}
+            up={focus.up}
+            open={open}
+            internet={known(internet(wan))}
+            reach={reach}
+            onItem={openItem}
+            onMove={(node) => setFocus(node.key)}
+            onDevice={openDevice}
+            onFold={fold}
+          />
+        </>
       )}
       {wifi && <WifiCard wifi={wifi} />}
     </div>
   )
 }
 
-/** A switch or an access point the tab lists: one the owner trusted, unless it is in the Black hole. */
-const isListed = (item: Infrastructure) => item.spec.trusted && item.spec.group !== 'black_hole'
-
 /** Whether the internet is reachable: the WAN has a lease, and the internet comes through it. */
 function internet(wan: Wan): Reach {
   if (wan.status.checking) return 'unknown'
-  return reach(!!wan.status.lease && wan.status.internet)
+  return state(!!wan.status.lease && wan.status.internet)
 }
 
-const reach = (reachable: boolean): Reach => (reachable ? 'reachable' : 'unreachable')
+const state = (reachable: boolean): Reach => (reachable ? 'reachable' : 'unreachable')

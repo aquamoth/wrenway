@@ -1,6 +1,6 @@
 // The Settings tab, last in the tab bar (⚙️): the appliance itself, which the owner restarts, saves,
 // restores or returns to first boot here (docs/design/first-boot.md: Factory reset, and The
-// configuration file). The Network tab's Router row shows it too.
+// configuration file). The router's sheet on the Network tab shows it too.
 //
 // One page that scrolls as a whole, with no action bar of its own (#128):
 //

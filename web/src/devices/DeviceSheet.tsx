@@ -8,7 +8,7 @@
 // On first boot's Devices step (`firstBoot`, grown from the device sheet on
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
 // and places it in a group, with Done to dismiss it.
-import { api, MAX_NAME, type Device } from '../api/client'
+import { api, MAX_NAME, type Device, type Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
 import type { SheetProps } from '../ui/sheets'
@@ -18,6 +18,7 @@ import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
+import { DEVICE_ICON } from './icon'
 import { GroupChooser } from './GroupChooser'
 
 export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps & { id: string; firstBoot?: boolean }) {
@@ -54,7 +55,7 @@ function DeviceHead({ device }: { device: Device }) {
   const rename = async (name: string) => !(await write(api.PATCH('/api/v1/devices/{id}', { params: { path: { id: device.id } }, body: { spec: { name } } }), IN_PLACE)).refusal
   return (
     <div className="flex items-center gap-3">
-      <span className="text-4xl" aria-hidden="true">❔</span>
+      <span className="text-4xl" aria-hidden="true">{DEVICE_ICON}</span>
       <InlineField label="Name" value={device.spec.name} save={rename} maxLength={MAX_NAME} className="min-w-0 flex-1" />
     </div>
   )
@@ -67,10 +68,13 @@ function DeviceNotice({ group }: { group: string }) {
   return <p className={cx('mt-4 rounded-2xl p-4 text-sm', forDevice.note)}>{forDevice.text}</p>
 }
 
-/** What the appliance knows about the device. */
+/** What the appliance knows about the device: where it joins the network (its attachment point) and how strongly it is kept apart there (its separation). */
 function DeviceDetails({ device }: { device: Device }) {
+  const infrastructure = useLive('infrastructure')
   const rows: [string, string][] = [
     ['Right now', device.status.online ? 'Online' : 'Offline'],
+    ['Attachment point', attachment(device, infrastructure ?? [])],
+    ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
     ['Address', device.status.ip_address ?? '—'],
     ['Hardware address', device.status.hardware_addresses.join(', ')],
   ]
@@ -86,4 +90,16 @@ function DeviceDetails({ device }: { device: Device }) {
       </div>
     </Section>
   )
+}
+
+const SEPARATION = { strong: 'Strong', weak: 'Weak', unknown: '—' }
+
+/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told. */
+function attachment(device: Device, infrastructure: Infrastructure[]): string {
+  const point = device.status.attachment_point
+  if (!point) return '—'
+  const item = infrastructure.find((i) => i.id === point.item)
+  const name = item?.spec.name ?? point.item
+  if (point.port) return `${name}, port ${point.port}`
+  return item?.spec.kind === 'access_point' ? `${name}, Wi-Fi` : name
 }

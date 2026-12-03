@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import type { Device, Infrastructure } from '../../api/client'
+import { EVERY_DEVICE, index, pathTo, scheme, type Link, type Node } from './scheme'
+
+// A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
+// (reported) on port 3, an inferred switch on port 4 with a laptop behind it, the attic access point
+// on port 5 of the hall switch with a phone on its Wi-Fi, a printer on port 2 of the hall switch, a
+// shed switch the owner trusted that no link reaches, a switch nobody trusted, and a tablet not heard
+// on any port since the box restarted.
+
+const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
+  id,
+  spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, group: null, ...extra },
+  status: { adoptable: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1 })) },
+})
+const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
+  id: `${near[0]}:${near[1]}`,
+  status: { ends: [{ item: near[0], port: near[1] }, { item: far[0], port: far[1] }], source: 'lldp', confirmed: false, speed_mbps: speed ?? null },
+})
+const device = (id: string, name: string, group: string, online: boolean, at?: [string, number | null]): Device => ({
+  id,
+  spec: { name, group, paused: false },
+  status: {
+    online,
+    first_seen: '2030-01-07T21:00:00Z',
+    last_seen: '2030-01-07T21:00:00Z',
+    hardware_addresses: [`02:00:00:00:00:0${id}`],
+    this_device: false,
+    attachment_point: at ? { item: at[0], port: at[1] } : null,
+    link_speed_mbps: at?.[0] === 'appliance' ? 1000 : null,
+  },
+})
+
+const infrastructure = [
+  infra('1', 'switch', 'Hall switch', {}, [1, 2, 3, 4, 5, 6, 7, 8]),
+  infra('2', 'access_point', 'Attic AP'),
+  infra('3', 'switch', 'Shed switch'),
+  infra('4', 'switch', 'Spare switch', { trusted: false }),
+  infra('appliance', 'appliance', 'Router', {}, [1, 2, 3, 4, 5]),
+  infra('inferred-appliance-4', 'inferred_switch', 'Inferred switch on port 4'),
+]
+const links = [link(['appliance', 3], ['1', 8], 1000), link(['appliance', 4], ['inferred-appliance-4', null], 100), link(['1', 5], ['2', 1])]
+const devices = [
+  device('1', 'desktop', 'home', true, ['appliance', 2]),
+  device('2', 'laptop', 'home', false, ['inferred-appliance-4', null]),
+  device('3', 'phone', 'visitors', true, ['2', null]),
+  device('4', 'printer', 'untrusted', true, ['1', 2]),
+  device('5', 'tablet', 'home', false),
+]
+
+/** Each item's children as `name@port`, `name~` on Wi-Fi, `name` on no port. */
+const shape = (node: Node): Record<string, string[]> => {
+  const out: Record<string, string[]> = {}
+  for (const { node: n } of index(node).values()) if (n.children.length) out[n.name] = n.children.map((a) => `${a.item.name}${a.wifi ? '~' : a.port !== undefined ? `@${a.port}` : ''}`)
+  return out
+}
+
+describe('the scheme’s tree', () => {
+  it('hangs each item off its link’s nearer end and each device off its attachment point, in port order', () => {
+    const root = scheme(infrastructure, links, devices, EVERY_DEVICE)!
+    expect(shape(root)).toEqual({
+      Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'tablet'],
+      'Hall switch': ['printer@2', 'Attic AP@5'],
+      'Attic AP': ['phone~'],
+      'Inferred switch on port 4': ['laptop'],
+    })
+    const all = index(root)
+    const hall = all.get('item:1')!
+    expect(hall.up?.attach).toMatchObject({ port: 3, uplink: 8, speed: 1000 })
+    expect(pathTo(all, 'device:3').map((n) => n.name)).toEqual(['Router', 'Hall switch', 'Attic AP', 'phone'])
+    // A device and an item of infrastructure may share an id; the tree tells them apart.
+    expect(all.get('device:1')?.node.name).toBe('desktop')
+    expect(all.get('item:1')?.node.name).toBe('Hall switch')
+  })
+
+  it('draws only online or only offline devices, and hides an access group’s, but keeps every switch and access point', () => {
+    const online = scheme(infrastructure, links, devices, { show: 'online', hidden: new Set() })!
+    expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
+    const offline = scheme(infrastructure, links, devices, { show: 'offline', hidden: new Set(['home']) })!
+    expect(shape(offline)).toEqual({ Router: ['Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch'], 'Hall switch': ['Attic AP@5'] })
+  })
+
+  it('has no tree until the appliance lists itself', () => {
+    expect(scheme(infrastructure.filter((i) => i.id !== 'appliance'), links, devices, EVERY_DEVICE)).toBeUndefined()
+  })
+})

@@ -1,4 +1,4 @@
-// The Settings tab at phone width, last in the tab bar (the Network tab's Router row shows it too):
+// The Settings tab at phone width, last in the tab bar (the router's sheet on the Network tab shows it too):
 // one page, the everyday rows first and the danger zone last, each row opening its action's sheet.
 // Restart asks once and reboots the box keeping everything; the factory reset in the danger zone says
 // what is lost, takes the admin password again, erases everything and powers the box off. On its next
