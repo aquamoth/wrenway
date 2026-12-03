@@ -330,7 +330,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         rules,
         firewall,
         shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
-        dnsmasq: dnsmasq::config(&lan, &groups, &vlans),
+        dnsmasq: dnsmasq::config(&lan, &groups, &vlans, dnsmasq::Leases::of(&desired.dhcp)?),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
         sysctls: sysctls(ports, &lan_side),
     })
@@ -400,7 +400,7 @@ pub(crate) mod tests {
                 groups: vec![],
                 trunks: vec![],
             },
-            dhcp: Dhcp { ports: served.to_vec(), groups: vec![] },
+            dhcp: Dhcp { ports: served.to_vec(), ..Dhcp::default() },
             reachability: None,
             internet_off: BTreeSet::new(),
             rate_limits: None,

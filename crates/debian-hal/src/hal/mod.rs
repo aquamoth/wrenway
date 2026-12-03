@@ -16,7 +16,9 @@
 //! and the DNS servers the WAN lease names, which the HAL sees each time it looks upstream.
 //!
 //! A new LAN subnet takes the devices cabled to the box along: the call that moves the LAN under
-//! dnsmasq ends by dropping the served ports' links for a moment ([`DebianHal::bounce`]).
+//! dnsmasq ends by dropping the served ports' links for a moment ([`DebianHal::bounce`]). A device
+//! that moved to another access group alone on a port has that port's link dropped at the core's
+//! call ([`DebianHal::bounce_port`]).
 //!
 //! The ports are found again each time the HAL renders or looks upstream ([`DebianHal::ports`]):
 //! the handshake names every port in the table, plugged in or not, and a NIC unplugged and plugged
@@ -91,7 +93,7 @@ pub struct DebianHal {
     /// The ports as the HAL last found them, each with the name its interface last had.
     ports: std::sync::Mutex<Vec<Port>>,
     clock: Clock,
-    areas: Mutex<Areas>,
+    areas: Arc<Mutex<Areas>>,
     observations: Arc<Observations>,
     /// The offers from another router that the probe heard on the ports it asks on.
     heard: std::sync::Mutex<Heard>,
@@ -124,7 +126,7 @@ impl DebianHal {
             sysfs,
             ports: std::sync::Mutex::new(ports),
             clock: Clock::default(),
-            areas: Mutex::default(),
+            areas: Arc::default(),
             observations: Arc::default(),
             heard: std::sync::Mutex::default(),
             listening: std::sync::Mutex::default(),
@@ -256,11 +258,18 @@ impl Hal for DebianHal {
     /// The DHCP area's ports form the LAN bridge, and dnsmasq serves the bridge from the rest of the
     /// LAN subnet. Both wait for the networks area, which holds the subnet.
     async fn apply_dhcp(&self, desired: Dhcp) -> Result<(), HalError> {
+        render::dnsmasq::Leases::of(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.dhcp = Some(desired);
         self.converge(&mut areas, &WITH_THE_NETWORKS).await?;
         self.bounce(&mut areas).await;
         Ok(())
+    }
+
+    /// Drops the link of a served port for 2 seconds ([`DebianHal::bounce_port`]), answering once it
+    /// is down.
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
+        DebianHal::bounce_port(self, port).await
     }
 
     /// Turns the internet of each group listed off, and of every other group on, in the firewall it

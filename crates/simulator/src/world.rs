@@ -71,6 +71,9 @@ struct Inner {
     snmp: Vec<(Answering, tokio::task::JoinHandle<()>)>,
     /// How many times the box restarted since the simulator started (`reboot`).
     reboots: u32,
+    /// Every port the core had the box drop the link of (`bounce_port`), in order, since the simulator
+    /// started.
+    bounced: Vec<u32>,
     /// How long ago the box booted: this much when `booted` was, and it runs on from there.
     since_boot: (SignedDuration, Instant),
     /// Every hardware address the HAL heard since the box booted, in the order it first did, with the
@@ -100,6 +103,7 @@ impl Default for Inner {
             browsers: BTreeMap::new(),
             snmp: Vec::new(),
             reboots: 0,
+            bounced: Vec::new(),
             since_boot: (SignedDuration::ZERO, Instant::now()),
             heard: Vec::new(),
             speeds: BTreeMap::new(),
@@ -438,6 +442,23 @@ impl World {
 
     pub fn handed_dhcp(&self, desired: Dhcp) {
         self.lock().areas.dhcp = Some(desired);
+    }
+
+    /// The core asked the box to drop the link of `port` for a moment. Refused unless the DHCP area
+    /// the core last handed serves it. A simulated device keeps its lease: it is only recorded.
+    pub fn bounce_port(&self, port: u32) -> Result<(), String> {
+        let mut inner = self.lock();
+        let served = inner.areas.dhcp.as_ref().is_some_and(|dhcp| dhcp.ports.contains(&port));
+        if !served {
+            return Err(format!("port {port} isn't served, so its link isn't dropped"));
+        }
+        inner.bounced.push(port);
+        Ok(())
+    }
+
+    /// Every port the core had the box drop the link of, in order, since the simulator started.
+    pub fn bounced(&self) -> Vec<u32> {
+        self.lock().bounced.clone()
     }
 
     pub fn handed_internet_off(&self, desired: InternetOff) {

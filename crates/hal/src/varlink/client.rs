@@ -183,6 +183,11 @@ impl Hal for VarlinkHal {
         Ok(())
     }
 
+    async fn bounce_port(&self, port: u32) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.BouncePort", names::NETWORKS), json!({ "port": port })).await?;
+        Ok(())
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::INTERNET_OFF), json!({ "desired": desired })).await?;
         Ok(())

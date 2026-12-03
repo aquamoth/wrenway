@@ -21,7 +21,7 @@ async fn a_factory_reset_erases_the_leases_so_a_hal_started_again_reports_none()
     })
     .await
     .unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![2], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
     bed.ask_for_address(&tablet).await.expect("the tablet gets an address");
     core.heard(0, Duration::from_secs(10), |o| o.lease.is_some()).await.expect("the core hears its lease");
 

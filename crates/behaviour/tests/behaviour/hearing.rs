@@ -48,7 +48,7 @@ async fn the_box() -> (Testbed, Core) {
     })
     .await
     .unwrap();
-    core.apply_dhcp(Dhcp { ports: vec![1, 2, 3], groups: vec![] }).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![1, 2, 3], ..Dhcp::default() }).await.unwrap();
     (bed, core)
 }
 

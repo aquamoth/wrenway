@@ -1,0 +1,215 @@
+//! Moves: a device moved to another access group gets an address in its new group's subnet by
+//! itself. Behind a switch, the DHCP server refuses to renew its old group's address, so it asks
+//! again at its next renewal and its link never goes down; alone on a port, the core has the HAL
+//! drop that port's link for a moment, and it asks again at once, while a port with others behind
+//! it stays up. Whatever the address, the new group's rules apply at once, by the device's hardware
+//! address. The leases last as long as the DHCP area says.
+
+use std::{
+    net::Ipv4Addr,
+    time::{Duration, Instant},
+};
+
+use wrenway_behaviour::{Client, Core, Probe, Testbed};
+use wrenway_hal::{AccessGroup, Dhcp, DhcpGroup, Hal, Networks, Reachability};
+
+use crate::networks::LAN;
+
+/// The box's address in Home's subnet, `192.168.42.0/24`.
+const HOME: &str = "192.168.42.1";
+
+/// The box's address in Visitors' subnet, `192.168.43.0/24`.
+const VISITORS: &str = "192.168.43.1";
+
+const TABLET: &str = "02:00:00:00:00:01";
+const LAPTOP: &str = "02:00:00:00:00:02";
+const PRINTER: &str = "02:00:00:00:00:03";
+
+/// How long a lease lasts on a group subnet, and on the LAN subnet, as the core hands them.
+const GROUP_LEASE: u32 = 600;
+const LAN_LEASE: u32 = 120;
+
+/// The LAN subnet, and Home's and Visitors' subnets with their VLANs, with the WAN on port 1 and no
+/// trunk.
+fn networks() -> Networks {
+    crate::group_subnets::networks()
+}
+
+/// Ports 2 and 3 served, with these devices served from Home's and Visitors' subnets, and the
+/// leases the core hands.
+fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
+    let group = |id: &str, devices: &[&str]| DhcpGroup {
+        id: id.into(),
+        devices: devices.iter().map(|d| d.to_string()).collect(),
+    };
+    Dhcp {
+        ports: vec![2, 3],
+        groups: vec![group("home", home), group("visitors", visitors)],
+        lan_lease_seconds: Some(LAN_LEASE),
+        group_lease_seconds: Some(GROUP_LEASE),
+    }
+}
+
+/// Home reaches itself and Visitors; Visitors reach nobody, and are the default group. The devices
+/// in `paused` are paused.
+fn reachability(home: &[&str], visitors: &[&str], paused: &[&str]) -> Reachability {
+    let group = |id: &str, devices: &[&str], reaches: &[&str]| AccessGroup {
+        id: id.into(),
+        devices: devices.iter().map(|d| d.to_string()).collect(),
+        reaches: reaches.iter().map(|r| r.to_string()).collect(),
+        internet: true,
+        management: true,
+        captive: false,
+    };
+    Reachability {
+        groups: vec![group("home", home, &["home", "visitors"]), group("visitors", visitors, &[])],
+        default_group: "visitors".into(),
+        black_hole: vec![],
+        paused: paused.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+/// Whether `address` is in the /24 the box's `appliance` address is in, and isn't the box's own.
+fn in_subnet_of(address: &str, appliance: &str) -> bool {
+    let (address, appliance): (Ipv4Addr, Ipv4Addr) = (address.parse().unwrap(), appliance.parse().unwrap());
+    address.octets()[..3] == appliance.octets()[..3] && address != appliance
+}
+
+/// The core's end, with the group subnets, `home` in Home and nobody in Visitors, and every area
+/// handed.
+async fn the_box(bed: &Testbed, home: &[&str]) -> Core {
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks()).await.expect("the networks area converges with the group subnets");
+    core.apply_reachability(reachability(home, &[], &[])).await.unwrap();
+    core.apply_dhcp(dhcp(home, &[])).await.expect("the DHCP area converges with its lease times");
+    core
+}
+
+/// Moves `device` from Home to Visitors, as the core hands it: its rules first, then the DHCP area.
+async fn move_to_visitors(core: &Core, home: &[&str], device: &str, paused: &[&str]) {
+    core.apply_reachability(reachability(home, &[device], paused)).await.unwrap();
+    core.apply_dhcp(dhcp(home, &[device])).await.unwrap();
+}
+
+/// The lease `client` keeps once it is in the subnet the box's `appliance` address is in, waiting
+/// up to `within`.
+async fn lease_in(bed: &Testbed, client: &Client, appliance: &str, within: Duration) -> Option<(String, u32)> {
+    let deadline = Instant::now() + within;
+    loop {
+        let lease = bed.lease(client).await;
+        if lease.as_ref().is_some_and(|(address, _)| in_subnet_of(address, appliance)) {
+            return lease;
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// The address `client`, which follows its link, holds once it is in the subnet the box's
+/// `appliance` address is in, waiting up to `within`.
+async fn address_in(bed: &Testbed, client: &Client, appliance: &str, within: Duration) -> Option<String> {
+    let deadline = Instant::now() + within;
+    loop {
+        let address = bed.address(client).await;
+        if address.as_deref().is_some_and(|address| in_subnet_of(address, appliance)) {
+            return address;
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_laptop_moved_behind_a_plain_switch_gets_its_new_groups_address_at_its_next_renewal_with_its_link_up() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    let core = the_box(&bed, &[LAPTOP]).await;
+    bed.keep_lease(&laptop).await;
+    let (before, lasts) =
+        lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("a lease in Home's subnet");
+
+    move_to_visitors(&core, &[], LAPTOP, &[]).await;
+    bed.renew(&laptop).await;
+    let after = lease_in(&bed, &laptop, VISITORS, Duration::from_secs(20)).await;
+
+    assert_eq!(lasts, GROUP_LEASE, "a lease on a group subnet lasts as long as the DHCP area says");
+    let (after, _) = after.unwrap_or_else(|| panic!("the laptop never left {before} for Visitors' subnet"));
+    assert!(in_subnet_of(&after, VISITORS), "{after}");
+    assert_eq!(bed.link_drops(&laptop).await, 0, "its link never went down");
+}
+
+#[tokio::test]
+async fn a_device_holding_a_lan_address_once_served_from_its_groups_subnet_is_refused_it_at_renewal() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    // Before Activate the core serves nobody from a group subnet.
+    let core = the_box(&bed, &[]).await;
+    bed.keep_lease(&laptop).await;
+    let (_, lasts) = lease_in(&bed, &laptop, LAN, Duration::from_secs(15)).await.expect("a lease in the LAN subnet");
+
+    core.apply_dhcp(dhcp(&[LAPTOP], &[])).await.unwrap();
+    bed.renew(&laptop).await;
+
+    assert_eq!(lasts, LAN_LEASE);
+    assert!(lease_in(&bed, &laptop, HOME, Duration::from_secs(20)).await.is_some(), "it moved into Home's subnet");
+}
+
+#[tokio::test]
+async fn a_tablet_alone_on_a_port_gets_its_new_address_within_seconds_and_a_port_with_two_devices_stays_up() {
+    let bed = Testbed::start().await;
+    let tablet = bed.plug_dhcp_client_that_follows_its_link(2, "tablet", TABLET).await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    let printer = bed.plug_dhcp_client_into(&switch, "printer", PRINTER).await;
+    let everyone = [TABLET, LAPTOP, PRINTER];
+    let core = the_box(&bed, &everyone).await;
+    bed.keep_lease(&laptop).await;
+    bed.keep_lease(&printer).await;
+    bed.watch_uplink(&switch).await;
+    assert!(address_in(&bed, &tablet, HOME, Duration::from_secs(15)).await.is_some(), "the tablet is in Home");
+    let laptops = lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("the laptop is in Home");
+    lease_in(&bed, &printer, HOME, Duration::from_secs(15)).await.expect("the printer is in Home");
+
+    // The tablet moves to Visitors: the core bounces its port, never the switch's.
+    move_to_visitors(&core, &[LAPTOP, PRINTER], TABLET, &[]).await;
+    let moved = Instant::now();
+    core.bounce_port(2).await.expect("the tablet's port drops");
+    let tablets = address_in(&bed, &tablet, VISITORS, Duration::from_secs(15)).await;
+    let took = moved.elapsed();
+
+    let tablets = tablets.expect("the tablet got an address in Visitors' subnet");
+    assert!(in_subnet_of(&tablets, VISITORS), "{tablets} after {took:?}");
+    assert_eq!(bed.link_drops(&tablet).await, 1, "its link went down once");
+    assert_eq!(bed.uplink_drops(&switch).await, 0, "the switch's cable stayed up");
+    assert_eq!(bed.lease(&laptop).await, Some(laptops), "the laptop kept its lease");
+    assert!(core.bounce_port(1).await.is_err(), "the WAN's port is never dropped");
+}
+
+#[tokio::test]
+async fn a_pause_on_a_moved_device_takes_effect_at_once_while_it_still_holds_its_old_groups_address() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    let core = the_box(&bed, &[LAPTOP]).await;
+    bed.keep_lease(&laptop).await;
+    let (laptops, _) = lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("the laptop is in Home");
+    // The box's DNS and its management (nobody serves it here: a refusal is an answer).
+    let probes = [(&laptop, Probe::Dns(HOME.into())), (&laptop, Probe::Tcp(format!("{HOME}:443")))];
+    let before = bed.answered(&probes).await;
+
+    // Moved to Visitors and paused there: it hasn't renewed, so it keeps Home's address.
+    move_to_visitors(&core, &[], LAPTOP, &[LAPTOP]).await;
+    let after = bed.answered(&probes).await;
+    let still = bed.lease(&laptop).await.map(|(address, _)| address);
+
+    assert_eq!(before, [true, true], "in Home it reached the box's DNS and management");
+    assert_eq!(still, Some(laptops), "it still holds Home's address");
+    assert_eq!(after, [false, false], "paused, it reaches nothing at once, whatever its address");
+}

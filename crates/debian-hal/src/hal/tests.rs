@@ -46,7 +46,7 @@ async fn a_networks_area_the_hal_cant_carry_is_refused_and_the_last_one_stands()
 
 #[tokio::test]
 async fn the_dhcp_areas_ports_wait_for_the_networks_area_and_change_nothing_before_it() {
-    assert_eq!(hal().apply_dhcp(Dhcp { ports: vec![1, 2], groups: vec![] }).await, Ok(()));
+    assert_eq!(hal().apply_dhcp(Dhcp { ports: vec![1, 2], ..Dhcp::default() }).await, Ok(()));
 }
 
 #[tokio::test]

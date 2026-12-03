@@ -16,6 +16,7 @@ mod group_vlans;
 mod hearing;
 mod internet_off;
 mod live;
+mod moves;
 mod networks;
 mod observations;
 mod port_speed;

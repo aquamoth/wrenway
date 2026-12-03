@@ -8,11 +8,12 @@
 //! D-Bus (`enable-dbus`) instead of a script, and the leases are kept at Debian's path on `/var`, so
 //! they survive a reboot.
 //!
-//! It serves the rest of the LAN subnet, around the appliance's own address, with dnsmasq's normal
-//! lease time (an hour). It names the appliance as the router and the DNS server, at its address in
-//! the subnet a device is served from (`0.0.0.0`, which dnsmasq takes for its own address there).
-//! It is authoritative on the LAN, so a device that asks for an address from before a move of the
-//! LAN subnet, or from another network, is told no at once, and asks again.
+//! It serves the rest of the LAN subnet, around the appliance's own address, for as long as the
+//! DHCP area says (dnsmasq's normal hour when it says nothing). It names the appliance as the
+//! router and the DNS server, at its address in the subnet a device is served from (`0.0.0.0`,
+//! which dnsmasq takes for its own address there). It is authoritative on the LAN, so a device that
+//! asks for an address from before a move of the LAN subnet, or from another network, is told no at
+//! once, and asks again.
 //!
 //! **The group subnets** share the bridge with the LAN subnet, each a secondary address of it, so one
 //! dnsmasq serves them all and picks the range by tags (dnsmasq(8), "The tag system"): each device
@@ -29,6 +30,12 @@
 //! dnsmasq reads the configuration only when it starts, so the group subnets and VLANs, which
 //! change seldom, restart it; the hosts file, which changes with every move between groups, it reads
 //! again on SIGHUP.
+//!
+//! **A device that moved is told no** when it asks to renew an address it may no longer have: each
+//! range is only for its tag, so dnsmasq finds no range of the device's for its old address and
+//! sends a DHCPNAK ("wrong network"), at once, being authoritative. That holds for a device moved
+//! from one group to another, and for one served from a group subnet that still holds an address
+//! from the LAN subnet (`tag:!known`). It then asks again and gets one where it is served now.
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 
@@ -56,9 +63,36 @@ pub const UNIT: &str = "wrenway-dnsmasq.service";
 /// subnet, never from the LAN subnet.
 const KNOWN: &str = "known";
 
+/// How long dnsmasq's leases last, in seconds: on the LAN subnet and on a group subnet. `None`
+/// leaves it to dnsmasq (an hour).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Leases {
+    pub lan: Option<u32>,
+    pub group: Option<u32>,
+}
+
+/// The shortest lease dnsmasq hands out, in seconds.
+pub const SHORTEST_LEASE: u32 = 120;
+
+impl Leases {
+    /// The lease times the DHCP area names. Refuses one shorter than dnsmasq hands out
+    /// ([`SHORTEST_LEASE`]).
+    pub fn of(dhcp: &Dhcp) -> Result<Leases, String> {
+        for (subnet, seconds) in
+            [("the LAN subnet", dhcp.lan_lease_seconds), ("a group subnet", dhcp.group_lease_seconds)]
+        {
+            if let Some(seconds) = seconds.filter(|s| *s < SHORTEST_LEASE) {
+                return Err(format!("a lease of {seconds} s on {subnet} is shorter than {SHORTEST_LEASE} s"));
+            }
+        }
+        Ok(Leases { lan: dhcp.lan_lease_seconds, group: dhcp.group_lease_seconds })
+    }
+}
+
 /// The configuration for the LAN at `lan` (a prefix from 1 to 30, as the renderer checks first),
-/// the group subnets in `groups` and the group VLANs in `vlans`, each with its group's id.
-pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)]) -> String {
+/// the group subnets in `groups` and the group VLANs in `vlans`, each with its group's id, with
+/// leases lasting `leases` (a group VLAN's as its group subnet's).
+pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)], leases: Leases) -> String {
     let mut text = String::from(
         "# Written by the Wrenway HAL: the DHCP server on the LAN bridge and the group VLANs. Anything\n\
          # else here is drift, which the HAL puts back.\n",
@@ -68,18 +102,18 @@ pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)]) -> 
         text.push_str(&format!("interface={}\n", vlan_interface(vlan.id)));
     }
     // The LAN subnet, only for a device the hosts file doesn't name.
-    for range in ranges(lan) {
+    for range in ranges(lan, leases.lan) {
         text.push_str(&format!("dhcp-range=tag:!{KNOWN},{range}\n"));
     }
     // The appliance, at its address in the subnet the device is served from.
     text.push_str("dhcp-option=option:router,0.0.0.0\ndhcp-option=option:dns-server,0.0.0.0\n");
     for (id, group) in groups {
-        for range in ranges(group) {
+        for range in ranges(group, leases.group) {
             text.push_str(&format!("dhcp-range=tag:{},{range}\n", tag(id)));
         }
     }
     for (_, vlan) in vlans {
-        for range in ranges(&vlan.address) {
+        for range in ranges(&vlan.address, leases.group) {
             text.push_str(&format!("dhcp-range=tag:{},{range}\n", vlan_interface(vlan.id)));
         }
     }
@@ -94,8 +128,8 @@ pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)]) -> 
 }
 
 /// The rest of the subnet `lan` is the appliance's address in: before that address, and after it,
-/// each as `first,last,netmask`.
-fn ranges(lan: &Lan) -> Vec<String> {
+/// each as `first,last,netmask`, and `,seconds` when a lease lasts `lease`.
+fn ranges(lan: &Lan, lease: Option<u32>) -> Vec<String> {
     let mask = u32::MAX << (32 - lan.prefix);
     let network = u32::from(lan.address) & mask;
     let (first, last) = (network + 1, (network | !mask) - 1);
@@ -104,7 +138,10 @@ fn ranges(lan: &Lan) -> Vec<String> {
     [(first, me.saturating_sub(1)), (me.saturating_add(1), last)]
         .into_iter()
         .filter(|(from, to)| from <= to)
-        .map(|(from, to)| format!("{},{},{netmask}", Ipv4Addr::from(from), Ipv4Addr::from(to)))
+        .map(|(from, to)| {
+            let lease = lease.map(|seconds| format!(",{seconds}")).unwrap_or_default();
+            format!("{},{},{netmask}{lease}", Ipv4Addr::from(from), Ipv4Addr::from(to))
+        })
         .collect()
 }
 
@@ -162,13 +199,18 @@ pub fn host_lines(text: &str) -> Vec<&str> {
 /// from the LAN subnet is another, which it is whenever the subnet or the appliance's address in it
 /// is. A lease from before then names addresses a device can no longer use. With no file before,
 /// dnsmasq has served nobody since the box booted, so nothing moves. The group subnets and VLANs
-/// aren't the LAN: a new one moves nobody, since nobody was served from it.
+/// aren't the LAN: a new one moves nobody, since nobody was served from it. Nor does a new lease
+/// time: a device keeps its address.
 pub fn moves(on_disk: Option<&str>, rendered: &str) -> bool {
     let lan = |text: &str| -> Vec<String> {
         settings(text)
             .into_iter()
             .filter(|(key, value)| key == "dhcp-range" && (value.starts_with("tag:!") || !value.starts_with("tag:")))
-            .map(|(_, value)| value.strip_prefix(&format!("tag:!{KNOWN},")).map(str::to_string).unwrap_or(value))
+            .map(|(_, value)| {
+                let value = value.strip_prefix(&format!("tag:!{KNOWN},")).map(str::to_string).unwrap_or(value);
+                // first,last,netmask, without the lease time after them.
+                value.split(',').take(3).collect::<Vec<_>>().join(",")
+            })
             .collect()
     };
     on_disk.is_some_and(|before| lan(before) != lan(rendered))
@@ -183,7 +225,7 @@ mod tests {
     }
 
     fn lan(address: &str, prefix: u8) -> String {
-        config(&subnet(address, prefix), &[], &[])
+        config(&subnet(address, prefix), &[], &[], Leases::default())
     }
 
     /// The LAN at 192.168.37.1, with Home's subnet at 192.168.42.0/24 and Visitors' at 192.168.43.0/24, and
@@ -192,7 +234,7 @@ mod tests {
         let groups =
             [("home".to_string(), subnet("192.168.42.1", 24)), ("visitors".to_string(), subnet("192.168.43.1", 24))];
         let vlans = [("home".to_string(), Vlan { id: 10, address: subnet("192.168.42.1", 24) })];
-        config(&subnet("192.168.37.1", 24), &groups, &vlans)
+        config(&subnet("192.168.37.1", 24), &groups, &vlans, Leases::default())
     }
 
     fn values<'a>(settings: &'a [(String, String)], key: &str) -> Vec<&'a str> {
@@ -272,6 +314,42 @@ mod tests {
         assert_eq!(values(&settings, "dhcp-hostsfile"), ["/run/wrenway-hal/dnsmasq.hosts"]);
     }
 
+    #[test]
+    fn leases_last_as_long_as_the_dhcp_area_says_on_the_lan_subnet_and_on_each_group_subnet() {
+        let groups = [("home".to_string(), subnet("192.168.42.1", 24))];
+        let written = config(&subnet("192.168.37.1", 24), &groups, &[], Leases { lan: Some(120), group: Some(600) });
+
+        assert_eq!(
+            values(&settings(&written), "dhcp-range"),
+            [
+                "tag:!known,192.168.37.2,192.168.37.254,255.255.255.0,120",
+                "tag:group-home,192.168.42.2,192.168.42.254,255.255.255.0,600",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lease_shorter_than_dnsmasq_hands_out_is_refused() {
+        let area = |lan, group| Dhcp { lan_lease_seconds: lan, group_lease_seconds: group, ..Dhcp::default() };
+
+        assert_eq!(Leases::of(&area(Some(120), Some(600))), Ok(Leases { lan: Some(120), group: Some(600) }));
+        assert_eq!(Leases::of(&area(None, None)), Ok(Leases::default()));
+        assert!(Leases::of(&area(Some(60), None)).is_err());
+        assert!(Leases::of(&area(None, Some(0))).is_err());
+    }
+
+    #[test]
+    fn a_new_lease_time_moves_nobody() {
+        let before = lan("192.168.37.1", 24);
+        let leasing = config(&subnet("192.168.37.1", 24), &[], &[], Leases { lan: Some(120), group: Some(600) });
+
+        assert!(!moves(Some(&before), &leasing));
+        assert!(moves(
+            Some(&before),
+            &config(&subnet("192.168.38.1", 24), &[], &[], Leases { lan: Some(120), group: None })
+        ));
+    }
+
     fn dhcp(groups: &[(&str, &[&str])]) -> Dhcp {
         let groups = groups
             .iter()
@@ -280,7 +358,7 @@ mod tests {
                 devices: devices.iter().map(|d| d.to_string()).collect(),
             })
             .collect();
-        Dhcp { ports: vec![2], groups }
+        Dhcp { ports: vec![2], groups, ..Dhcp::default() }
     }
 
     #[test]

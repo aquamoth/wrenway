@@ -172,6 +172,37 @@ impl DebianHal {
         }
     }
 
+    /// Drops the link of the served port `number` for [`converge::BOUNCE_FOR`], so that the one
+    /// device cabled to it asks for an address again: the core asks it when that device moved to
+    /// another access group. It answers once the link is down; a task of its own brings it up again
+    /// and waits for networkd to have it configured, holding the areas' lock all along, so the drift
+    /// loop reads nothing back meanwhile and the next call waits. The port stays listened on, as at
+    /// the HAL's own bounce. Refused for a port that isn't served now (the WAN, another router's, an
+    /// unplugged NIC), and before the networks area is handed.
+    pub(super) async fn bounce_port(&self, number: u32) -> Result<(), HalError> {
+        let areas = self.areas.clone().lock_owned().await;
+        let ports = self.ports();
+        let not_served = || HalError::Failed(format!("port {number} isn't served, so its link isn't dropped"));
+        let os = self.render(&areas, &ports).await?.ok_or_else(not_served)?;
+        let link = ports
+            .iter()
+            .find(|p| p.number == number)
+            .and_then(|p| p.interface.clone())
+            .filter(|interface| os.bridge.members.contains(interface))
+            .ok_or_else(not_served)?;
+        let until = Instant::now() + converge::BOUNCE_FOR + listening::CARRIER_BACK_WITHIN;
+        self.listening().bounced([number], until);
+        converge::link_down(&link).await.map_err(failed)?;
+        tokio::spawn(async move {
+            tokio::time::sleep(converge::BOUNCE_FOR).await;
+            if let Err(e) = converge::link_back_up(&os, &link).await {
+                tracing::warn!("bringing {link} up again: {e}");
+            }
+            drop(areas);
+        });
+        Ok(())
+    }
+
     /// The desired state of every area in `areas` on `ports` as they are now, reading from the box
     /// what the areas handed so far leave open (the bridge's ports, the groups whose internet is
     /// off), rendered ([`render::render`]): the OS configuration, once the networks area has been
@@ -195,7 +226,7 @@ impl DebianHal {
             // dnsmasq waits for the DHCP area, so its hosts aren't needed until then.
             None => Dhcp {
                 ports: readback::bridged(&tools::networkd_files().map_err(HalError::Failed)?, ports),
-                groups: vec![],
+                ..Dhcp::default()
             },
         };
         let internet_off = match (internet_off, reachability) {
