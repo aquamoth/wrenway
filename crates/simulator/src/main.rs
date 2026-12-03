@@ -81,6 +81,11 @@ enum Command {
         /// where it is, or is plugged into port 1 when new.
         #[arg(long)]
         port: Option<u32>,
+        /// The switch or access point it is plugged into instead, by its hardware address (one `snmp`
+        /// runs): --port is then that switch's port, and without --port it is on the access point's
+        /// Wi-Fi.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
     },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
@@ -141,6 +146,21 @@ enum Command {
         /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
         #[arg(long)]
         port: Option<u32>,
+        /// The switch or access point it is plugged into instead, by its hardware address (one `snmp`
+        /// runs already): --port is then that switch's port, and without --port it is on the access
+        /// point's Wi-Fi.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+        /// How many Ethernet ports a switch has: 8 unless told.
+        #[arg(long)]
+        ports: Option<u32>,
+        /// A switch's port towards the box: its last unless told.
+        #[arg(long)]
+        uplink: Option<u32>,
+        /// A switch or an access point that doesn't speak LLDP: its neighbours don't hear it, nor it
+        /// them. Its forwarding table still tells who is behind each port.
+        #[arg(long)]
+        no_lldp: bool,
     },
     /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
     /// reports as JSON.
@@ -153,6 +173,10 @@ enum Command {
         /// speed up to it. Left out, the NIC tells none, as a virtual one.
         #[arg(long, value_name = "MBPS")]
         can: Option<u32>,
+        /// A port of the switch with this hardware address (one `snmp` runs) instead of the box's:
+        /// its agent tells the speed from then on. A switch tells no --can.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
     },
     /// A disk is put in the box: an NVMe disk, in the next slot on the board, which the HAL lists while
     /// the box runs live (`run --live`). It prints the disk as JSON.
@@ -260,7 +284,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let says = Says { contract_version, box_id, live };
             serve(cli.socket, cli.control, says, core_https, snmp_port, since_boot).await
         }
-        Command::Snmp { kind, ip_address, hardware_address, name, model, port } => {
+        Command::Snmp { kind, ip_address, hardware_address, name, model, port, on, ports, uplink, no_lldp } => {
             let kind = match kind {
                 SnmpKind::Switch => wrenway_snmp::Kind::Switch,
                 SnmpKind::AccessPoint => wrenway_snmp::Kind::AccessPoint,
@@ -269,17 +293,35 @@ async fn run(cli: Cli) -> Result<(), String> {
             .name();
             let mut conn = control::connect(&cli.control).await?;
             let answered = conn
-                .answer(kind, &ip_address, &hardware_address, &name, &model, port)
+                .answer(
+                    kind,
+                    &ip_address,
+                    &hardware_address,
+                    &name,
+                    &model,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                    ports,
+                    uplink,
+                    Some(!no_lldp),
+                )
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Lease { hardware_address, hostname, port } => {
+        Command::Lease { hardware_address, hostname, port, on } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
-                .lease(&hardware_address, hostname.as_deref(), port)
+                .lease(
+                    &hardware_address,
+                    hostname.as_deref(),
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
@@ -312,10 +354,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut conn = control::connect(&cli.control).await?;
             print_upstream(conn.internet(port, matches!(state, UpOrDown::Up)).await)
         }
-        Command::Speed { port, speed, can } => {
+        Command::Speed { port, speed, can, on } => {
             let mut conn = control::connect(&cli.control).await?;
-            let running =
-                conn.speed(port, speed, can).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            let running = conn
+                .speed(port, speed, can, on.as_deref())
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&running.port_speed).expect("JSON"));
             Ok(())
         }

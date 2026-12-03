@@ -6,12 +6,12 @@ use std::{net::Ipv4Addr, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use super::devices::normalise;
-use crate::world::{PORTS, World};
+use crate::world::{PORTS, PlugError, World};
 
 pub struct SnmpInterface(pub Arc<World>);
 
 /// Something on the network that answers SNMP from its own address, as the simulator runs it.
-#[derive(Debug, Clone, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Answering {
     // `switch`, `access_point` or `printer`: what it says of itself.
     pub kind: String,
@@ -24,6 +24,24 @@ pub struct Answering {
     pub name: String,
     // Its make and model (`sysDescr`).
     pub model: String,
+    // The switch or access point it is plugged into, by its hardware address; null when it is on a
+    // port of the box (or where it was before).
+    #[serde(default)]
+    pub on: Option<String>,
+    // The port of that switch it is plugged into; null on an access point's Wi-Fi.
+    #[serde(default)]
+    pub on_port: Option<u32>,
+    // How many Ethernet ports a switch has (an access point has one, before its radio); null for a
+    // printer.
+    #[serde(default)]
+    pub ports: Option<u32>,
+    // Its port towards the box: a switch's last unless told, an access point's one; null for a
+    // printer.
+    #[serde(default)]
+    pub uplink: Option<u32>,
+    // Whether it speaks LLDP: its neighbours hear it, and it hears them.
+    #[serde(default)]
+    pub lldp: bool,
 }
 
 /// What `answer` started.
@@ -32,6 +50,9 @@ pub struct Answered {
     pub answering: Answering,
 }
 
+/// How many ports a switch has unless told: eight, as many small switches.
+const SWITCH_PORTS: u32 = 8;
+
 #[zlink::interface("org.wrenway.simulator.Snmp", types = [Answering])]
 impl SnmpInterface {
     /// Something with a fixed address on the network, at `ip_address` on the computer's loopback,
@@ -39,8 +60,16 @@ impl SnmpInterface {
     /// named `name`, with the hardware address `hardware_address`, does. It never asks the appliance
     /// for an address, so only a scan finds it; it is on the network, so the simulator reports it
     /// online. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the simulator
-    /// stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard there;
-    /// otherwise where it was heard before, or on port 1.
+    /// stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard there; with
+    /// `on`, into port `on_port` of the switch with that hardware address (none: onto an access
+    /// point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was heard
+    /// before, or on port 1.
+    ///
+    /// A switch has `ports` Ethernet ports (8 when left out) and its `uplink` towards the box (its
+    /// last port when left out); an access point has one, its uplink, and its radio. Both speak LLDP
+    /// unless `lldp` is false, and answer for their wiring: each port's speed, what it learned there
+    /// and its LLDP neighbour there, as things are plugged in, moved and leave.
+    #[allow(clippy::too_many_arguments)]
     async fn answer(
         &self,
         kind: String,
@@ -49,6 +78,11 @@ impl SnmpInterface {
         name: String,
         model: String,
         box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+        ports: Option<u32>,
+        uplink: Option<u32>,
+        lldp: Option<bool>,
     ) -> Result<Answered, SnmpError> {
         if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
             return Err(SnmpError::InvalidPort { port });
@@ -61,9 +95,39 @@ impl SnmpInterface {
             .ok_or(SnmpError::NotOnTheLoopback { ip_address: ip_address.clone() })?;
         let hardware_address =
             normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
+        let on = match on {
+            Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
+            None => None,
+        };
+        if let Some(on) = &on {
+            self.0.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
+        }
+        let (ports, uplink) = match as_kind {
+            wrenway_snmp::Kind::Switch => {
+                let ports = ports.unwrap_or(SWITCH_PORTS).max(1);
+                let uplink = uplink.unwrap_or(ports);
+                if !(1..=ports).contains(&uplink) {
+                    return Err(SnmpError::InvalidPort { port: uplink });
+                }
+                (Some(ports), Some(uplink))
+            }
+            wrenway_snmp::Kind::AccessPoint => (Some(1), Some(1)),
+            wrenway_snmp::Kind::Printer => (None, None),
+        };
+        let answering = Answering {
+            hardware_address,
+            name,
+            model,
+            on_port: on.as_ref().and(on_port),
+            on,
+            ports,
+            uplink,
+            lldp: as_kind != wrenway_snmp::Kind::Printer && lldp.unwrap_or(true),
+            ..Answering::default()
+        };
         let answering = self
             .0
-            .answer_snmp(as_kind, address, hardware_address, name, model, box_port)
+            .answer_snmp(as_kind, address, answering, box_port)
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering SNMP: {}", serde_json::to_string(&answering).unwrap_or_default());
@@ -73,6 +137,7 @@ impl SnmpInterface {
 
 #[zlink::proxy("org.wrenway.simulator.Snmp")]
 pub trait SnmpProxy {
+    #[allow(clippy::too_many_arguments)]
     async fn answer(
         &mut self,
         kind: &str,
@@ -81,6 +146,11 @@ pub trait SnmpProxy {
         name: &str,
         model: &str,
         box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+        ports: Option<u32>,
+        uplink: Option<u32>,
+        lldp: Option<bool>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
 }
 
@@ -95,6 +165,23 @@ pub enum SnmpError {
     InvalidHardwareAddress { hardware_address: String },
     /// Its port couldn't be opened, such as when something answers there already.
     CantAnswer { reason: String },
-    /// The simulated box has no such port: its ports are 1 to 4.
+    /// The simulated box has no such port (its ports are 1 to 4), or the switch has no such port.
     InvalidPort { port: u32 },
+    /// The simulator runs no switch or access point with the hardware address `on` names.
+    NoSuchSwitch,
+    /// The switch `on` names has no such port, or none was given; an access point takes things on its
+    /// Wi-Fi, with no port.
+    NoSuchSwitchPort,
+    /// It would be plugged in behind itself.
+    BehindItself,
+}
+
+impl From<PlugError> for SnmpError {
+    fn from(e: PlugError) -> Self {
+        match e {
+            PlugError::NoSuchItem => SnmpError::NoSuchSwitch,
+            PlugError::NoSuchPort => SnmpError::NoSuchSwitchPort,
+            PlugError::BehindItself => SnmpError::BehindItself,
+        }
+    }
 }

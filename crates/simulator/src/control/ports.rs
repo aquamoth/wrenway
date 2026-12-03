@@ -57,8 +57,24 @@ impl PortsInterface {
 
     /// This port runs at `speed_mbps` (left out: it has no link), and it and the far end both
     /// advertise every speed up to `can_mbps`, as a NIC tells (left out: the NIC tells none, as a
-    /// virtual one).
-    async fn speed(&self, port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> Result<Running, PortsError> {
+    /// virtual one). With `on`, it is that port of the switch with that hardware address the
+    /// simulator runs (`org.wrenway.simulator.Snmp`) instead, whose agent tells its speed from then
+    /// on; a switch tells no speeds it and the far end advertise, so `can_mbps` is left out.
+    async fn speed(
+        &self,
+        port: u32,
+        speed_mbps: Option<u32>,
+        can_mbps: Option<u32>,
+        on: Option<String>,
+    ) -> Result<Running, PortsError> {
+        if let Some(on) = on {
+            let port_speed = self
+                .0
+                .set_item_speed(&on.to_ascii_lowercase(), port, speed_mbps)
+                .ok_or(PortsError::NoSuchSwitchPort { on, port })?;
+            println!("switch port speed: {}", serde_json::to_string(&port_speed).unwrap_or_default());
+            return Ok(Running { port_speed });
+        }
         check_port(port)?;
         let port_speed = self.0.set_speed(port, speed_mbps, can_mbps);
         println!("reported port speed: {}", serde_json::to_string(&port_speed).unwrap_or_default());
@@ -88,6 +104,7 @@ pub trait PortsProxy {
         port: u32,
         speed_mbps: Option<u32>,
         can_mbps: Option<u32>,
+        on: Option<&str>,
     ) -> zlink::Result<Result<Running, PortsError>>;
 }
 
@@ -104,4 +121,6 @@ pub enum PortsError {
     NoUpstream { port: u32 },
     /// The address to lease isn't an IPv4 address.
     InvalidAddress { address: String },
+    /// The simulator runs no switch with the hardware address `on`, or it has no such port.
+    NoSuchSwitchPort { on: String, port: u32 },
 }

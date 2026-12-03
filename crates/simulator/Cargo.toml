@@ -20,3 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 zlink.workspace = true
+
+[dev-dependencies]
+# Its switches are read in its tests as the core reads them over SNMP.
+wrenway-core.workspace = true
