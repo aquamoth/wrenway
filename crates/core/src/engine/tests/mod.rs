@@ -13,6 +13,7 @@ mod lan;
 mod moves;
 mod pauses;
 mod promote;
+mod radius;
 mod recovery;
 mod scan;
 mod schedules;
@@ -24,8 +25,8 @@ mod wiring;
 // Each part's helpers, for every other part. `summaries` is the History's, not the confirm window's.
 use activate::summaries;
 use {
-    activate::*, changesets::*, devices::*, groups::*, infrastructure::*, lan::*, pauses::*, promote::*, scan::*,
-    schedules::*, wan::*, window::*, wiring::*,
+    activate::*, changesets::*, devices::*, groups::*, infrastructure::*, lan::*, pauses::*, promote::*, radius::*,
+    scan::*, schedules::*, wan::*, window::*, wiring::*,
 };
 
 use wrenway_hal::{
@@ -156,6 +157,7 @@ pub(super) async fn a_hal_that_connects_is_handed_every_area() {
             Call::ApplyReachability(in_setup(&[])),
             Call::ApplyRateLimits(throttled(&[])),
             Call::ApplyInternetOff(InternetOff::default()),
+            Call::ApplyRadius(in_setup_radius(&engine)),
             Call::ApplyDhcp(no_port.clone()),
         ]
     );
@@ -174,6 +176,7 @@ pub(super) async fn a_hal_that_connects_is_handed_every_area() {
             Call::ApplyReachability(in_setup(&["02:00:00:00:00:01"])),
             Call::ApplyRateLimits(throttled(&[])),
             Call::ApplyInternetOff(InternetOff::default()),
+            Call::ApplyRadius(in_setup_radius(&engine)),
             Call::ApplyDhcp(no_port),
         ]
     );

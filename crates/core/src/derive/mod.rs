@@ -15,6 +15,7 @@ mod groups;
 mod infrastructure;
 mod internet_off;
 mod networks;
+mod radius;
 mod rate_limits;
 mod reachability;
 mod schedules;
@@ -31,6 +32,7 @@ pub use groups::{group, groups};
 pub use infrastructure::{appliance, infrastructure, infrastructure_item, links, spec as infrastructure_spec, wiring};
 pub use internet_off::internet_off;
 pub use networks::networks;
+pub use radius::radius;
 pub use rate_limits::rate_limits;
 pub use reachability::{admitting, reachability};
 pub use schedules::{blocks, lasting_overrides, schedule, schedules, with_override};
@@ -39,7 +41,7 @@ pub use wans::wans;
 pub use wifi::{access_points as wifi_access_points, wifi};
 
 use jiff::{SignedDuration, Zoned};
-use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, RateLimits, Reachability};
+use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reachability};
 
 use crate::{
     observations::{PortLeases, Ports, Readings, SeenDevice, SeenInfrastructure},
@@ -57,6 +59,7 @@ pub struct Desired {
     pub rate_limits: RateLimits,
     pub dhcp: Dhcp,
     pub internet_off: InternetOff,
+    pub radius: Radius,
     pub alarm: Alarm,
 }
 
@@ -77,13 +80,15 @@ pub fn desired(
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     let deadline = [deadline, recovery].into_iter().flatten().min();
+    let dhcp = dhcp(state, ports, seen, admitted.as_deref());
     Desired {
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
         networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),
         reachability: admitting(reachability(state, seen, infrastructure), state, admitted.as_deref()),
         rate_limits: rate_limits(state, seen, infrastructure),
-        dhcp: dhcp(state, ports, seen, admitted.as_deref()),
+        radius: radius(state, &dhcp, infrastructure, admitted.as_deref()),
+        dhcp,
         internet_off: internet_off(state, now),
         alarm: alarm(state, now, deadline),
     }

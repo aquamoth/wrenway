@@ -21,6 +21,7 @@ mod networks;
 mod observations;
 mod port_speed;
 mod presence;
+mod radius;
 mod rate_limits;
 mod reachability;
 mod replug;

@@ -29,6 +29,7 @@ pub mod avahi;
 pub mod dnsmasq;
 pub mod networkd;
 pub mod nftables;
+pub mod radius;
 pub mod rules;
 pub mod sysctl;
 pub mod tc;

@@ -5,14 +5,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{
     AccessGroup, Alarm, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup,
-    Networks, RateLimits, Reachability,
+    Networks, Radius, RadiusDevice, RateLimits, Reachability,
 };
 
 use super::snmp::Answering;
 use crate::world::{Areas, World};
 
 /// What a drift can be in: each area by its hook's name, and the standing rules.
-const DRIFT_AREAS: [&str; 6] = ["networks", "reachability", "internet_off", "rate_limits", "dhcp", "standing"];
+const DRIFT_AREAS: [&str; 7] =
+    ["networks", "reachability", "internet_off", "rate_limits", "dhcp", "radius", "standing"];
 
 pub struct AreasInterface(pub Arc<World>);
 
@@ -42,7 +43,7 @@ pub struct Reported {
 
 #[zlink::interface(
     "org.wrenway.simulator.Areas",
-    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Alarm, Answering, Drift, Disk]
+    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk]
 )]
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.
@@ -85,6 +86,6 @@ pub trait AreasProxy {
 #[zlink(interface = "org.wrenway.simulator.Areas")]
 pub enum AreasError {
     /// Drift is in an area, by its hook's name (`networks`, `reachability`, `internet_off`,
-    /// `rate_limits`, `dhcp`), or in the standing rules (`standing`).
+    /// `rate_limits`, `dhcp`, `radius`), or in the standing rules (`standing`).
     InvalidArea { area: String },
 }

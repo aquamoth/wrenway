@@ -32,6 +32,7 @@ pub(super) async fn rolling_back_hands_the_hal_that_revisions_state_in_every_are
             Call::ApplyAlarm(Alarm { wake_at: Some(Time(utc("2030-01-07T12:01:30Z"))) }),
             Call::ApplyReachability(activated_area(routed(&[], &[], &[TABLET]), &[])),
             Call::ApplyRateLimits(throttled(&[TABLET])),
+            Call::ApplyRadius(answered(&engine, &[], &[], &[TABLET])),
             Call::ApplyDhcp(served_from(&[], &[], &[TABLET])),
         ]
     );

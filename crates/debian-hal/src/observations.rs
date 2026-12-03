@@ -11,7 +11,9 @@ use std::{
 
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
-use wrenway_hal::{ClockReading, Drift, Heard, Lease, Observation, PortSpeed, Presence, Upstream, live_until_behind};
+use wrenway_hal::{
+    ClockReading, Drift, Heard, Lease, Observation, PortSpeed, Presence, RadiusRequest, Upstream, live_until_behind,
+};
 
 /// How long a core that starts observing waits for the HAL's first look at its ports, at the
 /// lease file and at the neighbour table, so that it never hears "nothing upstream", "no leases"
@@ -161,6 +163,14 @@ impl Observations {
             tracing::error!("drift in {area}, not put back: {detail}");
         }
         let _ = self.live.send(Observation::drift(drift));
+    }
+
+    /// FreeRADIUS accepted a request: sent to every observing core, and logged. It is about its
+    /// moment, so nothing is kept.
+    pub fn radius(&self, request: RadiusRequest) {
+        let RadiusRequest { client, hardware_address, port, port_id, .. } = &request;
+        tracing::info!("RADIUS: {client} asked for {hardware_address} (port {port:?}, {port_id:?})");
+        let _ = self.live.send(Observation::radius(request));
     }
 
     /// The HAL has read the neighbour table once, and told each hardware address on the LAN.

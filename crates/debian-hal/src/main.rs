@@ -137,6 +137,7 @@ mod linux {
             () = restarting("the probe", || hal.probe()) => Ok(()),
             () = restarting("presence", || hal.follow_presence()) => Ok(()),
             () = restarting("hearing", || hal.hear()) => Ok(()),
+            () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }
     }

@@ -38,6 +38,7 @@ use crate::{
     render::{
         BRIDGE, Os, dnsmasq,
         networkd::{DIRECTORY, port_file},
+        radius,
     },
 };
 
@@ -257,6 +258,41 @@ pub fn dhcp(os: &Os, seen: &SeenDhcp) -> Vec<String> {
     }
     if seen.unit != "active" {
         differences.push(format!("{} is {}", dnsmasq::UNIT, seen.unit));
+    }
+    differences
+}
+
+/// What the box has of FreeRADIUS now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeenRadius {
+    /// `radiusd.conf`, when it is there.
+    pub config: Option<String>,
+    /// The clients, when they are there.
+    pub clients: Option<String>,
+    /// The users file, when it is there.
+    pub users: Option<String>,
+    /// The state of FreeRADIUS's unit, as systemd says it: `active`, `inactive`, `failed`, ….
+    pub unit: String,
+}
+
+/// How the RADIUS area differs from `rendered`, in the HAL's words; empty when it doesn't: each file
+/// is exactly as the HAL wrote it, and the unit is active.
+pub fn radius(rendered: &radius::FreeRadius, seen: &SeenRadius) -> Vec<String> {
+    let mut differences = Vec::new();
+    let files = [
+        (radius::CONFIG, &seen.config, &rendered.config),
+        ("the RADIUS clients", &seen.clients, &rendered.clients),
+        (radius::USERS, &seen.users, &rendered.users),
+    ];
+    for (what, now, wanted) in files {
+        match now {
+            None => differences.push(format!("{what} is missing")),
+            Some(text) if text != wanted => differences.push(format!("{what} isn't as the HAL wrote it")),
+            Some(_) => {}
+        }
+    }
+    if seen.unit != "active" {
+        differences.push(format!("{} is {}", radius::UNIT, seen.unit));
     }
     differences
 }

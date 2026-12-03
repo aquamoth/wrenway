@@ -27,7 +27,14 @@ pub(super) async fn a_single_write_and_a_changeset_of_it_hand_over_and_announce_
     single.update_device(&tablet, &patch, root_on_the_web(), None).await.unwrap();
     set.apply(&changeset(moved), root_on_the_web(), None).await.unwrap();
 
-    assert_eq!(single_hal.calls(), set_hal.calls());
+    // Each engine picked a RADIUS secret of its own.
+    let without_secret = |calls: Vec<Call>| {
+        calls.into_iter().map(|call| match call {
+            Call::ApplyRadius(radius) => Call::ApplyRadius(wrenway_hal::Radius { secret: String::new(), ..radius }),
+            call => call,
+        })
+    };
+    assert!(without_secret(single_hal.calls()).eq(without_secret(set_hal.calls())));
     let announced = drained(&mut single_live);
     assert!(announced.iter().any(|c| matches!(c, Changed::Device(_))), "{announced:?}");
     assert_eq!(announced, drained(&mut set_live));

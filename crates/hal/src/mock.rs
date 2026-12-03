@@ -23,7 +23,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks,
-    Observation, RateLimits, Reachability,
+    Observation, Radius, RateLimits, Reachability,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -44,6 +44,7 @@ pub enum Call {
     ApplyDhcp(Dhcp),
     BouncePort(u32),
     ApplyInternetOff(InternetOff),
+    ApplyRadius(Radius),
     ApplyAlarm(Alarm),
     FactoryReset,
     PowerOff,
@@ -247,6 +248,14 @@ impl MockHal {
         })
     }
 
+    /// The last RADIUS area the core handed over, if any.
+    pub fn radius(&self) -> Option<Radius> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyRadius(r) => Some(r.clone()),
+            _ => None,
+        })
+    }
+
     /// The last alarm the core set, if any.
     pub fn alarm(&self) -> Option<Alarm> {
         self.lock().calls.iter().rev().find_map(|c| match c {
@@ -329,6 +338,10 @@ impl Hal for MockHal {
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         self.applied(Call::ApplyInternetOff(desired))
+    }
+
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
+        self.applied(Call::ApplyRadius(desired))
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

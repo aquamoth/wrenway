@@ -15,7 +15,7 @@ use zlink::Call;
 use super::{Connection, Endpoint, names};
 use crate::{
     Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InstallProgress, InternetOff, Networks,
-    Observation, RateLimits, Reachability, Time,
+    Observation, Radius, RateLimits, Reachability, Time,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -190,6 +190,11 @@ impl Hal for VarlinkHal {
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::INTERNET_OFF), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::RADIUS), json!({ "desired": desired })).await?;
         Ok(())
     }
 

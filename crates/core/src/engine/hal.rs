@@ -25,7 +25,7 @@ impl Engine {
         ports.dedup();
         let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, ..Ports::default() }))?;
         // At first start the subnets are picked here, before the HAL is handed anything.
-        changed.extend(self.pick_subnets()?);
+        changed.extend(self.pick_for_itself()?);
         changed.extend(self.change_online(Online::clear)?);
         let reading = self.read_clock(&conn).await;
         if let Some(reading) = &reading {
@@ -73,11 +73,14 @@ impl Engine {
     /// Something the HAL saw. A device's lease is stamped with the HAL's clock as it arrives; what a
     /// port sees upstream carries the HAL's own times; a device coming or going changes only whether
     /// it is online. A reading of the HAL's clock (its alarm went off, or its clock jumped) is the
-    /// time from now on: whatever depends on the time is worked out again from it. A drift is only
-    /// logged.
+    /// time from now on: whatever depends on the time is worked out again from it. A drift, and a RADIUS
+    /// request the HAL answered, are only logged.
     pub async fn observed(&self, mut observation: Observation) -> Result<(), Error> {
         if let Some(drift) = observation.drift.take() {
             log_drift(&drift);
+        }
+        if let Some(request) = observation.radius.take() {
+            log_radius(&request);
         }
         if observation == Observation::default() {
             return Ok(());
@@ -148,7 +151,7 @@ impl Engine {
                 };
             })?);
             // Before Activate, a lease that landed in a subnet moves it.
-            settled = self.pick_subnets().map(|picked| changed.extend(picked));
+            settled = self.pick_for_itself().map(|picked| changed.extend(picked));
         }
         let handed = match settled.and_then(|()| self.handing()) {
             Ok(handing) => hand_over(&mut conn, handing).await.map_err(Error::from),
@@ -221,7 +224,8 @@ impl Engine {
     }
 
     /// Runs the LAN subnet pick ([`lan_pick::pick`]) and then the group addressing
-    /// ([`group_addressing::pick`]) on what the ports see upstream now, and saves whatever is new:
+    /// ([`group_addressing::pick`]) on what the ports see upstream now, picks the RADIUS secret
+    /// ([`radius::secret`]) once, and saves whatever is new:
     /// at first start, before Activate when an upstream lease landed in a subnet, and once for every
     /// access group that has no subnet or VLAN yet (every group of a store from before group
     /// subnets). It is saved as the state, not as a revision: the appliance sets it for itself, and
@@ -229,7 +233,7 @@ impl Engine {
     /// [`group_addressing::kept_from`]). The HAL gets the subnets with the networks area, and the
     /// scan reads the LAN subnet. Gives what clients must hear: each group whose subnet or VLAN is
     /// new.
-    pub(super) fn pick_subnets(&self) -> Result<Vec<Changed>, Error> {
+    pub(super) fn pick_for_itself(&self) -> Result<Vec<Changed>, Error> {
         let mut store = self.store();
         let before = store.state()?;
         let mut state = before.clone();
@@ -246,6 +250,10 @@ impl Engine {
         state.lan = Some(lan);
         let picked = group_addressing::pick(&state, &leases, random::below);
         group_addressing::apply(&mut state, &picked);
+        if state.radius_secret.is_none() {
+            tracing::info!("the RADIUS secret is picked");
+            state.radius_secret = Some(radius::secret(random::below));
+        }
         if state == before {
             return Ok(vec![]);
         }
@@ -262,6 +270,18 @@ impl Engine {
         let now = self.now();
         Ok(differences((&before, now.as_ref()), (&state, now.as_ref())))
     }
+}
+
+/// Logs a RADIUS request the HAL answered: a switch or an access point asked for a hardware address
+/// it heard. Nothing is kept of it yet.
+fn log_radius(request: &RadiusRequest) {
+    let RadiusRequest { client, hardware_address, port, port_id, seen } = request;
+    let port = match (port, port_id) {
+        (_, Some(id)) => format!(" on port {id}"),
+        (Some(number), None) => format!(" on port {number}"),
+        (None, None) => String::new(),
+    };
+    tracing::info!("{client} asked RADIUS for {hardware_address}{port} at {}", seen.0);
 }
 
 /// Logs what the HAL found changed behind its back: a warning when it put the area back, an error

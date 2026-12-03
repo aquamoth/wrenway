@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
     Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
-    RateLimits, Reachability,
+    Radius, RateLimits, Reachability,
 };
 
 use crate::world::{self, Power, World};
@@ -80,6 +80,12 @@ impl Hal for SimHal {
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         println!("core handed internet off: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_internet_off(desired);
+        Ok(())
+    }
+
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
+        println!("core handed RADIUS: {}", serde_json::to_string(&desired).unwrap_or_default());
+        self.world.handed_radius(desired);
         Ok(())
     }
 

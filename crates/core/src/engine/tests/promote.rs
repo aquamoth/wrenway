@@ -36,6 +36,7 @@ pub(super) async fn a_device_in_untrusted_is_throttled_and_once_promoted_the_hal
         vec![
             Call::ApplyReachability(activated_area(routed(&["02:00:00:00:00:01"], &[], &[]), &[])),
             Call::ApplyRateLimits(throttled(&[])),
+            Call::ApplyRadius(answered(&engine, &["02:00:00:00:00:01"], &[], &[])),
             Call::ApplyDhcp(served_from(&["02:00:00:00:00:01"], &[], &[])),
         ]
     );

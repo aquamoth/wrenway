@@ -8,7 +8,7 @@ use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
     Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
-    RateLimits, Reachability,
+    Radius, RateLimits, Reachability,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -69,6 +69,10 @@ impl Hal for Guarded {
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         guarded("the internet off area", self.0.apply_internet_off(desired)).await
+    }
+
+    async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
+        guarded("the RADIUS area", self.0.apply_radius(desired)).await
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

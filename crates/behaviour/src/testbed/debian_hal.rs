@@ -152,6 +152,11 @@ impl Testbed {
         self.run("systemctl kill --signal=KILL unbound.service").await;
     }
 
+    /// Someone stops the RADIUS server by hand, behind the HAL's back.
+    pub async fn stop_radius_server_by_hand(&self) {
+        self.run("systemctl stop freeradius.service").await;
+    }
+
     /// Kills the DHCP server, as a crash would.
     pub async fn crash_dhcp_server(&self) {
         self.run("systemctl kill --signal=KILL wrenway-dnsmasq.service").await;

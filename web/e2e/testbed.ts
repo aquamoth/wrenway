@@ -552,3 +552,17 @@ export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
   return { ports, groups, lan_lease_seconds: 120, group_lease_seconds: 600 }
 }
+
+/**
+ * The RADIUS area as the core hands it to the simulator: the secret the appliance picked (24 letters
+ * and digits), the switches and access points that may ask (none trusted here), and from Activate on
+ * (`served` given) each device the DHCP server serves from its group's subnet on that group's VLAN
+ * (10, 20, 30 and 40, as `networksArea` has them), with Untrusted's VLAN for anyone else. Before
+ * Activate everyone is accepted with no VLAN.
+ */
+export function radiusArea(served?: Partial<Record<(typeof GROUPS)[number], string[]>>) {
+  const vlan = (id: (typeof GROUPS)[number]) => 10 * (GROUPS.indexOf(id) + 1)
+  const devices = GROUPS.flatMap((id) => (served?.[id] ?? []).map((address) => ({ hardware_address: address, vlan: vlan(id) })))
+  devices.sort((a, b) => a.hardware_address.localeCompare(b.hardware_address))
+  return { secret: expect.stringMatching(/^[a-z2-9]{24}$/), clients: [], devices, default_vlan: served ? vlan('untrusted') : null }
+}

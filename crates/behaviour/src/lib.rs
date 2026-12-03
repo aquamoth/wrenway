@@ -33,7 +33,7 @@ pub use certificates::CHECK_HOST;
 pub use core_end::Core;
 pub use testbed::{
     Client, DEAD_MODEM, Direction, Down, EXAMPLE_AT, FOREIGN_ROUTER, Flow, Https, INTERNET, IPERF, ISP_DNS, ISP_ROUTER,
-    Probe, Switch, Testbed,
+    Probe, RadiusAnswer, Switch, Testbed,
 };
 
 /// A reachability area with one group, Home, which every device is in by default: it reaches

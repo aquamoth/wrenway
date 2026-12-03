@@ -488,8 +488,11 @@ impl Engine {
             return Ok(Restored::StartsAgain);
         }
         let before = self.store().state()?;
-        // A file from before group subnets keeps the ones the groups have now.
-        let state = group_addressing::kept_from(activated_as_activate_leaves_it(file, self.ports().as_ref()), &before);
+        // A file from before group subnets, or the RADIUS secret, keeps the ones there are now.
+        let state = radius::kept_from(
+            group_addressing::kept_from(activated_as_activate_leaves_it(file, self.ports().as_ref()), &before),
+            &before,
+        );
         let summary = "Restored a configuration".to_owned();
         // Never refused for what it does to the caller's device, as a rollback isn't.
         let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };

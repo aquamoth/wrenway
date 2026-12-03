@@ -198,8 +198,8 @@ enum Command {
     /// The HAL found an area changed behind its back, and put it back: the core hears the drift at
     /// once and logs it. Nothing else changes. It prints the drift as JSON.
     Drift {
-        /// The area, by its hook's name (networks, reachability, internet_off, rate_limits, dhcp),
-        /// or standing for the HAL's standing rules.
+        /// The area, by its hook's name (networks, reachability, internet_off, rate_limits, dhcp,
+        /// radius), or standing for the HAL's standing rules.
         area: String,
         /// What changed, in the HAL's words, for the core's log.
         detail: String,
