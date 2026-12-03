@@ -32,6 +32,10 @@ pub struct Observation {
     // new report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<Heard>,
+    // What one port of the box runs at now, and what it and the far end advertise: a new report for
+    // a port replaces the one before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_speed: Option<PortSpeed>,
 }
 
 impl Observation {
@@ -57,6 +61,10 @@ impl Observation {
 
     pub fn heard(heard: Heard) -> Self {
         Observation { heard: Some(heard), ..Observation::default() }
+    }
+
+    pub fn port_speed(port_speed: PortSpeed) -> Self {
+        Observation { port_speed: Some(port_speed), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift), so that a core that starts
@@ -158,18 +166,20 @@ pub struct Lease {
 }
 
 /// What the HAL has heard on the box's ports since it started: every hardware address a frame came
-/// in from, but the box's own, each with the port it was first heard on. A new report replaces the
-/// one before, and a core that starts observing hears the latest first.
+/// in from, but the box's own, each with the port a frame from it last came in on. A new report
+/// replaces the one before, and a core that starts observing hears the latest first.
 ///
 /// The HAL listens on every port from its start, whatever the port's role (the WAN, a served port,
 /// one with another router on it), and hears a frame before anything else on the box sees it, so a
 /// black-holed device is heard too, and so is a switch that only talks to other switches (LLDP,
 /// spanning tree). It sends the first report, with nobody in it, as soon as it listens, and another
-/// each time it hears a new address. A HAL that hasn't sent one isn't listening. Nothing is ever
-/// taken out: whoever left is still heard, until the HAL starts again.
+/// each time it hears a new address, or one it heard already on another port (a device that moved).
+/// A HAL that hasn't sent one isn't listening. Nothing is ever taken out: whoever left is still
+/// heard, on the port it was last heard on, until the HAL starts again.
 ///
 /// It is the fact the recovery's proof of presence rests on: the core decides from it whether one
-/// device is alone with the box (`docs/design/first-boot.md`, "Regaining access").
+/// device is alone with the box (`docs/design/first-boot.md`, "Regaining access"); and the one the
+/// core works the box's links out from (`crates/core/src/wiring.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Heard {
     // Each hardware address heard, in the order the HAL first heard them.
@@ -181,8 +191,30 @@ pub struct Heard {
 pub struct HeardAddress {
     // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
     pub hardware_address: String,
-    // The port it was first heard on, by the number printed on the box.
+    // The port a frame from it last came in on, by the number printed on the box.
     pub port: u32,
+}
+
+/// What one port of the box runs at now, and what it and the far end of its cable advertise, as
+/// the NIC tells. The HAL reports every port as it starts observing, and a port again whenever any
+/// of it changes: a cable plugged in or pulled, a speed negotiated anew. A new report for a port
+/// replaces the one before it. The core compares the speeds: the HAL decides nothing from them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct PortSpeed {
+    // The port, by the number printed on the box, from 1.
+    pub port: u32,
+    // The speed its link runs at now, in Mbit/s. Absent while it has no link (no cable, or nothing
+    // on at the far end), and when the NIC doesn't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mbps: Option<u32>,
+    // Every speed this port advertises, in Mbit/s, fastest first; empty when the NIC doesn't tell
+    // (a virtual NIC).
+    #[serde(default)]
+    pub advertised_mbps: Vec<u32>,
+    // Every speed the far end advertises, in Mbit/s, fastest first, as the NIC heard it while
+    // negotiating; empty while there is no link, and when the NIC doesn't tell.
+    #[serde(default)]
+    pub partner_mbps: Vec<u32>,
 }
 
 /// The live part of an observation stream, from a broadcast channel: each observation sent after

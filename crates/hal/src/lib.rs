@@ -36,12 +36,15 @@
 //! - **Presence counts only confirmed neighbours** ([`Presence`]): a hardware address the box only
 //!   asked for, as a sweep of the subnet does, is never online.
 //! - **Every port is listened on, from the HAL's start** ([`Heard`]): every hardware address a frame
-//!   comes in from is reported, with the port, before anything else on the box can drop it.
+//!   comes in from is reported, with the port it last came in on, before anything else on the box
+//!   can drop it.
+//! - **Each port says what it runs at** ([`PortSpeed`]): its speed, and the speeds it and the far end
+//!   advertise where the NIC tells.
 //! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves.
 //! - **Each hardware model has a port table**, which numbers its ports as printed on its case; the
 //!   handshake names every port in it, plugged in or not. A USB NIC unplugged stays its port.
-//! - **No more is observed than the contract carries**: there is no link up or down observation,
-//!   and the clock says nothing of whether it is synced.
+//! - **No more is observed than the contract carries**: a port's link shows only as its speed, and
+//!   the clock says nothing of whether it is synced.
 //! - **The DHCP server may keep its own lease file on `/var`**, so leases outlive a reboot.
 
 pub mod areas;
@@ -61,7 +64,7 @@ pub use areas::{
 pub use error::HalError;
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
-    Drift, Heard, HeardAddress, Lease, Observation, Presence, Upstream, UpstreamLease, live_until_behind,
+    Drift, Heard, HeardAddress, Lease, Observation, PortSpeed, Presence, Upstream, UpstreamLease, live_until_behind,
 };
 pub use time::{ClockReading, Time};
 
@@ -70,7 +73,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 16;
+pub const CONTRACT_VERSION: u32 = 17;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

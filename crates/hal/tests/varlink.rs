@@ -9,8 +9,8 @@ use std::{sync::Arc, time::Duration};
 use futures_util::StreamExt;
 use wrenway_hal::{
     AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, Disk, Drift, GroupRateLimit, Hal, HalError, Heard,
-    HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation, Presence, RateLimits,
-    Reachability, Time, Upstream, UpstreamLease,
+    HeardAddress, InstallPhase, InternetOff, InternetOffGroup, Lease, Networks, Observation, PortSpeed, Presence,
+    RateLimits, Reachability, Time, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -364,6 +364,24 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
         serde_json::to_value(heard(&[("02:00:00:00:00:01", 2)])).unwrap(),
         serde_json::json!({ "heard": { "addresses": [{ "hardware_address": "02:00:00:00:00:01", "port": 2 }] } }),
         "on the wire"
+    );
+}
+
+#[tokio::test]
+async fn a_ports_speed_crosses_the_socket() {
+    let speed =
+        PortSpeed { port: 3, speed_mbps: Some(100), advertised_mbps: vec![1000, 100, 10], partner_mbps: vec![100] };
+    let mock = MockHal::new();
+    mock.report(Observation::port_speed(speed.clone()));
+    let served = Served::start(mock);
+
+    let mut stream = served.client().observe().await.unwrap();
+
+    assert_eq!(stream.next().await, Some(Observation::port_speed(speed.clone())));
+    assert_eq!(
+        serde_json::to_value(Observation::port_speed(PortSpeed { port: 1, ..PortSpeed::default() })).unwrap(),
+        serde_json::json!({ "port_speed": { "port": 1, "advertised_mbps": [], "partner_mbps": [] } }),
+        "on the wire, a port with no link"
     );
 }
 
