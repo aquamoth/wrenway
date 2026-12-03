@@ -14,13 +14,19 @@
 //!
 //! A group that has neither yet (every group at first start, every group of a store from before
 //! group subnets, and a group created later) gets them here.
+//!
+//! **People may change either**, to fit a network or a switch already set up (`PATCH /groups/{id}`,
+//! [`crate::state::GroupSpecPatch`]): any private subnet, and any VLAN ID from 2 to 4094, but not one
+//! that clashes ([`clash`]): a subnet that overlaps the LAN subnet, another group's or a network
+//! upstream, or another group's VLAN.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     lan_pick,
     observations::PortLeases,
-    state::{GroupId, LanSubnet, State},
+    refusal::Refusal,
+    state::{GroupId, GroupSpec, LanSubnet, State},
 };
 
 /// One access group's group subnet and group VLAN.
@@ -106,6 +112,44 @@ pub fn apply(state: &mut State, picked: &BTreeMap<GroupId, Addressing>) {
         spec.vlan = Some(addressing.vlan);
         state.groups.insert(id.clone(), spec);
     }
+}
+
+/// Why group `id` can't have the subnet and VLAN in `spec`, which people set (`None` when it can):
+/// its subnet overlaps the LAN subnet, another group's, or a network upstream (one an upstream
+/// lease in `leases` is in), or its VLAN is another group's. Each is checked only when it differs
+/// from what the group has in `state`, so a change to anything else never fails on them. The rest
+/// of what makes a subnet or a VLAN ID (written right, private, from 2 to 4094) is
+/// [`crate::state::GroupSpecPatch::apply_to`]'s.
+pub fn clash(state: &State, id: &GroupId, spec: &GroupSpec, leases: &PortLeases) -> Option<Refusal> {
+    let current = state.groups.get(id).cloned().or_else(|| id.default_spec());
+    let (was_subnet, was_vlan) = current.map(|c| (c.subnet, c.vlan)).unwrap_or_default();
+    let others: Vec<(GroupId, GroupSpec)> = state
+        .group_ids()
+        .into_iter()
+        .filter(|other| other != id)
+        .filter_map(|other| {
+            let spec = state.groups.get(&other).cloned().or_else(|| other.default_spec())?;
+            Some((other, spec))
+        })
+        .collect();
+    let taken = |code, message: String| Some(Refusal::invalid(code, message));
+    if let Some(subnet) = spec.subnet.filter(|subnet| was_subnet != Some(*subnet)) {
+        if state.lan.is_some_and(|lan| lan.overlaps(&subnet)) {
+            return taken("subnet_taken", format!("{subnet} overlaps the LAN subnet."));
+        }
+        if let Some((_, other)) = others.iter().find(|(_, o)| o.subnet.is_some_and(|s| s.overlaps(&subnet))) {
+            return taken("subnet_taken", format!("{subnet} overlaps the subnet of access group \"{}\".", other.name));
+        }
+        if lan_pick::clashes(&subnet, leases) {
+            return taken("subnet_taken", format!("{subnet} overlaps the network upstream."));
+        }
+    }
+    if let Some(vlan) = spec.vlan.filter(|vlan| was_vlan != Some(*vlan))
+        && let Some((_, other)) = others.iter().find(|(_, o)| o.vlan == Some(vlan))
+    {
+        return taken("vlan_taken", format!("VLAN {vlan} is in use by access group \"{}\".", other.name));
+    }
+    None
 }
 
 /// `state` with every group that has no subnet or VLAN in it given the one it has in `current`: a
@@ -303,5 +347,57 @@ mod tests {
         }
         let visitors = &kept.groups[&GroupId::visitors()];
         assert_eq!((visitors.subnet, visitors.vlan), (Some(LanSubnet::slash_24(192, 168, 99)), Some(70)), "its own");
+    }
+
+    /// The LAN on `192.168.37.0/24`, Home on `.42` with VLAN 10 and Visitors on `.43` with VLAN 20.
+    fn addressed() -> State {
+        let mut state = lan(37);
+        given(&mut state, GroupId::home(), Some(LanSubnet::slash_24(192, 168, 42)), Some(10));
+        given(&mut state, GroupId::visitors(), Some(LanSubnet::slash_24(192, 168, 43)), Some(20));
+        state
+    }
+
+    /// Why Home can't have this subnet and VLAN in `state`, with `leases` upstream.
+    fn home_clash(state: &State, subnet: LanSubnet, vlan: u16, leases: &PortLeases) -> Option<(&'static str, String)> {
+        let spec = GroupSpec { subnet: Some(subnet), vlan: Some(vlan), ..state.groups[&GroupId::home()].clone() };
+        clash(state, &GroupId::home(), &spec, leases).map(|refusal| (refusal.code(), refusal.message().to_string()))
+    }
+
+    #[test]
+    fn a_subnet_that_overlaps_the_lan_another_group_or_upstream_is_refused() {
+        let state = addressed();
+        let sixteen = LanSubnet { network: Ipv4Addr::new(192, 168, 0, 0), prefix: 16 };
+
+        let lan = home_clash(&state, LanSubnet::slash_24(192, 168, 37), 10, &PortLeases::new());
+        let wide = home_clash(&state, sixteen, 10, &PortLeases::new());
+        let visitors = home_clash(&state, LanSubnet::slash_24(192, 168, 43), 10, &PortLeases::new());
+        let upstream = home_clash(&state, LanSubnet::slash_24(192, 168, 1), 10, &lease_at(1, "192.168.1.20"));
+
+        let taken = |message: &str| Some(("subnet_taken", message.to_string()));
+        assert_eq!(lan, taken("192.168.37.0/24 overlaps the LAN subnet."));
+        assert_eq!(wide, taken("192.168.0.0/16 overlaps the LAN subnet."));
+        assert_eq!(visitors, taken("192.168.43.0/24 overlaps the subnet of access group \"Visitors\"."));
+        assert_eq!(upstream, taken("192.168.1.0/24 overlaps the network upstream."));
+        assert_eq!(home_clash(&state, LanSubnet::slash_24(192, 168, 50), 10, &lease_at(1, "192.168.1.20")), None);
+    }
+
+    #[test]
+    fn a_vlan_another_group_has_is_refused() {
+        let state = addressed();
+
+        let refused = home_clash(&state, LanSubnet::slash_24(192, 168, 42), 20, &PortLeases::new());
+
+        assert_eq!(refused, Some(("vlan_taken", "VLAN 20 is in use by access group \"Visitors\".".to_string())));
+        assert_eq!(home_clash(&state, LanSubnet::slash_24(192, 168, 42), 70, &PortLeases::new()), None);
+    }
+
+    #[test]
+    fn what_a_group_has_already_is_never_refused_so_another_change_goes_through() {
+        // An upstream lease landed in Home's subnet after Activate, where it stays.
+        let state = State { activated: true, ..addressed() };
+
+        let kept = home_clash(&state, LanSubnet::slash_24(192, 168, 42), 10, &lease_at(1, "192.168.42.20"));
+
+        assert_eq!(kept, None);
     }
 }

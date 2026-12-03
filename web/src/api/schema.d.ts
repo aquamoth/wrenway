@@ -279,9 +279,11 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change what people set for an access group, such as its name. It applies at once, and every
-         *     live subscriber hears the group as it is now. Visitors and Untrusted keep their names
-         *     (`status.fixed`): for them only the name they have is taken.
+         * Change what people set for an access group, such as its name, or its subnet and VLAN ID. It
+         *     applies at once, and every live subscriber hears the group as it is now. Visitors and Untrusted
+         *     keep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves
+         *     the group's devices to it: a device alone on one of the box's ports at once, any other at its next
+         *     renewal.
          */
         patch: operations["update_group"];
         trace?: never;
@@ -1567,7 +1569,8 @@ export interface components {
              * @description Its group subnet, technical: the subnet the appliance's DHCP server hands its devices
              *     addresses from, by their hardware address, from Activate on, with the appliance on its first
              *     address. The appliance picks it by itself, as it picks the LAN subnet: a random
-             *     `192.168.x.0/24`, apart from the LAN subnet and every other group's. Left out until it has.
+             *     `192.168.x.0/24`, apart from the LAN subnet and every other group's. People may change it, to fit
+             *     a network already set up. Left out until it has one.
              * @example 192.168.42.0/24
              */
             subnet?: string | null;
@@ -1575,7 +1578,8 @@ export interface components {
              * Format: int32
              * @description Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or
              *     adopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the
-             *     order the groups came, never 1 (the LAN subnet's, untagged). Left out until it has.
+             *     order the groups came, never 1 (the LAN subnet's, untagged). People may change it, to fit a
+             *     switch already set up. Left out until it has one.
              * @example 10
              */
             vlan?: number | null;
@@ -1599,6 +1603,22 @@ export interface components {
              *     Untrusted included.
              */
             paused?: boolean | null;
+            /**
+             * @description A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in
+             *     `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, from `/8` to `/30`) that overlaps neither
+             *     the LAN subnet, another group's, nor a network upstream. The group's devices move to it: one
+             *     alone on a box port at once, any other at its next renewal.
+             * @example 192.168.50.0/24
+             */
+            subnet?: string | null;
+            /**
+             * Format: int64
+             * @description A new group VLAN ID, technical: from 2 to 4094 (1 is the LAN's, untagged), and no other
+             *     group's. Changing the VLAN of a group with management access is a risky change after Activate,
+             *     since devices behind a switch set up for the old one may no longer reach the appliance.
+             * @example 70
+             */
+            vlan?: number | null;
         };
         /** @description What the appliance works out about an access group. Only the appliance writes it. */
         GroupStatus: {
@@ -3258,7 +3278,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, or a pause of the group the device the request comes from is in (`cuts_your_own_access`) */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`) */
             422: {
                 headers: {
                     [name: string]: unknown;

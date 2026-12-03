@@ -105,9 +105,13 @@ fn locked_out(message: String) -> Refusal {
 
 /// What a change may cut off, each a reason it is risky: the caller's own management access (when
 /// the core can tell which device the caller uses), the caller's own device moved to another group
-/// (whose network may differ, so the caller's client proves it still reaches the appliance), the WAN, which may be what the owner reaches the
-/// appliance through, and an access group's management access, which may be the owner's. A preview
-/// shows them. None before Activate: nothing is routed then, so nothing can cut anyone off.
+/// (whose network may differ, so the caller's client proves it still reaches the appliance), the
+/// WAN, which may be what the owner reaches the appliance through, an access group's management
+/// access, which may be the owner's, and the VLAN ID of a group with management access, which its
+/// devices behind a switch set up for the old one would lose. A change to a group's subnet is not
+/// risky by itself: its devices follow by themselves, but one behind a switch only at its next
+/// renewal, within 5 minutes, so a confirm window would revert it before they could confirm it. A
+/// preview shows them. None before Activate: nothing is routed then, so nothing can cut anyone off.
 pub fn warnings(change: &Change) -> Vec<Warning> {
     let Change { before, after, caller, .. } = *change;
     if !before.activated {
@@ -171,6 +175,18 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
             )),
             _ => {}
         }
+        if changed.spec.management
+            && let (Some(from), Some(to)) = (group.spec.vlan, changed.spec.vlan)
+            && from != to
+        {
+            warnings.push(warning(
+                "group_vlan",
+                &format!(
+                    "Changes the VLAN ID of {item}, which has management access, from {from} to {to}: its devices \
+                     behind a switch set up for VLAN {from} would no longer reach this appliance's web UI and API."
+                ),
+            ));
+        }
     }
     warnings
 }
@@ -217,7 +233,7 @@ fn warning(code: &str, message: &str) -> Warning {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Account, AccountId, DeviceId, GroupSpec, Role};
+    use crate::state::{Account, AccountId, DeviceId, GroupSpec, LanSubnet, Role};
 
     fn activated() -> State {
         State { activated: true, wan_port: Some(2), ..State::default() }
@@ -255,6 +271,34 @@ mod tests {
 
         assert_eq!(check(&change(&before, &off)), Ok(Verdict::Risky));
         assert_eq!(check(&change(&off, &before)), Ok(Verdict::Risky));
+    }
+
+    #[test]
+    fn after_activate_a_new_vlan_id_for_a_group_with_management_access_is_risky_and_a_new_subnet_is_not() {
+        let before = with_home(|home| (home.subnet, home.vlan) = (Some(LanSubnet::slash_24(192, 168, 42)), Some(10)));
+        let vlan = with_home(|home| (home.subnet, home.vlan) = (Some(LanSubnet::slash_24(192, 168, 42)), Some(70)));
+        let subnet = with_home(|home| (home.subnet, home.vlan) = (Some(LanSubnet::slash_24(192, 168, 50)), Some(10)));
+        let visitors = |vlan| {
+            let mut state = before.clone();
+            let spec = GroupSpec { vlan: Some(vlan), ..GroupId::visitors().default_spec().unwrap() };
+            state.groups.insert(GroupId::visitors(), spec);
+            state
+        };
+
+        assert_eq!(check(&change(&before, &vlan)), Ok(Verdict::Risky));
+        assert_eq!(
+            warnings(&change(&before, &vlan)),
+            [Warning {
+                code: "group_vlan".into(),
+                message:
+                    "Changes the VLAN ID of access group \"Home\", which has management access, from 10 to 70: its \
+                          devices behind a switch set up for VLAN 10 would no longer reach this appliance's web UI and \
+                          API."
+                        .into(),
+            }]
+        );
+        assert_eq!(check(&change(&before, &subnet)), Ok(Verdict::Safe), "its devices follow by themselves");
+        assert_eq!(check(&change(&visitors(20), &visitors(70))), Ok(Verdict::Safe), "no management access");
     }
 
     #[test]

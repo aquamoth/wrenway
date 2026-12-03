@@ -688,7 +688,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "Change what people set for an access group, such as its name. It applies at once, and every\nlive subscriber hears the group as it is now. Visitors and Untrusted keep their names\n(`status.fixed`): for them only the name they have is taken.",
+        "summary": "Change what people set for an access group, such as its name, or its subnet and VLAN ID. It\napplies at once, and every live subscriber hears the group as it is now. Visitors and Untrusted\nkeep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves\nthe group's devices to it: a device alone on one of the box's ports at once, any other at its next\nrenewal.",
         "operationId": "update_group",
         "parameters": [
           {
@@ -732,7 +732,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, or a pause of the group the device the request comes from is in (`cuts_your_own_access`)",
+            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), or another group's VLAN (`vlan_taken`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3873,7 +3873,7 @@
               "string",
               "null"
             ],
-            "description": "Its group subnet, technical: the subnet the appliance's DHCP server hands its devices\naddresses from, by their hardware address, from Activate on, with the appliance on its first\naddress. The appliance picks it by itself, as it picks the LAN subnet: a random\n`192.168.x.0/24`, apart from the LAN subnet and every other group's. Left out until it has.",
+            "description": "Its group subnet, technical: the subnet the appliance's DHCP server hands its devices\naddresses from, by their hardware address, from Activate on, with the appliance on its first\naddress. The appliance picks it by itself, as it picks the LAN subnet: a random\n`192.168.x.0/24`, apart from the LAN subnet and every other group's. People may change it, to fit\na network already set up. Left out until it has one.",
             "example": "192.168.42.0/24"
           },
           "vlan": {
@@ -3882,7 +3882,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or\nadopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the\norder the groups came, never 1 (the LAN subnet's, untagged). Left out until it has.",
+            "description": "Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or\nadopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the\norder the groups came, never 1 (the LAN subnet's, untagged). People may change it, to fit a\nswitch already set up. Left out until it has one.",
             "example": 10,
             "minimum": 0
           }
@@ -3912,6 +3912,24 @@
               "null"
             ],
             "description": "`true` pauses the group, `false` resumes it. Every group can be paused, Visitors and\nUntrusted included."
+          },
+          "subnet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in\n`10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, from `/8` to `/30`) that overlaps neither\nthe LAN subnet, another group's, nor a network upstream. The group's devices move to it: one\nalone on a box port at once, any other at its next renewal.",
+            "example": "192.168.50.0/24"
+          },
+          "vlan": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A new group VLAN ID, technical: from 2 to 4094 (1 is the LAN's, untagged), and no other\ngroup's. Changing the VLAN of a group with management access is a risky change after Activate,\nsince devices behind a switch set up for the old one may no longer reach the appliance.",
+            "example": 70,
+            "minimum": 0
           }
         },
         "additionalProperties": false
