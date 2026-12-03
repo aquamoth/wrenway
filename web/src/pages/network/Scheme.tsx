@@ -3,12 +3,16 @@
 // item as a list, so each is a control of its own:
 //
 // - the Internet, above the router, and every switch and access point, each with the dot that says
-//   whether it is reachable before its name (ReachDot);
+//   whether it is reachable before its name (ReachDot), the name on the page's own grey, so a
+//   cable running down to the item passes behind it;
 // - the item in focus, drawn large, which opens its sheet; what it hangs off, above it, and each
 //   neighbour of infrastructure below it, which the scheme moves to;
 // - a neighbour's fold, right of it: +N while its own neighbours are folded away, − while they show;
 // - each device as its icon, its name and its access group's pill, which opens its sheet; faded
 //   while it is offline.
+//
+// It is laid out for a phone's width; on a wider screen it keeps to 36rem, so its cables don't run
+// across a whole laptop window.
 import { useLayoutEffect, useRef, useState } from 'react'
 import { GroupPill } from '../../groups/GroupPill'
 import { cx } from '../../ui/cx'
@@ -38,7 +42,7 @@ export function Scheme(props: SchemeProps) {
   const width = useWidth(box)
   const l = layout(props.focus, props.up, props.open, width)
   return (
-    <div ref={box} className="relative" style={{ height: l.height }}>
+    <div ref={box} className="relative max-w-xl" style={{ height: l.height }}>
       <svg width={l.width} height={l.height} aria-hidden="true" className="absolute inset-0">
         {l.cables.map((c) => (
           <CableLine key={`${c.from}-${c.to}`} cable={c} />
@@ -83,13 +87,15 @@ function InfrastructureItem({ placed, reach, onItem, onMove, onFold }: { placed:
   const tap = () => (focus ? onItem(node) : onMove(node))
   return (
     <li className={cx('absolute', role === 'up' && 'opacity-70')} style={{ left: placed.x, top: placed.y - LABEL }}>
-      <span className="flex h-5 items-center gap-1.5">
+      {/* The item is the button: its name and its drawing, as wide as its drawing, its name running on
+          past it where it is longer. The dot is no part of it: a state of its own. */}
+      <button type="button" onClick={tap} className="block rounded-lg text-left active:bg-slate-900/5" style={{ width: shape.w * scale }}>
+        <span className={cx('block h-5 w-max max-w-56 truncate bg-slate-100 pr-1 pl-4 leading-5', focus ? 'text-sm font-bold' : 'text-xs font-semibold')}>{node.name}</span>
+        <ItemArt node={node} shape={shape} scale={scale} uplink={placed.attach?.uplink} />
+      </button>
+      <span className="pointer-events-none absolute top-[5px] left-0.5 flex">
         <ReachDot reach={reach(node)} />
-        <span className={cx('max-w-56 truncate', focus ? 'text-sm font-bold' : 'text-xs font-semibold')}>{node.name}</span>
       </span>
-      <ItemArt node={node} shape={shape} scale={scale} uplink={placed.attach?.uplink} />
-      {/* The whole item is the button, its name and its drawing; the dot stays outside it, a state of its own. */}
-      <button type="button" onClick={tap} aria-label={node.name} className="absolute inset-0 rounded-lg active:bg-slate-900/5" />
       {placed.fold && (
         <button
           type="button"

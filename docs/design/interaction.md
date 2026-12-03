@@ -143,7 +143,7 @@ The wizard follows the same rules: every move (Next, Skip, Back, Forward) is sav
 
 - A row that can be acted on has a chevron and opens a bottom sheet for that item.
 - State goes in the status line ("Ready to adopt", "Adopted", "Reported", "Black hole"); membership goes in a pill (the access group).
-- Where a list's one state is whether each row is reachable, as on the Network tab, a dot at the row's end carries it instead: green reachable, red not, grey while the page can't tell. A row that opens nothing has no chevron.
+- Where a list's one state is whether each row is reachable, a dot at the row's end carries it instead: green reachable, red not, grey while the page can't tell. A row that opens nothing has no chevron. The Network tab's wiring scheme (below) puts the same dot before each item's name.
 
 ## Colour
 
@@ -163,6 +163,18 @@ The wizard follows the same rules: every move (Next, Skip, Back, Forward) is sav
 - Bottom sheets slide up in about 0.3 s and down in 0.2 s; only the backdrop fades. Pages slide about 48 px with a fade, in about 0.3 s. Overlay pages fade in.
 - When the device asks for reduced motion, every transition is cut to an instant.
 - Focus rings show only for keyboard focus (`:focus-visible`), as a blue ring. A button blurs after a tap, so no ring lingers on a button that stays on screen.
+
+## Wiring scheme
+
+**Wiring scheme**: the Network tab's drawing of the box's ports and what is plugged into them (variant B of [Prototype: the network as a graph of the box's ports and its switches](https://github.com/aquamoth/wrenway/issues/140), built in [#146](https://github.com/aquamoth/wrenway/issues/146)). _Avoid_: map, topology, graph.
+
+- **One item in focus**, drawn large: at first the router, with the Internet above its WAN port. What it hangs off sits above it, smaller and faded; its **neighbours** sit below it, one under the other in port order, devices in rows left to right, as many as fit.
+- **Every cable runs from its own port to the neighbour's uplink**, dropping to a lane of its own, right to a gutter of its own and into the neighbour, so no two cross. Its thickness is the speed it runs at, 100 Mbit/s thin to 10 Gbit/s thickest; Wi-Fi is dotted.
+- **A tap on a neighbour of infrastructure moves the scheme to it**; the path back to the router sits above the scheme, each item on it a text button, and so does what the item hangs off. A tap on the item in focus opens its sheet; a tap on a device opens the device's.
+- **Folding**: a neighbour with neighbours of its own shows them folded away, as a round **+N** button right of it, and unfolds them in place, one step in, where the button turns to **−**. Its state is its label, so nothing else moves.
+- **Filters** sit above the scheme: All, Online or Offline, one pressed; and one chip per access group, filled while its devices show and outlined while they are hidden. Switches and access points always stay.
+- A device is its icon, its name and its access group's pill, centred under one another, faded while it is offline. A switch is a panel of its ports, a known model in its own colours, anything else plainly; a port with something on it is coloured (the WAN's blue, the uplink's light blue, any other green). An inferred switch is outlined dashed, since nobody has seen it.
+- Laid out for a phone's width; on a laptop it keeps to 36rem, on the left, so its cables never run across the whole window.
 
 ## Out of scope for now
 
