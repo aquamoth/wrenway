@@ -1,4 +1,5 @@
-//! The Ethernet interfaces on the box now, and where each sits, read from sysfs.
+//! The Ethernet interfaces on the box now, and where each sits, read from sysfs; and what each one's
+//! link runs at, from the kernel (`SIOCETHTOOL`).
 
 use std::{
     io,
@@ -46,6 +47,91 @@ fn bus(sys: &Path, interface: &Path) -> Option<Nic> {
         }
         _ => None,
     }
+}
+
+/// What the kernel tells of `interface`'s link (`ETHTOOL_GLINKSETTINGS`): its speed, and the link
+/// modes it and the far end advertise. Asked twice, as the kernel wants: first how long its bitmaps
+/// are, then the settings with them.
+#[cfg(target_os = "linux")]
+pub fn link_settings(interface: &str) -> io::Result<crate::link_speed::LinkSettings> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    /// `SIOCETHTOOL`.
+    const SIOCETHTOOL: libc::c_ulong = 0x8946;
+    /// `ETHTOOL_GLINKSETTINGS`.
+    const GLINKSETTINGS: u32 = 0x4c;
+    /// `SPEED_UNKNOWN`.
+    const SPEED_UNKNOWN: u32 = u32::MAX;
+    /// The most words a bitmap may have: `link_mode_masks_nwords` is an `i8`.
+    const MOST_WORDS: usize = 127;
+
+    /// `struct ethtool_link_settings`, with room for its three bitmaps after it.
+    #[repr(C)]
+    struct Settings {
+        cmd: u32,
+        speed: u32,
+        duplex: u8,
+        port: u8,
+        phy_address: u8,
+        autoneg: u8,
+        mdio_support: u8,
+        eth_tp_mdix: u8,
+        eth_tp_mdix_ctrl: u8,
+        link_mode_masks_nwords: i8,
+        transceiver: u8,
+        master_slave_cfg: u8,
+        master_slave_state: u8,
+        rate_matching: u8,
+        reserved: [u32; 7],
+        // Supported, advertising and the far end's, each `link_mode_masks_nwords` long.
+        masks: [u32; 3 * MOST_WORDS],
+    }
+
+    /// `struct ifreq` with `ifr_data`: 40 bytes on a 64-bit box.
+    #[repr(C)]
+    struct Ifreq {
+        name: [u8; libc::IFNAMSIZ],
+        data: *mut Settings,
+        rest: [u8; 16],
+    }
+
+    let name = interface.as_bytes();
+    if name.len() >= libc::IFNAMSIZ {
+        return Err(io::Error::other(format!("{interface}: too long a name")));
+    }
+    // SAFETY: a plain socket, owned at once.
+    let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if socket < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: just opened, and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket) };
+    // SAFETY: every field of both is a number or an array of them, for which zero is a value.
+    let mut settings: Box<Settings> = Box::new(unsafe { std::mem::zeroed() });
+    let ask = |settings: &mut Settings| {
+        let mut request = Ifreq { name: [0; libc::IFNAMSIZ], data: settings, rest: [0; 16] };
+        request.name[..name.len()].copy_from_slice(name);
+        // SAFETY: the request points at settings with room for the longest bitmaps the kernel writes.
+        match unsafe { libc::ioctl(socket.as_raw_fd(), SIOCETHTOOL, &mut request) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    settings.cmd = GLINKSETTINGS;
+    ask(&mut settings)?;
+    // The kernel says how long its bitmaps are, negated.
+    let words = settings.link_mode_masks_nwords.unsigned_abs() as usize;
+    if settings.link_mode_masks_nwords >= 0 || words > MOST_WORDS {
+        return Err(io::Error::other(format!("{interface}: the kernel didn't say how long its link modes are")));
+    }
+    settings.cmd = GLINKSETTINGS;
+    settings.link_mode_masks_nwords = words as i8;
+    ask(&mut settings)?;
+    Ok(crate::link_speed::LinkSettings {
+        speed_mbps: Some(settings.speed).filter(|s| *s != SPEED_UNKNOWN && *s != 0),
+        advertising: settings.masks[words..2 * words].to_vec(),
+        partner: settings.masks[2 * words..3 * words].to_vec(),
+    })
 }
 
 #[cfg(all(test, unix))]

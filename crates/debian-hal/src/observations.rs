@@ -1,7 +1,7 @@
 //! The observation stream: what the HAL knows now, for a core that starts observing, and each new
 //! thing it sees, for every core observing. So far: what each port sees upstream, the leases the
 //! DHCP server hands out, which hardware addresses are on the LAN, every hardware address heard on
-//! the ports, and each drift the HAL finds.
+//! the ports, what each port runs at, and each drift the HAL finds.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +11,7 @@ use std::{
 
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
-use wrenway_hal::{ClockReading, Drift, Heard, Lease, Observation, Presence, Upstream, live_until_behind};
+use wrenway_hal::{ClockReading, Drift, Heard, Lease, Observation, PortSpeed, Presence, Upstream, live_until_behind};
 
 /// How long a core that starts observing waits for the HAL's first look at its ports, at the
 /// lease file and at the neighbour table, so that it never hears "nothing upstream", "no leases"
@@ -40,6 +40,8 @@ struct Known {
     online: BTreeSet<String>,
     /// Every hardware address heard on the ports, once the HAL listens.
     heard: Option<Heard>,
+    /// What each port runs at, as last reported.
+    speeds: BTreeMap<u32, PortSpeed>,
 }
 
 impl Default for Observations {
@@ -76,6 +78,21 @@ impl Observations {
             }
         }
         self.looked.send_replace(true);
+    }
+
+    /// What each port runs at now. Each port whose report changed is sent to every observing core.
+    pub fn speeds(&self, now: Vec<PortSpeed>) {
+        let mut known = self.lock();
+        for speed in now {
+            if known.speeds.get(&speed.port) != Some(&speed) {
+                match speed.speed_mbps {
+                    Some(mbps) => tracing::info!("port {}: runs at {mbps} Mbit/s", speed.port),
+                    None => tracing::info!("port {}: no link", speed.port),
+                }
+                let _ = self.live.send(Observation::port_speed(speed.clone()));
+                known.speeds.insert(speed.port, speed);
+            }
+        }
     }
 
     /// A device got a lease, or renewed it: sent to every observing core, even when it is the same
@@ -152,8 +169,8 @@ impl Observations {
     }
 
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
-    /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, and
-    /// what it heard on the ports, once it listens), then each new thing it sees, and each reading
+    /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, what
+    /// it heard on the ports, once it listens, and what each port runs at), then each new thing it sees, and each reading
     /// of the clock from `clock` (subscribed by the caller, so a reading is heard only by those
     /// observing then). It ends when the core falls behind either: it then observes again.
     pub async fn observe(&self, clock: broadcast::Receiver<ClockReading>) -> BoxStream<'static, Observation> {
@@ -173,7 +190,8 @@ impl Observations {
         let upstream =
             known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
         let heard = known.heard.clone().map(Observation::heard);
-        let first: Vec<Observation> = leases.chain(online).chain(upstream).chain(heard).collect();
+        let speeds = known.speeds.values().cloned().map(Observation::port_speed);
+        let first: Vec<Observation> = leases.chain(online).chain(upstream).chain(heard).chain(speeds).collect();
         let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));
         drop(known);
         let readings = live_until_behind(clock).map(Observation::clock);

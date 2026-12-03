@@ -2,7 +2,8 @@
 //! the core's recovery rests on (one device alone with the box soon after boot). The HAL says it
 //! listens before it has heard anyone; a client alone is heard alone; a second one, or a switch that
 //! only speaks spanning tree, is heard too; a black-holed client is heard though the box answers it
-//! nothing; the box's own addresses never are; and a core that connects again hears it all first.
+//! nothing; a client that moves to another port is heard there; the box's own addresses never are;
+//! and a core that connects again hears it all first.
 
 use std::time::Duration;
 
@@ -82,6 +83,22 @@ async fn a_second_client_on_another_port_is_heard_too_and_a_core_that_connects_a
 
     assert_eq!(both.addresses, [at(LAPTOP, 2), at(PHONE, 3)]);
     assert_eq!(first, Observation::heard(both), "a core that connects again hears what was heard first");
+}
+
+#[tokio::test]
+async fn a_client_that_moves_to_another_port_is_heard_there_in_its_place() {
+    let (bed, core) = the_box().await;
+    let laptop = bed.plug_client(2, "laptop", LAPTOP, "192.168.37.10/24", LAN).await;
+    bed.ping(&laptop, LAN).await;
+    let phone = bed.plug_client(3, "phone", PHONE, "192.168.37.11/24", LAN).await;
+    bed.ping(&phone, LAN).await;
+    heard(&core, 0, only(&[at(LAPTOP, 2), at(PHONE, 3)])).await;
+
+    // The laptop's cable goes into port 1: the same hardware address, on another port.
+    let moved = bed.plug_client(1, "laptop-moved", LAPTOP, "192.168.37.12/24", LAN).await;
+    bed.ping(&moved, LAN).await;
+
+    heard(&core, 0, only(&[at(LAPTOP, 1), at(PHONE, 3)])).await;
 }
 
 #[tokio::test]

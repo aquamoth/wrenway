@@ -24,7 +24,8 @@
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
 //!   to make managed or forget.
 //! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
-//!   lets the HAL hear only someone new.
+//!   lets the HAL hear only someone new, or someone who moved.
+//! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
 //! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
@@ -40,7 +41,8 @@
 //! - `neighbours`: the neighbour table over rtnetlink, which presence follows (Linux).
 //! - `events`: the changes to the nftables ruleset and the new links, which the drift loop follows
 //!   (Linux).
-//! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs.
+//! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs, and what each one's link
+//!   runs at (Linux).
 //! - [`internet::check`]: the internet check itself, over sockets bound to one port (Linux).
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
 //!   whatever the timer).
@@ -73,6 +75,7 @@ pub mod interfaces;
 pub mod internet;
 pub mod internet_off;
 pub mod leases;
+pub mod link_speed;
 pub mod listening;
 pub mod live;
 #[cfg(target_os = "linux")]

@@ -16,6 +16,7 @@ mod internet_off;
 mod live;
 mod networks;
 mod observations;
+mod port_speed;
 mod presence;
 mod rate_limits;
 mod reachability;
