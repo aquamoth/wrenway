@@ -168,3 +168,24 @@ pub(super) async fn that_a_switch_does_radius_is_kept_in_the_store_so_a_restarte
     let switch = engine.store().seen_infrastructure().unwrap().pop().unwrap();
     assert_eq!(switch.radius_asked, Some(utc("2030-01-01T00:00:00Z")));
 }
+
+#[tokio::test]
+pub(super) async fn the_first_radius_request_from_a_switch_has_clients_hear_its_anomaly_gone() {
+    let (engine, _, _) = a_tablet_behind_a_reported_switch().await;
+    let open = |engine: &Engine| -> Vec<String> {
+        engine.anomalies().unwrap().into_iter().filter(|a| !a.spec.accepted).map(|a| a.id).collect()
+    };
+    assert_eq!(open(&engine), ["no_group_vlan:1"], "the tablet is on the LAN untagged behind it");
+    let mut live = engine.subscribe();
+
+    engine.observed(the_switch_asked_radius()).await.unwrap();
+
+    assert_eq!(open(&engine), Vec::<String>::new());
+    let heard = std::iter::from_fn(|| live.try_recv().ok()).find_map(|c| match c {
+        Changed::Anomalies(anomalies) => Some(anomalies),
+        _ => None,
+    });
+    assert_eq!(heard, Some(vec![]));
+    engine.observed(the_switch_asked_radius()).await.unwrap();
+    assert!(live.try_recv().is_err(), "a later request changes nothing");
+}
