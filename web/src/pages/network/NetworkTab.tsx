@@ -33,6 +33,7 @@ export function NetworkTab({ go }: TabProps) {
   const wan = useLive('wans')?.[0]
   const infrastructure = useLive('infrastructure')
   const links = useLive('links')
+  const anomalies = useLive('anomalies')
   const devices = useLive('devices')
   const wifi = useLive('wifi')?.[0]
   const reached = useReachable()
@@ -41,7 +42,7 @@ export function NetworkTab({ go }: TabProps) {
   const [focusKey, setFocus] = useState(ROUTER_KEY)
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
 
-  const root = useMemo(() => infrastructure && links && devices && scheme(infrastructure, links, devices, filter), [infrastructure, links, devices, filter])
+  const root = useMemo(() => infrastructure && links && devices && scheme(infrastructure, links, devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies])
   const all = useMemo(() => root && index(root), [root])
   // An item that left the scheme (no longer trusted, say) takes the scheme back to the router.
   const focus = all?.get(focusKey) ?? all?.get(ROUTER_KEY)

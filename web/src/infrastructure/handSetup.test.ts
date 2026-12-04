@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vitest'
+import type { Infrastructure } from '../api/client'
+import { listed, portSteps } from './handSetup'
+
+const item = (ports: { port: number; wifi?: boolean }[], setup: { trunks: number[]; mab: number[]; untagged: number[] }): Infrastructure => ({
+  id: '1',
+  spec: { kind: 'switch', name: 'hall-switch', group: 'untrusted', trusted: true },
+  status: {
+    adoptable: false,
+    online: true,
+    ports: ports.map(({ port, wifi }) => ({ port, wan: false, wifi: !!wifi })),
+    hand_setup: { ...setup, vlans: [10, 20, 30, 40], radius_server: '192.168.77.1', radius_port: 1812, radius_secret: 'abc', disconnect_port: 3799 },
+  },
+})
+
+describe('the hand-setup steps', () => {
+  it('lists numbers as people do', () => {
+    expect([listed([]), listed([3]), listed([1, 3]), listed([1, 3, 5])]).toEqual(['', '3', '1 and 3', '1, 3 and 5'])
+  })
+
+  it('names each port by its role: trunks, MAC authentication, and the LAN untagged behind an unmanaged switch', () => {
+    const ports = [1, 2, 3, 4, 5, 6, 7, 8].map((port) => ({ port }))
+    expect(portSteps(item(ports, { trunks: [2, 8], mab: [1, 3, 4, 5, 7], untagged: [6] }))).toEqual([
+      'Ports 2 and 8: trunk. The LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged.',
+      'Ports 1, 3, 4, 5 and 7: MAC authentication (MAB) against the router.',
+      'Port 6: the LAN untagged, no MAC authentication.',
+    ])
+  })
+
+  it('has an access point’s Wi-Fi take a VLAN per client', () => {
+    expect(portSteps(item([{ port: 1 }, { port: 2, wifi: true }], { trunks: [1], mab: [2], untagged: [] }))).toEqual([
+      'Port 1: trunk. The LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged.',
+      'Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.',
+    ])
+  })
+})

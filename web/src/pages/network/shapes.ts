@@ -101,3 +101,6 @@ export function cableWidth(speed: number | undefined, wifi = false): number {
   if (wifi || !speed) return 2
   return speed >= 10000 ? 6.5 : speed >= 2500 ? 5 : speed >= 1000 ? 3 : 1.5
 }
+
+/** Orange, needing attention (docs/design/interaction.md, Colour): what an open anomaly is on. */
+export const ATTENTION = '#f97316'
