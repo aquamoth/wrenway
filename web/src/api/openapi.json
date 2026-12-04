@@ -196,7 +196,7 @@
         "tags": [
           "anomalies"
         ],
-        "summary": "List the anomalies, accepted or not, kind by kind: each with what it is on, why, and what would\nfix it.",
+        "summary": "List the anomalies, accepted or not, kind by kind: each with what it is on, why, what would fix\nit, and for a limitation, what accepting it keeps.",
         "operationId": "list_anomalies",
         "responses": {
           "200": {
@@ -254,7 +254,7 @@
         "tags": [
           "anomalies"
         ],
-        "summary": "Accept an anomaly as the household's proper configuration (`accepted: true`), which closes it, or\ntake that back (`false`). It stays accepted should it go and come again. It applies at once, and\nevery live subscriber hears the anomalies as they are now.",
+        "summary": "Accept a limitation the household may live with (`accepted: true`), keeping what its\n`status.keep` says, which closes it, or take that back (`false`). It stays accepted should it go\nand come again. A fault can't be accepted (422 `not_acceptable`): it clears itself once fixed. It\napplies at once, and every live subscriber hears the anomalies as they are now.",
         "operationId": "update_anomaly",
         "parameters": [
           {
@@ -289,6 +289,16 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A fault, which can't be accepted",
             "content": {
               "application/json": {
                 "schema": {
@@ -2340,7 +2350,7 @@
       },
       "Anomaly": {
         "type": "object",
-        "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may\naccept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.\nSeparation by group subnet behind an inferred switch on the appliance's own port is the plan\nthere, never an anomaly.",
+        "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]). A limitation the\nhousehold may live with names what accepting it keeps (`status.keep`), and the owner may accept it\n(`PATCH /anomalies/{id}`), which closes it; a fault (`keep` null) can't be accepted, and clears\nitself once the appliance no longer sees it. Separation by group subnet behind an inferred switch\non the appliance's own port is the plan there, never an anomaly.",
         "required": [
           "id",
           "spec",
@@ -2362,7 +2372,7 @@
       },
       "AnomalyKind": {
         "type": "string",
-        "description": "What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one\nof its ports.",
+        "description": "What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one\nof its ports. A kind is a limitation the owner may choose to live with, which names what accepting\nit keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.",
         "enum": [
           "no_group_vlan",
           "shared_port",
@@ -2394,7 +2404,7 @@
         "properties": {
           "accepted": {
             "type": "boolean",
-            "description": "Whether the owner accepted it as the household's proper configuration: then it is closed, and\nclients no longer show it. It stays accepted should it go and come again."
+            "description": "Whether the owner accepted it, keeping what `status.keep` says: then it is closed, and clients\nno longer show it. It stays accepted should it go and come again. Always `false` for a fault."
           }
         }
       },
@@ -2407,7 +2417,7 @@
               "boolean",
               "null"
             ],
-            "description": "`true` accepts it, which closes it; `false` takes that back."
+            "description": "`true` accepts it, which closes it; `false` takes that back. Only a limitation can be accepted\n(`status.keep` isn't null): a fault is refused with 422 `not_acceptable`."
           }
         },
         "additionalProperties": false
@@ -2428,6 +2438,14 @@
             ],
             "description": "What would fix it, where the appliance can tell.",
             "example": "Give each its own port."
+          },
+          "keep": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a limitation the owner may choose to live with, what accepting it keeps, as the button\nthat accepts it says. `null` for a fault, which can't be accepted: it clears itself once the\nappliance no longer sees it.",
+            "example": "Leave them on one port"
           },
           "kind": {
             "$ref": "#/components/schemas/AnomalyKind"
@@ -2667,7 +2685,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may\naccept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.\nSeparation by group subnet behind an inferred switch on the appliance's own port is the plan\nthere, never an anomaly.",
+                  "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]). A limitation the\nhousehold may live with names what accepting it keeps (`status.keep`), and the owner may accept it\n(`PATCH /anomalies/{id}`), which closes it; a fault (`keep` null) can't be accepted, and clears\nitself once the appliance no longer sees it. Separation by group subnet behind an inferred switch\non the appliance's own port is the plan there, never an anomaly.",
                   "required": [
                     "id",
                     "spec",
@@ -2706,7 +2724,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may\naccept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.\nSeparation by group subnet behind an inferred switch on the appliance's own port is the plan\nthere, never an anomaly.",
+                "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]). A limitation the\nhousehold may live with names what accepting it keeps (`status.keep`), and the owner may accept it\n(`PATCH /anomalies/{id}`), which closes it; a fault (`keep` null) can't be accepted, and clears\nitself once the appliance no longer sees it. Separation by group subnet behind an inferred switch\non the appliance's own port is the plan there, never an anomaly.",
                 "required": [
                   "id",
                   "spec",
@@ -5289,7 +5307,7 @@
           },
           {
             "type": "object",
-            "description": "Accept an anomaly, which closes it, or take that back, as `PATCH /anomalies/{id}` does.",
+            "description": "Accept a limitation, which closes it, or take that back, as `PATCH /anomalies/{id}` does.",
             "required": [
               "id",
               "spec",

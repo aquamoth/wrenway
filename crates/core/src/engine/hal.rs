@@ -76,7 +76,10 @@ impl Engine {
     /// time from now on: whatever depends on the time is worked out again from it. A drift is only
     /// logged. A RADIUS request the HAL answered is logged, and the switch or access point it came
     /// from does RADIUS from then on, which the store keeps: a device moved there gets a RADIUS
-    /// Disconnect. Nothing clients see changes.
+    /// Disconnect. Nothing clients see changes. A device that connects (a new lease, not a renewal,
+    /// or it comes online) on a reported switch or access point that never asked RADIUS shows that it
+    /// doesn't put devices on their group's VLAN, which the store keeps too
+    /// ([`Engine::device_connected`]).
     pub async fn observed(&self, mut observation: Observation) -> Result<(), Error> {
         if let Some(drift) = observation.drift.take() {
             log_drift(&drift);
@@ -118,19 +121,31 @@ impl Engine {
             // is now, which its check reads. Either way clients hear what it changed, the wiring too: an
             // address heard on a port may be a device's now.
             let before = self.shown()?;
+            let address = lease.hardware_address.to_ascii_lowercase();
+            let had = self.store().seen_devices()?.into_iter().find(|d| d.hardware_addresses.contains(&address));
             self.store().record_lease(lease, now)?;
+            // A new lease, not a renewal: a device that connected.
+            if had.and_then(|d| d.ip_address).as_deref() != Some(lease.ip_address.as_str()) {
+                self.device_connected(&address, now)?;
+            }
             changed.extend(before.changes(self.shown()?));
         }
         if let Some(presence) = observation.presence {
             // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
             let address = presence.hardware_address.to_ascii_lowercase();
+            let mut came = false;
             changed.extend(self.change_online(|online| {
                 if presence.online {
-                    online.insert(address);
+                    came = online.insert(address.clone());
                 } else {
                     online.remove(&address);
                 }
             })?);
+            if came && self.on_a_switch_unasked(&address)?.is_some() {
+                let before = self.shown()?;
+                self.device_connected(&address, hal.now().await?.now.0)?;
+                changed.extend(before.changes(self.shown()?));
+            }
         }
         if let Some(speed) = observation.port_speed {
             changed.extend(self.change_ports(|known| {
@@ -185,6 +200,41 @@ impl Engine {
             Ok(_) => {}
             Err(e) => tracing::warn!("that {} does RADIUS wasn't kept: {e}", request.client),
         }
+    }
+
+    /// The device with hardware address `address` connected at `at` (a new lease, or it came online):
+    /// where it is on a reported switch or access point that has never asked the appliance's RADIUS
+    /// server ([`Engine::on_a_switch_unasked`]), that is the evidence that the switch doesn't put
+    /// devices on their group's VLAN, which the store keeps (`no_group_vlan`, #159).
+    fn device_connected(&self, address: &str, at: jiff::Timestamp) -> Result<(), Error> {
+        if let Some(switch) = self.on_a_switch_unasked(address)? {
+            self.store().record_connected_unasked(&switch, at)?;
+        }
+        Ok(())
+    }
+
+    /// The reported switch or access point the device with hardware address `address` is on now, as
+    /// the wiring has it (alone on one of its ports, or on its Wi-Fi), when it has never asked the
+    /// appliance's RADIUS server and no device connected on it before; `None` otherwise, and for a
+    /// device behind an inferred switch or on the box's own port. A device the wiring doesn't place
+    /// yet is on none: the next time it connects tells.
+    fn on_a_switch_unasked(&self, address: &str) -> Result<Option<InfrastructureId>, Error> {
+        let (state, devices, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let Some(device) = devices.iter().find(|d| d.hardware_addresses.iter().any(|a| a == address)) else {
+            return Ok(None);
+        };
+        let ports = self.ports().clone();
+        let readings = self.readings().clone();
+        let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
+        let Some(attachment) = wiring.attachments.get(&device.id) else { return Ok(None) };
+        let asked = derive::doing_radius(&state, &infrastructure);
+        let unasked = infrastructure.iter().find(|seen| {
+            seen.id == attachment.point.item && seen.connected_unasked.is_none() && !asked.contains_key(&seen.id)
+        });
+        Ok(unasked.map(|seen| seen.id.clone()))
     }
 
     /// Makes `reading` the time from now on, and gives the announcements for every access group and

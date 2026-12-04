@@ -1,7 +1,7 @@
 // One device in a bottom sheet, grown from the device page of prototype/daily-phone-ui (variant A):
 // its head (icon, and name as an inline field), its own pause button, the access group it is in, as
 // one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
-// group means for it where that matters, an anomaly on its own cable (a slow one) with Accept, and
+// group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), and
 // what the appliance knows about it. Each part is a component of its own, in the order the sheet
 // shows them; a control for the device goes in under the head.
 //

@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0006_seen_infrastructure.sql"),
     include_str!("migrations/0007_radius_asked.sql"),
     include_str!("migrations/0008_no_owner_set_links.sql"),
+    include_str!("migrations/0009_connected_unasked.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -112,7 +113,7 @@ impl SqliteStore {
         params: impl rusqlite::Params,
     ) -> Result<Vec<SeenInfrastructure>, StoreError> {
         let sql = format!(
-            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked FROM seen_infrastructure {tail}"
+            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked FROM seen_infrastructure {tail}"
         );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
@@ -127,24 +128,39 @@ impl SqliteStore {
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
                     r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(9)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked)| {
-                Ok(SeenInfrastructure {
-                    id: InfrastructureId(id.to_string()),
-                    kind: InfrastructureKind::parse(&kind)
-                        .ok_or_else(|| StoreError(format!("infrastructure {id} is a {kind:?}")))?,
+            .map(
+                |(
+                    id,
+                    kind,
                     hardware_address,
                     ip_address,
                     name,
                     model,
-                    first_seen: timestamp(&first_seen)?,
-                    last_seen: timestamp(&last_seen)?,
-                    radius_asked: radius_asked.as_deref().map(timestamp).transpose()?,
-                })
-            })
+                    first_seen,
+                    last_seen,
+                    radius_asked,
+                    connected_unasked,
+                )| {
+                    Ok(SeenInfrastructure {
+                        id: InfrastructureId(id.to_string()),
+                        kind: InfrastructureKind::parse(&kind)
+                            .ok_or_else(|| StoreError(format!("infrastructure {id} is a {kind:?}")))?,
+                        hardware_address,
+                        ip_address,
+                        name,
+                        model,
+                        first_seen: timestamp(&first_seen)?,
+                        last_seen: timestamp(&last_seen)?,
+                        radius_asked: radius_asked.as_deref().map(timestamp).transpose()?,
+                        connected_unasked: connected_unasked.as_deref().map(timestamp).transpose()?,
+                    })
+                },
+            )
             .collect()
     }
 
@@ -507,6 +523,15 @@ impl Store for SqliteStore {
             params![ip_address, at.to_string()],
         )?;
         self.select_infrastructure("WHERE ip_address = ?1 ORDER BY id", [ip_address])
+    }
+
+    fn record_connected_unasked(&mut self, id: &InfrastructureId, at: jiff::Timestamp) -> Result<(), StoreError> {
+        let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
+        self.db.execute(
+            "UPDATE seen_infrastructure SET connected_unasked = coalesce(connected_unasked, ?2) WHERE id = ?1",
+            params![rowid, at.to_string()],
+        )?;
+        Ok(())
     }
 }
 

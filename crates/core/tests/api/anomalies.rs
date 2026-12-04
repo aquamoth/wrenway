@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use wrenway_hal::{Observation, PortSpeed, RadiusRequest, Time};
+use wrenway_hal::{Observation, PortSpeed, Presence, RadiusRequest, Time};
 use wrenway_snmp::Vlans;
 
 use crate::{
@@ -16,8 +16,8 @@ const TELEVISION: &str = "02:00:00:00:00:06";
 
 /// An activated appliance with the household: the modem on port 1; the hall switch, reported, on the
 /// box's port 4 by its port 4; the desktop alone on its port 1; the laptop and the printer behind an
-/// unmanaged switch on its port 2; nothing on its ports 3 and 5. It gives the core and the hall
-/// switch's id.
+/// unmanaged switch on its port 2; nothing on its ports 3 and 5. Nobody has connected since the switch
+/// was trusted. It gives the core and the hall switch's id.
 async fn the_household() -> (TestCore, String) {
     household(None).await
 }
@@ -48,12 +48,26 @@ async fn household(vlans: Option<[Vlans; 5]>) -> (TestCore, String) {
     core.scanned().await;
     let hall = reported(&core, "hall-switch").await;
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
-    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() >= 2).await;
+    core.get_until("/api/v1/anomalies", |list| !list["items"].as_array().unwrap().is_empty()).await;
     (core, hall)
 }
 
 fn ids(list: &Value) -> Vec<String> {
     list["items"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// The device with hardware address `mac` comes online, as the HAL sees it.
+fn came_online(mac: &str) -> Observation {
+    Observation::presence(Presence { hardware_address: mac.into(), online: true })
+}
+
+/// The household, where the desktop has come online since the hall switch was trusted, which never
+/// asked the appliance's RADIUS server: it doesn't put devices on their group's VLAN.
+async fn the_household_with_the_desktop_online() -> (TestCore, String) {
+    let (core, hall) = the_household().await;
+    core.mock.report(came_online(DESKTOP));
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
+    (core, hall)
 }
 
 /// The hall switch asked the appliance's RADIUS server for the desktop, on its port 1.
@@ -104,7 +118,7 @@ async fn a_reported_switch_has_hand_setup_steps_with_the_routers_address_and_the
 
 #[tokio::test]
 async fn the_anomalies_say_where_a_reported_switch_doesnt_carry_out_the_plan() {
-    let (core, hall) = the_household().await;
+    let (core, hall) = the_household_with_the_desktop_online().await;
 
     let (status, list) = core.get("/api/v1/anomalies").await;
 
@@ -120,6 +134,7 @@ async fn the_anomalies_say_where_a_reported_switch_doesnt_carry_out_the_plan() {
                     "on": { "item": hall, "port": null },
                     "why": "This switch can't put devices on their group's VLAN, so its devices are kept apart by address only.",
                     "fix": "If it can do MAC authentication (MAB), set it up by its hand-setup steps.",
+                    "keep": "Keep apart by address only",
                 }
             },
             {
@@ -130,6 +145,7 @@ async fn the_anomalies_say_where_a_reported_switch_doesnt_carry_out_the_plan() {
                     "on": { "item": hall, "port": 2 },
                     "why": "Several devices share port 2, so they are kept apart by address only.",
                     "fix": "Give each its own port.",
+                    "keep": "Leave them on one port",
                 }
             },
         ])
@@ -138,6 +154,17 @@ async fn the_anomalies_say_where_a_reported_switch_doesnt_carry_out_the_plan() {
     assert_eq!((status, &one), (200, &list["items"][1]));
     let (status, refusal) = core.get("/api/v1/anomalies/shared_port:9:9").await;
     assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_anomaly")));
+}
+
+#[tokio::test]
+async fn a_freshly_trusted_switch_doesnt_show_it_cant_put_devices_on_their_vlan_until_a_device_on_it_connects() {
+    let (core, hall) = the_household().await;
+    assert_eq!(ids(&core.get("/api/v1/anomalies").await.1), [format!("shared_port:{hall}:2")]);
+
+    core.mock.report(came_online(DESKTOP));
+
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
+    assert_eq!(ids(&list), [format!("no_group_vlan:{hall}"), format!("shared_port:{hall}:2")]);
 }
 
 #[tokio::test]
@@ -158,7 +185,7 @@ async fn an_inferred_switch_on_the_routers_own_port_is_no_anomaly() {
     core.get_until("/api/v1/links/appliance:3", |link| link["status"]["source"] == "several_addresses").await;
 
     let (_, list) = core.get("/api/v1/anomalies").await;
-    assert_eq!(ids(&list).len(), 2, "still only the hall switch's: {list}");
+    assert_eq!(ids(&list).len(), 1, "still only the hall switch's: {list}");
 }
 
 #[tokio::test]
@@ -184,7 +211,7 @@ async fn the_owner_accepts_an_anomaly_which_closes_it_as_a_revision() {
     );
     let next = live.next().await;
     assert_eq!((next["topic"].as_str(), next["kind"].as_str()), (Some("anomalies"), Some("snapshot")));
-    assert_eq!(next["items"][1]["spec"], json!({ "accepted": true }));
+    assert_eq!(next["items"][0]["spec"], json!({ "accepted": true }));
     let (status, _) = core.patch(&path, json!({ "spec": { "accepted": true } })).await;
     assert_eq!(status, 200, "accepting it again changes nothing");
     assert_eq!(
@@ -211,17 +238,17 @@ async fn an_accepted_anomaly_stays_closed_when_it_goes_and_comes_again() {
 
     // The laptop and the printer leave the box's hearing: the HAL restarts, and hears only the switch.
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4)]));
-    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 1).await;
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().is_empty()).await;
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
-    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 1).await;
 
-    assert_eq!(list["items"][1]["id"], json!(format!("shared_port:{hall}:2")));
-    assert_eq!(list["items"][1]["spec"], json!({ "accepted": true }));
+    assert_eq!(list["items"][0]["id"], json!(format!("shared_port:{hall}:2")));
+    assert_eq!(list["items"][0]["spec"], json!({ "accepted": true }));
 }
 
 #[tokio::test]
 async fn once_the_switch_asks_radius_its_devices_are_on_their_vlan() {
-    let (core, hall) = the_household().await;
+    let (core, hall) = the_household_with_the_desktop_online().await;
 
     core.mock.report(the_switch_asked_radius());
 
@@ -237,22 +264,25 @@ async fn once_the_switch_asks_radius_its_devices_are_on_their_vlan() {
 }
 
 #[tokio::test]
-async fn a_cable_slower_than_both_its_ends_can_is_an_anomaly_on_its_port_which_the_owner_may_accept() {
+async fn a_cable_slower_than_both_its_ends_can_is_a_fault_on_its_port_which_clears_once_fixed() {
     let (core, _) = the_household().await;
     // The television alone on the box's port 3, at 100 Mbit/s although both NICs advertise 1 Gbit/s.
     core.report_lease(TELEVISION, "television").await;
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4), (TELEVISION, 3)]));
-    core.mock.report(Observation::port_speed(PortSpeed {
-        port: 3,
-        speed_mbps: Some(100),
-        advertised_mbps: vec![1000, 100, 10],
-        partner_mbps: vec![1000, 100, 10],
-    }));
+    let at = |speed_mbps, partner_mbps: Vec<u32>| {
+        Observation::port_speed(PortSpeed {
+            port: 3,
+            speed_mbps: Some(speed_mbps),
+            advertised_mbps: vec![1000, 100, 10],
+            partner_mbps,
+        })
+    };
+    core.mock.report(at(100, vec![1000, 100, 10]));
 
-    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 3).await;
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
 
     assert_eq!(
-        list["items"][2],
+        list["items"][1],
         json!({
             "id": "slow_cable:appliance:3",
             "spec": { "accepted": false },
@@ -261,24 +291,23 @@ async fn a_cable_slower_than_both_its_ends_can_is_an_anomaly_on_its_port_which_t
                 "on": { "item": "appliance", "port": 3 },
                 "why": "Port 3 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.",
                 "fix": "Try another cable, or another port.",
+                "keep": null,
             }
         })
     );
     let path = "/api/v1/anomalies/slow_cable:appliance:3";
-    assert_eq!(core.patch(path, json!({ "spec": { "accepted": true } })).await.0, 200);
-    assert_eq!(
-        newest_summary(&core).await,
-        json!("Accepted that the cable on port 3 of the router runs slower than both its ends can")
-    );
+    let (status, refusal) = core.patch(path, json!({ "spec": { "accepted": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_acceptable")), "a fault: {refusal}");
+
+    // Another cable: it runs at 1 Gbit/s.
+    core.mock.report(at(1000, vec![1000, 100, 10]));
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 1).await;
 
     // Where the television's NIC tells nothing of what it advertises, nobody can tell.
-    core.mock.report(Observation::port_speed(PortSpeed {
-        port: 3,
-        speed_mbps: Some(100),
-        advertised_mbps: vec![1000, 100, 10],
-        partner_mbps: vec![],
-    }));
+    core.mock.report(at(100, vec![1000, 100, 10]));
     core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
+    core.mock.report(at(100, vec![]));
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 1).await;
 }
 
 /// What a port is set to carry: its PVID, the VLANs tagged and those untagged on it.
@@ -312,7 +341,7 @@ async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_a
     let mut wrong = as_the_steps_say(&[10, 20, 40]);
     wrong[0] = set(99, &[], &[99]);
     let (core, hall) = household(Some(wrong)).await;
-    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 4).await;
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 3).await;
     let settings: Vec<&Value> =
         list["items"].as_array().unwrap().iter().filter(|a| a["status"]["kind"] == "vlan_settings").collect();
     assert_eq!(
@@ -326,6 +355,7 @@ async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_a
                     "on": { "item": hall, "port": 1 },
                     "why": "Port 1 isn't set up as the steps say: its PVID is 99, not 1.",
                     "fix": "Leave port 1 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.",
+                    "keep": null,
                 }
             }),
             &json!({
@@ -336,15 +366,13 @@ async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_a
                     "on": { "item": hall, "port": 4 },
                     "why": "Port 4 isn't set up as the steps say: VLAN 30 isn't tagged on it.",
                     "fix": "Make port 4 a trunk: the LAN untagged, every group VLAN tagged.",
+                    "keep": null,
                 }
             }),
         ]
     );
 
     let path = format!("/api/v1/anomalies/vlan_settings:{hall}:4");
-    assert_eq!(core.patch(&path, json!({ "spec": { "accepted": true } })).await.0, 200);
-    assert_eq!(
-        newest_summary(&core).await,
-        json!("Accepted that port 4 of switch \"hall-switch\" isn't set up as the steps say")
-    );
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "accepted": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_acceptable")), "a fault: {refusal}");
 }
