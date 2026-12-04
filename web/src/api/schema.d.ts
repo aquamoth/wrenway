@@ -1804,9 +1804,10 @@ export interface components {
             spec: components["schemas"]["GroupSpecPatch"];
         };
         /**
-         * @description What a reported switch or access point must be set to, by hand from its own settings page: its
+         * @description What a switch or an access point must be set to, by hand from its own settings page: its
          *     ports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends
-         *     it a RADIUS Disconnect when a device on it moves to another access group.
+         *     it a RADIUS Disconnect when a device on it moves to another access group. Its ports by role are
+         *     empty while they aren't known.
          */
         HandSetup: {
             /**

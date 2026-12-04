@@ -1,7 +1,8 @@
 // A switch's or an access point's bottom sheet, at phone width, from the scan step of first boot:
-// its hand-setup steps, the router's check (it reads the switch over SNMP, as the scan does), then
-// Trust, which makes it Reported; its name, edited in place; and the Black hole, through its access
-// group, which the simulator is handed from Activate on. Nothing is adoptable in this build.
+// every hand-setup step it needs, VLANs and RADIUS included, first (#158), then the router's check (it
+// reads the switch over SNMP, as the scan does), then Trust, which makes it Reported and leaves the
+// sheet open, showing it so; its name, edited in place; and the Black hole, through its access group,
+// which the simulator is handed from Activate on. Nothing is adoptable in this build.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -36,7 +37,7 @@ async function hallSwitch(testbed: Testbed) {
   return (body as { items: { id: string; spec: { name: string; group: string; trusted: boolean } }[] }).items[0]
 }
 
-test('a found switch opens in a sheet with its hand-setup steps; the check passes, and Trust makes it Reported', async ({ testbed }) => {
+test('a found switch’s sheet lists every hand-setup step above Check and Trust; the check passes, and Trust keeps the sheet open, showing it Reported', async ({ testbed }) => {
   await testbed.start()
   const page = await scanned(testbed)
   await expect(row(page, /hall-switch/)).toContainText('Needs setting up by hand')
@@ -44,8 +45,17 @@ test('a found switch opens in a sheet with its hand-setup steps; the check passe
   await row(page, /hall-switch/).click()
 
   const sheet = page.getByRole('dialog')
-  await expect(sheet.getByText('Give it a fixed address, or leave it on DHCP.')).toBeVisible()
-  await expect(sheet.getByText('Turn on SNMP v2c, read-only, with the community public.')).toBeVisible()
+  const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
+  // Its ports aren't read before it is trusted, so the steps say the rule the router's plan follows.
+  await expect(steps).toHaveText([
+    'Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.',
+    'Turn on SNMP v2c, read-only, with the community public.',
+    /^The port toward the router, and every port to another switch or an access point: trunk\. The LAN untagged \(VLAN 1\), VLANs [\d, ]+ and \d+ tagged\.$/,
+    'A port with an unmanaged switch behind it: the LAN untagged, no MAC authentication.',
+    'Every other port: MAC authentication (MAB) against the router.',
+    /^RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}/,
+    'RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
+  ])
   await expect(sheet.getByText('127.0.3.10')).toBeVisible()
   await expect(sheet.getByText('Example GS-8')).toBeVisible()
   await expect(button(page, 'Trust')).toHaveCount(0)
@@ -57,11 +67,16 @@ test('a found switch opens in a sheet with its hand-setup steps; the check passe
   await button(page, 'Check its settings').click()
 
   await expect(sheet.getByText('The router can read it over SNMP')).toBeVisible()
+  await expect(steps).toHaveCount(7)
   await expect(row(page, /hall-switch/)).toContainText('Checked, not trusted yet')
   await button(page, 'Trust').click()
-  await expect(sheet).toBeHidden()
+  // The sheet stays, showing it trusted, with its hand-setup steps a row of their own.
+  await expect(sheet.getByText(/^Trusted\./)).toBeVisible()
+  await expect(sheet.getByRole('button', { name: 'Hand-setup steps' })).toBeVisible()
   await expect(row(page, /hall-switch/)).toContainText('Reported')
   expect((await hallSwitch(testbed)).spec.trusted).toBe(true)
+  await button(page, 'Done').click()
+  await expect(sheet).toBeHidden()
 })
 
 test('a check that gets no answer says so in its own button, and passes once the switch answers again', async ({ testbed }) => {
@@ -115,7 +130,10 @@ test('names, trust and the Black hole survive a restart of the core', async ({ t
   await row(page, /attic-ap/).click()
   await button(page, 'Check its settings').click()
   await page.getByRole('dialog').getByRole('textbox', { name: 'Name' }).fill('Attic')
+  // An access point's own rule for its port and its Wi-Fi.
+  await expect(page.getByRole('dialog').getByRole('list', { name: 'Hand-setup steps' })).toContainText('Wi-Fi: a VLAN per client from RADIUS')
   await button(page, 'Trust').click()
+  await button(page, 'Done').click()
   await expect(row(page, /Attic/)).toContainText('Reported')
   await row(page, /hall-switch/).click()
   await button(page, 'Move to the Black hole').click()
