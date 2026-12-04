@@ -11,22 +11,21 @@
 // appliance for another suggestion and save it. A value the appliance refuses outlines its field red
 // and Next says what it needs, so the page is left only with what is saved.
 import { useState } from 'react'
-import { api, isUnreachable, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, type Schemas } from '../../api/client'
+import { api, isUnreachable, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, type Schemas } from '../../api/client'
 import { useLive } from '../../api/live'
 import { IN_PLACE, write } from '../../api/write'
 import { cx } from '../../ui/cx'
 import { InlineField } from '../../ui/InlineField'
 import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
+import { needs as refusedNeeds, type WifiField } from '../../wifi/change'
 import { StepActions, type StepProps } from '../step'
-
-type Field = keyof Schemas['WifiSpecPatch']
 
 export function WifiStep({ next }: StepProps) {
   const wifi = useLive('wifi')?.[0]
   const found = useLive('infrastructure')
   // What each field needs, while the appliance refuses what was typed in it.
-  const [needs, setNeeds] = useState<Record<Field, string | null>>({ name: null, password: null })
+  const [needs, setNeeds] = useState<Record<WifiField, string | null>>({ name: null, password: null })
   const [copied, setCopied] = useState(false)
 
   const { hint, pending, send } = useSend()
@@ -36,20 +35,20 @@ export function WifiStep({ next }: StepProps) {
     // go over the screen, since they are not the value's fault.
     const { refusal: error } = await write(api.PATCH('/api/v1/wifi', { body: { spec } }), IN_PLACE)
     if (error && isUnreachable(error)) return false
-    if (spec.name !== undefined) setNeeds((n) => ({ ...n, name: error ? 'a shorter name' : null }))
+    if (spec.name !== undefined) setNeeds((n) => ({ ...n, name: error ? refusedNeeds('name', spec.name ?? '') : null }))
     if (spec.password !== undefined) {
-      setNeeds((n) => ({ ...n, password: error ? passwordNeeds(spec.password ?? '') : null }))
+      setNeeds((n) => ({ ...n, password: error ? refusedNeeds('password', spec.password ?? '') : null }))
       setCopied(false)
     }
     return !error
   }
-  const suggest = async (field: Field) => {
+  const suggest = async (field: WifiField) => {
     // A read, but one a tap sends, as part of the change: it says so when it doesn't get through.
     const { data } = await write(api.GET('/api/v1/wifi/suggestion'))
     if (data) await change({ [field]: data[field] })
   }
   /** "New name" or "New password": a suggestion from the appliance, saved; it sends a request. */
-  const suggestButton = (field: Field, text: string) => (
+  const suggestButton = (field: WifiField, text: string) => (
     <button
       type="button"
       {...blocked(hint)}
@@ -107,14 +106,6 @@ export function WifiStep({ next }: StepProps) {
       <StepActions actions={[{ label, primary: true, leaves: true, disabled: needed !== null, onClick: next }]} />
     </div>
   )
-}
-
-/** What a password the appliance refused needs, in the words of a button: the right length, or plain characters. */
-function passwordNeeds(password: string): string {
-  const length = password.length
-  return length < MIN_WIFI_PASSWORD || length > MAX_WIFI_PASSWORD
-    ? `${MIN_WIFI_PASSWORD} to ${MAX_WIFI_PASSWORD} characters`
-    : 'letters without accents'
 }
 
 /** Names in a sentence: `a`, `a or b`, `a, b or c`. */

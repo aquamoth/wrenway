@@ -59,6 +59,7 @@ Every action has two separate properties, and each decides one thing:
 | Switch or access point, set up by hand | **Check its settings** (stays, primary), Move to the Black hole (stays) | | The check runs in the sheet; while it runs the button says "Checking…", and after a check that got no answer "Check again · it didn't answer" |
 | Switch or access point, checked | **Trust** (stays, primary), Move to the Black hole (stays) | | The sheet stays open and shows it trusted, with **Done** (#158) |
 | Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
+| Wi-Fi's sheet, with a change typed | **Change Wi-Fi** (stays, primary), Cancel (stays) | | Confirmed in place: one line above the bar says every Wi-Fi device disconnects until it joins again with the new details (#162) |
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
 | Settings, Restart's sheet | **Restart now** (stays, primary) | Cancel (leaves) | Once the router answered, the sheet says "Restarting…" with a spinner and can't be dismissed; the banner covers the gap, and once the router answers again the page loads the Home tab afresh |
 | Settings, Factory reset's sheet | **Erase and shut down** (stays, primary, red) | Cancel (leaves) | It waits for the password to be checked; once accepted the page shows only the factory reset |
@@ -70,7 +71,7 @@ Every action has two separate properties, and each decides one thing:
 
 **A disabled primary button says what it needs** in its own label ("Activate · needs a password").
 
-**Confirm in place.** An action that overwrites something outside the router (adopting replaces a unit's settings) turns into an explicit second step in the same action bar ("Replace its settings" with Cancel). No dialog boxes. The Settings tab is the exception: each of its actions opens a bottom sheet with the action and Cancel, since a step in its page could scroll out of sight (#128).
+**Confirm in place.** An action that overwrites something outside the router (adopting replaces a unit's settings), or cuts off every device of a kind (a new Wi-Fi name or password, #162), turns into an explicit second step in the same action bar ("Replace its settings" with Cancel). No dialog boxes. The Settings tab is the exception: each of its actions opens a bottom sheet with the action and Cancel, since a step in its page could scroll out of sight (#128).
 
 ## Wizard navigation
 
@@ -156,7 +157,8 @@ The wizard follows the same rules: every move (Next, Skip, Back, Forward) is sav
 
 ## Sharing
 
-- **The Wi-Fi to a visitor**, in its sheet from the Wi-Fi tile on Home: its name and password are shown as they are, since a visitor types what they see, with a QR code in the WIFI: format that a phone's camera joins with. The copy icon (two overlapping squares) right of the password copies it, and turns to a check once it has. No hint text and no text button.
+- **The Wi-Fi to a visitor**, in its sheet from the Wi-Fi tile on Home: its name and password are shown as they are, in their fields, since a visitor types what they see, with a QR code in the WIFI: format that a phone's camera joins with. The copy icon (two overlapping squares) inside the password's field copies it, and turns to a check once it has. No hint text; the one text button is "New password", for the owner (#162).
+- **Changing the Wi-Fi** (#162), in the same sheet: the name and the password are edited where they stand, and "New password" puts a fresh suggestion in the password's field. A change disconnects every Wi-Fi device until it joins again with the new details, so it is confirmed in place: while a field differs from what is saved, the action bar offers **Change Wi-Fi** and Cancel, under one line, "Every Wi-Fi device disconnects until it joins again with the new details." Nothing is saved before Change Wi-Fi, and dismissing the sheet drops it. A value the router refuses outlines its field red, and the button says what it needs ("Change Wi-Fi · needs 8 to 63 characters"). The QR code follows what is saved.
 
 ## Motion and focus
 
