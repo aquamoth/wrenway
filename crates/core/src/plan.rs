@@ -231,11 +231,8 @@ fn slow_cable(facts: &Facts) -> Vec<Found> {
 /// A speed in Mbit/s as people read it: `100 Mbit/s`, `1 Gbit/s`, `2.5 Gbit/s`.
 fn speed_text(mbps: u32) -> String {
     match mbps {
-        _ if mbps >= 1000 && mbps % 100 == 0 => {
-            let gbps = f64::from(mbps) / 1000.0;
-            format!("{gbps} Gbit/s")
-        }
-        _ => format!("{mbps} Mbit/s"),
+        0..1000 => format!("{mbps} Mbit/s"),
+        _ => format!("{} Gbit/s", f64::from(mbps) / 1000.0),
     }
 }
 
