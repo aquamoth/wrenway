@@ -19,6 +19,9 @@ pub enum AnomalyKind {
     /// Several devices share one port of a reported switch (an inferred switch is on it), so the
     /// switch can't put each on its group's VLAN. On the port.
     SharedPort,
+    /// A cable runs slower than both its ends can (a worn cable, or a bad port): on the port it leaves,
+    /// nearer the appliance, of the box or of a reported switch.
+    SlowCable,
 }
 
 impl AnomalyKind {
@@ -27,6 +30,7 @@ impl AnomalyKind {
         match self {
             AnomalyKind::NoGroupVlan => "no_group_vlan",
             AnomalyKind::SharedPort => "shared_port",
+            AnomalyKind::SlowCable => "slow_cable",
         }
     }
 }

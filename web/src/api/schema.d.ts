@@ -1066,7 +1066,7 @@ export interface components {
          *     of its ports.
          * @enum {string}
          */
-        AnomalyKind: "no_group_vlan" | "shared_port";
+        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable";
         /** @description Every anomaly the appliance worked out. */
         AnomalyList: {
             items: components["schemas"]["Anomaly"][];

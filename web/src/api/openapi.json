@@ -2473,7 +2473,8 @@
         "description": "What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one\nof its ports.",
         "enum": [
           "no_group_vlan",
-          "shared_port"
+          "shared_port",
+          "slow_cable"
         ]
       },
       "AnomalyList": {

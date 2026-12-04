@@ -271,11 +271,14 @@ pub fn wire(facts: Facts) -> Wiring {
         if !members.is_empty() {
             let tree = Tree::grow(&facts, &members, &heard_here);
             let root = tree.root.clone();
+            // What both ends can do, as the box's NIC tells, or else as the switch's uplink does.
+            let uplink =
+                reading_of(&facts, &root).and_then(|r| r.ports.iter().find(|p| Some(p.port) == tree.up_port(&root)));
             wiring.links.push(Link {
                 ends: [here.clone(), ItemPort { item: root.clone(), port: tree.up_port(&root) }],
                 source: LinkSource::BoxPort,
                 speed_mbps,
-                both_can_mbps,
+                both_can_mbps: both_can_mbps.or(uplink.and_then(|p| p.both_can_mbps)),
                 confirmed: false,
             });
             box_port.link = Some(root);
@@ -339,7 +342,7 @@ fn unlinked(p: &crate::readings::ReadPort) -> WiredPort {
         wan: false,
         wifi: p.wifi,
         speed_mbps: p.speed_mbps,
-        both_can_mbps: None,
+        both_can_mbps: p.both_can_mbps,
         link: None,
         device: None,
     }
@@ -392,8 +395,8 @@ fn by_hand(wiring: &mut Wiring, ends: &Ends) {
     wiring.links.push(Link {
         ends: ends.clone(),
         source: LinkSource::ByHand,
-        speed_mbps: near_port.as_ref().and_then(|p| p.speed_mbps).or(far_port.and_then(|p| p.speed_mbps)),
-        both_can_mbps: near_port.and_then(|p| p.both_can_mbps),
+        speed_mbps: near_port.as_ref().and_then(|p| p.speed_mbps).or(far_port.as_ref().and_then(|p| p.speed_mbps)),
+        both_can_mbps: near_port.and_then(|p| p.both_can_mbps).or(far_port.and_then(|p| p.both_can_mbps)),
         confirmed: true,
     });
 }
@@ -559,6 +562,10 @@ impl Tree {
             let reading = reading_of(facts, id)?;
             reading.ports.iter().find(|p| Some(p.port) == port)?.speed_mbps
         };
+        let both_can = |id: &InfrastructureId, port: Option<u32>| {
+            let reading = reading_of(facts, id)?;
+            reading.ports.iter().find(|p| Some(p.port) == port)?.both_can_mbps
+        };
         for link in &self.links {
             let [(near, near_port), (far, far_port)] = &link.ends;
             wiring.links.push(Link {
@@ -568,7 +575,7 @@ impl Tree {
                 ],
                 source: link.source,
                 speed_mbps: speed(near, *near_port).or_else(|| speed(far, *far_port)),
-                both_can_mbps: None,
+                both_can_mbps: both_can(near, *near_port).or_else(|| both_can(far, *far_port)),
                 confirmed: false,
             });
         }
@@ -637,7 +644,7 @@ impl Tree {
                 wan: false,
                 wifi: p.wifi,
                 speed_mbps: p.speed_mbps,
-                both_can_mbps: None,
+                both_can_mbps: p.both_can_mbps,
                 link: match Some(p.port) == self.up_port(id) {
                     true => Some(parent.clone()),
                     false => self.child_at(id, p.port).cloned(),
@@ -676,7 +683,7 @@ impl Tree {
                     ends: [near, ItemPort { item: inferred.clone(), port: None }],
                     source: LinkSource::SeveralAddresses,
                     speed_mbps: speed(&id, Some(on)),
-                    both_can_mbps: None,
+                    both_can_mbps: both_can(&id, Some(on)),
                     confirmed: false,
                 });
                 for device in devices {
@@ -1026,7 +1033,9 @@ mod tests {
     fn reading(ports: u32, learned: &[(&str, u32)], neighbours: &[(u32, &str, u32)]) -> ItemReading {
         use crate::readings::{Learned, Neighbour, ReadPort};
         ItemReading {
-            ports: (1..=ports).map(|port| ReadPort { port, speed_mbps: Some(1000), wifi: false }).collect(),
+            ports: (1..=ports)
+                .map(|port| ReadPort { port, speed_mbps: Some(1000), both_can_mbps: None, wifi: false })
+                .collect(),
             neighbours: neighbours
                 .iter()
                 .map(|(port, chassis, far)| Neighbour {
@@ -1116,6 +1125,31 @@ mod tests {
     }
 
     #[test]
+    fn what_both_ends_of_a_switchs_cable_can_do_is_what_its_port_tells_over_mau_mib() {
+        // The same chain: the desk switch's uplink, its port 1, runs at 100 Mbit/s although it and the
+        // hall switch both advertise 1 Gbit/s, which only the desk switch tells; the laptop on the hall
+        // switch's port 5 runs at 100 Mbit/s, as far as its NIC can.
+        let mut hall_reading = reading(8, &[(THE_APPLIANCE, 8), (TABLET, 2), (LAPTOP, 5)], &[(2, DESK_SWITCH, 1)]);
+        hall_reading.ports[1].speed_mbps = None;
+        (hall_reading.ports[4].speed_mbps, hall_reading.ports[4].both_can_mbps) = (Some(100), Some(100));
+        let mut desk_reading = reading(4, &[(THE_APPLIANCE, 1), (LAPTOP, 1), (TABLET, 3)], &[(1, HALL_SWITCH, 2)]);
+        (desk_reading.ports[0].speed_mbps, desk_reading.ports[0].both_can_mbps) = (Some(100), Some(1000));
+        let wiring = behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)],
+            &[(hall(), hall_reading), (desk(), desk_reading)],
+        );
+
+        let chain = link(&wiring, "1:2");
+        assert_eq!((chain.speed_mbps, chain.both_can_mbps), (Some(100), Some(1000)), "as its far end tells");
+        assert_eq!(item_port(&wiring, &desk(), 1).both_can_mbps, Some(1000));
+        let laptop = item_port(&wiring, &hall(), 5);
+        assert_eq!((laptop.speed_mbps, laptop.both_can_mbps), (Some(100), Some(100)));
+        assert_eq!(item_port(&wiring, &hall(), 8).both_can_mbps, None, "a port that tells nothing");
+    }
+
+    #[test]
     fn the_same_chain_is_linked_by_the_forwarding_tables_alone() {
         // Neither switch speaks LLDP: each learned the other, the hall switch the desk switch on its
         // port 2, the desk switch the hall switch on its uplink.
@@ -1185,7 +1219,7 @@ mod tests {
     fn a_wifi_client_an_access_point_learned_on_its_radio_is_on_its_wifi() {
         use crate::readings::ReadPort;
         let mut attic_reading = reading(1, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[(1, HALL_SWITCH, 4)]);
-        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), both_can_mbps: None, wifi: true });
         let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4)], &[(4, ATTIC_AP, 1)]);
         let wiring = behind_port_3(
             &[HALL_SWITCH, ATTIC_AP, PHONE],
@@ -1207,7 +1241,7 @@ mod tests {
         let mut learned = vec![(THE_APPLIANCE, 1)];
         learned.extend_from_slice(attic_learned);
         let mut attic_reading = reading(1, &learned, &[(1, HALL_SWITCH, 4)]);
-        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: None, wifi: true });
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true });
         attic_reading.stations = stations
             .iter()
             .map(|(address, signal)| Station { hardware_address: address.to_string(), signal_dbm: *signal })
@@ -1348,7 +1382,7 @@ mod tests {
             &[(4, ATTIC_AP, 1)],
         );
         let mut attic_reading = reading(1, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[(1, HALL_SWITCH, 4)]);
-        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), both_can_mbps: None, wifi: true });
         let heard: Vec<HeardAddress> = [HALL_SWITCH, ATTIC_AP, LAPTOP, TABLET, PRINTER, PHONE]
             .iter()
             .map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 })

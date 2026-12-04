@@ -94,10 +94,10 @@ struct Inner {
     /// What is plugged in behind a switch or an access point the simulator runs, by its hardware
     /// address; anything else is on the box's port it was heard on.
     behind: BTreeMap<String, Behind>,
-    /// What a port of a switch the simulator runs is set to run at (`speed --on`; `None`: no link),
-    /// by the switch's hardware address and the port. Others run at 1 Gbit/s while something is on
-    /// them, and have no link while nothing is.
-    item_speeds: BTreeMap<(String, u32), Option<u32>>,
+    /// What a port of a switch the simulator runs is set to run at, and what it and the far end
+    /// advertise (`speed --on`), by the switch's hardware address and the port. Others run at 1 Gbit/s
+    /// while something is on them, and have no link while nothing is, and answer no MAU-MIB.
+    item_speeds: BTreeMap<(String, u32), PortSpeed>,
     /// The signal each device on an access point's Wi-Fi is heard at, in dBm, where `lease --signal`
     /// set it; [`SIGNAL_DBM`] otherwise.
     signals: BTreeMap<String, i32>,
@@ -373,18 +373,26 @@ impl World {
     }
 
     /// Port `port` of the switch `item` the simulator runs runs at `speed_mbps` (`None`: it has no
-    /// link): its agent says so from now on. `None` when the simulator runs no such switch, or it has
-    /// no such port.
-    pub fn set_item_speed(&self, item: &str, port: u32, speed_mbps: Option<u32>) -> Option<PortSpeed> {
+    /// link), and it and the far end both advertise the speeds up to `can_mbps`, which its agent tells
+    /// over MAU-MIB (`None`: it answers no MAU-MIB for the port): its agent says so from now on.
+    /// `None` when the simulator runs no such switch, or it has no such port.
+    pub fn set_item_speed(
+        &self,
+        item: &str,
+        port: u32,
+        speed_mbps: Option<u32>,
+        can_mbps: Option<u32>,
+    ) -> Option<PortSpeed> {
         let mut inner = self.lock();
         let answer =
             inner.snmp.iter().find(|a| a.answering.hardware_address == item && a.answering.kind == "switch")?;
         if !(1..=answer.answering.ports.unwrap_or(0)).contains(&port) {
             return None;
         }
-        inner.item_speeds.insert((item.to_string(), port), speed_mbps);
+        let speed = advertising(port, speed_mbps, can_mbps);
+        inner.item_speeds.insert((item.to_string(), port), speed.clone());
         self.settle(&mut inner);
-        Some(PortSpeed { port, speed_mbps, ..PortSpeed::default() })
+        Some(speed)
     }
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,
@@ -459,13 +467,7 @@ impl World {
     /// NIC). The core hears it at once.
     pub fn set_speed(&self, port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> PortSpeed {
         let mut inner = self.lock();
-        let up_to = |most: u32| SPEEDS.into_iter().filter(|s| *s <= most).collect::<Vec<_>>();
-        let advertised_mbps = can_mbps.map(|can| up_to(can.max(speed_mbps.unwrap_or(0)))).unwrap_or_default();
-        let partner_mbps = match speed_mbps {
-            Some(_) => can_mbps.map(up_to).unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let speed = PortSpeed { port, speed_mbps, advertised_mbps, partner_mbps };
+        let speed = advertising(port, speed_mbps, can_mbps);
         inner.speeds.insert(port, speed.clone());
         let _ = self.live.send(Observation::port_speed(speed.clone()));
         speed
@@ -857,6 +859,18 @@ fn stick() -> Disk {
     }
 }
 
+/// A port running at `speed_mbps` (`None`: no link) whose NIC and the far end both advertise every
+/// speed up to `can_mbps` (`None`: it tells none). With no link it hears nothing from a far end.
+fn advertising(port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> PortSpeed {
+    let up_to = |most: u32| SPEEDS.into_iter().filter(|s| *s <= most).collect::<Vec<_>>();
+    let advertised_mbps = can_mbps.map(|can| up_to(can.max(speed_mbps.unwrap_or(0)))).unwrap_or_default();
+    let partner_mbps = match speed_mbps {
+        Some(_) => can_mbps.map(up_to).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    PortSpeed { port, speed_mbps, advertised_mbps, partner_mbps }
+}
+
 /// What `port` runs at, as `speed` last set it: with no link until it has.
 fn speed_of(inner: &Inner, port: u32) -> PortSpeed {
     inner.speeds.get(&port).cloned().unwrap_or(PortSpeed { port, ..PortSpeed::default() })
@@ -983,9 +997,15 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
         }
         all.iter().filter(online).filter_map(address).collect()
     };
-    let speed = |port: u32, on: bool| match inner.item_speeds.get(&(me.to_string(), port)) {
-        Some(set) => *set,
-        None => on.then_some(1000),
+    // What a port runs at, and what it and the far end advertise, which it tells over MAU-MIB.
+    let running = |port: u32, on: bool| match inner.item_speeds.get(&(me.to_string(), port)) {
+        Some(set) => wrenway_snmp::Port {
+            speed_mbps: set.speed_mbps,
+            advertised_mbps: set.advertised_mbps.clone(),
+            partner_mbps: set.partner_mbps.clone(),
+            ..wrenway_snmp::Port::default()
+        },
+        None => wrenway_snmp::Port { speed_mbps: on.then_some(1000), ..wrenway_snmp::Port::default() },
     };
     let uplink = answering.uplink.unwrap_or(1);
     let mut ports: Vec<wrenway_snmp::Port> = (1..=answering.ports.unwrap_or(1))
@@ -995,21 +1015,17 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                 let learned = std::iter::once(THE_BOX.to_string()).chain(elsewhere.cloned());
                 let parent = inner.behind.get(me).and_then(|(on, at)| Some((answering_at(on)?, *at)));
                 return wrenway_snmp::Port {
-                    speed_mbps: speed(port, true),
-                    wifi: false,
                     learned: learned.filter_map(|a| bytes(&a)).collect(),
                     neighbour: parent.filter(|(p, _)| lldp(p)).and_then(|(p, at)| neighbour(p, at)),
-                    stations: Vec::new(),
+                    ..running(port, true)
                 };
             }
             let here = plugged(Some(port));
             let child = here.iter().filter_map(|a| answering_at(a)).find(|a| lldp(a));
             wrenway_snmp::Port {
-                speed_mbps: speed(port, !here.is_empty()),
-                wifi: false,
                 learned: behind_them(&here),
                 neighbour: child.and_then(|c| neighbour(c, c.uplink)),
-                stations: Vec::new(),
+                ..running(port, !here.is_empty())
             }
         })
         .collect();
@@ -1025,6 +1041,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                 .filter(|a| inner.online.contains(**a))
                 .filter_map(|a| Some((bytes(a)?, inner.signals.get(a.as_str()).copied().unwrap_or(SIGNAL_DBM))))
                 .collect(),
+            ..wrenway_snmp::Port::default()
         });
     }
     ports
@@ -1101,17 +1118,18 @@ mod tests {
         world.answer_snmp(wrenway_snmp::Kind::Switch, desk_at, desk, None).await.unwrap();
         world.lease(LAPTOP.into(), None, None, Some((HALL.into(), Some(1))));
         world.lease(TABLET.into(), None, None, Some((DESK.into(), Some(2))));
-        world.set_item_speed(HALL, 1, Some(100)).unwrap();
+        // The laptop's cable runs at 100 Mbit/s, although both ends advertise 1 Gbit/s (MAU-MIB).
+        world.set_item_speed(HALL, 1, Some(100), Some(1000)).unwrap();
 
         let hall = read(&world, hall_at).await;
 
         assert_eq!(
             hall.ports,
             vec![
-                ReadPort { port: 1, speed_mbps: Some(100), wifi: false },
-                ReadPort { port: 2, speed_mbps: Some(1000), wifi: false },
-                ReadPort { port: 3, speed_mbps: None, wifi: false },
-                ReadPort { port: 4, speed_mbps: Some(1000), wifi: false },
+                ReadPort { port: 1, speed_mbps: Some(100), both_can_mbps: Some(1000), wifi: false },
+                ReadPort { port: 2, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+                ReadPort { port: 3, speed_mbps: None, both_can_mbps: None, wifi: false },
+                ReadPort { port: 4, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
             ]
         );
         assert_eq!(
@@ -1161,7 +1179,7 @@ mod tests {
         let attic = read(&world, attic_at).await;
         let hall = read(&world, hall_at).await;
 
-        assert_eq!(attic.ports[1], ReadPort { port: 2, speed_mbps: None, wifi: true });
+        assert_eq!(attic.ports[1], ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true });
         assert!(learned(&attic).contains(&(PHONE.into(), 2)), "on its Wi-Fi");
         assert_eq!(attic.neighbours, vec![], "the hall switch speaks no LLDP");
         assert_eq!(hall.neighbours, vec![]);

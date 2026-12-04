@@ -18,8 +18,9 @@
 //! the RADIUS server, the RADIUS secret, and RADIUS Disconnect turned on, so a device that moves to
 //! another access group gets its new VLAN at once.
 //!
-//! **Anomalies**: where the network doesn't carry out the plan on a reported item, one of each kind
-//! (`KINDS`) per item, port or link it is on. Its identity is its kind and what it is on
+//! **Anomalies**: where the network doesn't carry out the plan, on a reported item or one of its
+//! ports, or on a port of the box a slow cable leaves, one of each kind (`KINDS`) per item or port it
+//! is on (a cable's is on its port nearer the box). Its identity is its kind and what it is on
 //! ([`AnomalyKey`]), so one the owner accepted stays closed, whenever it comes back. There is no
 //! anomaly for an inferred switch on the box's own port: separation by group subnet is the plan there.
 //! A new kind is a variant of [`AnomalyKind`] and a function in `KINDS`.
@@ -100,8 +101,11 @@ struct Found {
 type Finds = fn(&Facts) -> Vec<Found>;
 
 /// Every kind of anomaly, in the order they are listed, each with how it is found.
-const KINDS: &[(AnomalyKind, Finds)] =
-    &[(AnomalyKind::NoGroupVlan, no_group_vlan), (AnomalyKind::SharedPort, shared_port)];
+const KINDS: &[(AnomalyKind, Finds)] = &[
+    (AnomalyKind::NoGroupVlan, no_group_vlan),
+    (AnomalyKind::SharedPort, shared_port),
+    (AnomalyKind::SlowCable, slow_cable),
+];
 
 /// The plan the facts say.
 pub fn plan(facts: Facts) -> Plan {
@@ -191,6 +195,48 @@ fn shared_port(facts: &Facts) -> Vec<Found> {
             })
         })
         .collect()
+}
+
+/// A cable that runs slower than both its ends can, where both tell what they can (the box's NIC of
+/// itself and its link partner, a reported switch over MAU-MIB): a link, on its port nearer the box,
+/// and a device's cable alone on a port of the box or of a reported switch, on that port. Where
+/// either end doesn't tell, there is none.
+fn slow_cable(facts: &Facts) -> Vec<Found> {
+    let links = facts.wiring.links.iter().filter_map(|l| Some((l.ends[0].clone(), l.speed_mbps?, l.both_can_mbps?)));
+    let box_ports = facts.wiring.ports.iter().map(|p| (crate::wiring::appliance(), p));
+    let item_ports = facts.wiring.items.iter().flat_map(|(id, ports)| ports.iter().map(move |p| (id.clone(), p)));
+    let devices = box_ports
+        .chain(item_ports)
+        .filter(|(_, p)| p.device.is_some() && p.link.is_none())
+        .filter_map(|(item, p)| Some((ItemPort { item, port: Some(p.port) }, p.speed_mbps?, p.both_can_mbps?)));
+    let mut found: Vec<Found> = Vec::new();
+    for (on, speed, both_can) in links.chain(devices) {
+        let Some(port) = on.port.filter(|_| speed < both_can) else { continue };
+        if found.iter().any(|f| f.on == on) {
+            continue;
+        }
+        found.push(Found {
+            on,
+            why: format!(
+                "Port {port} runs at {}, although both ends can do {}.",
+                speed_text(speed),
+                speed_text(both_can)
+            ),
+            fix: Some("Try another cable, or another port.".into()),
+        });
+    }
+    found
+}
+
+/// A speed in Mbit/s as people read it: `100 Mbit/s`, `1 Gbit/s`, `2.5 Gbit/s`.
+fn speed_text(mbps: u32) -> String {
+    match mbps {
+        _ if mbps >= 1000 && mbps % 100 == 0 => {
+            let gbps = f64::from(mbps) / 1000.0;
+            format!("{gbps} Gbit/s")
+        }
+        _ => format!("{mbps} Mbit/s"),
+    }
 }
 
 #[cfg(test)]
@@ -427,5 +473,78 @@ mod tests {
         let plan = planned(&wiring, &none_asked(), &accepted);
 
         assert_eq!(open(&plan), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6"]);
+    }
+
+    /// The household, with the television alone on the box's port 2, whose cable runs at `speed`
+    /// although both ends can do `both_can`.
+    fn with_the_television_on_port_2(speed: Option<u32>, both_can: Option<u32>) -> Wiring {
+        let mut wiring = household();
+        let television = DeviceId("9".into());
+        wiring.ports.push(WiredPort {
+            port: 2,
+            wan: false,
+            wifi: false,
+            speed_mbps: speed,
+            both_can_mbps: both_can,
+            link: None,
+            device: Some(television.clone()),
+        });
+        wiring.attachments.insert(television, attached(at(&appliance(), Some(2)), Separation::Strong));
+        wiring
+    }
+
+    fn slow(plan: &Plan) -> Vec<&Anomaly> {
+        plan.anomalies.iter().filter(|a| a.key.kind == AnomalyKind::SlowCable).collect()
+    }
+
+    #[test]
+    fn a_cable_slower_than_both_its_ends_can_is_an_anomaly_on_its_port() {
+        let plan = planned(&with_the_television_on_port_2(Some(100), Some(1000)), &none_asked(), &[]);
+
+        let slow = slow(&plan);
+        assert_eq!(slow.len(), 1);
+        assert_eq!(slow[0].key, AnomalyKey { kind: AnomalyKind::SlowCable, on: at(&appliance(), Some(2)) });
+        assert_eq!(slow[0].key.id(), "slow_cable:appliance:2");
+        assert_eq!(slow[0].why, "Port 2 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.");
+        assert_eq!(slow[0].fix.as_deref(), Some("Try another cable, or another port."));
+    }
+
+    #[test]
+    fn a_cable_with_an_end_that_doesnt_tell_what_it_can_do_is_no_anomaly() {
+        let plan = planned(&with_the_television_on_port_2(Some(100), None), &none_asked(), &[]);
+
+        assert!(slow(&plan).is_empty());
+    }
+
+    #[test]
+    fn a_cable_that_runs_as_fast_as_both_its_ends_can_is_no_anomaly() {
+        for (speed, both_can) in [(Some(1000), Some(1000)), (None, Some(1000))] {
+            let plan = planned(&with_the_television_on_port_2(speed, both_can), &none_asked(), &[]);
+
+            assert!(slow(&plan).is_empty(), "{speed:?} of {both_can:?}");
+        }
+    }
+
+    #[test]
+    fn a_slow_link_between_switches_is_an_anomaly_on_its_nearer_port() {
+        let mut wiring = household();
+        let link = wiring.links.iter_mut().find(|l| l.ends[1].item == desk()).unwrap();
+        (link.speed_mbps, link.both_can_mbps) = (Some(1000), Some(2500));
+
+        let plan = planned(&wiring, &none_asked(), &[]);
+
+        let slow = slow(&plan);
+        assert_eq!(slow.iter().map(|a| a.key.id()).collect::<Vec<_>>(), ["slow_cable:1:2"]);
+        assert_eq!(slow[0].why, "Port 2 runs at 1 Gbit/s, although both ends can do 2.5 Gbit/s.");
+    }
+
+    #[test]
+    fn an_accepted_slow_cable_stays_closed() {
+        let accepted = [AnomalyKey { kind: AnomalyKind::SlowCable, on: at(&appliance(), Some(2)) }];
+
+        let plan = planned(&with_the_television_on_port_2(Some(100), Some(1000)), &none_asked(), &accepted);
+
+        assert!(slow(&plan)[0].accepted);
+        assert!(!open(&plan).iter().any(|id| id.starts_with("slow_cable")));
     }
 }
