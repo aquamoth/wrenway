@@ -16,7 +16,9 @@
 //!
 //! The **hand-setup steps** follow from the roles, with the group VLANs, the appliance's address as
 //! the RADIUS server, the RADIUS secret, and RADIUS Disconnect turned on, so a device that moves to
-//! another access group gets its new VLAN at once.
+//! another access group gets its new VLAN at once. One whose roles aren't known, such as one not
+//! trusted yet, which is set up by hand before it is trusted (#158), gets every step but its ports
+//! by role ([`Plan::unwired`]), which it sets by rule.
 //!
 //! **Anomalies**: where the network doesn't carry out the plan, on a reported item or one of its
 //! ports, or on a port of the box a slow cable leaves, one of each kind (`KINDS`) per item or port it
@@ -75,8 +77,12 @@ pub struct Reported {
 }
 
 /// The plan, and where the network doesn't carry it out.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// The hand-setup steps of a switch or an access point whose ports by role aren't known (not
+    /// trusted yet, not read yet, or its way up not known): every step but those, which it sets by
+    /// rule instead (the web UI says the rule). An item's own steps are these with its ports.
+    pub unwired: HandSetup,
     /// What each reported switch or access point whose way up is known must be set to.
     pub items: BTreeMap<InfrastructureId, ItemPlan>,
     /// Every anomaly, accepted or not, kind by kind (`KINDS`).
@@ -121,19 +127,25 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
 
 /// The plan the facts say.
 pub fn plan(facts: Facts) -> Plan {
-    let mut plan = Plan::default();
+    let unwired = HandSetup {
+        trunks: Vec::new(),
+        vlans: facts.vlans.to_vec(),
+        mab: Vec::new(),
+        untagged: Vec::new(),
+        radius_server: facts.radius_server.map(Into::into),
+        radius_port: RADIUS_PORT,
+        radius_secret: facts.radius_secret.map(Into::into),
+        disconnect_port: DISCONNECT_PORT,
+    };
+    let mut plan = Plan { unwired, items: BTreeMap::new(), anomalies: Vec::new() };
     for reported in facts.reported {
         let Some(roles) = roles(&facts, &reported.id) else { continue };
         let with = |role: PortRole| roles.iter().filter(|(_, r)| **r == role).map(|(port, _)| *port).collect();
         let hand_setup = HandSetup {
             trunks: with(PortRole::Trunk),
-            vlans: facts.vlans.to_vec(),
             mab: with(PortRole::Mab),
             untagged: with(PortRole::Untagged),
-            radius_server: facts.radius_server.map(Into::into),
-            radius_port: RADIUS_PORT,
-            radius_secret: facts.radius_secret.map(Into::into),
-            disconnect_port: DISCONNECT_PORT,
+            ..plan.unwired.clone()
         };
         plan.items.insert(reported.id.clone(), ItemPlan { roles, hand_setup });
     }
@@ -388,7 +400,7 @@ mod tests {
     }
 
     fn link(near: ItemPort, far: ItemPort) -> Link {
-        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None, confirmed: false }
+        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None }
     }
 
     fn ports(count: u32, links: &[(u32, &InfrastructureId)], wifi: &[u32]) -> Vec<WiredPort> {
@@ -518,7 +530,33 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_whose_way_up_isnt_known_gets_no_steps_so_none_can_cut_it_off() {
+    fn one_whose_ports_arent_known_gets_every_step_but_the_ports_by_role() {
+        let mut wiring = household();
+        wiring.links.retain(|l| l.ends[1].item != desk());
+
+        let plan = planned(&wiring, &none_asked(), &[]);
+
+        assert_eq!(
+            plan.unwired,
+            HandSetup {
+                trunks: vec![],
+                vlans: vec![10, 20, 30, 40],
+                mab: vec![],
+                untagged: vec![],
+                radius_server: Some("192.168.77.1".into()),
+                radius_port: 1812,
+                radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
+                disconnect_port: 3799,
+            }
+        );
+        assert_eq!(
+            plan.items[&hall()].hand_setup,
+            HandSetup { trunks: vec![2, 4, 8], mab: vec![1, 3, 5, 7], untagged: vec![6], ..plan.unwired.clone() }
+        );
+    }
+
+    #[test]
+    fn a_switch_whose_way_up_isnt_known_has_no_port_by_role_so_none_can_cut_it_off() {
         let mut wiring = household();
         wiring.links.retain(|l| l.ends[1].item != desk());
 

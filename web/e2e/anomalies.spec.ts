@@ -74,6 +74,8 @@ test('a reported switch’s sheet holds its hand-setup steps, with the router’
 
   const steps = page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem')
   await expect(steps).toHaveText([
+    'Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.',
+    'Turn on SNMP v2c, read-only, with the community public.',
     `Port 8: trunk. The LAN untagged (VLAN 1), VLANs ${vlans.slice(0, -1).join(', ')} and ${vlans.at(-1)} tagged.`,
     'Ports 1, 3, 4, 5, 6 and 7: MAC authentication (MAB) against the router.',
     'Port 2: the LAN untagged, no MAC authentication.',

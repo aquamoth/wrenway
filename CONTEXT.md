@@ -135,7 +135,7 @@ Looking over the network for switches, access points and devices with a fixed ad
 _Avoid_: search, network discovery (as a feature name)
 
 **Link**:
-A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours and forwarding tables it reads over SNMP; the owner confirms them, or corrects one it got wrong or couldn't see. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
+A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours and forwarding tables it reads over SNMP. A link is only what the appliance worked out: nobody confirms one or sets one by hand, and where it can't tell a link's port, that end is the item alone. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
 _Avoid_: uplink, downlink (a link has no direction), connection
 
 **Anomaly**:

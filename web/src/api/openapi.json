@@ -1120,7 +1120,7 @@
         "tags": [
           "links"
         ],
-        "summary": "List the links, in the order of the appliance's ports, then those set by hand: each with its two\nends, whether the owner confirmed it, where the appliance worked it out from, and the speed it\nruns at.",
+        "summary": "List the links, in the order of the appliance's ports, each port's from the box outwards: each\nwith its two ends, where the appliance worked it out from, and the speed it runs at.",
         "operationId": "list_links",
         "responses": {
           "200": {
@@ -1128,55 +1128,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LinkList"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "links"
-        ],
-        "summary": "Set a link by hand, where the appliance got one wrong or couldn't see it: it takes the place of\nany link on either of its ports, and of any other link to its farther end's item, and stays\nwhatever a new reading says. It is confirmed. It applies at once, and every live subscriber hears\nthe links, and each item and device it changed.",
-        "operationId": "create_link",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NewLink"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "description": "The link, set by hand",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Link"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "An end names no item of infrastructure",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "It can't be set, such as one on the WAN's port (`invalid_link`), or to a switch nobody trusted (`not_reported`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1213,65 +1164,6 @@
             }
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "tags": [
-          "links"
-        ],
-        "summary": "Confirm a link the appliance worked out (`confirmed: true`), or take the confirmation back\n(`false`). A confirmation counts while the appliance works out a link with the same ends. It\napplies at once, and every live subscriber hears the links as they are now.",
-        "operationId": "update_link",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "The link's id: its end nearer the appliance, as `item:port`",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LinkUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "The link, changed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Link"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "It can't be changed, such as a link set by hand that is to be unconfirmed (`set_by_hand`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3263,10 +3155,9 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; the owner confirms one (`PATCH /links/{id}`), or\nsets one by hand where it got one wrong or couldn't see it (`POST /links`), which wins over what\nit works out.",
+                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
                   "required": [
                     "id",
-                    "spec",
                     "status"
                   ],
                   "properties": {
@@ -3274,9 +3165,6 @@
                       "type": "string",
                       "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
                       "example": "appliance:3"
-                    },
-                    "spec": {
-                      "$ref": "#/components/schemas/LinkSpec"
                     },
                     "status": {
                       "$ref": "#/components/schemas/LinkStatus"
@@ -3302,10 +3190,9 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; the owner confirms one (`PATCH /links/{id}`), or\nsets one by hand where it got one wrong or couldn't see it (`POST /links`), which wins over what\nit works out.",
+                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
                 "required": [
                   "id",
-                  "spec",
                   "status"
                 ],
                 "properties": {
@@ -3313,9 +3200,6 @@
                     "type": "string",
                     "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
                     "example": "appliance:3"
-                  },
-                  "spec": {
-                    "$ref": "#/components/schemas/LinkSpec"
                   },
                   "status": {
                     "$ref": "#/components/schemas/LinkStatus"
@@ -4231,7 +4115,7 @@
           },
           {
             "type": "object",
-            "description": "A link, by its id: one the change brings (`before` is null), changes (confirmed, say), or\ntakes away (`after` is null), as a link set by hand takes the place of another.",
+            "description": "A link, by its id: one the change brings (`before` is null), as a switch trusted brings its own,\nchanges, or takes away (`after` is null), as a switch moved to the Black hole takes its own.",
             "required": [
               "id",
               "resource"
@@ -4526,7 +4410,7 @@
       },
       "HandSetup": {
         "type": "object",
-        "description": "What a reported switch or access point must be set to, by hand from its own settings page: its\nports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends\nit a RADIUS Disconnect when a device on it moves to another access group.",
+        "description": "What a switch or an access point must be set to, by hand from its own settings page: its\nports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends\nit a RADIUS Disconnect when a device on it moves to another access group. Its ports by role are\nempty while they aren't known.",
         "required": [
           "trunks",
           "vlans",
@@ -4752,7 +4636,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HandSetup",
-                "description": "What a reported switch or access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). Null for anything else, and\nfor one that hasn't told its ports over SNMP yet."
+                "description": "What a switch or an access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). A switch or an access point\nwhose ports by role aren't known (not trusted yet, not read yet, or its way up not known) has\nevery step but those: `trunks`, `mab` and `untagged` empty, and no port with a `role`, so it is\nset up by rule. Null for one in the Black hole, and for anything else."
               },
               {
                 "type": "null"
@@ -4899,7 +4783,7 @@
       },
       "ItemPort": {
         "type": "object",
-        "description": "A port on an item of infrastructure: an end of a link, or a device's attachment point.",
+        "description": "A port on an item of infrastructure: an end of a link, a device's attachment point, or what an\nanomaly is on.",
         "required": [
           "item"
         ],
@@ -5043,10 +4927,9 @@
       },
       "Link": {
         "type": "object",
-        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; the owner confirms one (`PATCH /links/{id}`), or\nsets one by hand where it got one wrong or couldn't see it (`POST /links`), which wins over what\nit works out.",
+        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
         "required": [
           "id",
-          "spec",
           "status"
         ],
         "properties": {
@@ -5054,9 +4937,6 @@
             "type": "string",
             "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
             "example": "appliance:3"
-          },
-          "spec": {
-            "$ref": "#/components/schemas/LinkSpec"
           },
           "status": {
             "$ref": "#/components/schemas/LinkStatus"
@@ -5085,36 +4965,8 @@
           "box_port",
           "several_addresses",
           "lldp",
-          "forwarding_table",
-          "by_hand"
+          "forwarding_table"
         ]
-      },
-      "LinkSpec": {
-        "type": "object",
-        "description": "What the owner said about a link.",
-        "required": [
-          "confirmed"
-        ],
-        "properties": {
-          "confirmed": {
-            "type": "boolean",
-            "description": "Whether the owner confirmed it, or set it by hand. A link nobody confirmed is one the\nappliance worked out by itself, which clients draw dashed."
-          }
-        }
-      },
-      "LinkSpecPatch": {
-        "type": "object",
-        "description": "What a client may change of a link (`PATCH /links/{id}`).",
-        "properties": {
-          "confirmed": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "`true` confirms the link as the appliance worked it out; `false` takes a confirmation back. A\nlink set by hand stays confirmed (422 `set_by_hand`): set another by hand, or roll back."
-          }
-        },
-        "additionalProperties": false
       },
       "LinkStatus": {
         "type": "object",
@@ -5138,11 +4990,11 @@
             "items": {
               "$ref": "#/components/schemas/ItemPort"
             },
-            "description": "Its two ends: first the one nearer the appliance, then the other."
+            "description": "Its two ends: first the one nearer the appliance, then the other. An end's port is absent\nwhere the appliance can't tell it."
           },
           "source": {
             "$ref": "#/components/schemas/LinkSource",
-            "description": "Where the appliance worked it out from, or `by_hand` where the owner set it and the appliance\ndoesn't work out the same."
+            "description": "Where the appliance worked it out from."
           },
           "speed_mbps": {
             "type": [
@@ -5154,19 +5006,6 @@
             "minimum": 0
           }
         }
-      },
-      "LinkUpdate": {
-        "type": "object",
-        "description": "The body of `PATCH /links/{id}`: the fields of `spec` to change; any left out stay as they are.",
-        "required": [
-          "spec"
-        ],
-        "properties": {
-          "spec": {
-            "$ref": "#/components/schemas/LinkSpecPatch"
-          }
-        },
-        "additionalProperties": false
       },
       "Moment": {
         "type": "string",
@@ -5218,38 +5057,6 @@
         "properties": {
           "spec": {
             "$ref": "#/components/schemas/ChangesetSpec"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NewLink": {
-        "type": "object",
-        "description": "The body of `POST /links`.",
-        "required": [
-          "spec"
-        ],
-        "properties": {
-          "spec": {
-            "$ref": "#/components/schemas/NewLinkSpec"
-          }
-        },
-        "additionalProperties": false
-      },
-      "NewLinkSpec": {
-        "type": "object",
-        "description": "A link the owner sets by hand (`POST /links`).",
-        "required": [
-          "ends"
-        ],
-        "properties": {
-          "ends": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemPort"
-            },
-            "description": "Its two ends, the one nearer the appliance first: the appliance's own port (never the WAN's),\nor a reported switch's or access point's port, or the item alone where its port isn't known.",
-            "maxItems": 2,
-            "minItems": 2
           }
         },
         "additionalProperties": false
@@ -5495,49 +5302,6 @@
               },
               "spec": {
                 "$ref": "#/components/schemas/WifiSpecPatch"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "Confirm a link the appliance worked out, or take the confirmation back, as\n`PATCH /links/{id}` does.",
-            "required": [
-              "id",
-              "spec",
-              "op"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "example": "appliance:3"
-              },
-              "op": {
-                "type": "string",
-                "enum": [
-                  "update_link"
-                ]
-              },
-              "spec": {
-                "$ref": "#/components/schemas/LinkSpecPatch"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "Set a link by hand, as `POST /links` does: it wins over what the appliance works out.",
-            "required": [
-              "spec",
-              "op"
-            ],
-            "properties": {
-              "op": {
-                "type": "string",
-                "enum": [
-                  "create_link"
-                ]
-              },
-              "spec": {
-                "$ref": "#/components/schemas/NewLinkSpec"
               }
             }
           },

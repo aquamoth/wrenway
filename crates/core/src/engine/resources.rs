@@ -183,18 +183,6 @@ impl Engine {
         Ok(link.ok_or_else(|| crate::changeset::no_link(id))?)
     }
 
-    /// Confirms a link the appliance worked out, or takes the confirmation back. It is saved the one
-    /// way every change is, a revision from Activate on, and clients hear the links as they are now.
-    pub async fn update_link(&self, id: &str, patch: &LinkSpecPatch, by: Option<Author>) -> Result<Link, Error> {
-        let operation = Operation::UpdateLink { id: id.into(), spec: patch.clone() };
-        // It places no device, so it hands the rules no caller.
-        self.write(operation, by, None, |engine, _, state| {
-            let link = engine.shown_in(state)?.links.into_iter().find(|link| link.id == id);
-            Ok(link.ok_or_else(|| crate::changeset::no_link(id))?)
-        })
-        .await
-    }
-
     /// Every anomaly the appliance worked out, accepted or not: kind by kind, in the order of the items
     /// and ports they are on.
     pub fn anomalies(&self) -> Result<Vec<Anomaly>, Error> {
@@ -220,19 +208,6 @@ impl Engine {
         self.write(operation, by, None, |engine, _, state| {
             let anomaly = engine.shown_in(state)?.anomalies.into_iter().find(|anomaly| anomaly.id == id);
             Ok(anomaly.ok_or_else(|| crate::changeset::no_anomaly(id))?)
-        })
-        .await
-    }
-
-    /// Sets a link by hand: it wins over what the appliance works out, in place of any link on either
-    /// of its ports and any other to its farther item, and stays whatever a new reading says. Clients
-    /// hear the links, and each item and device it changed.
-    pub async fn create_link(&self, spec: &NewLinkSpec, by: Option<Author>) -> Result<Link, Error> {
-        let operation = Operation::CreateLink { spec: spec.clone() };
-        self.write(operation, by, None, |engine, _, state| {
-            let link = engine.shown_in(state)?.links.into_iter().find(|link| link.status.ends == spec.ends);
-            // Always there once made: the change is refused unless both its ends count.
-            Ok(link.ok_or_else(|| crate::changeset::no_link(&spec.ends[0].item.to_string()))?)
         })
         .await
     }

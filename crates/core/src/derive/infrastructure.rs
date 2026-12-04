@@ -2,8 +2,8 @@ use crate::{
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     plan::{self, Plan, Reported},
     resources::{
-        Anomaly, AnomalySpec, AnomalyStatus, Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkSpec,
-        LinkStatus, Port,
+        Anomaly, AnomalySpec, AnomalyStatus, Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkStatus,
+        Port,
     },
     state::{GroupId, InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
     wiring::{self, Facts, InferredSwitch, WiredPort, Wiring},
@@ -13,8 +13,9 @@ use crate::{
 /// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), whether it is
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
 /// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
-/// and read), each with its role in the plan, and what the plan has it set to by hand. Nothing is
-/// adoptable in this build.
+/// and read), each with its role in the plan, and what the plan has it set to by hand (every step
+/// but its ports by role while those aren't known, none in the Black hole). Nothing is adoptable
+/// in this build.
 pub fn infrastructure_item(
     state: &State,
     seen: &SeenInfrastructure,
@@ -57,7 +58,11 @@ fn item(
                 .get(&seen.id)
                 .map(|ports| ports.iter().map(|p| Port { role: role(p.port), ..port(p) }).collect())
                 .unwrap_or_default(),
-            hand_setup: planned.map(|p| p.hand_setup.clone()),
+            // One whose ports by role aren't known gets every other step, but none in the Black hole.
+            hand_setup: match planned {
+                Some(planned) => Some(planned.hand_setup.clone()),
+                None => (spec(state, seen).group != GroupId::black_hole()).then(|| plan.unwired.clone()),
+            },
         },
     }
 }
@@ -240,7 +245,6 @@ pub fn wiring(
         devices,
         known: &known,
         readings,
-        links: &state.links,
         asked_radius: &asked_radius,
     })
 }
@@ -252,7 +256,6 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
         .iter()
         .map(|link| Link {
             id: link.id(),
-            spec: LinkSpec { confirmed: link.confirmed },
             status: LinkStatus {
                 ends: link.ends.to_vec(),
                 source: link.source,
@@ -297,7 +300,12 @@ mod tests {
     use wrenway_hal::{HeardAddress, PortSpeed};
 
     use super::*;
-    use crate::{recovery::Hearing, resources::LinkSource, state::DeviceId};
+    use crate::{
+        readings::{ItemReading, Learned, Neighbour, ReadPort, Station},
+        recovery::Hearing,
+        resources::{ItemPort, LinkSource},
+        state::DeviceId,
+    };
 
     fn seen(kind: InfrastructureKind, name: Option<&str>) -> SeenInfrastructure {
         SeenInfrastructure {
@@ -357,6 +365,23 @@ mod tests {
         let spec = spec(&state, &seen(InfrastructureKind::AccessPoint, Some("hall-switch")));
 
         assert_eq!(spec, InfrastructureSpec::of(InfrastructureKind::AccessPoint, intent));
+    }
+
+    #[test]
+    fn one_not_trusted_yet_has_every_hand_setup_step_but_its_ports_by_role_and_one_in_the_black_hole_none() {
+        let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        let item =
+            |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+
+        let steps = item(&state).status.hand_setup.expect("the steps to take before it is trusted");
+        assert_eq!((steps.trunks, steps.mab, steps.untagged), (vec![], vec![], vec![]), "its ports aren't known");
+        assert_eq!(steps.radius_secret.as_deref(), Some("an-example-secret"));
+        assert_eq!((steps.radius_port, steps.disconnect_port), (1812, 3799));
+
+        let intent = InfrastructureIntent { name: "hall-switch".into(), group: GroupId::black_hole(), trusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent);
+        assert_eq!(item(&state).status.hand_setup, None);
     }
 
     #[test]
@@ -514,7 +539,6 @@ mod tests {
         assert!(inferred.status.online);
         let link = &links(&wiring)[0];
         assert_eq!(link.status.source, LinkSource::SeveralAddresses);
-        assert!(!link.spec.confirmed, "nobody confirmed it");
     }
 
     #[test]
@@ -527,5 +551,107 @@ mod tests {
         let wiring = wiring(&state, &[], &[switch], Some(&ports(&[("02:00:00:00:00:21", 3)])), &Readings::new());
 
         assert!(wiring.links.is_empty());
+    }
+
+    /// The household of #160: the hall switch on the box's port 4 by its port 8, the hall access point
+    /// on its port 1 by its own port 1, the TV on its port 2, and the phone on the access point's
+    /// Wi-Fi. A scan found the access point first. Each reads as the simulator's answer.
+    fn hall(state: &State) -> Wiring {
+        let item = |id: &str, kind, address: &str| SeenInfrastructure {
+            id: InfrastructureId(id.into()),
+            hardware_address: address.into(),
+            ..seen(kind, None)
+        };
+        let seen = [
+            item("1", InfrastructureKind::AccessPoint, "02:00:00:00:00:22"),
+            item("2", InfrastructureKind::Switch, "02:00:00:00:00:21"),
+        ];
+        let heard = ["02:00:00:00:00:21", "02:00:00:00:00:22", "02:00:00:00:00:03", "02:00:00:00:00:05"];
+        let ports = Ports {
+            all: vec![1, 2, 3, 4],
+            hearing: Some(Hearing {
+                since: SignedDuration::ZERO,
+                addresses: heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 4 }).collect(),
+            }),
+            ..Ports::default()
+        };
+        let port = |port, speed_mbps, wifi| ReadPort { port, speed_mbps, both_can_mbps: None, wifi };
+        let learned = |entries: &[(&str, u32)]| {
+            entries.iter().map(|(a, port)| Learned { hardware_address: a.to_string(), port: *port }).collect()
+        };
+        let neighbour = |port, chassis: &str, far_port, name: &str| Neighbour {
+            port,
+            chassis: Some(chassis.into()),
+            far_port: Some(far_port),
+            name: Some(name.into()),
+        };
+        let switch = ItemReading {
+            ports: (1..=8).map(|p| port(p, [1, 2, 8].contains(&p).then_some(1000), false)).collect(),
+            neighbours: vec![neighbour(1, "02:00:00:00:00:22", 1, "hall-ap")],
+            learned: learned(&[
+                ("02:00:00:00:00:03", 2),
+                ("02:00:00:00:00:05", 1),
+                ("02:00:00:00:00:22", 1),
+                ("02:00:00:00:ff:fe", 8),
+            ]),
+            ..ItemReading::default()
+        };
+        let access_point = ItemReading {
+            ports: vec![port(1, Some(1000), false), port(2, None, true)],
+            neighbours: vec![neighbour(1, "02:00:00:00:00:21", 1, "hall-switch")],
+            learned: learned(&[
+                ("02:00:00:00:00:03", 1),
+                ("02:00:00:00:00:05", 2),
+                ("02:00:00:00:00:21", 1),
+                ("02:00:00:00:ff:fe", 1),
+            ]),
+            stations: vec![Station { hardware_address: "02:00:00:00:00:05".into(), signal_dbm: -48 }],
+            ..ItemReading::default()
+        };
+        let readings: Readings =
+            [(InfrastructureId("1".into()), access_point), (InfrastructureId("2".into()), switch)].into();
+        let devices = [device("3", "02:00:00:00:00:03"), device("5", "02:00:00:00:00:05")];
+        wiring(state, &devices, &seen, Some(&ports), &readings)
+    }
+
+    /// The state as the owner's store had it (#160): both trusted, and a link set by hand from the
+    /// box's port 4 to the access point's port 1, from when the access point was trusted alone and
+    /// that was the link the router worked out. Such a link wins over no reading any more.
+    fn set_by_hand_before_the_switch_was_trusted() -> State {
+        serde_json::from_value(serde_json::json!({
+            "infrastructure": {
+                "1": { "name": "hall-ap", "group": "untrusted", "trusted": true },
+                "2": { "name": "hall-switch", "group": "untrusted", "trusted": true },
+            },
+            "links": { "by_hand": [[{ "item": "appliance", "port": 4 }, { "item": "1", "port": 1 }]] },
+        }))
+        .unwrap()
+    }
+
+    /// The link that reaches `item`, by its two ends.
+    fn link_to(wiring: &Wiring, item: &str) -> Option<[ItemPort; 2]> {
+        let link = links(wiring).into_iter().find(|l| l.status.ends[1].item.0 == item)?;
+        Some([link.status.ends[0].clone(), link.status.ends[1].clone()])
+    }
+
+    fn at(item: &str, port: u32) -> ItemPort {
+        ItemPort { item: InfrastructureId(item.into()), port: Some(port) }
+    }
+
+    #[test]
+    fn an_access_point_on_a_switch_port_hangs_off_that_port_not_the_box_port_the_switch_is_on() {
+        let wiring = hall(&set_by_hand_before_the_switch_was_trusted());
+
+        assert_eq!(link_to(&wiring, "1"), Some([at("2", 1), at("1", 1)]));
+        assert_eq!(wiring.ports[3].link, Some(InfrastructureId("2".into())), "the box's port 4 has one cable");
+    }
+
+    #[test]
+    fn a_switch_whose_forwarding_table_has_the_box_on_its_uplink_is_linked_to_the_box_there() {
+        let wiring = hall(&set_by_hand_before_the_switch_was_trusted());
+
+        assert_eq!(link_to(&wiring, "2"), Some([at("appliance", 4), at("2", 8)]));
+        let uplink = wiring.items[&InfrastructureId("2".into())].iter().find(|p| p.port == 8).unwrap();
+        assert_eq!(uplink.link, Some(wiring::appliance()));
     }
 }

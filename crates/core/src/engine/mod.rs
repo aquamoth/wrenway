@@ -102,9 +102,8 @@ use crate::{
     resources::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow,
         Device, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Link,
-        LinkSpecPatch, NewLinkSpec, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice,
-        RevertNoticeStatus, Revision, RevisionId, RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId,
-        Wifi,
+        Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId,
+        RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},

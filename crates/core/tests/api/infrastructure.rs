@@ -66,10 +66,14 @@ async fn a_scan_answers_202_with_a_job_and_lists_the_switches_and_access_points_
                 "first_seen": switch["status"]["first_seen"],
                 "last_seen": switch["status"]["last_seen"],
                 "ports": [],
-                "hand_setup": null,
+                "hand_setup": switch["status"]["hand_setup"],
             }
         })
     );
+    // Not trusted yet, so its ports aren't read: every hand-setup step but its ports by role.
+    let steps = &switch["status"]["hand_setup"];
+    assert_eq!((&steps["trunks"], &steps["mab"], &steps["untagged"]), (&json!([]), &json!([]), &json!([])));
+    assert_eq!((&steps["radius_port"], &steps["disconnect_port"]), (&json!(1812), &json!(3799)));
     let access_point = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == "attic-ap").unwrap();
     assert_eq!(access_point["spec"]["kind"], "access_point");
     let (status, read) = core.get(&format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap())).await;

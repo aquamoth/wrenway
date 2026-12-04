@@ -1,7 +1,9 @@
 // One switch or access point in a bottom sheet, grown from `UnitSheet` on
 // prototype/first-boot-journey: its icon and its name as an inline field, then what to do with it.
-// Nothing is adoptable in this build, so each is set up by hand from its own settings page (the
-// steps), checked by the router (it reads it over SNMP), and then trusted, which makes it Reported.
+// Nothing is adoptable in this build, so each is set up by hand from its own settings page, every
+// step it needs listed first, VLANs and RADIUS included (HandSetupSteps, #158), checked by the router
+// (it reads it over SNMP), and then trusted, which makes it Reported; the sheet stays open, showing it
+// trusted.
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
 // Under that, its anomalies (ItemAnomalies), a reported one's hand-setup steps, which open
 // a sheet of their own (HandSetupSheet), its links (ItemLinks), and what the router knows of it: its
@@ -24,7 +26,7 @@ import { useOpenSheet } from '../ui/sheets'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import { ICON, isSetUpByHand } from './InfrastructureRow'
-import { HandSetupSheet } from './HandSetupSheet'
+import { HandSetupSheet, HandSetupSteps } from './HandSetupSheet'
 import { ItemAnomalies } from './ItemAnomalies'
 import { ItemLinks } from './ItemLinks'
 
@@ -60,27 +62,28 @@ export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProp
   } else if (item.spec.trusted) {
     body = <p className="text-slate-600">Trusted. The router shows it and reports its problems, but can't change its settings: change them by hand, from its own settings page.</p>
     actions = [done, hole]
-  } else if (item.status.check === 'passed') {
-    body = (
-      <>
-        <p className="flex gap-3"><span className="text-emerald-600" aria-hidden="true">✓</span>The router can read it over SNMP</p>
-        <p className="mt-3 text-slate-600">Trust it to make it part of your network. The router shows it and reports its problems, but can't change its settings.</p>
-      </>
-    )
-    actions = [{ label: 'Trust', primary: true, leaves: true, onClick: () => change(item, { trusted: true }) }, hole]
   } else {
+    // Every step it needs, all set up by hand before it is trusted (#158), then the check and Trust.
+    const passed = item.status.check === 'passed'
     body = (
       <>
         <p className="text-slate-600">The router can't manage this {what}. Set it up by hand from its own settings page:</p>
-        <ol className="mt-2 list-decimal space-y-1 pl-5">
-          <li>Give it a fixed address, or leave it on DHCP.</li>
-          <li>Turn on SNMP v2c, read-only, with the community <code className="font-mono">public</code>.</li>
-          <li>Then check it from here.</li>
-        </ol>
+        <HandSetupSteps item={item} className="mt-3" />
+        {passed && (
+          <>
+            <p className="mt-4 flex gap-3"><span className="text-emerald-600" aria-hidden="true">✓</span>The router can read it over SNMP</p>
+            <p className="mt-3 text-slate-600">Trust it to make it part of your network. The router shows it and reports its problems, but can't change its settings.</p>
+          </>
+        )}
       </>
     )
-    const label = checking ? 'Checking…' : item.status.check === 'failed' ? "Check again · it didn't answer" : 'Check its settings'
-    actions = [{ label, primary: true, disabled: checking, onClick: check }, hole]
+    if (passed) {
+      // Trust stays: the sheet goes on to show it trusted.
+      actions = [{ label: 'Trust', primary: true, onClick: () => change(item, { trusted: true }) }, hole]
+    } else {
+      const label = checking ? 'Checking…' : item.status.check === 'failed' ? "Check again · it didn't answer" : 'Check its settings'
+      actions = [{ label, primary: true, disabled: checking, onClick: check }, hole]
+    }
   }
 
   return (

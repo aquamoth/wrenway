@@ -42,6 +42,7 @@ async function trust(page: Page) {
   await row(page, /attic-ap/).click()
   await button(page, 'Check its settings').click()
   await button(page, 'Trust').click()
+  await button(page, 'Done').click()
   await expect(row(page, /attic-ap/)).toContainText('Reported')
 }
 

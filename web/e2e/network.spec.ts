@@ -3,13 +3,12 @@
 // it (a device alone, a reported switch, an inferred switch); a tap on a neighbour moves the scheme
 // to it, and the path on top back; a neighbour's own neighbours unfold in place; filters pick which
 // devices it draws. The Internet, the router and each switch and access point keep the dot that says
-// whether they are reachable. The owner walks the network and confirms a dashed link, or changes one
-// to where its cable really is (#149). A Wi-Fi device's wire carries its signal, as its access point
-// tells (#155). Under the scheme, the household's Wi-Fi to share with a visitor. That
+// whether they are reachable. The owner walks the network along the links the router worked out,
+// which nobody confirms or changes (#160). A Wi-Fi device's wire carries its signal, as its access point
+// tells (#155). The household's Wi-Fi is on the Home tab (home-wifi.spec.ts). That
 // no two cables cross, and each runs from its port to its neighbour's uplink, is the layout's unit
 // tests' (src/pages/network/layout.test.ts).
 import type { Page } from '@playwright/test'
-import { qrCode } from '../src/pages/network/wifiCode'
 import { expect, test, type Testbed } from './testbed'
 
 const DESKTOP = '02:00:00:00:00:01'
@@ -17,7 +16,6 @@ const LAPTOP = '02:00:00:00:00:02'
 const A_VIRTUAL_MACHINE = '02:00:00:00:00:03'
 const PRINTER = '02:00:00:00:00:04'
 const HALL_SWITCH = '02:00:00:00:00:21'
-const DESK_SWITCH = '02:00:00:00:00:22'
 
 const scheme = (page: Page) => page.getByRole('list', { name: 'Network' })
 /** The item of the scheme named `name`: a switch, an access point or the router by its name, a device by its name and its group's. */
@@ -27,7 +25,6 @@ const reachable = (place: ReturnType<typeof item>) => place.getByRole('img', { n
 const unreachable = (place: ReturnType<typeof item>) => place.getByRole('img', { name: 'Not reachable' })
 const device = (page: Page, name: string) => scheme(page).getByRole('button', { name: new RegExp(`^${name} `) })
 const path = (page: Page) => page.getByRole('navigation', { name: 'Path' })
-const wifiSection = (page: Page) => page.getByRole('region', { name: 'Wi-Fi' })
 
 type Item = { id: string; spec: { name: string } }
 
@@ -264,122 +261,42 @@ test('the router is reachable while the page reaches the appliance, and nothing 
   await expect(reachable(internet(page))).toBeVisible()
 })
 
-test('with no Wi-Fi there is no Wi-Fi section', async ({ testbed }) => {
+test('the owner walks from the router to a reported switch, the access point on its port and their devices: the links the router worked out, nothing to confirm', async ({ testbed }) => {
+  // The household of #160: the hall switch on the box's port 4, the hall access point on its port 1,
+  // the TV on its port 2, and the phone on the access point's Wi-Fi. The owner trusts the access
+  // point first.
+  const [HALL_AP, TV, PHONE] = ['02:00:00:00:00:22', '02:00:00:00:00:03', '02:00:00:00:00:05']
   await testbed.start()
+  await testbed.sim('upstream', '2', '--internet')
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 4)
+  await testbed.sim('snmp', 'access-point', '127.0.3.11', HALL_AP, '--name', 'hall-ap', '--model', 'Example AP', '--on', HALL_SWITCH, '--port', '1')
   await testbed.activate()
+  await testbed.sim('lease', TV, '--hostname', 'tv', '--on', HALL_SWITCH, '--port', '2')
+  await testbed.sim('lease', PHONE, '--hostname', 'phone', '--on', HALL_AP, '--signal', '-48')
+  await scanAndTrust(testbed, ['hall-ap', 'hall-switch'])
   const page = await networkTab(testbed)
 
-  await expect(item(page, 'Router')).toBeVisible()
-  await expect(wifiSection(page)).toHaveCount(0)
-})
-
-test('the Wi-Fi shows its name and password with a QR code to join it, live, and Share hands both to the share sheet', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await testbed.activate()
-  await scanAndTrust(testbed, ['attic-ap'])
-  const page = await testbed.phone({ signedIn: true })
-  // A phone whose browser has a share sheet.
-  await page.addInitScript(() => {
-    const shared: ShareData[] = []
-    Object.assign(window, { shared })
-    Object.defineProperty(navigator, 'share', { value: async (data: ShareData) => void shared.push(data) })
-  })
-  await page.goto('/#network')
-  const { spec } = (await testbed.get('/api/v1/wifi')).body as { spec: { name: string; password: string } }
-  const section = wifiSection(page)
-  await expect(section.getByText(spec.name, { exact: true })).toBeVisible()
-  await expect(section.getByText(spec.password, { exact: true })).toBeVisible()
-
-  // Characters the WIFI: format reserves are escaped in the code.
-  await testbed.request('PATCH', '/api/v1/wifi', { spec: { name: 'Attic; Loft' } })
-  await expect(section.getByText('Attic; Loft', { exact: true })).toBeVisible()
-  const code = section.getByRole('img', { name: 'QR code to join Attic; Loft' })
-  await expect(code.locator('path')).toHaveAttribute('d', qrCode(`WIFI:T:WPA;S:Attic\\; Loft;P:${spec.password};;`).path)
-
-  await section.getByRole('button', { name: 'Share' }).click()
-  await expect.poll(() => page.evaluate(() => (window as unknown as { shared: ShareData[] }).shared)).toEqual([
-    { title: 'Attic; Loft', text: `Wi-Fi: Attic; Loft\nPassword: ${spec.password}` },
-  ])
-})
-
-test('where the browser has no share sheet, the Wi-Fi password is copied instead', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await testbed.activate()
-  await scanAndTrust(testbed, ['attic-ap'])
-  const page = await testbed.phone({ signedIn: true })
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.addInitScript(() => Object.defineProperty(navigator, 'share', { value: undefined }))
-  await page.goto('/#network')
-  const { spec } = (await testbed.get('/api/v1/wifi')).body as { spec: { password: string } }
-
-  await wifiSection(page).getByRole('button', { name: 'Copy password' }).click()
-
-  await expect(wifiSection(page).getByRole('button', { name: 'Copied' })).toBeVisible()
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(spec.password)
-})
-
-test('the owner walks from the router to a reported switch and its devices, confirms a dashed link, and corrects another', async ({ testbed }) => {
-  // The household, and the desk switch, reported too, on the hall switch's port 5, which the two say
-  // over LLDP; the owner knows its cable is on the hall switch's port 6.
-  await testbed.start()
-  await testbed.sim('upstream', '1', '--internet')
-  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
-  await testbed.sim('snmp', 'switch', '127.0.3.12', DESK_SWITCH, '--name', 'desk-switch', '--model', 'Example GS-8', '--on', HALL_SWITCH, '--port', '5')
-  await testbed.activate()
-  await testbed.sim('lease', PRINTER, '--hostname', 'printer', '--on', HALL_SWITCH, '--port', '2')
-  await scanAndTrust(testbed, ['hall-switch', 'desk-switch'])
-  const page = await networkTab(testbed)
-  const dashed = page.locator('svg polyline[stroke-dasharray="6 4"]')
-
-  // Nobody confirmed the hall switch's cable: dashed.
-  await expect(item(page, 'hall-switch')).toBeVisible()
-  await expect(dashed).toHaveCount(1)
+  // On the router's port 4 the hall switch alone; the access point is behind it.
   await item(page, 'hall-switch').getByRole('button', { name: 'hall-switch', exact: true }).click()
   await expect(path(page)).toHaveText('Router›hall-switch')
-  await expect(device(page, 'printer')).toBeVisible()
-  await expect(item(page, 'desk-switch')).toBeVisible()
-  // Its cable to the router above, and the desk switch's below: both dashed.
-  await expect(dashed).toHaveCount(2)
+  await expect(device(page, 'tv')).toBeVisible()
+  await expect(item(page, 'hall-ap')).toBeVisible()
+  await expect(page.locator('svg polyline[stroke-dasharray="6 4"]')).toHaveCount(0)
 
-  // Its sheet: its way up, heard on the router's own port, confirmed.
+  // Its sheet: its uplink, port 8, on the router's port 4, and the access point on its port 1.
   await item(page, 'hall-switch').getByRole('button', { name: 'hall-switch', exact: true }).click()
-  const hall = page.getByRole('dialog', { name: 'hall-switch' })
-  const up = hall.getByRole('region', { name: 'Links' }).getByRole('listitem').filter({ hasText: 'Router, port 3' })
+  const links = page.getByRole('dialog', { name: 'hall-switch' }).getByRole('region', { name: 'Links' })
+  const up = links.getByRole('listitem').filter({ hasText: 'Router, port 4' })
+  await expect(up).toContainText('Port 8')
   await expect(up).toContainText("Heard on the router's own port")
-  await up.getByRole('button', { name: 'Confirm' }).click()
-  await expect(up.getByRole('button', { name: 'Confirm' })).toHaveCount(0)
-  await expect(up.getByRole('button', { name: 'Change' })).toBeVisible()
+  const ap = links.getByRole('listitem').filter({ hasText: 'hall-ap, port 1' })
+  await expect(ap).toContainText('Port 1')
+  await expect(ap).toContainText('From LLDP')
+  await expect(links).not.toContainText('Not known')
+  await expect(links.getByRole('button')).toHaveCount(0)
   await page.keyboard.press('Escape')
-  await expect(dashed).toHaveCount(1)
 
-  // The desk switch's: from LLDP, on port 5. Change it to port 6, which is where its cable is.
-  await item(page, 'desk-switch').getByRole('button', { name: 'desk-switch', exact: true }).click()
-  await expect(path(page)).toHaveText('Router›hall-switch›desk-switch')
-  await item(page, 'desk-switch').getByRole('button', { name: 'desk-switch', exact: true }).click()
-  const desk = page.getByRole('dialog', { name: 'desk-switch' })
-  const deskUp = desk.getByRole('region', { name: 'Links' }).getByRole('listitem').filter({ hasText: 'hall-switch' })
-  await expect(deskUp).toContainText('hall-switch, port 5')
-  await expect(deskUp).toContainText('From LLDP')
-  await deskUp.getByRole('button', { name: 'Change' }).click()
-  const change = page.getByRole('dialog', { name: 'Change link' })
-  const hallPorts = change.getByRole('radiogroup', { name: 'hall-switch' })
-  await expect(hallPorts.getByRole('radio', { name: 'Port 5' })).toHaveAttribute('aria-checked', 'true')
-  await hallPorts.getByRole('radio', { name: 'Port 6' }).click()
-  await expect(hallPorts.getByRole('radio', { name: 'Port 6' })).toHaveAttribute('aria-checked', 'true')
-  await page.keyboard.press('Escape')
-  await expect(deskUp).toContainText('hall-switch, port 6')
-  await expect(deskUp).toContainText('Set by hand')
-  await expect(deskUp.getByRole('button', { name: 'Confirm' })).toHaveCount(0)
-  await page.keyboard.press('Escape')
-  await expect(dashed).toHaveCount(0)
-
-  // The router keeps it, whatever the desk switch says over LLDP.
-  const { body } = await testbed.get('/api/v1/links')
-  const links = (body as { items: { id: string; spec: { confirmed: boolean }; status: { source: string } }[] }).items
-  expect(links.map((l) => [l.status.source, l.spec.confirmed])).toEqual([
-    ['box_port', true],
-    ['by_hand', true],
-  ])
+  await item(page, 'hall-ap').getByRole('button', { name: 'hall-ap', exact: true }).click()
+  await expect(path(page)).toHaveText('Router›hall-switch›hall-ap')
+  await expect(device(page, 'phone').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
 })
