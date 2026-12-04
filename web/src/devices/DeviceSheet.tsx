@@ -20,6 +20,7 @@ import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
 import { DEVICE_ICON } from './icon'
 import { GroupChooser } from './GroupChooser'
+import { dbmText } from './signal'
 
 export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps & { id: string; firstBoot?: boolean }) {
   const device = useLive('devices')?.find((d) => d.id === id)
@@ -68,12 +69,14 @@ function DeviceNotice({ group }: { group: string }) {
   return <p className={cx('mt-4 rounded-2xl p-4 text-sm', forDevice.note)}>{forDevice.text}</p>
 }
 
-/** What the appliance knows about the device: where it joins the network (its attachment point) and how strongly it is kept apart there (its separation). */
+/** What the appliance knows about the device: where it joins the network (its attachment point), its Wi-Fi signal there where its access point tells, and how strongly it is kept apart there (its separation). */
 function DeviceDetails({ device }: { device: Device }) {
   const infrastructure = useLive('infrastructure')
+  const signal = device.status.signal_dbm
   const rows: [string, string][] = [
     ['Right now', device.status.online ? 'Online' : 'Offline'],
     ['Attachment point', attachment(device, infrastructure ?? [])],
+    ...(signal != null ? [['Signal', dbmText(signal)] as [string, string]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
     ['Address', device.status.ip_address ?? '—'],
     ['Hardware address', device.status.hardware_addresses.join(', ')],

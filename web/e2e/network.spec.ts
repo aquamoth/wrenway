@@ -4,7 +4,8 @@
 // to it, and the path on top back; a neighbour's own neighbours unfold in place; filters pick which
 // devices it draws. The Internet, the router and each switch and access point keep the dot that says
 // whether they are reachable. The owner walks the network and confirms a dashed link, or changes one
-// to where its cable really is (#149). Under the scheme, the household's Wi-Fi to share with a visitor. That
+// to where its cable really is (#149). A Wi-Fi device's wire carries its signal, as its access point
+// tells (#155). Under the scheme, the household's Wi-Fi to share with a visitor. That
 // no two cables cross, and each runs from its port to its neighbour's uplink, is the layout's unit
 // tests' (src/pages/network/layout.test.ts).
 import type { Page } from '@playwright/test'
@@ -199,6 +200,38 @@ test('each trusted switch and access point shows whether it is reachable, live, 
 
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 2)
   await expect(reachable(item(page, 'hall-switch'))).toBeVisible()
+})
+
+test('a Wi-Fi device’s wire carries its signal as its access point tells it, and its sheet says it too', async ({ testbed }) => {
+  // The attic access point on port 3, a RouterOS one that lists its Wi-Fi clients: the phone far off,
+  // the tablet close by.
+  const ATTIC_AP = '02:00:00:00:00:23'
+  const [PHONE, TABLET] = ['02:00:00:00:00:05', '02:00:00:00:00:06']
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await plugged(testbed, 'access-point', '127.0.3.11', ATTIC_AP, 'attic-ap', 'Example AP-2', 3)
+  await testbed.activate()
+  await testbed.device(PHONE, 'phone', 'home')
+  await testbed.sim('lease', PHONE, '--on', ATTIC_AP, '--signal', '-71')
+  await testbed.sim('lease', TABLET, '--hostname', 'tablet', '--on', ATTIC_AP, '--signal', '-48')
+  await scanAndTrust(testbed, ['attic-ap'])
+  const page = await networkTab(testbed)
+
+  await item(page, 'attic-ap').getByRole('button', { name: 'attic-ap', exact: true }).click()
+  await expect(path(page)).toHaveText('Router›attic-ap')
+  await expect(device(page, 'phone').getByRole('img', { name: 'Signal −71 dBm' })).toBeVisible()
+  await expect(device(page, 'tablet').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
+
+  await device(page, 'phone').click()
+  const sheet = page.getByRole('dialog', { name: 'phone' })
+  await expect(sheet.getByText('attic-ap, Wi-Fi')).toBeVisible()
+  await expect(sheet.getByText('−71 dBm')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // The phone leaves: offline, its wire carries no signal.
+  await testbed.sim('leave', PHONE)
+  await expect(device(page, 'phone').getByRole('img', { name: /^Signal/ })).toHaveCount(0)
+  await expect(device(page, 'tablet').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
 })
 
 test('the Internet follows the internet going down and coming back up', async ({ testbed }) => {

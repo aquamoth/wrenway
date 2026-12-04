@@ -10,7 +10,7 @@
 //   neighbour of infrastructure below it, which the scheme moves to;
 // - a neighbour's fold, right of it: +N while its own neighbours are folded away, − while they show;
 // - each device as its icon, its name and its access group's pill, which opens its sheet; faded
-//   while it is offline.
+//   while it is offline; on Wi-Fi, its signal on its wire just above its icon (SignalBadge).
 //
 // It is laid out for a phone's width; on a wider screen it keeps to 36rem, so its cables don't run
 // across a whole laptop window.
@@ -21,6 +21,7 @@ import { DEVICE_ICON } from '../../devices/icon'
 import { ItemArt } from './ItemArt'
 import { FOLD, INTERNET, LABEL, layout, type Cable, type Placed } from './layout'
 import { ReachDot, type Reach } from './ReachDot'
+import { SignalBadge } from './SignalBadge'
 import type { Attach, Node } from './scheme'
 import { cableWidth } from './shapes'
 
@@ -121,6 +122,7 @@ function DeviceItem({ placed, onOpen }: { placed: Placed; onOpen: () => void }) 
         <span className="text-2xl leading-8" aria-hidden="true">{DEVICE_ICON}</span>
         <span className="w-full truncate text-center text-[11px] leading-4">{node.name}</span>
         <GroupPill id={node.group ?? ''} small />
+        {placed.attach?.signal !== undefined && <SignalBadge dbm={placed.attach.signal} />}
       </button>
     </li>
   )

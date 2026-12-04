@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { layout, type Cable, type Layout } from './layout'
+import { SIGNAL, layout, type Cable, type Layout } from './layout'
 import { index, type Attach, type Node } from './scheme'
 import { PORT, type Point } from './shapes'
 
@@ -12,12 +12,12 @@ const ports = (n: number, wan?: number) => Array.from({ length: n }, (_, i) => (
 const item = (kind: Node['kind'], name: string, n: number, children: Attach[], model?: string): Node => ({ key: `item:${++next}`, id: String(next), kind, name, model, online: true, ports: ports(n), children })
 const router = (children: Attach[]): Node => ({ key: 'item:appliance', id: 'appliance', kind: 'appliance', name: 'Router', online: true, ports: ports(4, 1), children })
 const on = (port: number | undefined, node: Node, uplink?: number): Attach => ({ port, uplink, wifi: false, speed: 1000, item: node })
-const wifi = (node: Node): Attach => ({ wifi: true, item: node })
+const wifi = (node: Node, signal?: number): Attach => ({ wifi: true, signal, item: node })
 const devices = (n: number, from = 1) => Array.from({ length: n }, (_, i) => on(from + i, device(`device ${from + i}`)))
 
 /** A household with something of each kind, and a switch with many devices. */
 function household(): Node {
-  const attic = item('access_point', 'Attic AP', 0, [wifi(device('tablet')), wifi(device('phone')), wifi(device('watch'))])
+  const attic = item('access_point', 'Attic AP', 0, [wifi(device('tablet'), -48), wifi(device('phone'), -71), wifi(device('watch'))])
   const desk = item('inferred_switch', 'Inferred switch on port 7', 0, [on(undefined, device('laptop')), on(undefined, device('a virtual machine'))])
   const hall = item('switch', 'Hall switch', 8, [on(2, device('printer')), on(3, attic, 1), ...devices(3, 4), on(7, desk), on(undefined, device('somewhere behind it'))], 'Example GS-8')
   const office = item('switch', 'Office switch', 16, [...devices(13, 1), on(16, item('switch', 'Lab switch', 0, [on(undefined, device('lab pc'))]), 1)], 'Example GS-16')
@@ -47,6 +47,31 @@ function crossings(l: Layout): string[] {
     }),
   )
   return found
+}
+
+/**
+ * Checks each Wi-Fi device's signal badge sits on its own wire, just above its icon, and no other
+ * cable runs under it.
+ */
+function checkBadges(l: Layout) {
+  for (const p of l.placed) {
+    if (p.attach?.signal === undefined) continue
+    const box = { left: p.x + SIGNAL.left, right: p.x + SIGNAL.left + SIGNAL.w, top: p.y + SIGNAL.top, bottom: p.y + SIGNAL.top + SIGNAL.h }
+    const own = l.cables.find((c) => c.to === p.node.key)!
+    const end = own.points.at(-1)!
+    expect(end.x > box.left && end.x < box.right && end.y >= box.bottom, `${p.node.name}: its badge on its wire, above its icon`).toBe(true)
+    const edges: Segment[] = [
+      [{ x: box.left, y: box.top }, { x: box.right, y: box.top }],
+      [{ x: box.left, y: box.bottom }, { x: box.right, y: box.bottom }],
+      [{ x: box.left, y: box.top }, { x: box.left, y: box.bottom }],
+      [{ x: box.right, y: box.top }, { x: box.right, y: box.bottom }],
+    ]
+    const inside = (q: Point) => q.x > box.left && q.x < box.right && q.y > box.top && q.y < box.bottom
+    for (const c of l.cables.filter((c) => c !== own)) {
+      const under = segments(c).some((s) => inside(s[0]) || edges.some((e) => meet(s, e)))
+      expect(under, `${c.from}→${c.to} under ${p.node.name}'s badge`).toBe(false)
+    }
+  }
 }
 
 /** Checks every cable runs from its parent's port to its item's uplink, in straight runs across or down. */
@@ -102,6 +127,7 @@ describe('the wiring scheme', () => {
           const l = layout(root, undefined, open, width)
           expect(crossings(l)).toEqual([])
           checkEnds(l)
+          checkBadges(l)
           // One cable to each item drawn: the Internet to the router, each port to its neighbour.
           expect(l.cables).toHaveLength(l.placed.length)
           const neighbours = l.placed.filter((p) => p.role === 'neighbour').length
@@ -118,6 +144,7 @@ describe('the wiring scheme', () => {
             const l = layout(node, up, open, width)
             expect(crossings(l), node.name).toEqual([])
             checkEnds(l)
+            checkBadges(l)
             expect(l.placed.find((p) => p.role === 'up')?.node).toBe(up.parent)
             expect(l.cables).toHaveLength(l.placed.length - 1)
           }
@@ -134,6 +161,17 @@ describe('the wiring scheme', () => {
     expect(at('first').x).toBeLessThan(at('second').x)
     expect(at('second').x).toBeLessThan(at('third').x)
     expect(at('first').y).toBe(at('third').y)
+  })
+
+  it('keeps every Wi-Fi device’s signal badge clear of the other cables on an access point with many', () => {
+    const many = Array.from({ length: 11 }, (_, i) => wifi(device(`phone ${i + 1}`), -40 - 5 * i))
+    const attic = item('access_point', 'Attic AP', 0, many)
+    const root = router([on(2, attic, 1)])
+    for (const width of [358, 390, 736]) {
+      const l = layout(attic, { parent: root, attach: root.children[0] }, new Set(), width)
+      expect(l.placed.filter((p) => p.attach?.signal !== undefined)).toHaveLength(11)
+      checkBadges(l)
+    }
   })
 
   it('folds a neighbour’s own neighbours away until it is unfolded', () => {
