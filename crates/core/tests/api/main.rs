@@ -11,6 +11,7 @@ mod configuration;
 mod deadline;
 mod devices;
 mod events;
+mod forget;
 mod groups;
 mod infrastructure;
 mod install;
