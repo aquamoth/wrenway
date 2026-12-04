@@ -6,10 +6,14 @@
 //! request went unanswered meanwhile asks again.
 //!
 //! The unit isn't tied to the HAL: a HAL that stops or restarts leaves RADIUS answering.
+//!
+//! A RADIUS Disconnect ([`disconnect`]) is sent here too: `radclient` signs it with the secret, which
+//! it reads from a file of its own.
 
-use std::{io::Write, time::Duration};
+use std::{io::Write, process::Stdio, time::Duration};
 
 use crate::{
+    radius_disconnect::{self, Answer, Disconnect, SECRET},
     readback::{self, SeenRadius},
     render::radius::{CLIENTS, CONFIG, DIR, FreeRadius, UNIT, USERS},
     tools,
@@ -115,6 +119,81 @@ async fn systemctl(verb: &str) -> Result<(), String> {
     match tokio::time::timeout(START_WITHIN, tools::run("systemctl", &[verb, UNIT])).await {
         Ok(done) => done.map(|_| ()),
         Err(_) => Err(format!("systemctl {verb} {UNIT} took more than {} s", START_WITHIN.as_secs())),
+    }
+}
+
+/// How long `radclient` is given to fail before it is taken to have sent its request: it fails at
+/// once on what it can't send (its secret, its arguments), and otherwise waits a second for each
+/// answer.
+const FAILS_WITHIN: Duration = Duration::from_millis(300);
+
+/// Has `radclient` send `disconnect` ([`crate::radius_disconnect`]): the secret written for root alone
+/// ([`SECRET`]), the attributes on its standard input. Answers once `radclient` has the request and
+/// hasn't failed at once, or once it is done; fails with what it said when it sent nothing. Its
+/// output reaches the HAL only when it ends (a pipe holds it back until then), so a task of its own
+/// waits for what the switch answered, which `radclient` tries a few times for, and logs it.
+pub async fn disconnect(disconnect: &Disconnect) -> Result<(), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    write(SECRET, &disconnect.secret, 0o600)?;
+    let to = format!("{} for {}", disconnect.client, disconnect.hardware_address);
+    let mut child = tokio::process::Command::new("radclient")
+        .args(disconnect.args())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("can't run radclient: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(disconnect.attributes().as_bytes()).await.map_err(|e| format!("radclient: {e}"))?;
+    }
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err("radclient has no output".into());
+    };
+    let said = async move {
+        let (mut output, mut errors) = (String::new(), String::new());
+        let _ = tokio::join!(stdout.read_to_string(&mut output), stderr.read_to_string(&mut errors));
+        (output, errors)
+    };
+    let done = async move {
+        let said = said.await;
+        let _ = child.wait().await;
+        said
+    };
+    let mut done = Box::pin(done);
+    let early = tokio::time::timeout(FAILS_WITHIN, &mut done).await;
+    match early {
+        Ok((output, errors)) => {
+            if !output.lines().any(radius_disconnect::sent) {
+                return Err(format!("radclient sent no Disconnect to {to}: {}", errors.trim()));
+            }
+            tracing::info!("sent a RADIUS Disconnect to {to}");
+            log_answer(&to, &output, &errors);
+        }
+        Err(_) => {
+            tracing::info!("sent a RADIUS Disconnect to {to}");
+            tokio::spawn(async move {
+                let (output, errors) = done.await;
+                log_answer(&to, &output, &errors);
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Logs what the switch or access point answered a Disconnect `to` it, by `radclient`'s `output`
+/// and `errors`.
+fn log_answer(to: &str, output: &str, errors: &str) {
+    match radius_disconnect::answer(output) {
+        Answer::Acknowledged => tracing::info!("{to}: the RADIUS Disconnect was acknowledged"),
+        Answer::Refused(cause) => tracing::warn!(
+            "{to}: the RADIUS Disconnect was refused ({}); the device follows at its next renewal",
+            cause.as_deref().unwrap_or("no cause given")
+        ),
+        Answer::Unanswered => tracing::warn!(
+            "{to}: nothing answered the RADIUS Disconnect{}; the device follows at its next renewal",
+            if errors.trim().is_empty() { String::new() } else { format!(" ({})", errors.trim()) }
+        ),
     }
 }
 

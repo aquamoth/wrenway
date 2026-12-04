@@ -170,4 +170,12 @@ pub trait Store: Send {
         kind: InfrastructureKind,
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError>;
+    /// Records that the switch or access point at `ip_address` asked the appliance's RADIUS server at
+    /// `at`, by the HAL's clock: it does RADIUS. Answers the items found at that address (none when
+    /// no scan found one there).
+    fn record_radius_request(
+        &mut self,
+        ip_address: &str,
+        at: jiff::Timestamp,
+    ) -> Result<Vec<SeenInfrastructure>, StoreError>;
 }

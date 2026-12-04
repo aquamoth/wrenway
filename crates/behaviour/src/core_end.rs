@@ -190,6 +190,12 @@ impl Hal for Core {
         self.recorded("apply_radius", Some(handed), result)
     }
 
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
+        let handed = json!({ "client": client, "hardware_address": hardware_address });
+        let result = self.hal.radius_disconnect(client, hardware_address).await;
+        self.recorded("radius_disconnect", Some(handed), result)
+    }
+
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         let handed = json!(desired);
         let result = self.hal.apply_alarm(desired).await;

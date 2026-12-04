@@ -330,7 +330,8 @@ impl Engine {
             deadline,
         );
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
-        Ok(Handing { desired, devices, wiring })
+        let radius = derive::doing_radius(&state, &infrastructure);
+        Ok(Handing { desired, devices, wiring, radius })
     }
 
     /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
@@ -517,28 +518,31 @@ fn no_hal(what: &str) -> Refusal {
     )
 }
 
-/// What the HAL is handed: every area's desired state, and the devices and the wiring, which say
-/// what follows a device's move ([`moves::bounces`]).
+/// What the HAL is handed: every area's desired state, and the devices, the wiring and the switches
+/// and access points that do RADIUS, which say what follows a device's move ([`moves::bounces`]).
 struct Handing {
     desired: Desired,
     devices: Vec<SeenDevice>,
     wiring: Wiring,
+    radius: moves::DoingRadius,
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
 /// first of the areas, since the others are about the networks they name.
 ///
-/// A device moved to another group subnet (to another group, or with its group to a new subnet) gets what [`moves::bounces`] picks:
-/// alone on one of the box's ports, that port's link drops for a moment, after every area, so the
-/// device finds its new group's rules and subnet in place when it asks again. A bounce the HAL
-/// refuses is only logged: the device follows at its next renewal all the same.
+/// A device moved to another group subnet (to another group, or with its group to a new subnet) gets
+/// what [`moves::bounces`] picks, after every area, so the device finds its new group's rules, VLAN
+/// and subnet in place when it asks again: alone on one of the box's ports, that port's link drops
+/// for a moment; on a reported switch or access point that does RADIUS, it gets a RADIUS Disconnect
+/// there. A bounce the HAL refuses is only logged: the device follows at its next renewal all the
+/// same.
 ///
 /// The alarm goes before them all. Should an area fail, the HAL still wakes the core when the alarm
 /// goes off, and since nothing counts as handed after a failure, every area is handed again then.
 /// (The HAL's reading arrives on the observation stream, which the engine follows one observation
 /// at a time under the connection lock, so an alarm that goes off at once is handled after this.)
 async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), HalError> {
-    let Handing { desired, devices, wiring } = handing;
+    let Handing { desired, devices, wiring, radius: doing_radius } = handing;
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
@@ -571,11 +575,27 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), Hal
     fn serving(desired: &Desired) -> moves::Serving<'_> {
         moves::Serving { networks: &desired.networks, dhcp: &desired.dhcp }
     }
-    let bounces = was.map(|was| moves::bounces(serving(was), serving(&desired), &devices, &wiring)).unwrap_or_default();
-    for Bounce::Port(port) in bounces {
-        tracing::info!("a device alone on port {port} moved to another group subnet: bouncing the port");
-        if let Err(e) = hal.bounce_port(port).await {
-            tracing::warn!("the HAL didn't bounce port {port}; the device follows at its next renewal: {e}");
+    let bounces = was
+        .map(|was| moves::bounces(serving(was), serving(&desired), &devices, &wiring, &doing_radius))
+        .unwrap_or_default();
+    for bounce in bounces {
+        match bounce {
+            Bounce::Port(port) => {
+                tracing::info!("a device alone on port {port} moved to another group subnet: bouncing the port");
+                if let Err(e) = hal.bounce_port(port).await {
+                    tracing::warn!("the HAL didn't bounce port {port}; the device follows at its next renewal: {e}");
+                }
+            }
+            Bounce::Radius { client, hardware_address } => {
+                tracing::info!(
+                    "{hardware_address} on the switch at {client} moved to another group subnet: a RADIUS Disconnect"
+                );
+                if let Err(e) = hal.radius_disconnect(client.clone(), hardware_address.clone()).await {
+                    tracing::warn!(
+                        "the HAL didn't send {client} a RADIUS Disconnect for {hardware_address}; it follows at its next renewal: {e}"
+                    );
+                }
+            }
         }
     }
     conn.handed = Some(desired);

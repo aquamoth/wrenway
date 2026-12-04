@@ -45,6 +45,7 @@ pub enum Call {
     BouncePort(u32),
     ApplyInternetOff(InternetOff),
     ApplyRadius(Radius),
+    RadiusDisconnect { client: String, hardware_address: String },
     ApplyAlarm(Alarm),
     FactoryReset,
     PowerOff,
@@ -342,6 +343,10 @@ impl Hal for MockHal {
 
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
         self.applied(Call::ApplyRadius(desired))
+    }
+
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
+        self.applied(Call::RadiusDisconnect { client, hardware_address })
     }
 
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {

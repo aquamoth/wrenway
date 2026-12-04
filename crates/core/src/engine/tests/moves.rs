@@ -95,3 +95,76 @@ pub(super) async fn a_tablet_behind_an_unmanaged_switch_whose_group_changed_subn
     assert!(mock.calls().iter().any(|c| matches!(c, Call::ApplyNetworks(_))), "the new subnet is handed");
     assert_eq!(bounced(&mock), Vec::<u32>::new(), "the other device's link never drops");
 }
+
+/// Every RADIUS Disconnect the HAL was asked to send, in order: to which switch, and for whom.
+fn disconnected(mock: &MockHal) -> Vec<(String, String)> {
+    mock.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::RadiusDisconnect { client, hardware_address } => Some((client, hardware_address)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An activated engine with the hall switch (`192.0.2.21`) trusted, and the tablet in Untrusted
+/// behind it, both heard on port 3.
+async fn a_tablet_behind_a_reported_switch() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
+    use super::infrastructure::{infrastructure_patch, with_a_switch};
+    let (engine, mock, switch) = with_a_switch().await;
+    engine.check(&switch.id).await.unwrap();
+    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
+    engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    let tablet = engine.devices().unwrap().into_iter().find(|d| d.spec.name == "tablet").unwrap().id;
+    (engine, mock, tablet)
+}
+
+/// The hall switch asked the appliance's RADIUS server for the tablet.
+fn the_switch_asked_radius() -> Observation {
+    Observation::radius(wrenway_hal::RadiusRequest {
+        client: "192.0.2.21".into(),
+        hardware_address: "02:00:00:00:00:01".into(),
+        port: Some(5),
+        port_id: None,
+        seen: Time(utc("2030-01-01T00:00:00Z")),
+    })
+}
+
+#[tokio::test]
+pub(super) async fn a_tablet_on_a_switch_that_asked_radius_gets_a_disconnect_there_after_every_area() {
+    let (engine, mock, tablet) = a_tablet_behind_a_reported_switch().await;
+    engine.observed(the_switch_asked_radius()).await.unwrap();
+    mock.clear_calls();
+
+    engine.update_device(&tablet, &move_to(GroupId::home()), root(), None).await.unwrap();
+
+    let calls = mock.calls();
+    let disconnect =
+        Call::RadiusDisconnect { client: "192.0.2.21".into(), hardware_address: "02:00:00:00:00:01".into() };
+    assert_eq!(calls.last(), Some(&disconnect), "{calls:?}");
+    assert!(calls.iter().any(|c| matches!(c, Call::ApplyRadius(_))), "its new VLAN is answered first: {calls:?}");
+    assert_eq!(bounced(&mock), Vec::<u32>::new(), "the switch's port on the box never drops");
+}
+
+#[tokio::test]
+pub(super) async fn a_tablet_on_a_switch_that_never_asked_radius_is_left_to_its_next_renewal() {
+    let (engine, mock, tablet) = a_tablet_behind_a_reported_switch().await;
+
+    engine.update_device(&tablet, &move_to(GroupId::home()), root(), None).await.unwrap();
+
+    assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &[], &[])));
+    assert_eq!(disconnected(&mock), vec![]);
+}
+
+#[tokio::test]
+pub(super) async fn that_a_switch_does_radius_is_kept_in_the_store_so_a_restarted_core_knows_it() {
+    let (engine, _mock, _) = a_tablet_behind_a_reported_switch().await;
+
+    engine.observed(the_switch_asked_radius()).await.unwrap();
+
+    let switch = engine.store().seen_infrastructure().unwrap().pop().unwrap();
+    assert_eq!(switch.radius_asked, Some(utc("2030-01-01T00:00:00Z")));
+}

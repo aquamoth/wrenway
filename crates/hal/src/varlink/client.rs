@@ -198,6 +198,12 @@ impl Hal for VarlinkHal {
         Ok(())
     }
 
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
+        let parameters = json!({ "client": client, "hardware_address": hardware_address });
+        let _: Value = self.call(&format!("{}.Disconnect", names::RADIUS), parameters).await?;
+        Ok(())
+    }
+
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.ApplyAlarm", names::CLOCK), json!({ "desired": desired })).await?;
         Ok(())

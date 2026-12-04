@@ -872,6 +872,26 @@ async fn the_hal_gets_the_whole_radius_area() {
 }
 
 #[tokio::test]
+async fn the_hal_is_asked_to_send_a_radius_disconnect_and_a_refusal_comes_back() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+
+    served.client().radius_disconnect("192.0.2.2".into(), "02:00:00:00:00:01".into()).await.unwrap();
+    mock.set_failing(true);
+    let refused = served.client().radius_disconnect("192.0.2.3".into(), "02:00:00:00:00:02".into()).await;
+
+    let disconnect = |client: &str, hardware_address: &str| Call::RadiusDisconnect {
+        client: client.into(),
+        hardware_address: hardware_address.into(),
+    };
+    assert_eq!(
+        mock.calls(),
+        vec![disconnect("192.0.2.2", "02:00:00:00:00:01"), disconnect("192.0.2.3", "02:00:00:00:00:02")]
+    );
+    assert!(matches!(refused, Err(HalError::Failed(_))), "{refused:?}");
+}
+
+#[tokio::test]
 async fn a_radius_request_the_hal_answered_crosses_the_socket_and_only_to_those_listening_then() {
     let request = RadiusRequest {
         client: "192.0.2.2".into(),

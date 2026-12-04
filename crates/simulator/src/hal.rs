@@ -89,6 +89,11 @@ impl Hal for SimHal {
         Ok(())
     }
 
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
+        println!("core sent a RADIUS Disconnect for {hardware_address} to {client}");
+        self.world.radius_disconnect(client, hardware_address).map_err(HalError::Failed)
+    }
+
     async fn apply_alarm(&self, desired: Alarm) -> Result<(), HalError> {
         println!("core set the alarm: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_alarm(desired);

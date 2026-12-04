@@ -73,14 +73,17 @@ impl Engine {
     /// Something the HAL saw. A device's lease is stamped with the HAL's clock as it arrives; what a
     /// port sees upstream carries the HAL's own times; a device coming or going changes only whether
     /// it is online. A reading of the HAL's clock (its alarm went off, or its clock jumped) is the
-    /// time from now on: whatever depends on the time is worked out again from it. A drift, and a RADIUS
-    /// request the HAL answered, are only logged.
+    /// time from now on: whatever depends on the time is worked out again from it. A drift is only
+    /// logged. A RADIUS request the HAL answered is logged, and the switch or access point it came
+    /// from does RADIUS from then on, which the store keeps: a device moved there gets a RADIUS
+    /// Disconnect. Nothing clients see changes.
     pub async fn observed(&self, mut observation: Observation) -> Result<(), Error> {
         if let Some(drift) = observation.drift.take() {
             log_drift(&drift);
         }
         if let Some(request) = observation.radius.take() {
             log_radius(&request);
+            self.record_radius(&request);
         }
         if observation == Observation::default() {
             return Ok(());
@@ -160,6 +163,19 @@ impl Engine {
         // What was observed is kept whatever the HAL or the store says, so clients hear of it.
         self.announce_all(changed);
         handed
+    }
+
+    /// Keeps that the switch or access point `request` came from does RADIUS: the store records when it
+    /// asked. A store that can't take it, or a client no scan found, is only logged; the next request
+    /// tries again.
+    fn record_radius(&self, request: &RadiusRequest) {
+        match self.store().record_radius_request(&request.client, request.seen.0) {
+            Ok(found) if found.is_empty() => {
+                tracing::warn!("{} asked RADIUS, but no switch or access point was found there", request.client)
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("that {} does RADIUS wasn't kept: {e}", request.client),
+        }
     }
 
     /// Makes `reading` the time from now on, and gives the announcements for every access group and
@@ -273,7 +289,7 @@ impl Engine {
 }
 
 /// Logs a RADIUS request the HAL answered: a switch or an access point asked for a hardware address
-/// it heard. Nothing is kept of it yet.
+/// it heard.
 fn log_radius(request: &RadiusRequest) {
     let RadiusRequest { client, hardware_address, port, port_id, seen } = request;
     let port = match (port, port_id) {

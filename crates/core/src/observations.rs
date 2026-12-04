@@ -47,6 +47,9 @@ pub struct SeenInfrastructure {
     pub first_seen: jiff::Timestamp,
     /// When a scan last found it, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
+    /// When it last asked the appliance's RADIUS server, by the HAL's clock: one that has does
+    /// RADIUS. `None` while it never has.
+    pub radius_asked: Option<jiff::Timestamp>,
 }
 
 impl SeenDevice {

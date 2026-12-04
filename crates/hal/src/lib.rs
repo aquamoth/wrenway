@@ -84,7 +84,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 21;
+pub const CONTRACT_VERSION: u32 = 22;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -168,6 +168,16 @@ pub trait Hal: Send + Sync {
     /// Area: RADIUS. Converge to this whole desired state. The HAL reports each request it accepts on
     /// the observation stream.
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError>;
+
+    /// Sends a RADIUS Disconnect-Request (RFC 5176) to the switch or access point at `client`, one of
+    /// the RADIUS area's clients, on UDP port 3799: `Calling-Station-Id` names `hardware_address`
+    /// (RFC 3580's spelling, `02-00-00-00-00-01`), signed with the area's secret. A switch then
+    /// authenticates the device again, and the RADIUS server's answer puts it on its VLAN now; an
+    /// access point disconnects it, and it rejoins. The core asks it when that device moved to
+    /// another access group. It answers once the request is sent, not when the switch answers it:
+    /// the HAL only logs what the switch answered. Refused for an address that isn't one of the
+    /// RADIUS area's clients, or a hardware address that isn't one, and before the area is handed.
+    async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError>;
 
     /// The clock's alarm: when to wake the core next, with a clock reading on the observation
     /// stream. It replaces the alarm before it.

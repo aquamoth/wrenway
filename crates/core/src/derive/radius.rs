@@ -4,6 +4,7 @@ use wrenway_hal::{Dhcp, Radius, RadiusDevice};
 
 use super::infrastructure::spec;
 use crate::{
+    moves::DoingRadius,
     observations::SeenInfrastructure,
     state::{GroupId, State},
 };
@@ -22,15 +23,7 @@ use crate::{
 /// group VLAN ([`super::networks`]).
 pub fn radius(state: &State, dhcp: &Dhcp, infrastructure: &[SeenInfrastructure], admitted: Option<&str>) -> Radius {
     let vlan_of = |id: &GroupId| super::group(state, id, None).and_then(|group| group.spec.vlan);
-    let clients = infrastructure
-        .iter()
-        .filter(|seen| {
-            let spec = spec(state, seen);
-            spec.trusted && spec.group != GroupId::black_hole()
-        })
-        .filter_map(|seen| seen.ip_address.parse::<Ipv4Addr>().ok())
-        .map(|address| address.to_string())
-        .collect();
+    let clients = clients(state, infrastructure).map(|(_, address)| address).collect();
     let mut devices = Vec::new();
     let mut default_vlan = None;
     if state.activated {
@@ -46,6 +39,33 @@ pub fn radius(state: &State, dhcp: &Dhcp, infrastructure: &[SeenInfrastructure],
         default_vlan = vlan_of(&GroupId::untrusted());
     }
     Radius { secret: state.radius_secret.clone().unwrap_or_default(), clients, devices, default_vlan }
+}
+
+/// The reported switches and access points that do RADIUS, each with the address it asks from: the
+/// RADIUS area's clients ([`radius`]) that have asked the appliance's RADIUS server
+/// (`SeenInfrastructure::radius_asked`), once is enough, since the store keeps it. A device moved there gets
+/// a RADIUS Disconnect ([`crate::moves`]); one on a switch that hasn't asked yet follows at its next
+/// renewal, as behind an unmanaged switch.
+pub fn doing_radius(state: &State, infrastructure: &[SeenInfrastructure]) -> DoingRadius {
+    clients(state, infrastructure)
+        .filter(|(seen, _)| seen.radius_asked.is_some())
+        .map(|(seen, address)| (seen.id.clone(), address))
+        .collect()
+}
+
+/// The switches and access points the owner trusted (reported), but those in the Black hole, each
+/// with the IPv4 address it was last found at; one found at an address that isn't IPv4 is none.
+fn clients<'a>(
+    state: &'a State,
+    infrastructure: &'a [SeenInfrastructure],
+) -> impl Iterator<Item = (&'a SeenInfrastructure, String)> + 'a {
+    infrastructure
+        .iter()
+        .filter(|seen| {
+            let spec = spec(state, seen);
+            spec.trusted && spec.group != GroupId::black_hole()
+        })
+        .filter_map(|seen| Some((seen, seen.ip_address.parse::<Ipv4Addr>().ok()?.to_string())))
 }
 
 #[cfg(test)]
@@ -89,6 +109,7 @@ mod tests {
             model: None,
             first_seen: at,
             last_seen: at,
+            radius_asked: None,
         }
     }
 
@@ -163,5 +184,26 @@ mod tests {
     #[test]
     fn with_no_secret_picked_yet_the_secret_is_empty_so_nobody_is_answered() {
         assert_eq!(radius(&State::default(), &Dhcp::default(), &[], None).secret, "");
+    }
+
+    #[test]
+    fn a_reported_switch_does_radius_once_it_has_asked_and_one_in_the_black_hole_or_untrusted_never() {
+        let mut state = activated();
+        set(&mut state, 1, GroupId::untrusted(), true);
+        set(&mut state, 2, GroupId::untrusted(), true);
+        set(&mut state, 3, GroupId::black_hole(), true);
+        let asked = |seen: SeenInfrastructure| SeenInfrastructure { radius_asked: Some(seen.last_seen), ..seen };
+        let seen = [
+            asked(switch(1, SWITCH, "192.168.37.20")),
+            switch(2, "02:00:00:00:00:22", "192.168.37.21"),
+            asked(switch(3, "02:00:00:00:00:23", "192.168.37.22")),
+            asked(switch(4, "02:00:00:00:00:24", "192.168.37.23")),
+        ];
+
+        assert_eq!(
+            doing_radius(&state, &seen),
+            DoingRadius::from([(InfrastructureId("1".into()), "192.168.37.20".to_string())]),
+            "the second hasn't asked, the third is in the Black hole, nobody trusted the fourth"
+        );
     }
 }

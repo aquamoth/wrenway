@@ -649,7 +649,7 @@ pub fn to_chain(id: &str) -> String {
 }
 
 /// A hardware address, lowercase as nft lists it; refused unless it is six hexadecimal octets.
-pub(super) fn hardware_address(address: &str) -> Result<String, String> {
+pub(crate) fn hardware_address(address: &str) -> Result<String, String> {
     let octets: Vec<&str> = address.split(':').collect();
     let valid = octets.len() == 6 && octets.iter().all(|o| o.len() == 2 && o.chars().all(|c| c.is_ascii_hexdigit()));
     if valid { Ok(address.to_ascii_lowercase()) } else { Err(format!("{address:?} isn't a hardware address")) }

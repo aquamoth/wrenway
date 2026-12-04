@@ -3,7 +3,8 @@
 //! address's group (RFC 3580's tunnel attributes), with the default VLAN for any other, and with none
 //! for one the area puts on the LAN untagged. A switch the area doesn't name, or one with another
 //! secret, gets no answer. A device moved to another group is answered with its new group's VLAN at
-//! the next request, and each request answered is reported as an observation.
+//! the next request, and each request answered is reported as an observation. A Disconnect for a
+//! device reaches the switch the core names, as RFC 5176 has it, when the area names that switch.
 
 use std::time::Duration;
 
@@ -139,4 +140,30 @@ async fn a_radius_server_stopped_by_hand_is_started_again_as_drift() {
         .unwrap();
     assert!(drift.repaired, "{drift:?}");
     assert_eq!(bed.ask_radius(&switch, LAN, TABLET, 3, SECRET).await, accepted(Some(HOME_VLAN)));
+}
+
+#[tokio::test]
+async fn a_moved_device_is_named_in_a_disconnect_the_switch_hears_signed_with_the_secret() {
+    let (bed, core, switch, _) = the_box().await;
+    bed.listen_for_disconnects(&switch).await;
+    core.apply_radius(radius(VISITORS_VLAN)).await.expect("the tablet moved to Visitors");
+
+    core.radius_disconnect(SWITCH_AT.into(), TABLET.into()).await.expect("the Disconnect is sent");
+
+    let heard = bed.disconnect_heard(&switch, SECRET).await.expect("the switch hears a Disconnect-Request");
+    assert_eq!(heard.calling_station_id.as_deref(), Some("02-00-00-00-00-01"), "RFC 3580's spelling");
+    assert!(heard.signed, "signed with the area's secret");
+    assert!(!bed.disconnect_heard(&switch, "another-secret").await.unwrap().signed, "and no other");
+    assert_eq!(bed.ask_radius(&switch, LAN, TABLET, 3, SECRET).await, accepted(Some(VISITORS_VLAN)));
+}
+
+#[tokio::test]
+async fn a_disconnect_to_a_switch_the_area_doesnt_name_is_refused_and_never_sent() {
+    let (bed, core, _, stranger) = the_box().await;
+    bed.listen_for_disconnects(&stranger).await;
+
+    let refused = core.radius_disconnect(STRANGER_AT.into(), TABLET.into()).await;
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(bed.disconnect_heard(&stranger, SECRET).await, None);
 }
