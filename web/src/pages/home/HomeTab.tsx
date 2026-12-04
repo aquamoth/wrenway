@@ -1,13 +1,14 @@
 // The Home tab, grown from variant A of prototype/daily-phone-ui: a card for the devices, a card for
-// the devices in Untrusted while there are any, and tiles for daily jobs, all live. Each card is a
-// file of its own, listed here in the order the tab shows them; a card or tile for something new
-// goes in the same way.
+// the devices in Untrusted while there are any, and tiles for daily jobs, all live: the Wi-Fi (once
+// there is one), Family and History, side by side in one row. Each card is a file of its own, listed
+// here in the order the tab shows them; a card or tile for something new goes in the same way.
 import { useLive } from '../../api/live'
 import type { TabProps } from '../../daily/tab'
 import { Tile } from './Card'
 import { DevicesCard } from './DevicesCard'
 import { HistoryTile } from './HistoryTile'
 import { UntrustedCard } from './UntrustedCard'
+import { WifiTile } from './WifiTile'
 
 export function HomeTab({ go }: TabProps) {
   const devices = useLive('devices')
@@ -16,7 +17,8 @@ export function HomeTab({ go }: TabProps) {
       <h1 className="mt-10 text-center text-3xl font-bold">Home</h1>
       {devices && <DevicesCard devices={devices} go={go} />}
       {devices && <UntrustedCard devices={devices} />}
-      <div className="mt-6 grid grid-cols-2 gap-3">
+      <div className="mt-6 grid auto-cols-fr grid-flow-col gap-3">
+        <WifiTile />
         <Tile icon="👪" label="Family" onClick={() => go('family')} />
         <HistoryTile />
       </div>

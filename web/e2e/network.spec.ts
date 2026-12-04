@@ -5,11 +5,10 @@
 // devices it draws. The Internet, the router and each switch and access point keep the dot that says
 // whether they are reachable. The owner walks the network and confirms a dashed link, or changes one
 // to where its cable really is (#149). A Wi-Fi device's wire carries its signal, as its access point
-// tells (#155). Under the scheme, the household's Wi-Fi to share with a visitor. That
+// tells (#155). The household's Wi-Fi is on the Home tab (home-wifi.spec.ts). That
 // no two cables cross, and each runs from its port to its neighbour's uplink, is the layout's unit
 // tests' (src/pages/network/layout.test.ts).
 import type { Page } from '@playwright/test'
-import { qrCode } from '../src/pages/network/wifiCode'
 import { expect, test, type Testbed } from './testbed'
 
 const DESKTOP = '02:00:00:00:00:01'
@@ -27,7 +26,6 @@ const reachable = (place: ReturnType<typeof item>) => place.getByRole('img', { n
 const unreachable = (place: ReturnType<typeof item>) => place.getByRole('img', { name: 'Not reachable' })
 const device = (page: Page, name: string) => scheme(page).getByRole('button', { name: new RegExp(`^${name} `) })
 const path = (page: Page) => page.getByRole('navigation', { name: 'Path' })
-const wifiSection = (page: Page) => page.getByRole('region', { name: 'Wi-Fi' })
 
 type Item = { id: string; spec: { name: string } }
 
@@ -262,62 +260,6 @@ test('the router is reachable while the page reaches the appliance, and nothing 
   await testbed.startCore()
   await expect(reachable(item(page, 'Router'))).toBeVisible()
   await expect(reachable(internet(page))).toBeVisible()
-})
-
-test('with no Wi-Fi there is no Wi-Fi section', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.activate()
-  const page = await networkTab(testbed)
-
-  await expect(item(page, 'Router')).toBeVisible()
-  await expect(wifiSection(page)).toHaveCount(0)
-})
-
-test('the Wi-Fi shows its name and password with a QR code to join it, live, and Share hands both to the share sheet', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await testbed.activate()
-  await scanAndTrust(testbed, ['attic-ap'])
-  const page = await testbed.phone({ signedIn: true })
-  // A phone whose browser has a share sheet.
-  await page.addInitScript(() => {
-    const shared: ShareData[] = []
-    Object.assign(window, { shared })
-    Object.defineProperty(navigator, 'share', { value: async (data: ShareData) => void shared.push(data) })
-  })
-  await page.goto('/#network')
-  const { spec } = (await testbed.get('/api/v1/wifi')).body as { spec: { name: string; password: string } }
-  const section = wifiSection(page)
-  await expect(section.getByText(spec.name, { exact: true })).toBeVisible()
-  await expect(section.getByText(spec.password, { exact: true })).toBeVisible()
-
-  // Characters the WIFI: format reserves are escaped in the code.
-  await testbed.request('PATCH', '/api/v1/wifi', { spec: { name: 'Attic; Loft' } })
-  await expect(section.getByText('Attic; Loft', { exact: true })).toBeVisible()
-  const code = section.getByRole('img', { name: 'QR code to join Attic; Loft' })
-  await expect(code.locator('path')).toHaveAttribute('d', qrCode(`WIFI:T:WPA;S:Attic\\; Loft;P:${spec.password};;`).path)
-
-  await section.getByRole('button', { name: 'Share' }).click()
-  await expect.poll(() => page.evaluate(() => (window as unknown as { shared: ShareData[] }).shared)).toEqual([
-    { title: 'Attic; Loft', text: `Wi-Fi: Attic; Loft\nPassword: ${spec.password}` },
-  ])
-})
-
-test('where the browser has no share sheet, the Wi-Fi password is copied instead', async ({ testbed }) => {
-  await testbed.start()
-  await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await testbed.activate()
-  await scanAndTrust(testbed, ['attic-ap'])
-  const page = await testbed.phone({ signedIn: true })
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.addInitScript(() => Object.defineProperty(navigator, 'share', { value: undefined }))
-  await page.goto('/#network')
-  const { spec } = (await testbed.get('/api/v1/wifi')).body as { spec: { password: string } }
-
-  await wifiSection(page).getByRole('button', { name: 'Copy password' }).click()
-
-  await expect(wifiSection(page).getByRole('button', { name: 'Copied' })).toBeVisible()
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(spec.password)
 })
 
 test('the owner walks from the router to a reported switch and its devices, confirms a dashed link, and corrects another', async ({ testbed }) => {
