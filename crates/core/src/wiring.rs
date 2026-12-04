@@ -44,7 +44,16 @@
 //! attachment point stays where it was. The WAN's port is the internet's: nothing heard there is
 //! wired.
 //!
-//! Later slices add the owner's confirmations and corrections, and the plan.
+//! **The owner's say** ([`LinkIntent`], #149) comes last. A link set by hand wins over what the
+//! appliance worked out: it takes the place of any link on either of its ports, and of any other link
+//! to its farther item (an inferred switch whose link it took goes with it, and its devices are behind
+//! the new link, as a device alone on either of its ports is), whatever a reading says. A link the
+//! appliance worked out is confirmed while the owner confirmed a link with exactly its ends; one set
+//! by hand is confirmed. Only an end on the appliance's own port (never the WAN's) or on a switch or
+//! an access point the appliance knows counts: one set by hand to an item no longer reported is left
+//! out.
+//!
+//! A later slice adds the plan.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,7 +63,7 @@ use crate::{
     observations::{Readings, SeenDevice},
     readings::ItemReading,
     resources::{ItemPort, LinkSource, Separation},
-    state::{DeviceId, InfrastructureId},
+    state::{DeviceId, Ends, InfrastructureId, LinkIntent, links_clash},
 };
 
 /// The appliance's own id as an item of infrastructure.
@@ -83,6 +92,8 @@ pub struct Facts<'a> {
     pub known: &'a [(InfrastructureId, String)],
     /// The latest reading of each reported switch or access point that answered over SNMP.
     pub readings: &'a Readings,
+    /// The links the owner confirmed, and those set by hand.
+    pub links: &'a LinkIntent,
 }
 
 /// How the network is cabled, as far as the appliance can tell.
@@ -141,6 +152,8 @@ pub struct Link {
     pub source: LinkSource,
     pub speed_mbps: Option<u32>,
     pub both_can_mbps: Option<u32>,
+    /// Whether the owner confirmed it, or set it by hand.
+    pub confirmed: bool,
 }
 
 impl Link {
@@ -239,6 +252,7 @@ pub fn wire(facts: Facts) -> Wiring {
                 source: LinkSource::BoxPort,
                 speed_mbps,
                 both_can_mbps,
+                confirmed: false,
             });
             box_port.link = Some(root);
             tree.wire(&facts, &everyone, &mut wiring);
@@ -254,6 +268,7 @@ pub fn wire(facts: Facts) -> Wiring {
                 source: LinkSource::SeveralAddresses,
                 speed_mbps,
                 both_can_mbps,
+                confirmed: false,
             });
             for device in devices(&everyone) {
                 let point = ItemPort { item: id.clone(), port: None };
@@ -268,7 +283,83 @@ pub fn wire(facts: Facts) -> Wiring {
         }
         wiring.ports.push(box_port);
     }
+
+    // Every reported item that answered has its ports, reached or not, so the owner can link it by
+    // hand.
+    for (id, _) in facts.known {
+        if let Some(reading) = facts.readings.get(id) {
+            wiring.items.entry(id.clone()).or_insert_with(|| reading.ports.iter().map(unlinked).collect());
+        }
+    }
+    let counts = |end: &ItemPort| match end.item == appliance() {
+        true => end.port.is_some_and(|port| facts.ports.contains(&port) && Some(port) != facts.wan),
+        false => facts.known.iter().any(|(id, _)| *id == end.item),
+    };
+    for ends in facts.links.by_hand.iter().filter(|ends| ends.iter().all(counts)) {
+        by_hand(&mut wiring, ends);
+    }
+    for link in &mut wiring.links {
+        link.confirmed = link.confirmed || facts.links.confirmed.contains(&link.ends);
+    }
     wiring
+}
+
+/// A reported item's port as its reading has it, with nothing on it yet.
+fn unlinked(p: &crate::readings::ReadPort) -> WiredPort {
+    WiredPort { port: p.port, wan: false, speed_mbps: p.speed_mbps, both_can_mbps: None, link: None, device: None }
+}
+
+/// The port of the box, or of a reported item, at `end`, where the wiring has it.
+fn wired_port<'a>(wiring: &'a mut Wiring, end: &ItemPort) -> Option<&'a mut WiredPort> {
+    let port = end.port?;
+    let ports = match end.item == appliance() {
+        true => &mut wiring.ports,
+        false => wiring.items.get_mut(&end.item)?,
+    };
+    ports.iter_mut().find(|p| p.port == port && !p.wan)
+}
+
+/// Puts the link the owner set by hand with `ends` in `wiring`, in place of whatever clashes with it.
+fn by_hand(wiring: &mut Wiring, ends: &Ends) {
+    if let Some(same) = wiring.links.iter_mut().find(|link| link.ends == *ends) {
+        same.confirmed = true;
+        return;
+    }
+    let (gone, kept): (Vec<Link>, Vec<Link>) =
+        std::mem::take(&mut wiring.links).into_iter().partition(|link| links_clash(&link.ends, ends));
+    wiring.links = kept;
+    let [near, far] = ends;
+    for link in &gone {
+        for (end, other) in [(&link.ends[0], &link.ends[1]), (&link.ends[1], &link.ends[0])] {
+            if let Some(port) = wired_port(wiring, end).filter(|p| p.link.as_ref() == Some(&other.item)) {
+                port.link = None;
+            }
+        }
+        // An inferred switch whose link it took is gone, and its devices are behind the new link.
+        let lost = &link.ends[1].item;
+        if let Some(at) = wiring.inferred.iter().position(|i| i.id == *lost) {
+            wiring.inferred.remove(at);
+            for attachment in wiring.attachments.values_mut().filter(|a| a.point.item == *lost) {
+                *attachment = weakly(ItemPort { item: far.item.clone(), port: None }, None);
+            }
+        }
+    }
+    // A device alone on either of its ports is behind it now, on the item at its other end.
+    for (end, other) in [(near, far), (far, near)] {
+        let Some(port) = wired_port(wiring, end) else { continue };
+        port.link = Some(other.item.clone());
+        if let Some(device) = port.device.take() {
+            wiring.attachments.insert(device, weakly(ItemPort { item: other.item.clone(), port: None }, None));
+        }
+    }
+    let (near_port, far_port) = (wired_port(wiring, near).cloned(), wired_port(wiring, far).cloned());
+    wiring.links.push(Link {
+        ends: ends.clone(),
+        source: LinkSource::ByHand,
+        speed_mbps: near_port.as_ref().and_then(|p| p.speed_mbps).or(far_port.and_then(|p| p.speed_mbps)),
+        both_can_mbps: near_port.and_then(|p| p.both_can_mbps),
+        confirmed: true,
+    });
 }
 
 /// The devices among `everyone`.
@@ -442,6 +533,7 @@ impl Tree {
                 source: link.source,
                 speed_mbps: speed(near, *near_port).or_else(|| speed(far, *far_port)),
                 both_can_mbps: None,
+                confirmed: false,
             });
         }
 
@@ -524,6 +616,7 @@ impl Tree {
                     source: LinkSource::SeveralAddresses,
                     speed_mbps: speed(&id, Some(on)),
                     both_can_mbps: None,
+                    confirmed: false,
                 });
                 for device in devices {
                     wiring.attachments.insert(device, weakly(ItemPort { item: inferred.clone(), port: None }, None));
@@ -610,6 +703,7 @@ mod tests {
             devices,
             known,
             readings: &Readings::new(),
+            links: &LinkIntent::default(),
         })
     }
 
@@ -631,6 +725,7 @@ mod tests {
             devices: &[device("1", &[TABLET])],
             known: &[],
             readings: &Readings::new(),
+            links: &LinkIntent::default(),
         });
 
         assert_eq!(
@@ -803,6 +898,7 @@ mod tests {
             devices: &[],
             known: &[],
             readings: &Readings::new(),
+            links: &LinkIntent::default(),
         });
 
         assert_eq!((wiring.links[0].speed_mbps, wiring.links[0].both_can_mbps), (Some(100), Some(1000)));
@@ -885,6 +981,7 @@ mod tests {
             devices,
             known: &known,
             readings: &readings,
+            links: &LinkIntent::default(),
         })
     }
 
@@ -1075,5 +1172,166 @@ mod tests {
         );
 
         assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), None));
+    }
+
+    // ---- the owner's say: links confirmed, and set by hand ----
+
+    /// The household behind port 3, as `behind_port_3` has it, with what the owner said of the links.
+    fn said(
+        heard: &[&str],
+        devices: &[SeenDevice],
+        known: &[(InfrastructureId, &str)],
+        readings: &[(InfrastructureId, ItemReading)],
+        links: &LinkIntent,
+    ) -> Wiring {
+        let all: Vec<HeardAddress> =
+            heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 }).collect();
+        let known: Vec<(InfrastructureId, String)> = known.iter().map(|(id, a)| (id.clone(), a.to_string())).collect();
+        let readings: Readings = readings.iter().cloned().collect();
+        wire(Facts {
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard: &all,
+            speeds: &BTreeMap::new(),
+            devices,
+            known: &known,
+            readings: &readings,
+            links,
+        })
+    }
+
+    /// The hall switch on the box's port 3 by its port 8, and the desk switch on its port 2 by its port
+    /// 1, as their forwarding tables have it; the tablet on the desk switch's port 3.
+    fn the_chain() -> (Vec<(InfrastructureId, ItemReading)>, Vec<SeenDevice>) {
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (DESK_SWITCH, 2), (TABLET, 2)], &[]);
+        let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (HALL_SWITCH, 1), (TABLET, 3)], &[]);
+        (vec![(hall(), hall_reading), (desk(), desk_reading)], vec![device("1", &[TABLET])])
+    }
+
+    const HEARD: [&str; 3] = [HALL_SWITCH, DESK_SWITCH, TABLET];
+
+    #[test]
+    fn a_link_the_owner_confirmed_is_confirmed_while_the_appliance_works_out_the_same_ends() {
+        let (readings, devices) = the_chain();
+        let known = [(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)];
+        let confirmed = LinkIntent { confirmed: vec![[at(&hall(), Some(2)), at(&desk(), Some(1))]], by_hand: vec![] };
+
+        let wiring = said(&HEARD, &devices, &known, &readings, &confirmed);
+
+        assert!(link(&wiring, "1:2").confirmed);
+        assert!(!link(&wiring, "appliance:3").confirmed, "nobody confirmed the hall switch's cable");
+        assert!(!said(&HEARD, &devices, &known, &readings, &LinkIntent::default()).links.iter().any(|l| l.confirmed));
+
+        // The desk switch's cable moves to the hall switch's port 5: the appliance works out another
+        // link, which nobody confirmed.
+        let moved = reading(8, &[(THE_APPLIANCE, 8), (DESK_SWITCH, 5), (TABLET, 5)], &[]);
+        let readings = [(hall(), moved), readings[1].clone()];
+        let wiring = said(&HEARD, &devices, &known, &readings, &confirmed);
+        assert!(!link(&wiring, "1:5").confirmed);
+    }
+
+    #[test]
+    fn a_link_set_by_hand_wins_over_what_the_appliance_works_out_whatever_a_reading_says() {
+        // The forwarding tables put the desk switch on the hall switch's port 2; the owner knows it is
+        // on port 5.
+        let (readings, devices) = the_chain();
+        let known = [(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)];
+        let by_hand = LinkIntent { confirmed: vec![], by_hand: vec![[at(&hall(), Some(5)), at(&desk(), Some(1))]] };
+
+        let wiring = said(&HEARD, &devices, &known, &readings, &by_hand);
+
+        let set = link(&wiring, "1:5");
+        assert_eq!(set.ends, [at(&hall(), Some(5)), at(&desk(), Some(1))]);
+        assert_eq!((set.source, set.confirmed, set.speed_mbps), (LinkSource::ByHand, true, Some(1000)));
+        assert!(!wiring.links.iter().any(|l| l.id() == "1:2"), "the link it took the place of is gone");
+        assert_eq!(item_port(&wiring, &hall(), 2).link, None);
+        assert_eq!(item_port(&wiring, &hall(), 5).link, Some(desk()));
+        assert_eq!(item_port(&wiring, &desk(), 1).link, Some(hall()));
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&desk(), Some(3)), "the tablet stays");
+
+        // A new reading, with the desk switch's entries aged out, changes nothing of it.
+        let aged = [(hall(), reading(8, &[(THE_APPLIANCE, 8)], &[])), (desk(), reading(4, &[], &[]))];
+        assert_eq!(link(&said(&HEARD, &devices, &known, &aged, &by_hand), "1:5").ends, set.ends);
+    }
+
+    #[test]
+    fn a_link_set_by_hand_where_the_appliance_saw_none_links_an_item_no_link_reached() {
+        // The attic access point reads nothing and nobody learned it: no link reaches it.
+        let known = [(hall(), HALL_SWITCH), (attic(), ATTIC_AP)];
+        let readings = [(hall(), reading(8, &[(THE_APPLIANCE, 8)], &[]))];
+        let none = said(&[HALL_SWITCH, ATTIC_AP], &[], &known, &readings, &LinkIntent::default());
+        assert!(!none.links.iter().any(|l| l.ends[1].item == attic()));
+
+        let by_hand = LinkIntent { confirmed: vec![], by_hand: vec![[at(&hall(), Some(4)), at(&attic(), None)]] };
+        let wiring = said(&[HALL_SWITCH, ATTIC_AP], &[], &known, &readings, &by_hand);
+
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), None)]);
+        assert_eq!(item_port(&wiring, &hall(), 4).link, Some(attic()));
+    }
+
+    #[test]
+    fn a_link_set_by_hand_on_a_box_port_takes_an_inferred_switchs_place_and_its_devices() {
+        // The hall switch reads nothing yet and was heard nowhere; on the box's port 4 two addresses,
+        // which make an inferred switch. The owner knows the hall switch is there.
+        let known = [(hall(), HALL_SWITCH)];
+        const VM: &str = "02:00:00:00:00:99";
+        let devices = [device("1", &[TABLET])];
+        let heard = heard(&[(TABLET, 4), (VM, 4)]);
+        let known: Vec<(InfrastructureId, String)> = known.iter().map(|(id, a)| (id.clone(), a.to_string())).collect();
+        let by_hand = LinkIntent { confirmed: vec![], by_hand: vec![[on_the_box(4), at(&hall(), Some(8))]] };
+        let wired = |links: &LinkIntent| {
+            let speeds = BTreeMap::new();
+            let readings = Readings::new();
+            wire(Facts {
+                ports: &[1, 2, 3, 4],
+                wan: Some(1),
+                heard: &heard,
+                speeds: &speeds,
+                devices: &devices,
+                known: &known,
+                readings: &readings,
+                links,
+            })
+        };
+        assert_eq!(wired(&LinkIntent::default()).trunks(), Vec::<u32>::new());
+
+        let wiring = wired(&by_hand);
+
+        assert!(wiring.inferred.is_empty(), "the inferred switch is gone");
+        assert_eq!(port(&wiring, 4).link, Some(hall()));
+        assert_eq!(wiring.trunks(), [4], "its port carries the group VLANs now");
+        assert_eq!(wiring.links.len(), 1);
+        assert_eq!(link(&wiring, "appliance:4").source, LinkSource::ByHand);
+        assert_eq!(
+            wiring.attachments[&DeviceId("1".into())],
+            Attachment { point: at(&hall(), None), separation: Separation::Weak, link_speed_mbps: None }
+        );
+    }
+
+    #[test]
+    fn a_link_set_by_hand_as_the_appliance_works_it_out_keeps_its_source_and_is_confirmed() {
+        let (readings, devices) = the_chain();
+        let known = [(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)];
+        let by_hand = LinkIntent { confirmed: vec![], by_hand: vec![[at(&hall(), Some(2)), at(&desk(), Some(1))]] };
+
+        let wiring = said(&HEARD, &devices, &known, &readings, &by_hand);
+
+        let same = link(&wiring, "1:2");
+        assert_eq!((same.source, same.confirmed), (LinkSource::ForwardingTable, true));
+    }
+
+    #[test]
+    fn a_link_set_by_hand_to_an_item_no_longer_reported_or_to_the_wan_is_left_out() {
+        let (readings, devices) = the_chain();
+        let by_hand = LinkIntent {
+            confirmed: vec![],
+            by_hand: vec![[at(&hall(), Some(5)), at(&desk(), Some(1))], [on_the_box(1), at(&hall(), Some(8))]],
+        };
+
+        // The desk switch was distrusted: only the hall switch is known.
+        let wiring = said(&HEARD, &devices, &[(hall(), HALL_SWITCH)], &readings, &by_hand);
+
+        assert!(wiring.links.iter().all(|l| l.source != LinkSource::ByHand), "{:?}", wiring.links);
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))]);
     }
 }

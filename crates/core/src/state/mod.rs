@@ -14,6 +14,7 @@ mod devices;
 mod groups;
 mod infrastructure;
 mod lan;
+mod links;
 mod schedules;
 mod setup;
 mod time_zone;
@@ -27,6 +28,7 @@ pub use infrastructure::{
     InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch,
 };
 pub use lan::LanSubnet;
+pub use links::{Ends, ItemPort, LinkIntent, clash as links_clash};
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
@@ -110,6 +112,10 @@ pub struct State {
     /// subnet, and keeps it, so a switch set up by hand with it keeps working. `None` until then.
     #[serde(default)]
     pub radius_secret: Option<String>,
+    /// The links the owner confirmed, and those set by hand (see [`LinkIntent`]). Left out of the
+    /// document while there are none, so a state saved before them reads, and writes, the same.
+    #[serde(default, skip_serializing_if = "LinkIntent::is_empty")]
+    pub links: LinkIntent,
 }
 
 impl State {

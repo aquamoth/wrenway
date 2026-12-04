@@ -206,6 +206,7 @@ mod tests {
             devices,
             known: &known,
             readings: &readings,
+            links: &Default::default(),
         })
     }
 

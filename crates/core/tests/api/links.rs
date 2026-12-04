@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed};
 
-use crate::support::{Kind, Neighbour, Port, TestCore, bytes};
+use crate::support::{Agent, Kind, Neighbour, Port, TestCore, bytes};
 
 const TABLET: &str = "02:00:00:00:00:01";
 const LAPTOP: &str = "02:00:00:00:00:02";
@@ -113,20 +113,20 @@ async fn the_links_are_listed_with_their_ends_their_source_and_their_speed() {
         json!({ "items": [
             {
                 "id": "appliance:3",
+                "spec": { "confirmed": false },
                 "status": {
                     "ends": [{ "item": "appliance", "port": 3 }, { "item": "inferred-appliance-3", "port": null }],
                     "source": "several_addresses",
-                    "confirmed": false,
                     "speed_mbps": 100,
                     "both_can_mbps": 1000,
                 },
             },
             {
                 "id": "appliance:4",
+                "spec": { "confirmed": false },
                 "status": {
                     "ends": [{ "item": "appliance", "port": 4 }, { "item": "1", "port": null }],
                     "source": "box_port",
-                    "confirmed": false,
                     "speed_mbps": null,
                     "both_can_mbps": null,
                 },
@@ -264,21 +264,21 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
         status("appliance:4".into()),
         json!({
             "ends": [{ "item": "appliance", "port": 4 }, { "item": hall, "port": 4 }],
-            "source": "box_port", "confirmed": false, "speed_mbps": 1000, "both_can_mbps": 1000,
+            "source": "box_port", "speed_mbps": 1000, "both_can_mbps": 1000,
         })
     );
     assert_eq!(
         status(format!("{hall}:3")),
         json!({
             "ends": [{ "item": hall, "port": 3 }, { "item": desk, "port": 1 }],
-            "source": "lldp", "confirmed": false, "speed_mbps": 1000, "both_can_mbps": null,
+            "source": "lldp", "speed_mbps": 1000, "both_can_mbps": null,
         })
     );
     assert_eq!(
         status(format!("{hall}:2")),
         json!({
             "ends": [{ "item": hall, "port": 2 }, { "item": inferred, "port": null }],
-            "source": "several_addresses", "confirmed": false, "speed_mbps": 1000, "both_can_mbps": null,
+            "source": "several_addresses", "speed_mbps": 1000, "both_can_mbps": null,
         })
     );
     let (_, item) = core.get(&format!("/api/v1/infrastructure/{inferred}")).await;
@@ -294,4 +294,173 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
     );
     let (_, laptop) = core.get(&format!("/api/v1/devices/{}", laptop["id"].as_str().unwrap())).await;
     assert_eq!(laptop["status"]["attachment_point"], json!({ "item": inferred, "port": null }));
+}
+
+// ---- the owner's say: confirming a link, and setting one by hand ----
+
+const PRINTER: &str = "02:00:00:00:00:04";
+
+/// The hall switch's ports: the desktop alone on its port 1, the desk switch on its port 3 (the two
+/// name each other over LLDP), the box on its port 4, its uplink, and nothing on its port 5.
+fn hall_ports(desktop_on: usize) -> Vec<Port> {
+    let mut ports = vec![
+        switch_port(Some(1000), &[], None),
+        switch_port(Some(1000), &[], None),
+        switch_port(Some(1000), &[DESK_SWITCH, PRINTER], Some((DESK_SWITCH, 1, "desk-switch"))),
+        switch_port(Some(1000), &[THE_APPLIANCE], None),
+        switch_port(Some(1000), &[], None),
+    ];
+    ports[desktop_on - 1].learned.push(bytes(DESKTOP));
+    ports
+}
+
+/// An activated appliance with the household: the modem on port 1; the hall switch on the box's port
+/// 4, with the desktop on its port 1 and the desk switch on its port 3; the printer on the desk switch's
+/// port 2. Both switches are reported. It gives the core, the two switches' ids, and the hall switch's
+/// agent, whose tables a test changes as the switch's change.
+async fn two_switches() -> (TestCore, String, String, Agent) {
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    core.get_until("/api/v1/wans", |wans| wans["items"][0]["spec"]["port"] == 1).await;
+    assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
+    core.report_lease(DESKTOP, "desktop").await;
+    core.report_lease(PRINTER, "printer").await;
+    let desk_ports = [
+        switch_port(Some(1000), &[THE_APPLIANCE, HALL_SWITCH, DESKTOP], Some((HALL_SWITCH, 3, "hall-switch"))),
+        switch_port(Some(1000), &[PRINTER], None),
+    ];
+    let hall_agent = core
+        .answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &hall_ports(1))
+        .await;
+    core.answering_wired("127.0.5.3", Kind::Switch, DESK_SWITCH, ("desk-switch", "Example GS-2"), &desk_ports).await;
+    core.scanned().await;
+    let hall = reported(&core, "hall-switch").await;
+    let desk = reported(&core, "desk-switch").await;
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (DESK_SWITCH, 4), (DESKTOP, 4), (PRINTER, 4)]));
+    let chain = format!("/api/v1/links/{hall}:3");
+    core.get_until(&chain, |link| link["status"]["source"] == "lldp").await;
+    (core, hall, desk, hall_agent)
+}
+
+async fn newest_summary(core: &TestCore) -> Value {
+    core.get("/api/v1/revisions").await.1["items"][0]["status"]["summary"].clone()
+}
+
+#[tokio::test]
+async fn the_owner_confirms_a_link_the_appliance_worked_out() {
+    let (core, hall, desk, _) = two_switches().await;
+    let path = format!("/api/v1/links/{hall}:3");
+    assert_eq!(core.get(&path).await.1["spec"], json!({ "confirmed": false }));
+
+    let (status, link) = core.patch(&path, json!({ "spec": { "confirmed": true } })).await;
+
+    assert_eq!(status, 200, "{link}");
+    assert_eq!(link["spec"], json!({ "confirmed": true }));
+    assert_eq!(link["status"]["source"], "lldp", "where the appliance worked it out from stays");
+    assert_eq!(link["status"]["ends"], json!([{ "item": hall, "port": 3 }, { "item": desk, "port": 1 }]));
+    assert_eq!(core.get(&path).await.1, link);
+    assert_eq!(core.get("/api/v1/links/appliance:4").await.1["spec"], json!({ "confirmed": false }));
+    assert_eq!(
+        newest_summary(&core).await,
+        r#"Confirmed the link from port 3 of switch "hall-switch" to port 1 of switch "desk-switch""#
+    );
+
+    // Confirming it again changes nothing; taking it back does.
+    let revisions = core.get("/api/v1/revisions").await.1["items"].as_array().unwrap().len();
+    assert_eq!(core.patch(&path, json!({ "spec": { "confirmed": true } })).await.0, 200);
+    assert_eq!(core.get("/api/v1/revisions").await.1["items"].as_array().unwrap().len(), revisions);
+    let (_, link) = core.patch(&path, json!({ "spec": { "confirmed": false } })).await;
+    assert_eq!(link["spec"], json!({ "confirmed": false }));
+    let (status, refusal) = core.patch("/api/v1/links/appliance:2", json!({ "spec": { "confirmed": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_link")));
+}
+
+#[tokio::test]
+async fn the_owner_sets_a_link_by_hand_where_the_appliance_got_it_wrong() {
+    // The desk switch's cable is on the hall switch's port 5, whatever LLDP says.
+    let (core, hall, desk, _) = two_switches().await;
+    let mut live = core.live().await;
+    live.subscribe("links").await;
+    live.next().await;
+
+    let ends = json!([{ "item": hall, "port": 5 }, { "item": desk, "port": 1 }]);
+    let (status, link) = core.post("/api/v1/links", json!({ "spec": { "ends": ends } })).await;
+
+    assert_eq!(status, 201, "{link}");
+    assert_eq!(
+        link,
+        json!({
+            "id": format!("{hall}:5"),
+            "spec": { "confirmed": true },
+            "status": { "ends": ends, "source": "by_hand", "speed_mbps": 1000, "both_can_mbps": null },
+        })
+    );
+    let (_, links) = core.get("/api/v1/links").await;
+    let ids: Vec<&str> = links["items"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["appliance:4".to_string(), format!("{hall}:5")], "the link it took the place of is gone");
+    let (_, switch) = core.get(&format!("/api/v1/infrastructure/{hall}")).await;
+    assert_eq!(
+        (&switch["status"]["ports"][2]["link"], &switch["status"]["ports"][4]["link"]),
+        (&Value::Null, &json!(desk))
+    );
+    assert_eq!(
+        newest_summary(&core).await,
+        r#"Set the link from port 5 of switch "hall-switch" to port 1 of switch "desk-switch" by hand"#
+    );
+    let heard = live.next().await;
+    assert_eq!((heard["topic"].as_str(), heard["items"].as_array().map(Vec::len)), (Some("links"), Some(2)));
+
+    // It stays confirmed: it can't be unconfirmed, only set again, or rolled back.
+    let (status, refusal) =
+        core.patch(&format!("/api/v1/links/{hall}:5"), json!({ "spec": { "confirmed": false } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("set_by_hand")));
+}
+
+#[tokio::test]
+async fn a_link_set_by_hand_survives_a_new_reading() {
+    let (mut core, hall, desk, hall_agent) = two_switches().await;
+    let ends = json!([{ "item": hall, "port": 5 }, { "item": desk, "port": 1 }]);
+    assert_eq!(core.post("/api/v1/links", json!({ "spec": { "ends": ends } })).await.0, 201);
+
+    // The desktop moves to the hall switch's port 2, and the switches are read again; LLDP still has
+    // the desk switch on port 3.
+    let moved = Agent::wired(Kind::Switch, bytes(HALL_SWITCH), "hall-switch", "Example GS-5", &hall_ports(2));
+    hall_agent.replace(&moved);
+    core.scanned().await;
+    let desktop = core.report_lease(DESKTOP, "desktop").await;
+    let desktop = format!("/api/v1/devices/{}", desktop["id"].as_str().unwrap());
+    core.get_until(&desktop, |d| d["status"]["attachment_point"] == json!({ "item": hall, "port": 2 })).await;
+
+    let (_, links) = core.get("/api/v1/links").await;
+    let ids: Vec<&str> = links["items"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["appliance:4".to_string(), format!("{hall}:5")]);
+    assert_eq!(core.get(&format!("/api/v1/links/{hall}:5")).await.1["status"]["source"], "by_hand");
+    core.stop_answering();
+}
+
+#[tokio::test]
+async fn a_link_is_set_by_hand_only_between_ports_it_can_run_between() {
+    let (core, hall, desk, _) = two_switches().await;
+    let refused = |ends: Value| {
+        let core = &core;
+        async move {
+            let (status, refusal) = core.post("/api/v1/links", json!({ "spec": { "ends": ends } })).await;
+            (status, refusal["code"].as_str().unwrap_or_default().to_string())
+        }
+    };
+
+    let wan = refused(json!([{ "item": "appliance", "port": 1 }, { "item": hall, "port": 4 }])).await;
+    assert_eq!(wan, (422, "invalid_link".into()), "the WAN's port leads to the internet");
+    let no_such_port = refused(json!([{ "item": hall, "port": 9 }, { "item": desk, "port": 1 }])).await;
+    assert_eq!(no_such_port, (422, "invalid_link".into()));
+    let within = refused(json!([{ "item": hall, "port": 2 }, { "item": hall, "port": 5 }])).await;
+    assert_eq!(within, (422, "invalid_link".into()));
+    let inferred = refused(json!([{ "item": "appliance", "port": 2 }, { "item": "inferred-appliance-2" }])).await;
+    assert_eq!(inferred, (422, "invalid_link".into()));
+    let nothing = refused(json!([{ "item": "appliance", "port": 2 }, { "item": "9", "port": 1 }])).await;
+    assert_eq!(nothing, (404, "no_such_infrastructure".into()));
+    let desk_path = format!("/api/v1/infrastructure/{desk}");
+    assert_eq!(core.patch(&desk_path, json!({ "spec": { "group": "black_hole" } })).await.0, 200);
+    let unknown = refused(json!([{ "item": hall, "port": 5 }, { "item": desk, "port": 1 }])).await;
+    assert_eq!(unknown, (422, "not_reported".into()), "a switch in the Black hole is no switch the router knows");
 }

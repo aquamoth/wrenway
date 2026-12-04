@@ -419,12 +419,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the links, in the order of the appliance's ports: each with its two ends, where the
-         *     appliance worked it out from, and the speed it runs at.
+         * List the links, in the order of the appliance's ports, then those set by hand: each with its two
+         *     ends, whether the owner confirmed it, where the appliance worked it out from, and the speed it
+         *     runs at.
          */
         get: operations["list_links"];
         put?: never;
-        post?: never;
+        /**
+         * Set a link by hand, where the appliance got one wrong or couldn't see it: it takes the place of
+         *     any link on either of its ports, and of any other link to its farther end's item, and stays
+         *     whatever a new reading says. It is confirmed. It applies at once, and every live subscriber hears
+         *     the links, and each item and device it changed.
+         */
+        post: operations["create_link"];
         delete?: never;
         options?: never;
         head?: never;
@@ -445,7 +452,12 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Confirm a link the appliance worked out (`confirmed: true`), or take the confirmation back
+         *     (`false`). A confirmation counts while the appliance works out a link with the same ends. It
+         *     applies at once, and every live subscriber hears the links as they are now.
+         */
+        patch: operations["update_link"];
         trace?: never;
     };
     "/api/v1/revisions": {
@@ -1195,6 +1207,7 @@ export interface components {
                  * @example appliance:3
                  */
                 id: string;
+                spec: components["schemas"]["LinkSpec"];
                 status: components["schemas"]["LinkStatus"];
             }[];
             /** @enum {string} */
@@ -1203,7 +1216,9 @@ export interface components {
             /**
              * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
              *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
-             *     what its reported switches tell it over SNMP; nobody sets one yet.
+             *     what its reported switches tell it over SNMP; the owner confirms one (`PATCH /links/{id}`), or
+             *     sets one by hand where it got one wrong or couldn't see it (`POST /links`), which wins over what
+             *     it works out.
              */
             item: {
                 /**
@@ -1212,6 +1227,7 @@ export interface components {
                  * @example appliance:3
                  */
                 id: string;
+                spec: components["schemas"]["LinkSpec"];
                 status: components["schemas"]["LinkStatus"];
             };
             /** @enum {string} */
@@ -1517,6 +1533,12 @@ export interface components {
             before?: components["schemas"]["Wifi"] | null;
             /** @enum {string} */
             resource: "wifi";
+        } | {
+            after?: components["schemas"]["Link"] | null;
+            before?: components["schemas"]["Link"] | null;
+            id: string;
+            /** @enum {string} */
+            resource: "links";
         };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
@@ -1893,7 +1915,9 @@ export interface components {
         /**
          * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
          *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
-         *     what its reported switches tell it over SNMP; nobody sets one yet.
+         *     what its reported switches tell it over SNMP; the owner confirms one (`PATCH /links/{id}`), or
+         *     sets one by hand where it got one wrong or couldn't see it (`POST /links`), which wins over what
+         *     it works out.
          */
         Link: {
             /**
@@ -1902,6 +1926,7 @@ export interface components {
              * @example appliance:3
              */
             id: string;
+            spec: components["schemas"]["LinkSpec"];
             status: components["schemas"]["LinkStatus"];
         };
         /** @description Every link the appliance worked out. */
@@ -1912,7 +1937,23 @@ export interface components {
          * @description Where the appliance worked a link out from.
          * @enum {string}
          */
-        LinkSource: "box_port" | "several_addresses" | "lldp" | "forwarding_table";
+        LinkSource: "box_port" | "several_addresses" | "lldp" | "forwarding_table" | "by_hand";
+        /** @description What the owner said about a link. */
+        LinkSpec: {
+            /**
+             * @description Whether the owner confirmed it, or set it by hand. A link nobody confirmed is one the
+             *     appliance worked out by itself, which clients draw dashed.
+             */
+            confirmed: boolean;
+        };
+        /** @description What a client may change of a link (`PATCH /links/{id}`). */
+        LinkSpecPatch: {
+            /**
+             * @description `true` confirms the link as the appliance worked it out; `false` takes a confirmation back. A
+             *     link set by hand stays confirmed (422 `set_by_hand`): set another by hand, or roll back.
+             */
+            confirmed?: boolean | null;
+        };
         /** @description What the appliance worked out about a link. Only the appliance writes it. */
         LinkStatus: {
             /**
@@ -1922,14 +1963,12 @@ export interface components {
              *     cable could run at.
              */
             both_can_mbps?: number | null;
-            /**
-             * @description Whether the owner confirmed it. Nobody can yet, so it is always false: every link is one the
-             *     appliance worked out by itself.
-             */
-            confirmed: boolean;
             /** @description Its two ends: first the one nearer the appliance, then the other. */
             ends: components["schemas"]["ItemPort"][];
-            /** @description Where the appliance worked it out from. */
+            /**
+             * @description Where the appliance worked it out from, or `by_hand` where the owner set it and the appliance
+             *     doesn't work out the same.
+             */
             source: components["schemas"]["LinkSource"];
             /**
              * Format: int32
@@ -1937,6 +1976,10 @@ export interface components {
              *     reported switch's port, over SNMP (the nearer end's, or else the farther's).
              */
             speed_mbps?: number | null;
+        };
+        /** @description The body of `PATCH /links/{id}`: the fields of `spec` to change; any left out stay as they are. */
+        LinkUpdate: {
+            spec: components["schemas"]["LinkSpecPatch"];
         };
         /**
          * Format: date-time
@@ -1967,6 +2010,18 @@ export interface components {
         /** @description A changeset, as a client sends it. */
         NewChangeset: {
             spec: components["schemas"]["ChangesetSpec"];
+        };
+        /** @description The body of `POST /links`. */
+        NewLink: {
+            spec: components["schemas"]["NewLinkSpec"];
+        };
+        /** @description A link the owner sets by hand (`POST /links`). */
+        NewLinkSpec: {
+            /**
+             * @description Its two ends, the one nearer the appliance first: the appliance's own port (never the WAN's),
+             *     or a reported switch's or access point's port, or the item alone where its port isn't known.
+             */
+            ends: components["schemas"]["ItemPort"][];
         };
         /** @description An override of one block of a schedule: what to do to which block. */
         NewOverride: {
@@ -2041,6 +2096,16 @@ export interface components {
             /** @enum {string} */
             op: "update_wifi";
             spec: components["schemas"]["WifiSpecPatch"];
+        } | {
+            /** @example appliance:3 */
+            id: string;
+            /** @enum {string} */
+            op: "update_link";
+            spec: components["schemas"]["LinkSpecPatch"];
+        } | {
+            /** @enum {string} */
+            op: "create_link";
+            spec: components["schemas"]["NewLinkSpec"];
         };
         /**
          * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
@@ -2089,8 +2154,8 @@ export interface components {
         };
         PreviewStatus: {
             /**
-             * @description Every device, access group, WAN, schedule, switch and access point, and the Wi-Fi, that it
-             *     would change, as clients would see it before and after: what people set, and what the
+             * @description Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link,
+             *     that it would change, as clients would see it before and after: what people set, and what the
              *     appliance works out from it, such as an access group's next block once a schedule covers it.
              */
             diff: components["schemas"]["Difference"][];
@@ -3510,6 +3575,48 @@ export interface operations {
             };
         };
     };
+    create_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewLink"];
+            };
+        };
+        responses: {
+            /** @description The link, set by hand */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Link"];
+                };
+            };
+            /** @description An end names no item of infrastructure */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be set, such as one on the WAN's port (`invalid_link`), or to a switch nobody trusted (`not_reported`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     get_link: {
         parameters: {
             query?: never;
@@ -3531,6 +3638,50 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The link's id: its end nearer the appliance, as `item:port` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkUpdate"];
+            };
+        };
+        responses: {
+            /** @description The link, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Link"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be changed, such as a link set by hand that is to be unconfirmed (`set_by_hand`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

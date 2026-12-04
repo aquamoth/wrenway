@@ -180,7 +180,32 @@ impl Engine {
 
     pub fn link(&self, id: &str) -> Result<Link, Error> {
         let link = self.links()?.into_iter().find(|link| link.id == id);
-        Ok(link.ok_or_else(|| Refusal::not_found("no_such_link", format!("There is no link {id}.")))?)
+        Ok(link.ok_or_else(|| crate::changeset::no_link(id))?)
+    }
+
+    /// Confirms a link the appliance worked out, or takes the confirmation back. It is saved the one
+    /// way every change is, a revision from Activate on, and clients hear the links as they are now.
+    pub async fn update_link(&self, id: &str, patch: &LinkSpecPatch, by: Option<Author>) -> Result<Link, Error> {
+        let operation = Operation::UpdateLink { id: id.into(), spec: patch.clone() };
+        // It places no device, so it hands the rules no caller.
+        self.write(operation, by, None, |engine, _, state| {
+            let link = engine.shown_in(state)?.links.into_iter().find(|link| link.id == id);
+            Ok(link.ok_or_else(|| crate::changeset::no_link(id))?)
+        })
+        .await
+    }
+
+    /// Sets a link by hand: it wins over what the appliance works out, in place of any link on either
+    /// of its ports and any other to its farther item, and stays whatever a new reading says. Clients
+    /// hear the links, and each item and device it changed.
+    pub async fn create_link(&self, spec: &NewLinkSpec, by: Option<Author>) -> Result<Link, Error> {
+        let operation = Operation::CreateLink { spec: spec.clone() };
+        self.write(operation, by, None, |engine, _, state| {
+            let link = engine.shown_in(state)?.links.into_iter().find(|link| link.status.ends == spec.ends);
+            // Always there once made: the change is refused unless both its ends count.
+            Ok(link.ok_or_else(|| crate::changeset::no_link(&spec.ends[0].item.to_string()))?)
+        })
+        .await
     }
 
     /// Changes what people set for a switch or an access point: its name, its access group (the Black
