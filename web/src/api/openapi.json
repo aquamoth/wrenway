@@ -4000,6 +4000,15 @@
               }
             ]
           },
+          "signal_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the\naccess point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every\nfew minutes; null on a cable, offline, or where the access point doesn't tell.",
+            "example": -62
+          },
           "this_device": {
             "type": "boolean",
             "description": "Whether this is the device the caller is using: the request, or the live subscription, comes\nfrom its address. The appliance tells by the source address alone, which it matches to the\ndevice whose latest lease has it; with no such device (the appliance itself, say), no device\nis the caller's."

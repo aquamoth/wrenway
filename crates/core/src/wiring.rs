@@ -39,6 +39,13 @@
 //! point, that has asked the appliance's RADIUS server (`asked_radius`): the plan has MAB there, or a
 //! VLAN per Wi-Fi client, so it is on its group's VLAN, strongly separated.
 //!
+//! **A Wi-Fi client an access point lists** with its signal ([`ItemReading::stations`], #155) is on
+//! that access point's Wi-Fi, with that signal, whatever the forwarding tables say: the access point
+//! knows who is associated with it now, where a forwarding table may still hold where a client was
+//! minutes ago. Where no access point lists it, it is where the forwarding tables put it, with no
+//! signal: on an access point's radio, or behind its link, it is on the access point's Wi-Fi all the
+//! same.
+//!
 //! A device is where its newest hardware address that the HAL heard was last heard, so a device
 //! that moves port, or comes back with another address, follows. Nothing heard is ever taken out
 //! until the HAL starts again, so a device that left is still counted where it was last heard: its
@@ -193,6 +200,9 @@ pub struct Attachment {
     /// The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on a port of
     /// the box or of a reported switch, that port's.
     pub link_speed_mbps: Option<u32>,
+    /// The signal its access point hears it at, in dBm, where the access point lists its Wi-Fi
+    /// clients.
+    pub signal_dbm: Option<i32>,
 }
 
 /// The id of the inferred switch behind `port` of `item`.
@@ -290,8 +300,12 @@ pub fn wire(facts: Facts) -> Wiring {
             }
             box_port.link = Some(id);
         } else if let Some(device) = devices(&everyone).next() {
-            let attachment =
-                Attachment { point: here.clone(), separation: Separation::Strong, link_speed_mbps: speed_mbps };
+            let attachment = Attachment {
+                point: here.clone(),
+                separation: Separation::Strong,
+                link_speed_mbps: speed_mbps,
+                signal_dbm: None,
+            };
             wiring.attachments.insert(device.clone(), attachment);
             box_port.device = Some(device);
         }
@@ -391,7 +405,7 @@ fn devices(everyone: &BTreeSet<Someone>) -> impl Iterator<Item = DeviceId> + '_ 
 
 /// An attachment behind a switch: on the LAN untagged, so weakly separated.
 fn weakly(point: ItemPort, link_speed_mbps: Option<u32>) -> Attachment {
-    Attachment { point, separation: Separation::Weak, link_speed_mbps }
+    Attachment { point, separation: Separation::Weak, link_speed_mbps, signal_dbm: None }
 }
 
 /// A link worked out between two reported items behind one box port, before it is known which end is
@@ -579,6 +593,22 @@ impl Tree {
                 continue;
             }
             let wanted = addresses(someone);
+            // On the Wi-Fi of an access point that lists it, nearest the box first where several do.
+            let station = self.reached.iter().find_map(|(id, _)| {
+                let stations = &reading_of(facts, id)?.stations;
+                let station = wanted.iter().find_map(|a| stations.iter().find(|s| s.hardware_address == *a))?;
+                Some((id, station.signal_dbm))
+            });
+            if let (Someone::Device(device), Some((id, signal))) = (someone, station) {
+                let attachment = Attachment {
+                    signal_dbm: Some(signal),
+                    // A VLAN per Wi-Fi client, from RADIUS, once the access point asks for them.
+                    separation: on_vlans(facts, id),
+                    ..weakly(ItemPort { item: id.clone(), port: None }, None)
+                };
+                wiring.attachments.insert(device.clone(), attachment);
+                continue;
+            }
             let point = self
                 .reached
                 .iter()
@@ -631,6 +661,7 @@ impl Tree {
                         point: ItemPort { item: id.clone(), port: None },
                         separation,
                         link_speed_mbps: None,
+                        signal_dbm: None,
                     };
                     wiring.attachments.insert(device, attachment);
                 }
@@ -659,7 +690,8 @@ impl Tree {
                 let separation = on_vlans(facts, &id);
                 for device in devices {
                     let point = ItemPort { item: id.clone(), port: Some(on) };
-                    let attachment = Attachment { point, separation, link_speed_mbps: speed(&id, Some(on)) };
+                    let attachment =
+                        Attachment { point, separation, link_speed_mbps: speed(&id, Some(on)), signal_dbm: None };
                     wiring.attachments.insert(device.clone(), attachment);
                     if let Some(port) = items.get_mut(&id).and_then(|ports| ports.iter_mut().find(|p| p.port == on)) {
                         port.device = Some(device);
@@ -772,7 +804,12 @@ mod tests {
 
         assert_eq!(
             wiring.attachments[&DeviceId("1".into())],
-            Attachment { point: on_the_box(2), separation: Separation::Strong, link_speed_mbps: Some(1000) }
+            Attachment {
+                point: on_the_box(2),
+                separation: Separation::Strong,
+                link_speed_mbps: Some(1000),
+                signal_dbm: None
+            }
         );
         assert_eq!(
             port(&wiring, 2),
@@ -864,6 +901,7 @@ mod tests {
                 point: ItemPort { item: inferred, port: None },
                 separation: Separation::Weak,
                 link_speed_mbps: None,
+                signal_dbm: None,
             }
         );
     }
@@ -1002,6 +1040,7 @@ mod tests {
                 .iter()
                 .map(|(address, port)| Learned { hardware_address: address.to_string(), port: *port })
                 .collect(),
+            stations: vec![],
         }
     }
 
@@ -1064,7 +1103,12 @@ mod tests {
         assert_eq!(item_port(&wiring, &desk(), 1).link, Some(hall()));
         assert_eq!(
             wiring.attachments[&DeviceId("1".into())],
-            Attachment { point: at(&desk(), Some(3)), separation: Separation::Weak, link_speed_mbps: Some(1000) },
+            Attachment {
+                point: at(&desk(), Some(3)),
+                separation: Separation::Weak,
+                link_speed_mbps: Some(1000),
+                signal_dbm: None
+            },
             "on the port of the switch nearest it, on the LAN untagged"
         );
         assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
@@ -1127,7 +1171,12 @@ mod tests {
         assert_eq!(item_port(&wiring, &hall(), 4).link, Some(attic()));
         assert_eq!(
             wiring.attachments[&DeviceId("5".into())],
-            Attachment { point: at(&attic(), None), separation: Separation::Weak, link_speed_mbps: None }
+            Attachment {
+                point: at(&attic(), None),
+                separation: Separation::Weak,
+                link_speed_mbps: None,
+                signal_dbm: None
+            }
         );
         assert!(wiring.inferred.is_empty(), "a reported access point is no inferred switch");
     }
@@ -1147,6 +1196,67 @@ mod tests {
 
         assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), Some(1))]);
         assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&attic(), None));
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].signal_dbm, None, "it lists no Wi-Fi clients");
+    }
+
+    /// The attic access point on the hall switch's port 4 (its uplink port 1, its radio port 2), and
+    /// the phone and the tablet heard behind them, the hall switch having learned the tablet on its
+    /// port `tablet_on`, with the readings the access point gives.
+    fn attic_with_wifi(attic_learned: &[(&str, u32)], stations: &[(&str, i32)], tablet_on: u32) -> Wiring {
+        use crate::readings::{ReadPort, Station};
+        let mut learned = vec![(THE_APPLIANCE, 1)];
+        learned.extend_from_slice(attic_learned);
+        let mut attic_reading = reading(1, &learned, &[(1, HALL_SWITCH, 4)]);
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: None, wifi: true });
+        attic_reading.stations = stations
+            .iter()
+            .map(|(address, signal)| Station { hardware_address: address.to_string(), signal_dbm: *signal })
+            .collect();
+        let hall_reading =
+            reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4), (TABLET, tablet_on)], &[(4, ATTIC_AP, 1)]);
+        behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE, TABLET],
+            &[device("5", &[PHONE]), device("1", &[TABLET])],
+            &[(hall(), HALL_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading), (attic(), attic_reading)],
+        )
+    }
+
+    #[test]
+    fn a_wifi_client_an_access_point_lists_is_on_its_wifi_with_its_signal() {
+        let wiring = attic_with_wifi(&[(PHONE, 2), (TABLET, 2)], &[(PHONE, -71), (TABLET, -45)], 4);
+
+        assert_eq!(
+            wiring.attachments[&DeviceId("5".into())],
+            Attachment {
+                point: at(&attic(), None),
+                separation: Separation::Weak,
+                link_speed_mbps: None,
+                signal_dbm: Some(-71),
+            }
+        );
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].signal_dbm, Some(-45));
+    }
+
+    #[test]
+    fn a_wifi_client_is_where_its_access_point_lists_it_whatever_the_forwarding_tables_say() {
+        // The tablet was unplugged from the hall switch's port 5 and has just joined the attic's
+        // Wi-Fi: the access point lists it, but its forwarding table hasn't learned it yet, and the hall
+        // switch still has it on port 5.
+        let wiring = attic_with_wifi(&[(PHONE, 2)], &[(PHONE, -60), (TABLET, -52)], 5);
+
+        let tablet = &wiring.attachments[&DeviceId("1".into())];
+        assert_eq!((&tablet.point, tablet.signal_dbm), (&at(&attic(), None), Some(-52)));
+    }
+
+    #[test]
+    fn an_access_point_that_lists_no_wifi_clients_has_them_on_its_wifi_by_its_forwarding_table_with_no_signal() {
+        let wiring = attic_with_wifi(&[(PHONE, 2), (TABLET, 2)], &[], 4);
+
+        for device in ["5", "1"] {
+            let attachment = &wiring.attachments[&DeviceId(device.into())];
+            assert_eq!((&attachment.point, attachment.signal_dbm), (&at(&attic(), None), None));
+        }
     }
 
     #[test]
@@ -1177,7 +1287,12 @@ mod tests {
         for id in ["1", "2"] {
             assert_eq!(
                 wiring.attachments[&DeviceId(id.into())],
-                Attachment { point: at(&inferred, None), separation: Separation::Weak, link_speed_mbps: None }
+                Attachment {
+                    point: at(&inferred, None),
+                    separation: Separation::Weak,
+                    link_speed_mbps: None,
+                    signal_dbm: None
+                }
             );
         }
     }
@@ -1194,7 +1309,12 @@ mod tests {
 
         assert_eq!(
             wiring.attachments[&DeviceId("2".into())],
-            Attachment { point: at(&hall(), Some(5)), separation: Separation::Weak, link_speed_mbps: Some(1000) },
+            Attachment {
+                point: at(&hall(), Some(5)),
+                separation: Separation::Weak,
+                link_speed_mbps: Some(1000),
+                signal_dbm: None
+            },
             "weak: on the LAN untagged, until the plan puts it on its group VLAN"
         );
         assert_eq!(item_port(&wiring, &hall(), 5).device, Some(DeviceId("2".into())));
@@ -1409,7 +1529,12 @@ mod tests {
         assert_eq!(link(&wiring, "appliance:4").source, LinkSource::ByHand);
         assert_eq!(
             wiring.attachments[&DeviceId("1".into())],
-            Attachment { point: at(&hall(), None), separation: Separation::Weak, link_speed_mbps: None }
+            Attachment {
+                point: at(&hall(), None),
+                separation: Separation::Weak,
+                link_speed_mbps: None,
+                signal_dbm: None
+            }
         );
     }
 

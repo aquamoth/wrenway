@@ -48,6 +48,10 @@ struct Answer {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// The signal a device on an access point's Wi-Fi is heard at until `lease --signal` says otherwise,
+/// in dBm: close to the access point.
+const SIGNAL_DBM: i32 = -50;
+
 /// The speeds a simulated port and the far end advertise, fastest first: each port advertises
 /// those up to what it was given (`speed --can`).
 const SPEEDS: [u32; 6] = [10000, 5000, 2500, 1000, 100, 10];
@@ -94,6 +98,9 @@ struct Inner {
     /// by the switch's hardware address and the port. Others run at 1 Gbit/s while something is on
     /// them, and have no link while nothing is.
     item_speeds: BTreeMap<(String, u32), Option<u32>>,
+    /// The signal each device on an access point's Wi-Fi is heard at, in dBm, where `lease --signal`
+    /// set it; [`SIGNAL_DBM`] otherwise.
+    signals: BTreeMap<String, i32>,
     /// How many times the box restarted since the simulator started (`reboot`).
     reboots: u32,
     /// Every port the core had the box drop the link of (`bounce_port`), in order, since the simulator
@@ -132,6 +139,7 @@ impl Default for Inner {
             snmp: Vec::new(),
             behind: BTreeMap::new(),
             item_speeds: BTreeMap::new(),
+            signals: BTreeMap::new(),
             reboots: 0,
             bounced: Vec::new(),
             disconnected: Vec::new(),
@@ -356,6 +364,12 @@ impl World {
             return Err(PlugError::BehindItself);
         }
         Ok(())
+    }
+
+    /// The device with this hardware address is heard at `signal_dbm` on an access point's Wi-Fi, from
+    /// its next `lease` on.
+    pub fn set_signal(&self, hardware_address: &str, signal_dbm: i32) {
+        self.lock().signals.insert(hardware_address.to_string(), signal_dbm);
     }
 
     /// Port `port` of the switch `item` the simulator runs runs at `speed_mbps` (`None`: it has no
@@ -942,7 +956,9 @@ fn agent_of(inner: &Inner, answering: &Answering) -> wrenway_snmp::Agent {
 /// - Each **other port** runs at 1 Gbit/s while something is plugged in there (or what `speed --on`
 ///   set), and learned everyone online plugged in there and behind them; its LLDP neighbour is the
 ///   first switch or access point plugged in there, when both speak LLDP.
-/// - An access point's **radio** learned everyone online on its Wi-Fi, and behind them.
+/// - An access point's **radio** learned everyone online on its Wi-Fi, and behind them, and lists
+///   everyone online on its Wi-Fi as its Wi-Fi clients, each with its signal (`lease --signal`), as
+///   RouterOS does.
 fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
     let me = answering.hardware_address.as_str();
     let mine = under(inner, me);
@@ -983,6 +999,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                     wifi: false,
                     learned: learned.filter_map(|a| bytes(&a)).collect(),
                     neighbour: parent.filter(|(p, _)| lldp(p)).and_then(|(p, at)| neighbour(p, at)),
+                    stations: Vec::new(),
                 };
             }
             let here = plugged(Some(port));
@@ -992,6 +1009,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                 wifi: false,
                 learned: behind_them(&here),
                 neighbour: child.and_then(|c| neighbour(c, c.uplink)),
+                stations: Vec::new(),
             }
         })
         .collect();
@@ -1002,6 +1020,11 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
             wifi: true,
             learned: behind_them(&on_wifi),
             neighbour: None,
+            stations: on_wifi
+                .iter()
+                .filter(|a| inner.online.contains(**a))
+                .filter_map(|a| Some((bytes(a)?, inner.signals.get(a.as_str()).copied().unwrap_or(SIGNAL_DBM))))
+                .collect(),
         });
     }
     ports
@@ -1011,7 +1034,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
 mod tests {
     use std::time::Duration;
 
-    use wrenway_core::readings::{self, ItemReading, Learned, Neighbour, ReadPort};
+    use wrenway_core::readings::{self, ItemReading, Learned, Neighbour, ReadPort, Station};
 
     use super::*;
 
@@ -1148,6 +1171,38 @@ mod tests {
         // The phone leaves: no switch learns it any more.
         world.leave(PHONE.into()).await.unwrap();
         assert!(!learned(&read(&world, hall_at).await).iter().any(|(a, _)| a == PHONE));
+    }
+
+    #[tokio::test]
+    async fn an_access_point_lists_its_wifi_clients_with_their_signal_as_the_core_reads_it() {
+        // The attic access point on the box's port 2; the phone far off on its Wi-Fi, the tablet close
+        // by at the signal every Wi-Fi client has until told, and the laptop on a cable elsewhere.
+        let world = world();
+        let attic_at = Ipv4Addr::new(127, 0, 6, 7);
+        let attic = Answering {
+            name: "attic-ap".into(),
+            hardware_address: ATTIC.into(),
+            lldp: true,
+            ports: Some(1),
+            uplink: Some(1),
+            ..Answering::default()
+        };
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, attic_at, attic, Some(2)).await.unwrap();
+        world.set_signal(PHONE, -78);
+        world.lease(PHONE.into(), None, None, Some((ATTIC.into(), None)));
+        world.lease(TABLET.into(), None, None, Some((ATTIC.into(), None)));
+        world.lease(LAPTOP.into(), None, Some(3), None);
+
+        let stations = read(&world, attic_at).await.stations;
+
+        let station = |address: &str, signal_dbm| Station { hardware_address: address.into(), signal_dbm };
+        assert_eq!(stations, [station(TABLET, SIGNAL_DBM), station(PHONE, -78)]);
+
+        // The phone comes closer, and the tablet leaves: it is no Wi-Fi client any more.
+        world.set_signal(PHONE, -55);
+        world.lease(PHONE.into(), None, None, None);
+        world.leave(TABLET.into()).await.unwrap();
+        assert_eq!(read(&world, attic_at).await.stations, [station(PHONE, -55)]);
     }
 
     #[test]

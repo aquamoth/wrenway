@@ -191,6 +191,7 @@ mod tests {
                     .chain(&[(THE_APPLIANCE, 8)])
                     .map(|(a, port)| Learned { hardware_address: a.to_string(), port: *port })
                     .collect(),
+                stations: vec![],
             };
             (hall(), reading)
         });

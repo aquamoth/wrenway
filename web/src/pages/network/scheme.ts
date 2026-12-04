@@ -5,7 +5,7 @@
 //   port, landing on the far end's port, its uplink. A link nobody confirmed is marked so, to draw it
 //   dashed.
 // - **Devices** hang off their attachment point: the item, at its port. One on an access point with no
-//   port is on its Wi-Fi.
+//   port is on its Wi-Fi, with its signal where the access point tells it.
 // - **What the appliance can't place yet** (a switch or an access point the owner trusted that no
 //   link reaches, a device with no attachment point, as after the box restarted) hangs off the router
 //   with no port, as the core hangs a device no switch learned off the switch nearest the box.
@@ -57,6 +57,8 @@ export type Attach = {
   unconfirmed?: boolean
   /** Whether an anomaly the owner hasn't accepted is on the parent's port it is on, so on its cable. */
   attention?: boolean
+  /** A device's Wi-Fi signal, in dBm, while it is online, where its access point tells. */
+  signal?: number
   item: Node
 }
 
@@ -131,10 +133,12 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
     const point = device.status.attachment_point
     const parent = (point && nodes.get(point.item)) || root
     const port = parent === root && point?.item !== ROUTER ? undefined : (point?.port ?? undefined)
+    const wifi = parent.kind === 'access_point' && port === undefined
     parent.children.push({
       port,
-      wifi: parent.kind === 'access_point' && port === undefined,
+      wifi,
       speed: device.status.link_speed_mbps ?? undefined,
+      signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
       item: { key: `device:${device.id}`, id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, ports: [], children: [] },
     })
   }

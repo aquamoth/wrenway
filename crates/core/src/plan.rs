@@ -237,7 +237,7 @@ mod tests {
     }
 
     fn attached(point: ItemPort, separation: Separation) -> Attachment {
-        Attachment { point, separation, link_speed_mbps: None }
+        Attachment { point, separation, link_speed_mbps: None, signal_dbm: None }
     }
 
     /// The household: the hall switch (8 ports) on the box's port 3 by its port 8; the desk switch on
