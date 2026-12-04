@@ -190,4 +190,8 @@ pub trait Store: Send {
         ip_address: &str,
         at: jiff::Timestamp,
     ) -> Result<Vec<SeenInfrastructure>, StoreError>;
+    /// Records that a device connected on the switch or access point `id` at `at`, by the HAL's clock,
+    /// while it had never asked the appliance's RADIUS server: the evidence that it doesn't put devices
+    /// on their group's VLAN. The first time is kept; later ones change nothing.
+    fn record_connected_unasked(&mut self, id: &InfrastructureId, at: jiff::Timestamp) -> Result<(), StoreError>;
 }

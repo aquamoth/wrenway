@@ -257,6 +257,7 @@ fn a_switch_a_scan_found_is_kept_and_found_again_with_what_it_answered_now() {
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
             radius_asked: None,
+            connected_unasked: None,
         }
     );
 
@@ -337,6 +338,22 @@ fn a_switch_recorded_anew_is_a_new_one_with_what_it_last_answered() {
     assert_eq!(store.seen_infrastructure().unwrap(), vec![new.clone()]);
     let again = store.record_infrastructure(&found_at, InfrastructureKind::Switch, at("2030-01-03T10:00:00Z"));
     assert_eq!(again.unwrap().id, new.id);
+}
+
+#[test]
+fn when_a_device_first_connected_on_a_switch_that_never_asked_radius_is_kept() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let found = found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), None);
+    let switch = store.record_infrastructure(&found, InfrastructureKind::Switch, at("2030-01-01T10:00:00Z")).unwrap();
+
+    store.record_connected_unasked(&switch.id, at("2030-01-01T11:00:00Z")).unwrap();
+    store.record_connected_unasked(&switch.id, at("2030-01-01T12:00:00Z")).unwrap();
+
+    let kept = store.seen_infrastructure_item(&switch.id).unwrap().unwrap();
+    assert_eq!(kept.connected_unasked, Some(at("2030-01-01T11:00:00Z")), "the first time");
+    store.record_infrastructure(&found, InfrastructureKind::Switch, at("2030-01-02T10:00:00Z")).unwrap();
+    let found_again = store.seen_infrastructure_item(&switch.id).unwrap().unwrap();
+    assert_eq!(found_again.connected_unasked, kept.connected_unasked, "a scan leaves it");
 }
 
 #[test]

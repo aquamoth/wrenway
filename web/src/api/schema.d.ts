@@ -72,8 +72,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the anomalies, accepted or not, kind by kind: each with what it is on, why, and what would
-         *     fix it.
+         * List the anomalies, accepted or not, kind by kind: each with what it is on, why, what would fix
+         *     it, and for a limitation, what accepting it keeps.
          */
         get: operations["list_anomalies"];
         put?: never;
@@ -99,9 +99,10 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Accept an anomaly as the household's proper configuration (`accepted: true`), which closes it, or
-         *     take that back (`false`). It stays accepted should it go and come again. It applies at once, and
-         *     every live subscriber hears the anomalies as they are now.
+         * Accept a limitation the household may live with (`accepted: true`), keeping what its
+         *     `status.keep` says, which closes it, or take that back (`false`). It stays accepted should it go
+         *     and come again. A fault can't be accepted (422 `not_acceptable`): it clears itself once fixed. It
+         *     applies at once, and every live subscriber hears the anomalies as they are now.
          */
         patch: operations["update_anomaly"];
         trace?: never;
@@ -1047,10 +1048,11 @@ export interface components {
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
-         *     reported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may
-         *     accept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.
-         *     Separation by group subnet behind an inferred switch on the appliance's own port is the plan
-         *     there, never an anomaly.
+         *     reported switch. The appliance works anomalies out by itself ([`crate::plan`]). A limitation the
+         *     household may live with names what accepting it keeps (`status.keep`), and the owner may accept it
+         *     (`PATCH /anomalies/{id}`), which closes it; a fault (`keep` null) can't be accepted, and clears
+         *     itself once the appliance no longer sees it. Separation by group subnet behind an inferred switch
+         *     on the appliance's own port is the plan there, never an anomaly.
          */
         Anomaly: {
             /**
@@ -1064,7 +1066,8 @@ export interface components {
         };
         /**
          * @description What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one
-         *     of its ports.
+         *     of its ports. A kind is a limitation the owner may choose to live with, which names what accepting
+         *     it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
          * @enum {string}
          */
         AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings";
@@ -1075,14 +1078,17 @@ export interface components {
         /** @description What the owner said about an anomaly. */
         AnomalySpec: {
             /**
-             * @description Whether the owner accepted it as the household's proper configuration: then it is closed, and
-             *     clients no longer show it. It stays accepted should it go and come again.
+             * @description Whether the owner accepted it, keeping what `status.keep` says: then it is closed, and clients
+             *     no longer show it. It stays accepted should it go and come again. Always `false` for a fault.
              */
             accepted: boolean;
         };
         /** @description What a client may change of an anomaly (`PATCH /anomalies/{id}`). */
         AnomalySpecPatch: {
-            /** @description `true` accepts it, which closes it; `false` takes that back. */
+            /**
+             * @description `true` accepts it, which closes it; `false` takes that back. Only a limitation can be accepted
+             *     (`status.keep` isn't null): a fault is refused with 422 `not_acceptable`.
+             */
             accepted?: boolean | null;
         };
         /** @description What the appliance worked out about an anomaly. Only the appliance writes it. */
@@ -1092,6 +1098,13 @@ export interface components {
              * @example Give each its own port.
              */
             fix?: string | null;
+            /**
+             * @description For a limitation the owner may choose to live with, what accepting it keeps, as the button
+             *     that accepts it says. `null` for a fault, which can't be accepted: it clears itself once the
+             *     appliance no longer sees it.
+             * @example Leave them on one port
+             */
+            keep?: string | null;
             kind: components["schemas"]["AnomalyKind"];
             /** @description The item it is on, with `port` null; or the port of the item it is on. */
             on: components["schemas"]["ItemPort"];
@@ -1202,10 +1215,11 @@ export interface components {
             /**
              * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
              *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
-             *     reported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may
-             *     accept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.
-             *     Separation by group subnet behind an inferred switch on the appliance's own port is the plan
-             *     there, never an anomaly.
+             *     reported switch. The appliance works anomalies out by itself ([`crate::plan`]). A limitation the
+             *     household may live with names what accepting it keeps (`status.keep`), and the owner may accept it
+             *     (`PATCH /anomalies/{id}`), which closes it; a fault (`keep` null) can't be accepted, and clears
+             *     itself once the appliance no longer sees it. Separation by group subnet behind an inferred switch
+             *     on the appliance's own port is the plan there, never an anomaly.
              */
             item: {
                 /**
@@ -3132,6 +3146,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A fault, which can't be accepted */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

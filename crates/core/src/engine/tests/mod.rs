@@ -4,6 +4,7 @@
 use super::*;
 
 mod activate;
+mod anomalies;
 mod changesets;
 mod devices;
 mod forget;
@@ -26,8 +27,8 @@ mod wiring;
 // Each part's helpers, for every other part. `summaries` is the History's, not the confirm window's.
 use activate::summaries;
 use {
-    activate::*, changesets::*, devices::*, groups::*, infrastructure::*, lan::*, pauses::*, promote::*, radius::*,
-    scan::*, schedules::*, wan::*, window::*, wiring::*,
+    activate::*, changesets::*, devices::*, groups::*, infrastructure::*, lan::*, moves::*, pauses::*, promote::*,
+    radius::*, scan::*, schedules::*, wan::*, window::*, wiring::*,
 };
 
 use wrenway_hal::{

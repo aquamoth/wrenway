@@ -50,6 +50,10 @@ pub struct SeenInfrastructure {
     /// When it last asked the appliance's RADIUS server, by the HAL's clock: one that has does
     /// RADIUS. `None` while it never has.
     pub radius_asked: Option<jiff::Timestamp>,
+    /// When a device first connected on it (a new lease, or it came online) while it was reported and
+    /// had never asked the appliance's RADIUS server, by the HAL's clock: the evidence that it doesn't
+    /// put devices on their group's VLAN (`no_group_vlan`). `None` while none has.
+    pub connected_unasked: Option<jiff::Timestamp>,
 }
 
 impl SeenDevice {

@@ -5,7 +5,7 @@
 // (it reads it over SNMP), and then trusted, which makes it Reported; the sheet stays open, showing it
 // trusted.
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
-// Under that, its anomalies with Accept (ItemAnomalies), a reported one's hand-setup steps, which open
+// Under that, its anomalies (ItemAnomalies), a reported one's hand-setup steps, which open
 // a sheet of their own (HandSetupSheet), its links (ItemLinks), and what the router knows of it: its
 // address is where its own settings page is. Last in its action bar, Forget this switch (or access
 // point), which asks again in place before it forgets it (#163), with its links.

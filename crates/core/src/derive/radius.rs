@@ -113,6 +113,7 @@ mod tests {
             first_seen: at,
             last_seen: at,
             radius_asked: None,
+            connected_unasked: None,
         }
     }
 
