@@ -34,3 +34,26 @@ describe('the hand-setup steps', () => {
     ])
   })
 })
+
+describe('the hand-setup steps before its ports are known', () => {
+  // Not trusted yet, so not read: no port, and no port by role.
+  const unread = (kind: 'switch' | 'access_point'): Infrastructure => {
+    const it = item([], { trunks: [], mab: [], untagged: [] })
+    return { ...it, spec: { ...it.spec, kind, trusted: false } }
+  }
+
+  it('says the rule for a switch’s ports: trunks to the router and other switches, the LAN untagged behind an unmanaged switch, MAC authentication on the rest', () => {
+    expect(portSteps(unread('switch'))).toEqual([
+      'The port toward the router, and every port to another switch or an access point: trunk. The LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged.',
+      'A port with an unmanaged switch behind it: the LAN untagged, no MAC authentication.',
+      'Every other port: MAC authentication (MAB) against the router.',
+    ])
+  })
+
+  it('says the rule for an access point: its port toward the router a trunk, and a VLAN per Wi-Fi client', () => {
+    expect(portSteps(unread('access_point'))).toEqual([
+      'The port toward the router: trunk. The LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged.',
+      'Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.',
+    ])
+  })
+})
