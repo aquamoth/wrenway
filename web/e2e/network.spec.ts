@@ -300,3 +300,39 @@ test('the owner walks from the router to a reported switch, the access point on 
   await expect(path(page)).toHaveText('Router›hall-switch›hall-ap')
   await expect(device(page, 'phone').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
 })
+
+test('Scan on the Network tab finds a switch plugged in after Activate, untrusted, whose sheet sets it up, checks it and trusts it; a printer it finds joins the devices in Untrusted', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  const page = await networkTab(testbed)
+  const scan = page.getByRole('button', { name: 'Scan', exact: true })
+  await expect(scan).toBeVisible()
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await testbed.answering('printer', '127.0.3.12', PRINTER, 'office-printer', 'Example LP-1')
+
+  await scan.click()
+
+  // Untrusted, it hangs off the router with the Untrusted pill, until it is trusted.
+  const found = item(page, 'hall-switch Untrusted')
+  await expect(found).toBeVisible()
+  await expect(device(page, 'office-printer')).toContainText('Untrusted')
+  await expect(scan, 'the scan has ended').toBeEnabled()
+
+  // A tap opens its sheet: the hand-setup steps, then Check its settings, then Trust.
+  await found.getByRole('button', { name: 'hall-switch Untrusted', exact: true }).click()
+  const sheet = page.getByRole('dialog', { name: 'hall-switch' })
+  await expect(sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')).toHaveCount(7)
+  await expect(sheet.getByRole('button', { name: 'Trust', exact: true })).toHaveCount(0)
+  await sheet.getByRole('button', { name: 'Check its settings' }).click()
+  await sheet.getByRole('button', { name: 'Trust', exact: true }).click()
+  await expect(sheet.getByText(/^Trusted\./)).toBeVisible()
+  await sheet.getByRole('button', { name: 'Done' }).click()
+
+  // Trusted, it is reported: on the router's port 3, where it was heard.
+  await expect(item(page, 'hall-switch')).toBeVisible()
+  await expect(found).toHaveCount(0)
+  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
+  const links = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Links' })
+  await expect(links.getByRole('listitem').filter({ hasText: 'Port 3' })).toContainText('hall-switch')
+})

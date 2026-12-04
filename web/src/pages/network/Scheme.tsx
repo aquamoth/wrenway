@@ -4,7 +4,8 @@
 //
 // - the Internet, above the router, and every switch and access point, each with the dot that says
 //   whether it is reachable before its name (ReachDot), the name on the page's own grey, so a
-//   cable running down to the item passes behind it;
+//   cable running down to the item passes behind it; one a scan found that nobody trusted yet has
+//   the Untrusted pill after its name, and a tap on it opens its sheet, to set it up (#164);
 // - the item in focus, drawn large, which opens its sheet; what it hangs off, above it, and each
 //   neighbour of infrastructure below it, which the scheme moves to;
 // - a neighbour's fold, right of it: +N while its own neighbours are folded away, − while they show;
@@ -89,13 +90,17 @@ function CableLine({ cable }: { cable: Cable }) {
 function InfrastructureItem({ placed, reach, onItem, onMove, onFold }: { placed: Placed } & SchemeProps) {
   const { node, shape, scale, role } = placed
   const focus = role === 'focus'
-  const tap = () => (focus ? onItem(node) : onMove(node))
+  // One nobody trusted yet has nothing on it to move to: a tap opens its sheet, to set it up.
+  const tap = () => (focus || node.untrusted ? onItem(node) : onMove(node))
   return (
     <li className={cx('absolute', role === 'up' && 'opacity-70')} style={{ left: placed.x, top: placed.y - LABEL }}>
       {/* The item is the button: its name and its drawing, as wide as its drawing, its name running on
           past it where it is longer. The dot is no part of it: a state of its own. */}
       <button type="button" onClick={tap} className="block rounded-lg text-left active:bg-slate-900/5" style={{ width: shape.w * scale }}>
-        <span className={cx('block h-5 w-max max-w-56 truncate bg-slate-100 pr-1 pl-4 leading-5', focus ? 'text-sm font-bold' : 'text-xs font-semibold')}>{node.name}</span>
+        <span className={cx('flex h-5 w-max max-w-56 items-center gap-1 bg-slate-100 pr-1 pl-4 leading-5', focus ? 'text-sm font-bold' : 'text-xs font-semibold')}>
+          <span className="truncate">{node.name}</span>
+          {node.untrusted && <GroupPill id="untrusted" small />}
+        </span>
         <ItemArt node={node} shape={shape} scale={scale} uplink={placed.attach?.uplink} />
       </button>
       <span className="pointer-events-none absolute top-[5px] left-0.5 flex">
