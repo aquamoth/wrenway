@@ -17,7 +17,6 @@ const infra = (id: string): Infrastructure => ({
 })
 const link = (near: [string, number], far: [string, number]): Schemas['Link'] => ({
   id: `${near[0]}:${near[1]}`,
-  spec: { confirmed: false },
   status: { ends: [{ item: near[0], port: near[1] }, { item: far[0], port: far[1] }], source: 'lldp' },
 })
 const desktop = (port: number | null): Device => ({

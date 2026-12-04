@@ -394,7 +394,7 @@ mod tests {
     }
 
     fn link(near: ItemPort, far: ItemPort) -> Link {
-        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None, confirmed: false }
+        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None }
     }
 
     fn ports(count: u32, links: &[(u32, &InfrastructureId)], wifi: &[u32]) -> Vec<WiredPort> {
