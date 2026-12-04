@@ -11,7 +11,8 @@
 //   with no port, as the core hangs a device no switch learned off the switch nearest the box.
 //
 // **Anomalies** the owner hasn't accepted mark what they are on, to draw it orange: an item, or a
-// port of one, and the cable that leaves that port.
+// port of one, and the cable that leaves that port (to a device too). A slow cable's is marked so as
+// well, to show its speed on the wire.
 //
 // The infrastructure drawn is the router, every inferred switch, and every switch and access point the
 // owner trusted, but one in the Black hole: today's Network tab's list. The filter only ever takes out
@@ -57,6 +58,8 @@ export type Attach = {
   unconfirmed?: boolean
   /** Whether an anomaly the owner hasn't accepted is on the parent's port it is on, so on its cable. */
   attention?: boolean
+  /** Whether its cable runs slower than both its ends can, an anomaly the owner hasn't accepted: its speed is shown on the wire. */
+  slow?: boolean
   /** A device's Wi-Fi signal, in dBm, while it is online, where its access point tells. */
   signal?: number
   item: Node
@@ -87,9 +90,11 @@ export function isDrawn(item: Infrastructure): boolean {
 
 /** The scheme's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
 export function scheme(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter, anomalies: Anomaly[] = []): Node | undefined {
-  const open = anomalies.filter((a) => !a.spec.accepted).map((a) => a.status.on)
-  const onItem = (id: string) => open.some((on) => on.item === id && on.port == null)
-  const onPort = (id: string, port?: number | null) => port != null && open.some((on) => on.item === id && on.port === port)
+  const open = anomalies.filter((a) => !a.spec.accepted)
+  const onItem = (id: string) => open.some(({ status: { on } }) => on.item === id && on.port == null)
+  const onPort = (id: string, port?: number | null, kind?: Anomaly['status']['kind']) =>
+    port != null && open.some(({ status }) => status.on.item === id && status.on.port === port && (!kind || status.kind === kind))
+  const slow = (id: string, port?: number | null) => onPort(id, port, 'slow_cable')
   const nodes = new Map<string, Node>()
   for (const item of infrastructure.filter(isDrawn)) {
     nodes.set(item.id, {
@@ -121,7 +126,7 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
       // A link the tree can't take yet, or at all: to something not drawn, to what already hangs
       // somewhere, or off what isn't placed.
       if (!parent || !child || placed.has(child.id) || !placed.has(parent.id)) continue
-      parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, unconfirmed: !spec.confirmed, attention: onPort(parent.id, near.port), item: child })
+      parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, unconfirmed: !spec.confirmed, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
       placed.add(child.id)
       more = true
     }
@@ -138,6 +143,8 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
       port,
       wifi,
       speed: device.status.link_speed_mbps ?? undefined,
+      attention: onPort(parent.id, port),
+      slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
       item: { key: `device:${device.id}`, id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, ports: [], children: [] },
     })

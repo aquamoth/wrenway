@@ -11,6 +11,8 @@
 // - a neighbour's fold, right of it: +N while its own neighbours are folded away, − while they show;
 // - each device as its icon, its name and its access group's pill, which opens its sheet; faded
 //   while it is offline; on Wi-Fi, its signal on its wire just above its icon (SignalBadge).
+// - a slow cable's speed on its wire, orange (SpeedBadge): just above a device's icon, or on the run
+//   across to a switch's uplink.
 //
 // It is laid out for a phone's width; on a wider screen it keeps to 36rem, so its cables don't run
 // across a whole laptop window.
@@ -22,6 +24,7 @@ import { ItemArt } from './ItemArt'
 import { FOLD, INTERNET, LABEL, layout, type Cable, type Placed } from './layout'
 import { ReachDot, type Reach } from './ReachDot'
 import { SignalBadge } from './SignalBadge'
+import { SpeedBadge } from './SpeedBadge'
 import type { Attach, Node } from './scheme'
 import { ATTENTION, cableWidth } from './shapes'
 
@@ -62,6 +65,7 @@ export function Scheme(props: SchemeProps) {
         )}
         {l.placed.map((p) => (p.node.kind === 'device' ? <DeviceItem key={p.node.key} placed={p} onOpen={() => props.onDevice(p.node)} /> : <InfrastructureItem key={p.node.key} placed={p} {...props} />))}
       </ul>
+      {l.cables.map((c) => c.badge && c.attach?.speed !== undefined && <SpeedBadge key={`speed-${c.to}`} at={c.badge} mbps={c.attach.speed} />)}
     </div>
   )
 }

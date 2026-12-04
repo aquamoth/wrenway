@@ -4,11 +4,13 @@
 // **Accept**, which accepts it as the household's proper configuration. Accepting closes it: its card
 // goes, and the orange in the scheme with it. An accepted one isn't shown again; a rollback reopens it.
 //
-// An item's anomalies are those on it or on one of its ports; an inferred switch also shows the one
-// on the port it hangs off, which its own cable leaves from. Accept is an outlined pill, as Confirm
-// is: a sheet may hold several. While the page can't reach the router it is grayed out (ui/send.ts),
-// and a tapped Accept shows a spinner until the appliance has answered.
-import { api, type Anomaly, type Infrastructure, type Schemas } from '../api/client'
+// An item's anomalies are those on it or on one of its ports, and the one on the port it hangs off,
+// which its own cable leaves from (several devices sharing it, behind an inferred switch, or a slow
+// cable). A device's sheet shows those on the port it is alone on, its own cable's (DeviceAnomalies).
+// Accept is an outlined pill, as Confirm is: a sheet may hold several. While the page can't reach the
+// router it is grayed out (ui/send.ts), and a tapped Accept shows a spinner until the appliance has
+// answered.
+import { api, type Anomaly, type Device, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { write } from '../api/write'
 import { blocked, useSend } from '../ui/send'
@@ -21,12 +23,27 @@ export function anomaliesOf(item: Infrastructure, anomalies: Anomaly[], links: S
   return anomalies.filter(({ spec, status: { on } }) => {
     if (spec.accepted) return false
     if (on.item === item.id) return true
-    return item.spec.kind === 'inferred_switch' && !!up && on.item === up.item && on.port != null && on.port === up.port
+    return !!up && on.item === up.item && on.port != null && on.port === up.port
   })
 }
 
+/** The anomalies the owner hasn't accepted on the port `device` is alone on: its own cable's. */
+export function anomaliesOfDevice(device: Device, anomalies: Anomaly[]): Anomaly[] {
+  const point = device.status.attachment_point
+  if (point?.port == null) return []
+  return anomalies.filter(({ spec, status: { on } }) => !spec.accepted && on.item === point.item && on.port === point.port)
+}
+
 export function ItemAnomalies({ item }: { item: Infrastructure }) {
-  const anomalies = anomaliesOf(item, useLive('anomalies') ?? [], useLive('links') ?? [])
+  return <AnomalyCards anomalies={anomaliesOf(item, useLive('anomalies') ?? [], useLive('links') ?? [])} />
+}
+
+export function DeviceAnomalies({ device }: { device: Device }) {
+  return <AnomalyCards anomalies={anomaliesOfDevice(device, useLive('anomalies') ?? [])} />
+}
+
+/** A card for each of `anomalies`, with why, the fix and Accept. */
+function AnomalyCards({ anomalies }: { anomalies: Anomaly[] }) {
   const { hint, pending, send } = useSend()
   if (!anomalies.length) return null
   const accept = (id: string) => write(api.PATCH('/api/v1/anomalies/{id}', { params: { path: { id } }, body: { spec: { accepted: true } } }))

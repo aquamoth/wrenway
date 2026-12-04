@@ -1,9 +1,9 @@
 // One device in a bottom sheet, grown from the device page of prototype/daily-phone-ui (variant A):
 // its head (icon, and name as an inline field), its own pause button, the access group it is in, as
 // one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
-// group means for it where that matters, and what the appliance knows about it. Each part is a
-// component of its own, in the order the sheet shows them; a control for the device goes in under
-// the head.
+// group means for it where that matters, an anomaly on its own cable (a slow one) with Accept, and
+// what the appliance knows about it. Each part is a component of its own, in the order the sheet
+// shows them; a control for the device goes in under the head.
 //
 // On first boot's Devices step (`firstBoot`, grown from the device sheet on
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
@@ -21,6 +21,7 @@ import { DevicePause } from './DevicePause'
 import { DEVICE_ICON } from './icon'
 import { GroupChooser } from './GroupChooser'
 import { dbmText } from './signal'
+import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
 
 export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps & { id: string; firstBoot?: boolean }) {
   const device = useLive('devices')?.find((d) => d.id === id)
@@ -46,6 +47,7 @@ export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps
       )}
       <GroupChooser device={device} />
       <DeviceNotice group={device.spec.group} />
+      <DeviceAnomalies device={device} />
       <DeviceDetails device={device} />
     </BottomSheet>
   )

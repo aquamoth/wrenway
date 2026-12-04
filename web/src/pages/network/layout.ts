@@ -40,6 +40,8 @@ export type Cable = {
   from: string
   points: Point[]
   attach?: Attach
+  /** A slow cable's speed badge (SPEED), its centre: on the cable, where no other cable runs under it. */
+  badge?: Point
 }
 
 export type Layout = {
@@ -63,6 +65,13 @@ export const FOLD = { gap: 8, size: 26 }
  * row run above it, so it covers no other cable.
  */
 export const SIGNAL = { w: 64, h: 18, left: (DEVICE.w - 64) / 2, top: DEVICE.iconTop - 1 - 18 }
+/**
+ * A slow cable's speed badge: where a device's signal badge would be on a device's wire (a cable is no
+ * Wi-Fi, so never both), and on a switch's or an access point's in the middle of its elbow, the run
+ * across to its uplink, above the item's name, and kept left of its gutter, which later cables' run
+ * right of.
+ */
+export const SPEED = { w: 44, h: 18 }
 const MARGIN = 8
 /** From one device to the next in a row, and from one device's elbow to the next. */
 const DEVICE_PITCH = DEVICE.w + 6
@@ -105,7 +114,8 @@ export function layout(focus: Node, up: { parent: Node; attach: Attach } | undef
   if (up && upFrom) {
     const to = at(box, shape.uplink(up.attach.uplink))
     const mid = top + 14
-    cables.push({ from: up.parent.key, to: focus.key, points: [upFrom, { x: upFrom.x, y: mid }, { x: to.x, y: mid }, to], attach: up.attach })
+    const badge = up.attach.slow ? { x: (upFrom.x + to.x) / 2, y: mid } : undefined
+    cables.push({ from: up.parent.key, to: focus.key, points: [upFrom, { x: upFrom.x, y: mid }, { x: to.x, y: mid }, to], attach: up.attach, badge })
   } else {
     const wan = focus.ports.find((p) => p.wan)?.port
     const to = at(box, shape.uplink(wan))
@@ -135,10 +145,14 @@ export function layout(focus: Node, up: { parent: Node; attach: Attach } | undef
 
     const cable = (i: number, to: Point, elbow: number) => {
       const { attach, out } = kids[i]
+      let badge: Point | undefined
+      if (attach.slow && attach.item.kind === 'device') badge = { x: to.x, y: to.y - DEVICE.iconTop + SIGNAL.top + SIGNAL.h / 2 }
+      else if (attach.slow) badge = { x: Math.min((to.x + gutter(i)) / 2, gutter(i) - SPEED.w / 2 - 2), y: elbow }
       cables.push({
         from: parent.key,
         to: attach.item.key,
         attach,
+        badge,
         points: [out, { x: out.x, y: lane(i) }, { x: gutter(i), y: lane(i) }, { x: gutter(i), y: elbow }, { x: to.x, y: elbow }, to],
       })
     }
