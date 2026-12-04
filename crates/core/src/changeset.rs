@@ -650,7 +650,11 @@ mod tests {
         let id = DeviceId("1".into());
         let mut state = State::default();
         let named = DeviceSpecPatch { name: Some("Kitchen tablet".into()), ..Default::default() };
-        state = Operation::UpdateDevice { id: id.clone(), spec: named.clone() }.apply(&state, &context).unwrap().unwrap().state;
+        state = Operation::UpdateDevice { id: id.clone(), spec: named.clone() }
+            .apply(&state, &context)
+            .unwrap()
+            .unwrap()
+            .state;
 
         let Made { state: forgotten, summary } =
             Operation::ForgetDevice { id: id.clone() }.apply(&state, &context).unwrap().unwrap();
@@ -658,7 +662,9 @@ mod tests {
         assert_eq!(summary, "Forgot device \"Kitchen tablet\"");
         assert_eq!(forgotten.devices.get(&id), None);
         assert_eq!(forgotten.forgotten_devices, [id.clone()].into());
-        for later in [Operation::ForgetDevice { id: id.clone() }, Operation::UpdateDevice { id: id.clone(), spec: named }] {
+        for later in
+            [Operation::ForgetDevice { id: id.clone() }, Operation::UpdateDevice { id: id.clone(), spec: named }]
+        {
             assert_eq!(later.apply(&forgotten, &context).unwrap_err().code(), "no_such_device");
         }
     }

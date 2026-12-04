@@ -41,7 +41,7 @@ pub(super) async fn a_forgotten_device_heard_again_is_new_and_a_rollback_then_br
     assert_eq!(engine.store().seen_device(&tablet).unwrap(), None, "what was observed of the old one is dropped");
     // The old one's name comes back to nothing listed: the device is the new one from now on.
     engine.roll_back(RevisionId(2), root_on_the_web(), None).await.unwrap();
-    assert_eq!(engine.devices().unwrap(), [again.clone()]);
+    assert_eq!(engine.devices().unwrap(), std::slice::from_ref(again));
 }
 
 #[tokio::test]
