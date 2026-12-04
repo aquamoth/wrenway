@@ -2,8 +2,8 @@
 // router at its root, and under each item what hangs off it, by the port it is on.
 //
 // - **Links** (`links`) hang an item of infrastructure off the item at their nearer end, at that end's
-//   port, landing on the far end's port, its uplink. A link nobody confirmed is marked so, to draw it
-//   dashed.
+//   port, landing on the far end's port, its uplink. Where the appliance can't tell a port, the cable
+//   leaves the parent's body, or lands on the item's, not a port.
 // - **Devices** hang off their attachment point: the item, at its port. One on an access point with no
 //   port is on its Wi-Fi, with its signal where the access point tells it.
 // - **What the appliance can't place yet** (a switch or an access point the owner trusted that no
@@ -54,8 +54,6 @@ export type Attach = {
   wifi: boolean
   /** The speed the cable runs at, in Mbit/s, where the appliance can tell. */
   speed?: number
-  /** A link the appliance worked out that nobody confirmed (never a device's cable, which is no link). */
-  unconfirmed?: boolean
   /** Whether an anomaly the owner hasn't accepted is on the parent's port it is on, so on its cable. */
   attention?: boolean
   /** Whether its cable runs slower than both its ends can, an anomaly the owner hasn't accepted: its speed is shown on the wire. */
@@ -112,24 +110,17 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
   const root = nodes.get(ROUTER)
   if (!root) return undefined
 
-  // Links come from the box outwards, but one set by hand comes last, and may lead to an item whose
-  // own link is set by hand after it: each pass places what hangs off what is placed, until one
-  // places nothing. Whatever no pass placed (as links set by hand that make a loop) hangs off the
-  // router.
+  // Links come from the box outwards, so the item at a link's nearer end is placed before it. A link
+  // the tree can't take (to something not drawn, to what already hangs somewhere, or off what isn't
+  // placed) is left out, and whatever no link placed hangs off the router.
   const placed = new Set([ROUTER])
-  for (let more = true; more; ) {
-    more = false
-    for (const { spec, status } of links) {
-      const [near, far] = status.ends
-      const parent = nodes.get(near?.item ?? '')
-      const child = nodes.get(far?.item ?? '')
-      // A link the tree can't take yet, or at all: to something not drawn, to what already hangs
-      // somewhere, or off what isn't placed.
-      if (!parent || !child || placed.has(child.id) || !placed.has(parent.id)) continue
-      parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, unconfirmed: !spec.confirmed, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
-      placed.add(child.id)
-      more = true
-    }
+  for (const { status } of links) {
+    const [near, far] = status.ends
+    const parent = nodes.get(near?.item ?? '')
+    const child = nodes.get(far?.item ?? '')
+    if (!parent || !child || placed.has(child.id) || !placed.has(parent.id)) continue
+    parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
+    placed.add(child.id)
   }
   for (const node of nodes.values()) if (!placed.has(node.id)) root.children.push({ wifi: false, item: node })
 
