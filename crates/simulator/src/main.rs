@@ -86,6 +86,10 @@ enum Command {
         /// Wi-Fi.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+        /// On an access point's Wi-Fi, the signal it is heard at, in dBm, which the access point lists
+        /// with its Wi-Fi clients: -50 unless given. Given again, it changes.
+        #[arg(long, value_name = "DBM", allow_hyphen_values = true)]
+        signal: Option<i32>,
     },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
@@ -325,7 +329,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Lease { hardware_address, hostname, port, on } => {
+        Command::Lease { hardware_address, hostname, port, on, signal } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
                 .lease(
@@ -334,6 +338,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     port.filter(|_| on.is_none()),
                     on.as_deref(),
                     port.filter(|_| on.is_some()),
+                    signal,
                 )
                 .await
                 .map_err(|e| e.to_string())?

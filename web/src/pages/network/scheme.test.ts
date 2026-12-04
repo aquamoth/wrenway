@@ -29,6 +29,7 @@ const device = (id: string, name: string, group: string, online: boolean, at?: [
     this_device: false,
     attachment_point: at ? { item: at[0], port: at[1] } : null,
     link_speed_mbps: at?.[0] === 'appliance' ? 1000 : null,
+    signal_dbm: at?.[0] === '2' ? -67 : null,
   },
 })
 
@@ -69,6 +70,8 @@ describe('the scheme’s tree', () => {
     const hall = all.get('item:1')!
     expect(hall.up?.attach).toMatchObject({ port: 3, uplink: 8, speed: 1000 })
     expect(pathTo(all, 'device:3').map((n) => n.name)).toEqual(['Router', 'Hall switch', 'Attic AP', 'phone'])
+    expect(all.get('device:3')?.up?.attach).toMatchObject({ wifi: true, signal: -67 })
+    expect(all.get('device:1')?.up?.attach.signal).toBeUndefined()
     // A device and an item of infrastructure may share an id; the tree tells them apart.
     expect(all.get('device:1')?.node.name).toBe('desktop')
     expect(all.get('item:1')?.node.name).toBe('Hall switch')

@@ -78,6 +78,16 @@ pub mod mib {
     /// The `lldpRemSysName` column: the name the neighbour gives for itself.
     pub const LLDP_REM_SYS_NAME: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1, 9];
 
+    /// The `mtxrWlRtabStrength` column (MIKROTIK-MIB's `mtxrWlRtabTable`, RouterOS's wireless
+    /// registration table): the signal each Wi-Fi client of an access point is heard at, in dBm
+    /// (`Integer32`). The table is indexed by `mtxrWlRtabAddr`, the client's hardware address as six
+    /// numbers, and `mtxrWlRtabIface`, the radio's `ifIndex`.
+    pub const MTXR_WL_RTAB_STRENGTH: &[u32] = &[1, 3, 6, 1, 4, 1, 14988, 1, 1, 1, 2, 1, 3];
+    /// The `mtxrWifiRegistrationSignal` column (MIKROTIK-MIB's `mtxrWifiRegistrationTable`, the
+    /// registration table of RouterOS 7's `wifi` package): each Wi-Fi client's signal, in dBm, indexed
+    /// as `mtxrWlRtabTable` is, by the client's hardware address and the radio's `ifIndex`.
+    pub const MTXR_WIFI_REGISTRATION_SIGNAL: &[u32] = &[1, 3, 6, 1, 4, 1, 14988, 1, 1, 21, 4, 1, 6];
+
     /// `sysServices`' bit for layer 2: it bridges frames, as a switch or an access point does.
     pub const BRIDGES: i64 = 2;
     /// `sysServices` of something that doesn't bridge: layers 4 and 7, as a printer or a NAS says.

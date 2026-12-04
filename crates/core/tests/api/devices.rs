@@ -36,6 +36,7 @@ async fn a_reported_device_is_listed_in_untrusted() {
                 "attachment_point": null,
                 "separation": null,
                 "link_speed_mbps": null,
+                "signal_dbm": null,
             },
         }]})
     );

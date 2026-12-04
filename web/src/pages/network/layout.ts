@@ -57,6 +57,12 @@ export const LABEL = 20
 export const INTERNET = 36
 /** The fold button right of a neighbour that has neighbours of its own. */
 export const FOLD = { gap: 8, size: 26 }
+/**
+ * A Wi-Fi device's signal badge, where it sits on the device: centred on its wire, just above its
+ * icon, where the cable comes down to it. The elbows of the cables to the devices left of it in its
+ * row run above it, so it covers no other cable.
+ */
+export const SIGNAL = { w: 64, h: 18, left: (DEVICE.w - 64) / 2, top: DEVICE.iconTop - 1 - 18 }
 const MARGIN = 8
 /** From one device to the next in a row, and from one device's elbow to the next. */
 const DEVICE_PITCH = DEVICE.w + 6

@@ -1486,6 +1486,14 @@ export interface components {
             online: boolean;
             separation?: components["schemas"]["Separation"] | null;
             /**
+             * Format: int32
+             * @description Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
+             *     access point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every
+             *     few minutes; null on a cable, offline, or where the access point doesn't tell.
+             * @example -62
+             */
+            signal_dbm?: number | null;
+            /**
              * @description Whether this is the device the caller is using: the request, or the live subscription, comes
              *     from its address. The appliance tells by the source address alone, which it matches to the
              *     device whose latest lease has it; with no such device (the appliance itself, say), no device

@@ -61,6 +61,9 @@ pub struct Port {
     pub learned: Vec<[u8; 6]>,
     /// The LLDP neighbour it hears there.
     pub neighbour: Option<Neighbour>,
+    /// A radio's Wi-Fi clients, each with the signal it hears them at in dBm, which its registration
+    /// table lists as RouterOS's does (MIKROTIK-MIB's `mtxrWlRtabTable`).
+    pub stations: Vec<([u8; 6], i32)>,
 }
 
 /// An LLDP neighbour, as a switch's `lldpRemTable` tells of it.
@@ -94,7 +97,8 @@ impl Agent {
     /// system group and the interface table (with each port's `ifOperStatus` and `ifHighSpeed`), the
     /// bridge's ports (`dot1dBasePortIfIndex`), its forwarding table as a VLAN-aware switch keeps it
     /// (Q-BRIDGE-MIB's `dot1qTpFdbTable`, in forwarding database 1: its own address, and every address
-    /// each port learned) and its LLDP neighbours (`lldpRemTable`).
+    /// each port learned), its LLDP neighbours (`lldpRemTable`), and each radio's Wi-Fi clients with
+    /// their signal, as RouterOS lists them (`mtxrWlRtabTable`).
     pub fn wired(kind: Kind, hardware_address: [u8; 6], name: &str, model: &str, ports: &[Port]) -> Agent {
         Agent::new(system(kind, name, model).into_iter().chain(wiring(hardware_address, ports)))
     }
@@ -208,6 +212,11 @@ fn wiring(hardware_address: [u8; 6], ports: &[Port]) -> Vec<(Oid, Value)> {
             values.push((row(mib::LLDP_REM_PORT_ID_SUBTYPE, &at), Value::Integer(mib::PORT_LOCAL)));
             values.push((row(mib::LLDP_REM_PORT_ID, &at), Value::text(&neighbour.port.to_string())));
             values.push((row(mib::LLDP_REM_SYS_NAME, &at), Value::text(&neighbour.name)));
+        }
+        for (address, signal) in &port.stations {
+            // mtxrWlRtabAddr, then mtxrWlRtabIface: the radio's interface, N.
+            let at = [&mac(address)[..], &[n]].concat();
+            values.push((row(mib::MTXR_WL_RTAB_STRENGTH, &at), Value::Integer(i64::from(*signal))));
         }
     }
     values

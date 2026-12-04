@@ -1,9 +1,9 @@
 //! The wiring the API shows: the appliance's ports in `/api/v1/infrastructure`, the inferred
-//! switches, `/api/v1/links`, and each device's attachment point and separation.
+//! switches, `/api/v1/links`, and each device's attachment point, separation and Wi-Fi signal.
 
 use serde_json::{Value, json};
 
-use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed};
+use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed, Presence};
 
 use crate::support::{Agent, Kind, Neighbour, Port, TestCore, bytes};
 
@@ -196,6 +196,7 @@ fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Option<(&str, u3
             port,
             name: name.into(),
         }),
+        stations: Vec::new(),
     }
 }
 
@@ -294,6 +295,46 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
     );
     let (_, laptop) = core.get(&format!("/api/v1/devices/{}", laptop["id"].as_str().unwrap())).await;
     assert_eq!(laptop["status"]["attachment_point"], json!({ "item": inferred, "port": null }));
+}
+
+// ---- Wi-Fi clients and their signal (#155) ----
+
+const ATTIC_AP: &str = "02:00:00:00:00:23";
+const PHONE: &str = "02:00:00:00:00:05";
+
+#[tokio::test]
+async fn a_device_on_an_access_points_wifi_has_the_signal_the_access_point_lists_while_it_is_online() {
+    // The attic access point on the box's port 4 by its port 1, a RouterOS one that lists its Wi-Fi
+    // clients: the phone far off, at -74 dBm, and the tablet close by.
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    let phone = core.report_lease(PHONE, "phone").await;
+    let tablet = core.report_lease(TABLET, "tablet").await;
+    let radio = Port {
+        wifi: true,
+        stations: vec![(bytes(PHONE), -74), (bytes(TABLET), -41)],
+        ..switch_port(None, &[PHONE, TABLET], None)
+    };
+    let attic_ports = [switch_port(Some(1000), &[THE_APPLIANCE], None), radio];
+    core.answering_wired("127.0.5.2", Kind::AccessPoint, ATTIC_AP, ("attic-ap", "Example AP-2"), &attic_ports).await;
+    core.scanned().await;
+    let id = reported(&core, "attic-ap").await;
+    core.mock.report(heard(&[(ATTIC_AP, 4), (PHONE, 4), (TABLET, 4)]));
+    for address in [PHONE, TABLET] {
+        core.mock.report(Observation::presence(Presence { hardware_address: address.into(), online: true }));
+    }
+    let path = |device: &Value| format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+
+    let phone = core.get_until(&path(&phone), |phone| phone["status"]["signal_dbm"] == -74).await;
+
+    assert_eq!(phone["status"]["attachment_point"], json!({ "item": id, "port": null }), "on its Wi-Fi");
+    assert_eq!(phone["status"]["link_speed_mbps"], json!(null));
+    assert_eq!(core.get(&path(&tablet)).await.1["status"]["signal_dbm"], -41);
+
+    // The phone leaves: offline, it has no signal, whatever the access point last told.
+    core.mock.report(Observation::presence(Presence { hardware_address: PHONE.into(), online: false }));
+    core.get_until(&path(&phone), |phone| phone["status"]["online"] == false).await;
+    assert_eq!(core.get(&path(&phone)).await.1["status"]["signal_dbm"], json!(null));
 }
 
 // ---- the owner's say: confirming a link, and setting one by hand ----
