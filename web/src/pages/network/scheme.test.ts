@@ -13,9 +13,10 @@ const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, e
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, group: null, ...extra },
   status: { adoptable: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1 })) },
 })
-const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
+const link = (near: [string, number | null], far: [string, number | null], speed?: number, confirmed = false): Link => ({
   id: `${near[0]}:${near[1]}`,
-  status: { ends: [{ item: near[0], port: near[1] }, { item: far[0], port: far[1] }], source: 'lldp', confirmed: false, speed_mbps: speed ?? null },
+  spec: { confirmed },
+  status: { ends: [{ item: near[0], port: near[1] }, { item: far[0], port: far[1] }], source: confirmed ? 'by_hand' : 'lldp', speed_mbps: speed ?? null },
 })
 const device = (id: string, name: string, group: string, online: boolean, at?: [string, number | null]): Device => ({
   id,
@@ -78,6 +79,23 @@ describe('the scheme’s tree', () => {
     expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
     const offline = scheme(infrastructure, links, devices, { show: 'offline', hidden: new Set(['home']) })!
     expect(shape(offline)).toEqual({ Router: ['Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch'], 'Hall switch': ['Attic AP@5'] })
+  })
+
+  it('marks the links nobody confirmed, and places a link set by hand that comes before the link to its nearer end', () => {
+    // The owner set the attic access point's link by hand, and confirmed the hall switch's; the shed
+    // switch's link, set by hand too, comes before the one to its nearer end, the attic access point.
+    const owned = [link(['2', 2], ['3', 1], undefined, true), link(['appliance', 3], ['1', 8], 1000, true), link(['1', 5], ['2', 1])]
+    const all = index(scheme(infrastructure, owned, [], EVERY_DEVICE)!)
+    expect(all.get('item:1')?.up?.attach.unconfirmed).toBe(false)
+    expect(all.get('item:2')?.up?.attach.unconfirmed).toBe(true)
+    expect(pathTo(all, 'item:3').map((n) => n.name)).toEqual(['Router', 'Hall switch', 'Attic AP', 'Shed switch'])
+    expect(all.get('device:1')).toBeUndefined()
+  })
+
+  it('hangs links set by hand that make a loop off the router', () => {
+    const loop = [link(['1', 5], ['2', 1], undefined, true), link(['2', 2], ['1', 8], undefined, true)]
+    const root = scheme(infrastructure, loop, [], EVERY_DEVICE)!
+    expect(shape(root).Router).toEqual(['Hall switch', 'Attic AP', 'Shed switch', 'Inferred switch on port 4'])
   })
 
   it('has no tree until the appliance lists itself', () => {
