@@ -203,6 +203,7 @@ pub(crate) fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Optio
             name: name.into(),
         }),
         stations: Vec::new(),
+        vlans: None,
     }
 }
 

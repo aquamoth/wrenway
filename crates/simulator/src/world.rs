@@ -98,6 +98,10 @@ struct Inner {
     /// by the switch's hardware address and the port. Others run at 1 Gbit/s while something is on
     /// them, and have no link while nothing is.
     item_speeds: BTreeMap<(String, u32), Option<u32>>,
+    /// What the ports of a switch the simulator runs are set to carry (`vlan`), by the switch's hardware
+    /// address and the port. A switch listed tells its VLAN settings over Q-BRIDGE-MIB, every port it
+    /// doesn't list as switches come; one not listed doesn't tell them.
+    item_vlans: BTreeMap<String, BTreeMap<u32, wrenway_snmp::Vlans>>,
     /// The signal each device on an access point's Wi-Fi is heard at, in dBm, where `lease --signal`
     /// set it; [`SIGNAL_DBM`] otherwise.
     signals: BTreeMap<String, i32>,
@@ -139,6 +143,7 @@ impl Default for Inner {
             snmp: Vec::new(),
             behind: BTreeMap::new(),
             item_speeds: BTreeMap::new(),
+            item_vlans: BTreeMap::new(),
             signals: BTreeMap::new(),
             reboots: 0,
             bounced: Vec::new(),
@@ -385,6 +390,21 @@ impl World {
         inner.item_speeds.insert((item.to_string(), port), speed_mbps);
         self.settle(&mut inner);
         Some(PortSpeed { port, speed_mbps, ..PortSpeed::default() })
+    }
+
+    /// Port `port` of the switch `item` the simulator runs is set to carry `vlans`: its agent tells
+    /// so over Q-BRIDGE-MIB from now on, with every port not set as switches come. `None` when the
+    /// simulator runs no such switch, or it has no such port.
+    pub fn set_item_vlans(&self, item: &str, port: u32, vlans: wrenway_snmp::Vlans) -> Option<wrenway_snmp::Vlans> {
+        let mut inner = self.lock();
+        let answer =
+            inner.snmp.iter().find(|a| a.answering.hardware_address == item && a.answering.kind == "switch")?;
+        if !(1..=answer.answering.ports.unwrap_or(0)).contains(&port) {
+            return None;
+        }
+        inner.item_vlans.entry(item.to_string()).or_default().insert(port, vlans.clone());
+        self.settle(&mut inner);
+        Some(vlans)
     }
 
     /// An upstream DHCP server on `port` (a modem, or another router) gave the appliance a lease,
@@ -959,6 +979,8 @@ fn agent_of(inner: &Inner, answering: &Answering) -> wrenway_snmp::Agent {
 /// - An access point's **radio** learned everyone online on its Wi-Fi, and behind them, and lists
 ///   everyone online on its Wi-Fi as its Wi-Fi clients, each with its signal (`lease --signal`), as
 ///   RouterOS does.
+/// - Once `vlan` set any port of a switch, it tells **each port's VLAN settings** over Q-BRIDGE-MIB:
+///   what `vlan` set, or as switches come (the LAN untagged, nothing else).
 fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
     let me = answering.hardware_address.as_str();
     let mine = under(inner, me);
@@ -987,6 +1009,8 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
         Some(set) => *set,
         None => on.then_some(1000),
     };
+    // What each port is set to carry, where the switch tells its VLAN settings.
+    let vlans = |port: u32| inner.item_vlans.get(me).map(|set| set.get(&port).cloned().unwrap_or_default());
     let uplink = answering.uplink.unwrap_or(1);
     let mut ports: Vec<wrenway_snmp::Port> = (1..=answering.ports.unwrap_or(1))
         .map(|port| {
@@ -1000,6 +1024,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                     learned: learned.filter_map(|a| bytes(&a)).collect(),
                     neighbour: parent.filter(|(p, _)| lldp(p)).and_then(|(p, at)| neighbour(p, at)),
                     stations: Vec::new(),
+                    vlans: vlans(port),
                 };
             }
             let here = plugged(Some(port));
@@ -1010,6 +1035,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                 learned: behind_them(&here),
                 neighbour: child.and_then(|c| neighbour(c, c.uplink)),
                 stations: Vec::new(),
+                vlans: vlans(port),
             }
         })
         .collect();
@@ -1025,6 +1051,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                 .filter(|a| inner.online.contains(**a))
                 .filter_map(|a| Some((bytes(a)?, inner.signals.get(a.as_str()).copied().unwrap_or(SIGNAL_DBM))))
                 .collect(),
+            vlans: None,
         });
     }
     ports
@@ -1034,7 +1061,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
 mod tests {
     use std::time::Duration;
 
-    use wrenway_core::readings::{self, ItemReading, Learned, Neighbour, ReadPort, Station};
+    use wrenway_core::readings::{self, ItemReading, Learned, Neighbour, PortVlans, ReadPort, Station};
 
     use super::*;
 
@@ -1137,6 +1164,32 @@ mod tests {
         for address in [HALL, DESK, LAPTOP, TABLET] {
             assert_eq!(heard_on(&world, address), Some(3), "the box hears {address} on the port the hall switch is on");
         }
+    }
+
+    #[tokio::test]
+    async fn a_switch_tells_its_vlan_settings_once_a_port_is_set_as_the_core_reads_them() {
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 6);
+        world
+            .answer_snmp(wrenway_snmp::Kind::Switch, hall_at, switch(HALL, "hall-switch", 4, 4, None), Some(3))
+            .await
+            .unwrap();
+        assert_eq!(read(&world, hall_at).await.vlans, None, "as it came, it doesn't tell them");
+
+        let trunk = wrenway_snmp::Vlans { pvid: 1, tagged: vec![10, 20], untagged: vec![1] };
+        world.set_item_vlans(HALL, 4, trunk).unwrap();
+
+        let vlans = read(&world, hall_at).await.vlans.expect("it tells them now");
+        let set = |pvid: u16, tagged: &[u16], untagged: &[u16]| PortVlans {
+            pvid: Some(pvid),
+            tagged: tagged.iter().copied().collect(),
+            untagged: untagged.iter().copied().collect(),
+        };
+        assert_eq!(vlans[&4], set(1, &[10, 20], &[1]));
+        assert_eq!(vlans[&1], set(1, &[], &[1]), "every other port as switches come");
+        assert_eq!(vlans.len(), 4);
+        assert_eq!(world.set_item_vlans(HALL, 5, wrenway_snmp::Vlans::default()), None, "it has four ports");
+        assert_eq!(world.set_item_vlans(DESK, 1, wrenway_snmp::Vlans::default()), None, "no such switch");
     }
 
     #[tokio::test]
