@@ -3,15 +3,21 @@
 // one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
 // group means for it where that matters, an anomaly on its own cable (a slow one) with Accept, and
 // what the appliance knows about it. Each part is a component of its own, in the order the sheet
-// shows them; a control for the device goes in under the head.
+// shows them; a control for the device goes in under the head. In its action bar, Forget this device,
+// which asks again in place before it forgets the device (#163): the sheet goes, and so does the
+// device, from every list; History's Roll back brings it back. On the device this page is on, the
+// lockout rules rule it out (./lockout.ts).
 //
 // On first boot's Devices step (`firstBoot`, grown from the device sheet on
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
 // and places it in a group, with Done to dismiss it.
+import { useState } from 'react'
 import { api, MAX_NAME, type Device, type Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
 import type { SheetProps } from '../ui/sheets'
+import type { Action } from '../ui/ActionBar'
+import { useGroups } from '../groups/live'
 import { lookOf } from '../groups/look'
 import { BottomSheet } from '../ui/BottomSheet'
 import { cx } from '../ui/cx'
@@ -20,11 +26,14 @@ import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
 import { DEVICE_ICON } from './icon'
 import { GroupChooser } from './GroupChooser'
+import { forgetRuledOut } from './lockout'
 import { dbmText } from './signal'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
 
 export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps & { id: string; firstBoot?: boolean }) {
   const device = useLive('devices')?.find((d) => d.id === id)
+  const untrusted = useGroups()?.find((g) => g.id === 'untrusted')
+  const [forgetting, setForgetting] = useState(false)
   if (!device) return null
   if (firstBoot) {
     return (
@@ -37,8 +46,14 @@ export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps
   // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
   // no pause button.
   const offNetwork = device.spec.group === 'black_hole'
+  const actions: Action[] = forgetting
+    ? [
+        { label: 'Keep it', local: true, onClick: () => setForgetting(false) },
+        { label: `Forget ${device.spec.name}`, primary: true, leaves: true, onClick: () => write(api.DELETE('/api/v1/devices/{id}', { params: { path: { id } } })) },
+      ]
+    : [{ label: 'Forget this device', local: true, ruledOut: forgetRuledOut(device, untrusted), onClick: () => setForgetting(true) }]
   return (
-    <BottomSheet open={open} onClose={onClose} label={device.spec.name}>
+    <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
       <DeviceHead device={device} />
       {!offNetwork && (
         <div className="mt-4">

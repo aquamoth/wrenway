@@ -26,6 +26,9 @@ use crate::{
 /// stays in its group and is listed in `paused` too. A black-holed one is only black-holed, since
 /// it reaches nothing anyway.
 pub fn reachability(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> Reachability {
+    let (seen, infrastructure) =
+        (super::known_devices(state, seen), super::known_infrastructure(state, infrastructure));
+    let (seen, infrastructure) = (seen.as_ref(), infrastructure.as_ref());
     let access_groups = super::groups(state, None);
     let mut groups: Vec<AccessGroup> = access_groups
         .iter()

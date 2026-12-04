@@ -93,6 +93,8 @@ pub fn infrastructure(
     wiring: &Wiring,
     hal: bool,
 ) -> Vec<Infrastructure> {
+    let seen = super::known_infrastructure(state, seen);
+    let seen = seen.as_ref();
     let plan = plan(state, seen, wiring);
     seen.iter()
         .map(|s| item(state, s, checks, online, wiring, &plan))
@@ -106,6 +108,8 @@ pub fn infrastructure(
 /// access group's group VLAN, in order; the appliance's LAN address, where its RADIUS server answers,
 /// and the secret; and the anomalies the owner accepted.
 pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wiring) -> Plan {
+    let infrastructure = super::known_infrastructure(state, infrastructure);
+    let infrastructure = infrastructure.as_ref();
     let asked = super::doing_radius(state, infrastructure);
     let reported: Vec<Reported> = infrastructure
         .iter()
@@ -219,6 +223,9 @@ pub fn wiring(
     ports: Option<&Ports>,
     readings: &Readings,
 ) -> Wiring {
+    let (devices, infrastructure) =
+        (super::known_devices(state, devices), super::known_infrastructure(state, infrastructure));
+    let (devices, infrastructure) = (devices.as_ref(), infrastructure.as_ref());
     let Some(ports) = ports else { return Wiring::default() };
     let known: Vec<(InfrastructureId, String)> = infrastructure
         .iter()

@@ -618,6 +618,48 @@
           }
         }
       },
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Forget a device that is gone for good: everything set for it goes (its name, its access group, a\npause), and it is listed nowhere. It is a revision like any change, so a rollback to before it\nbrings the device back as it was. Should the device connect again, it is a new device, in\nUntrusted: at once, when the appliance sees it on the network now.",
+        "operationId": "forget_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It is the device the request comes from (`cuts_your_own_access`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": [
           "devices"
@@ -934,6 +976,48 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Forget a switch or an access point that is gone for good: everything set for it goes (its name,\nits access group, trust), with its links and the anomalies accepted on it, and it is listed\nnowhere. It is a revision like any change, so a rollback to before it brings it back as it was.\nShould it be heard or found again, it is a new one, in Untrusted: at once, when the appliance sees\nit on the network now.",
+        "operationId": "forget_infrastructure",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's or access point's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It isn't set up by hand: the appliance itself, or an inferred switch (`not_set_up_by_hand`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3918,18 +4002,31 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "A device: changed, or forgotten (`after` is null).",
             "required": [
               "id",
-              "before",
-              "after",
               "resource"
             ],
             "properties": {
               "after": {
-                "$ref": "#/components/schemas/Device"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Device"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "before": {
-                "$ref": "#/components/schemas/Device"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Device"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "id": {
                 "type": "string"
@@ -4035,19 +4132,31 @@
           },
           {
             "type": "object",
-            "description": "A switch or an access point.",
+            "description": "An item of infrastructure: a switch or an access point changed or forgotten (`after` is null), or\nan inferred switch the change brings (`before` is null), changes or takes away.",
             "required": [
               "id",
-              "before",
-              "after",
               "resource"
             ],
             "properties": {
               "after": {
-                "$ref": "#/components/schemas/Infrastructure"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Infrastructure"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "before": {
-                "$ref": "#/components/schemas/Infrastructure"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Infrastructure"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "id": {
                 "type": "string"
@@ -5104,6 +5213,26 @@
           },
           {
             "type": "object",
+            "description": "Forget a device, as `DELETE /devices/{id}` does: everything set for it goes, and it is listed\nnowhere; heard again, it is a new device, in Untrusted.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "forget_device"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Change an access group, as `PATCH /groups/{id}` does.",
             "required": [
               "id",
@@ -5265,6 +5394,26 @@
               },
               "spec": {
                 "$ref": "#/components/schemas/InfrastructureSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Forget a switch or an access point, as `DELETE /infrastructure/{id}` does: everything set for it\ngoes, its links and anomalies with it; found or heard again, it is a new one, in Untrusted.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "1"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "forget_infrastructure"
+                ]
               }
             }
           },

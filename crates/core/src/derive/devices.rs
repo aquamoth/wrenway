@@ -68,6 +68,7 @@ fn default_spec(seen: &SeenDevice) -> DeviceSpec {
 
 /// Every device, in the order they were first seen.
 pub fn devices(state: &State, seen: &[SeenDevice], online: &Online, wiring: &Wiring) -> Vec<Device> {
+    let seen = super::known_devices(state, seen);
     seen.iter().map(|s| device(state, s, online, wiring)).collect()
 }
 

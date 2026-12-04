@@ -7,7 +7,8 @@
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
 // Under that, its anomalies with Accept (ItemAnomalies), a reported one's hand-setup steps, which open
 // a sheet of their own (HandSetupSheet), its links (ItemLinks), and what the router knows of it: its
-// address is where its own settings page is.
+// address is where its own settings page is. Last in its action bar, Forget this switch (or access
+// point), which asks again in place before it forgets it (#163), with its links.
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by hand, so their sheet has only their name, their links, and for an
@@ -41,6 +42,7 @@ async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPat
 export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProps & { id: string; onSettings?: () => void }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
   const [checking, setChecking] = useState(false)
+  const [forgetting, setForgetting] = useState(false)
   const openSheet = useOpenSheet()
   if (!item) return null
   if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} />
@@ -85,6 +87,13 @@ export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProp
       actions = [{ label, primary: true, disabled: checking, onClick: check }, hole]
     }
   }
+  const forget: Action = { label: `Forget this ${what}`, local: true, onClick: () => setForgetting(true) }
+  actions = forgetting
+    ? [
+        { label: 'Keep it', local: true, onClick: () => setForgetting(false) },
+        { label: `Forget ${item.spec.name}`, primary: true, leaves: true, onClick: () => write(api.DELETE('/api/v1/infrastructure/{id}', { params: { path: { id: item.id } } })) },
+      ]
+    : [...actions, forget]
 
   return (
     <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions}>

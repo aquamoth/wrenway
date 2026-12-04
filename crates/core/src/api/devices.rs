@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use axum::{Extension, extract::State};
+use axum::{Extension, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -17,7 +17,7 @@ use crate::{
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(list_devices)).routes(routes!(get_device, update_device))
+    OpenApiRouter::new().routes(routes!(list_devices)).routes(routes!(get_device, update_device, forget_device))
 }
 
 /// Every device the appliance has seen.
@@ -83,4 +83,30 @@ async fn update_device(
     let by = by.map(|Extension(author)| author);
     let device = engine.update_device(&DeviceId(id), &update.spec, by, caller.device.as_ref()).await?;
     Ok(Json(caller.mark(device)))
+}
+
+/// Forget a device that is gone for good: everything set for it goes (its name, its access group, a
+/// pause), and it is listed nowhere. It is a revision like any change, so a rollback to before it
+/// brings the device back as it was. Should the device connect again, it is a new device, in
+/// Untrusted: at once, when the appliance sees it on the network now.
+#[utoipa::path(
+    delete,
+    path = "/devices/{id}",
+    tag = "devices",
+    params(("id" = String, Path, description = "The device's id")),
+    responses(
+        (status = 204, description = "Forgotten"),
+        (status = 404, body = ApiError),
+        (status = 422, description = "It is the device the request comes from (`cuts_your_own_access`)", body = ApiError)
+    )
+)]
+async fn forget_device(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    by: Option<Extension<Author>>,
+) -> Result<StatusCode, Rejection> {
+    let by = by.map(|Extension(author)| author);
+    engine.forget_device(&DeviceId(id), by, caller.device.as_ref()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

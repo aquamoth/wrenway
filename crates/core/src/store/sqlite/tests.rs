@@ -288,6 +288,58 @@ fn a_switch_a_scan_found_is_kept_and_found_again_with_what_it_answered_now() {
 }
 
 #[test]
+fn a_device_recorded_anew_is_a_new_device_with_its_hardware_addresses_and_its_latest_lease() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let old = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"));
+    let old = old.unwrap();
+    let laptop = store.record_lease(&lease("02:00:00:00:00:02", "192.0.2.11", None), at("2030-01-01T10:00:00Z"));
+    let laptop = laptop.unwrap();
+
+    let new = store.record_device_anew(&old.id, at("2030-01-02T10:00:00Z")).unwrap();
+
+    assert_ne!(new.id, old.id);
+    assert_eq!(
+        new,
+        SeenDevice {
+            id: new.id.clone(),
+            first_seen: at("2030-01-02T10:00:00Z"),
+            last_seen: at("2030-01-02T10:00:00Z"),
+            ..old.clone()
+        }
+    );
+    assert_eq!(store.seen_device(&old.id).unwrap(), None, "what was observed of the old one is dropped");
+    assert_eq!(store.seen_devices().unwrap(), vec![laptop, new.clone()]);
+    // Its next lease is the new device's.
+    let again = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.12", None), at("2030-01-02T11:00:00Z"));
+    assert_eq!(again.unwrap().id, new.id);
+}
+
+#[test]
+fn a_switch_recorded_anew_is_a_new_one_with_what_it_last_answered() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let found_at = found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), Some("Example GS-8"));
+    let old = store.record_infrastructure(&found_at, InfrastructureKind::Switch, at("2030-01-01T10:00:00Z")).unwrap();
+    store.record_radius_request("192.0.2.21", at("2030-01-01T10:30:00Z")).unwrap();
+
+    let new = store.record_infrastructure_anew(&old.id, at("2030-01-02T10:00:00Z")).unwrap();
+
+    assert_ne!(new.id, old.id);
+    assert_eq!(
+        new,
+        SeenInfrastructure {
+            id: new.id.clone(),
+            first_seen: at("2030-01-02T10:00:00Z"),
+            last_seen: at("2030-01-02T10:00:00Z"),
+            radius_asked: None,
+            ..old.clone()
+        }
+    );
+    assert_eq!(store.seen_infrastructure().unwrap(), vec![new.clone()]);
+    let again = store.record_infrastructure(&found_at, InfrastructureKind::Switch, at("2030-01-03T10:00:00Z"));
+    assert_eq!(again.unwrap().id, new.id);
+}
+
+#[test]
 fn an_access_point_that_asked_for_an_address_is_no_device_once_a_scan_found_it_as_one() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let tablet = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", None), at("2030-01-01T10:00:00Z"));

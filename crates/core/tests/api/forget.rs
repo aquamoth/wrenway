@@ -132,7 +132,8 @@ async fn a_changeset_forgets_a_device_and_its_preview_shows_it_gone() {
     let (core, tablet, path) = with_a_kitchen_tablet().await;
     let operations = json!([{ "op": "forget_device", "id": tablet["id"] }]);
 
-    let (status, preview) = core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
+    let (status, preview) =
+        core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
 
     assert_eq!(status, 200, "{preview}");
     assert_eq!(preview["status"]["summary"], "Forgot device \"Kitchen tablet\"");
@@ -169,7 +170,11 @@ async fn a_forgotten_switch_is_gone_with_its_links() {
     assert_eq!(core.get(&path).await.0, 404);
     assert!(!ends(&core.get("/api/v1/links").await.1), "its links are gone");
     assert!(core.mock.radius().unwrap().clients.is_empty(), "the RADIUS server no longer answers it");
-    assert!(!items(&core.get("/api/v1/devices").await.1).iter().any(|d| d["status"]["hardware_addresses"][0] == HALL_SWITCH));
+    assert!(
+        !items(&core.get("/api/v1/devices").await.1)
+            .iter()
+            .any(|d| d["status"]["hardware_addresses"][0] == HALL_SWITCH)
+    );
 }
 
 #[tokio::test]
@@ -195,7 +200,10 @@ async fn a_forgotten_switch_a_scan_finds_again_is_a_new_one_and_a_rollback_befor
     let found = items(&list).iter().filter(|i| i["spec"]["kind"] == "switch").collect::<Vec<_>>();
     let [found] = found.as_slice() else { panic!("one switch: {list}") };
     assert_ne!(found["id"], switch["id"]);
-    assert_eq!(found["spec"], json!({ "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": false }));
+    assert_eq!(
+        found["spec"],
+        json!({ "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": false })
+    );
 }
 
 #[tokio::test]

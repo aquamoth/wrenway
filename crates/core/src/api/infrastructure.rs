@@ -17,7 +17,7 @@ use crate::{
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
     OpenApiRouter::new()
         .routes(routes!(list_infrastructure))
-        .routes(routes!(get_infrastructure, update_infrastructure))
+        .routes(routes!(get_infrastructure, update_infrastructure, forget_infrastructure))
         .routes(routes!(check))
         .routes(routes!(scan))
 }
@@ -109,6 +109,31 @@ async fn update_infrastructure(
 ) -> Result<Json<Infrastructure>, Rejection> {
     let by = by.map(|Extension(author)| author);
     Ok(Json(engine.update_infrastructure(&InfrastructureId(id), &update.spec, by).await?))
+}
+
+/// Forget a switch or an access point that is gone for good: everything set for it goes (its name,
+/// its access group, trust), with its links and the anomalies accepted on it, and it is listed
+/// nowhere. It is a revision like any change, so a rollback to before it brings it back as it was.
+/// Should it be heard or found again, it is a new one, in Untrusted: at once, when the appliance sees
+/// it on the network now.
+#[utoipa::path(
+    delete,
+    path = "/infrastructure/{id}",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's or access point's id")),
+    responses(
+        (status = 204, description = "Forgotten"),
+        (status = 404, body = ApiError),
+        (status = 422, description = "It isn't set up by hand: the appliance itself, or an inferred switch (`not_set_up_by_hand`)", body = ApiError)
+    )
+)]
+async fn forget_infrastructure(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    by: Option<Extension<Author>>,
+) -> Result<StatusCode, Rejection> {
+    engine.forget_infrastructure(&InfrastructureId(id), by.map(|Extension(author)| author)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,

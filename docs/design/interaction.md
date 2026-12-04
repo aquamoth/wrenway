@@ -60,6 +60,7 @@ Every action has two separate properties, and each decides one thing:
 | Switch or access point, checked | **Trust** (stays, primary), Move to the Black hole (stays) | | The sheet stays open and shows it trusted, with **Done** (#158) |
 | Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
+| Device, switch or access point: Forget (#163) | Forget this device, Forget this switch or Forget this access point (stays), last of the staying actions | | Asks again in place: the bar turns into Keep it (stays) and **Forget <name>** (leaves, primary). On the device in use it is ruled out |
 | Settings, Restart's sheet | **Restart now** (stays, primary) | Cancel (leaves) | Once the router answered, the sheet says "Restarting…" with a spinner and can't be dismissed; the banner covers the gap, and once the router answers again the page loads the Home tab afresh |
 | Settings, Factory reset's sheet | **Erase and shut down** (stays, primary, red) | Cancel (leaves) | It waits for the password to be checked; once accepted the page shows only the factory reset |
 | Settings, Download configuration's sheet | **Download** (stays, primary) | Cancel (leaves) | It asks for the admin password, which the file is locked with; once saved the sheet closes |

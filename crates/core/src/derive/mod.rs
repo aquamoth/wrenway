@@ -42,6 +42,8 @@ pub use setup::setup;
 pub use wans::wans;
 pub use wifi::{access_points as wifi_access_points, wifi};
 
+use std::borrow::Cow;
+
 use jiff::{SignedDuration, Zoned};
 use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reachability};
 
@@ -115,4 +117,30 @@ pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
 pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
     let wan = wan_port(state, leases);
     leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
+}
+
+/// The devices of `seen` that `state` knows: every one but those someone forgot
+/// ([`State::forgotten_devices`]), whose observations the store keeps for a rollback. Every
+/// derivation from the devices seen reads them through this, so a forgotten device is listed
+/// nowhere and placed nowhere: the HAL treats it as any hardware address it isn't handed, in
+/// Untrusted.
+pub fn known_devices<'a>(state: &State, seen: &'a [SeenDevice]) -> Cow<'a, [SeenDevice]> {
+    match state.forgotten_devices.is_empty() {
+        true => Cow::Borrowed(seen),
+        false => Cow::Owned(seen.iter().filter(|s| !state.forgotten_devices.contains(&s.id)).cloned().collect()),
+    }
+}
+
+/// The switches and access points of `infrastructure` that `state` knows, as [`known_devices`]: every
+/// one but those someone forgot ([`State::forgotten_infrastructure`]).
+pub fn known_infrastructure<'a>(
+    state: &State,
+    infrastructure: &'a [SeenInfrastructure],
+) -> Cow<'a, [SeenInfrastructure]> {
+    match state.forgotten_infrastructure.is_empty() {
+        true => Cow::Borrowed(infrastructure),
+        false => Cow::Owned(
+            infrastructure.iter().filter(|s| !state.forgotten_infrastructure.contains(&s.id)).cloned().collect(),
+        ),
+    }
 }

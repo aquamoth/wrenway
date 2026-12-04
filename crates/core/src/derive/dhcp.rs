@@ -30,6 +30,8 @@ use crate::{
 /// ([`moves::LAN_LEASE_SECONDS`]) and 10 on a group subnet ([`moves::GROUP_LEASE_SECONDS`]), before
 /// Activate and after alike.
 pub fn dhcp(state: &State, ports: &Ports, seen: &[SeenDevice], admitted: Option<&str>) -> Dhcp {
+    let seen = super::known_devices(state, seen);
+    let seen = seen.as_ref();
     let wan = wan_port(state, Some(&ports.leases));
     let others = other_routers(state, Some(&ports.leases));
     let heard = |port: &u32| state.activated || ports.listened.contains(port);

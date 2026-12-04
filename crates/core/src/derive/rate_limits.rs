@@ -14,6 +14,9 @@ use crate::{
 /// is in Home, so nobody is throttled; from Activate on, each is in its access group, and one moved
 /// out of Untrusted is no longer throttled.
 pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> RateLimits {
+    let (seen, infrastructure) =
+        (super::known_devices(state, seen), super::known_infrastructure(state, infrastructure));
+    let (seen, infrastructure) = (seen.as_ref(), infrastructure.as_ref());
     let mut groups: Vec<GroupRateLimit> = GroupId::built_in()
         .into_iter()
         .filter_map(|id| {

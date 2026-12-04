@@ -462,6 +462,50 @@ impl Store for SqliteStore {
         Ok((seen, new))
     }
 
+    fn record_device_anew(&mut self, id: &DeviceId, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
+        let old = id.0.parse::<i64>().map_err(|_| StoreError(format!("no device {id} to record anew")))?;
+        let tx = self.db.transaction()?;
+        let (ip_address, hostname): (Option<String>, Option<String>) =
+            tx.query_row("SELECT ip_address, hostname FROM seen_devices WHERE id = ?1", [old], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let at = at.to_string();
+        tx.execute(
+            "INSERT INTO seen_devices (ip_address, hostname, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
+            params![ip_address, hostname, at],
+        )?;
+        let new = tx.last_insert_rowid();
+        // Its hardware addresses, in the order it used them, are the new device's.
+        tx.execute("UPDATE seen_hardware_addresses SET device_id = ?2 WHERE device_id = ?1", params![old, new])?;
+        tx.execute("DELETE FROM seen_devices WHERE id = ?1", [old])?;
+        tx.commit()?;
+        self.recorded_device(new)
+    }
+
+    fn record_infrastructure_anew(
+        &mut self,
+        id: &InfrastructureId,
+        at: jiff::Timestamp,
+    ) -> Result<SeenInfrastructure, StoreError> {
+        let old = id.0.parse::<i64>().map_err(|_| StoreError(format!("no item {id} to record anew")))?;
+        let tx = self.db.transaction()?;
+        let sql = "SELECT hardware_address, kind, ip_address, name, model FROM seen_infrastructure WHERE id = ?1";
+        let (address, kind, ip_address, name, model): (String, String, String, Option<String>, Option<String>) =
+            tx.query_row(sql, [old], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        // Its hardware address is unique: the old row goes before the new one comes.
+        tx.execute("DELETE FROM seen_infrastructure WHERE id = ?1", [old])?;
+        tx.execute(
+            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![address, kind, ip_address, name, model, at.to_string()],
+        )?;
+        tx.commit()?;
+        self.select_infrastructure("WHERE hardware_address = ?1", [&address])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
+    }
+
     fn seen_infrastructure(&self) -> Result<Vec<SeenInfrastructure>, StoreError> {
         self.select_infrastructure("ORDER BY id", [])
     }

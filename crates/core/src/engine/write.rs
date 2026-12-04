@@ -172,6 +172,14 @@ impl Engine {
         fresh: Option<Reading>,
     ) -> Result<(), Error> {
         let changed = self.transition(before, after, fresh);
+        // A device, switch or access point forgotten while the HAL sees it on the network is heard
+        // again at once: a new one.
+        let online = self.online().clone();
+        // The change is made all the same: one that isn't heard again now is at its next lease.
+        let renewed = self.come_back_as_new(conn, |address| online.contains(address)).await.unwrap_or_else(|e| {
+            tracing::warn!("a forgotten device the HAL sees now wasn't recorded anew: {e}");
+            vec![]
+        });
         hand_over_saved(conn, self.handing()?).await;
         // A switch or an access point trusted, or moved in or out of the Black hole: the reported ones
         // are read again.
@@ -179,6 +187,7 @@ impl Engine {
             self.read_soon();
         }
         self.announce_all(changed?);
+        self.announce_all(renewed);
         Ok(())
     }
 

@@ -38,6 +38,10 @@ _Avoid_: zone, profile, network (as a synonym)
 The access group a device lands in when the appliance doesn't recognise it. A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it.
 _Avoid_: guest, quarantine, blocked
 
+**Forget**:
+What the owner does to a device, a switch or an access point the household no longer has: everything set for it goes, and the appliance lists it nowhere. It is a change like any other, so a rollback brings it back as it was. Should it be heard again, it is a new one, in Untrusted.
+_Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
+
 **Management access**:
 The access-group rule that lets a group's devices reach the appliance's management (the web UI, the API, the MCP server). The first device attached at install lands in a group that has it; Untrusted never has it.
 _Avoid_: admin network, role (a role belongs to a person)

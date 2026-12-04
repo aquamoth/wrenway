@@ -6,6 +6,7 @@ use super::*;
 mod activate;
 mod changesets;
 mod devices;
+mod forget;
 mod group_subnets;
 mod groups;
 mod infrastructure;
