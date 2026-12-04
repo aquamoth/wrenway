@@ -46,7 +46,8 @@ impl DevicesInterface {
     /// port `on_port` of the switch with that hardware address the simulator runs
     /// (`org.wrenway.simulator.Snmp`), or onto the Wi-Fi of the access point with that hardware
     /// address (no `on_port`), and heard on the box's port that one is on; otherwise it stays where it
-    /// was heard, or is heard on port 1 when new.
+    /// was heard, or is heard on port 1 when new. On an access point's Wi-Fi it is heard at
+    /// `signal_dbm`, which the access point lists with its Wi-Fi clients (-50 dBm until given).
     async fn lease(
         &self,
         hardware_address: String,
@@ -54,6 +55,7 @@ impl DevicesInterface {
         box_port: Option<u32>,
         on: Option<String>,
         on_port: Option<u32>,
+        signal_dbm: Option<i32>,
     ) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
@@ -73,6 +75,9 @@ impl DevicesInterface {
             }
             None => None,
         };
+        if let Some(signal) = signal_dbm {
+            self.0.set_signal(&hardware_address, signal);
+        }
         let lease = self.0.lease(hardware_address, hostname, box_port, on);
         println!("reported lease: {}", serde_json::to_string(&lease).unwrap_or_default());
         Ok(Leased { lease })
@@ -115,6 +120,7 @@ pub trait DevicesProxy {
         box_port: Option<u32>,
         on: Option<&str>,
         on_port: Option<u32>,
+        signal_dbm: Option<i32>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;

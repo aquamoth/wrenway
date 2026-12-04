@@ -15,6 +15,17 @@
 //! address someone behind that port sent from. **Its LLDP neighbours** are `lldpRemTable`'s: the
 //! neighbour's chassis id, when it is a hardware address, and its own port, when its port id names
 //! one by number.
+//!
+//! **Its Wi-Fi clients and their signal** are read only from an access point (one with a Wi-Fi
+//! radio, `ifType` 71), from the first of [`STATION_TABLES`] that lists any. No standard MIB has
+//! them: IEEE 802.11's `dot11` tables have no signal per client and are rarely filled in, and each
+//! make keeps its own table, or none (many stock access points answer no SNMP at all, and OpenWrt
+//! tells it over ubus instead). The tables read are MikroTik's (MIKROTIK-MIB): RouterOS's wireless
+//! registration table (`mtxrWlRtabTable`) and RouterOS 7's `wifi` package's
+//! (`mtxrWifiRegistrationTable`), each a client's signal in dBm, indexed by its hardware address
+//! and the radio's `ifIndex`. Another make's table is one more entry there. An access point that
+//! answers none still has its Wi-Fi clients on its radio by its forwarding table, with no signal
+//! ([`crate::wiring`]).
 
 use std::collections::BTreeMap;
 
@@ -22,6 +33,22 @@ use wrenway_snmp::{Client, Oid, Value, mib};
 
 /// The most rows of one table read from one switch.
 const MOST_ROWS: usize = 4096;
+
+/// A make's table of an access point's Wi-Fi clients: the column that holds each one's signal, in
+/// dBm, and where in each row's index its hardware address starts (six numbers, one per byte).
+#[derive(Debug, Clone, Copy)]
+pub struct StationTable {
+    pub signal: &'static [u32],
+    pub address_at: usize,
+}
+
+/// The tables of Wi-Fi clients read, in order: the first that lists any is the access point's.
+pub const STATION_TABLES: &[StationTable] = &[
+    // RouterOS's wireless package: INDEX { mtxrWlRtabAddr, mtxrWlRtabIface }.
+    StationTable { signal: mib::MTXR_WL_RTAB_STRENGTH, address_at: 0 },
+    // RouterOS 7's wifi package: INDEX { mtxrWifiRegistrationMacAddress, mtxrWifiRegistrationInterface }.
+    StationTable { signal: mib::MTXR_WIFI_REGISTRATION_SIGNAL, address_at: 0 },
+];
 
 /// What the appliance read from one reported switch or access point.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,6 +59,8 @@ pub struct ItemReading {
     pub neighbours: Vec<Neighbour>,
     /// Each hardware address its forwarding table has learned, once, with the port.
     pub learned: Vec<Learned>,
+    /// An access point's Wi-Fi clients with their signal, where it lists them (`STATION_TABLES`).
+    pub stations: Vec<Station>,
 }
 
 /// One port of a switch or an access point, as it tells of it.
@@ -66,6 +95,15 @@ pub struct Learned {
     pub port: u32,
 }
 
+/// A Wi-Fi client of an access point, as its table of clients lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Station {
+    /// Lowercase, as `02:00:00:00:00:05`.
+    pub hardware_address: String,
+    /// The signal the access point hears it at, in dBm.
+    pub signal_dbm: i32,
+}
+
 /// Reads one switch or access point with `client`; `None` when it doesn't answer.
 pub async fn read(client: &Client) -> Option<ItemReading> {
     let walk = |column: &'static [u32]| async move { client.walk(&Oid::new(column), MOST_ROWS).await };
@@ -92,7 +130,37 @@ pub async fn read(client: &Client) -> Option<ItemReading> {
             table.add(column, walk(column).await.unwrap_or_default());
         }
     }
-    Some(table.reading())
+    let mut reading = table.reading();
+    if reading.ports.iter().any(|p| p.wifi) {
+        for stations in STATION_TABLES {
+            reading.stations = stations.read(&walk(stations.signal).await.unwrap_or_default());
+            if !reading.stations.is_empty() {
+                break;
+            }
+        }
+    }
+    Some(reading)
+}
+
+impl StationTable {
+    /// The clients in the rows of its signal column, each once.
+    fn read(&self, rows: &[(Oid, Value)]) -> Vec<Station> {
+        let mut stations: Vec<Station> = Vec::new();
+        for (oid, value) in rows {
+            let index = &oid.0[self.signal.len().min(oid.0.len())..];
+            let Some(address) = index.get(self.address_at..self.address_at + 6) else { continue };
+            let Ok(bytes) = address.iter().map(|b| u8::try_from(*b)).collect::<Result<Vec<u8>, _>>() else { continue };
+            let signal = match value {
+                Value::Integer(n) => i32::try_from(*n).ok(),
+                _ => None,
+            };
+            let (hardware_address, Some(signal_dbm)) = (hex(&bytes), signal) else { continue };
+            if !stations.iter().any(|s| s.hardware_address == hardware_address) {
+                stations.push(Station { hardware_address, signal_dbm });
+            }
+        }
+        stations
+    }
 }
 
 /// The values a switch answered, by column, each by the index after the column.
@@ -126,7 +194,12 @@ impl Table {
     }
 
     fn reading(&self) -> ItemReading {
-        ItemReading { ports: self.ports(), neighbours: self.neighbours(), learned: self.learned() }
+        ItemReading {
+            ports: self.ports(),
+            neighbours: self.neighbours(),
+            learned: self.learned(),
+            stations: Vec::new(),
+        }
     }
 
     /// Each bridge port with its interface, or each Ethernet and Wi-Fi interface where there is no
@@ -258,7 +331,7 @@ mod tests {
     }
 
     fn port(speed: Option<u32>, learned: &[[u8; 6]], neighbour: Option<Heard>) -> Port {
-        Port { speed_mbps: speed, wifi: false, learned: learned.to_vec(), neighbour }
+        Port { speed_mbps: speed, wifi: false, learned: learned.to_vec(), neighbour, stations: Vec::new() }
     }
 
     #[tokio::test]
@@ -313,6 +386,55 @@ mod tests {
 
         assert_eq!(reading.ports[1], ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
         assert!(reading.learned.contains(&Learned { hardware_address: "02:00:00:00:00:01".into(), port: 2 }));
+        assert_eq!(reading.stations, vec![], "it lists no Wi-Fi clients of its own");
+    }
+
+    #[tokio::test]
+    async fn an_access_point_that_lists_its_wifi_clients_as_routeros_does_reads_with_their_signal() {
+        // The attic access point, a RouterOS one: the tablet close by on its radio, the phone far off.
+        const PHONE: [u8; 6] = [2, 0, 0, 0, 0, 0x05];
+        let radio =
+            Port { wifi: true, stations: vec![(TABLET, -48), (PHONE, -77)], ..port(Some(866), &[TABLET, PHONE], None) };
+        let ports = [port(Some(1000), &[APPLIANCE], None), radio];
+        let client = serving(Agent::wired(Kind::AccessPoint, DESK, "attic-ap", "Example AP-2", &ports)).await;
+
+        let reading = read(&client).await.unwrap();
+
+        assert_eq!(
+            reading.stations,
+            vec![
+                Station { hardware_address: "02:00:00:00:00:01".into(), signal_dbm: -48 },
+                Station { hardware_address: "02:00:00:00:00:05".into(), signal_dbm: -77 },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn routeros_7s_wifi_package_lists_its_clients_in_a_table_of_its_own() {
+        let phone: Vec<u32> = [2, 0, 0, 0, 0, 5].into();
+        let agent = Agent::new([
+            (Oid::new(mib::IF_TYPE).child(&[1]), Value::Integer(mib::ETHERNET)),
+            (Oid::new(mib::IF_TYPE).child(&[2]), Value::Integer(mib::WIFI)),
+            (Oid::new(mib::MTXR_WIFI_REGISTRATION_SIGNAL).child(&[&phone[..], &[2]].concat()), Value::Integer(-61)),
+        ]);
+        let client = serving(agent).await;
+
+        let reading = read(&client).await.unwrap();
+
+        assert_eq!(reading.stations, vec![Station { hardware_address: "02:00:00:00:00:05".into(), signal_dbm: -61 }]);
+    }
+
+    #[tokio::test]
+    async fn a_switch_is_never_asked_for_wifi_clients() {
+        // A switch with no radio that answers a registration table all the same.
+        let tablet: Vec<u32> = TABLET.iter().map(|b| u32::from(*b)).collect();
+        let agent = Agent::new([
+            (Oid::new(mib::IF_TYPE).child(&[1]), Value::Integer(mib::ETHERNET)),
+            (Oid::new(mib::MTXR_WL_RTAB_STRENGTH).child(&[&tablet[..], &[1]].concat()), Value::Integer(-40)),
+        ]);
+        let client = serving(agent).await;
+
+        assert_eq!(read(&client).await.unwrap().stations, vec![]);
     }
 
     #[tokio::test]

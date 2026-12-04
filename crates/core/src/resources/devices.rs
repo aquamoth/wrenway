@@ -46,6 +46,11 @@ pub struct DeviceStatus {
     /// The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the
     /// appliance's ports, the speed that port runs at.
     pub link_speed_mbps: Option<u32>,
+    /// Its Wi-Fi signal, in dBm, as the access point it is on last told, while it is online: where the
+    /// access point lists its Wi-Fi clients over SNMP (as RouterOS does). It is observed, read every
+    /// few minutes; null on a cable, offline, or where the access point doesn't tell.
+    #[schema(example = -62)]
+    pub signal_dbm: Option<i32>,
 }
 
 impl Device {

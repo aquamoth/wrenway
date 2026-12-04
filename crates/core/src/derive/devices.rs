@@ -7,7 +7,7 @@ use crate::{
 
 /// A device as clients see it: its spec (see [`spec`]), and what was observed: it is online while
 /// the HAL sees any of its hardware addresses on the network (`online`), and it is where `wiring`
-/// has it.
+/// has it, with the Wi-Fi signal its access point told while it is online.
 pub fn device(state: &State, seen: &SeenDevice, online: &Online, wiring: &Wiring) -> Device {
     let attachment = wiring.attachments.get(&seen.id);
     Device {
@@ -25,6 +25,7 @@ pub fn device(state: &State, seen: &SeenDevice, online: &Online, wiring: &Wiring
             attachment_point: attachment.map(|a| a.point.clone()),
             separation: attachment.map(|a| a.separation),
             link_speed_mbps: attachment.and_then(|a| a.link_speed_mbps),
+            signal_dbm: attachment.and_then(|a| a.signal_dbm).filter(|_| seen.is_online(online)),
         },
     }
 }
