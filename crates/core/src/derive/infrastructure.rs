@@ -13,8 +13,9 @@ use crate::{
 /// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), whether it is
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
 /// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
-/// and read), each with its role in the plan, and what the plan has it set to by hand. Nothing is
-/// adoptable in this build.
+/// and read), each with its role in the plan, and what the plan has it set to by hand (every step
+/// but its ports by role while those aren't known, none in the Black hole). Nothing is adoptable
+/// in this build.
 pub fn infrastructure_item(
     state: &State,
     seen: &SeenInfrastructure,
@@ -57,7 +58,11 @@ fn item(
                 .get(&seen.id)
                 .map(|ports| ports.iter().map(|p| Port { role: role(p.port), ..port(p) }).collect())
                 .unwrap_or_default(),
-            hand_setup: planned.map(|p| p.hand_setup.clone()),
+            // One whose ports by role aren't known gets every other step, but none in the Black hole.
+            hand_setup: match planned {
+                Some(planned) => Some(planned.hand_setup.clone()),
+                None => (spec(state, seen).group != GroupId::black_hole()).then(|| plan.unwired.clone()),
+            },
         },
     }
 }
@@ -349,6 +354,23 @@ mod tests {
         let spec = spec(&state, &seen(InfrastructureKind::AccessPoint, Some("hall-switch")));
 
         assert_eq!(spec, InfrastructureSpec::of(InfrastructureKind::AccessPoint, intent));
+    }
+
+    #[test]
+    fn one_not_trusted_yet_has_every_hand_setup_step_but_its_ports_by_role_and_one_in_the_black_hole_none() {
+        let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        let item =
+            |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+
+        let steps = item(&state).status.hand_setup.expect("the steps to take before it is trusted");
+        assert_eq!((steps.trunks, steps.mab, steps.untagged), (vec![], vec![], vec![]), "its ports aren't known");
+        assert_eq!(steps.radius_secret.as_deref(), Some("an-example-secret"));
+        assert_eq!((steps.radius_port, steps.disconnect_port), (1812, 3799));
+
+        let intent = InfrastructureIntent { name: "hall-switch".into(), group: GroupId::black_hole(), trusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent);
+        assert_eq!(item(&state).status.hand_setup, None);
     }
 
     #[test]

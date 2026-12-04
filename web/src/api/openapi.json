@@ -4508,7 +4508,7 @@
       },
       "HandSetup": {
         "type": "object",
-        "description": "What a reported switch or access point must be set to, by hand from its own settings page: its\nports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends\nit a RADIUS Disconnect when a device on it moves to another access group.",
+        "description": "What a switch or an access point must be set to, by hand from its own settings page: its\nports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends\nit a RADIUS Disconnect when a device on it moves to another access group. Its ports by role are\nempty while they aren't known.",
         "required": [
           "trunks",
           "vlans",
@@ -4734,7 +4734,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HandSetup",
-                "description": "What a reported switch or access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). Null for anything else, and\nfor one that hasn't told its ports over SNMP yet."
+                "description": "What a switch or an access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). A switch or an access point\nwhose ports by role aren't known (not trusted yet, not read yet, or its way up not known) has\nevery step but those: `trunks`, `mab` and `untagged` empty, and no port with a `role`, so it is\nset up by rule. Null for one in the Black hole, and for anything else."
               },
               {
                 "type": "null"
