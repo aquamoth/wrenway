@@ -78,9 +78,11 @@ pub struct InfrastructureStatus {
     /// over SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's
     /// can't be told.
     pub ports: Vec<Port>,
-    /// What a reported switch or access point must be set to, by hand from its own settings page, for
-    /// the appliance's plan: worked out from its links ([`crate::plan`]). Null for anything else, and
-    /// for one that hasn't told its ports over SNMP yet.
+    /// What a switch or an access point must be set to, by hand from its own settings page, for
+    /// the appliance's plan: worked out from its links ([`crate::plan`]). A switch or an access point
+    /// whose ports by role aren't known (not trusted yet, not read yet, or its way up not known) has
+    /// every step but those: `trunks`, `mab` and `untagged` empty, and no port with a `role`, so it is
+    /// set up by rule. Null for one in the Black hole, and for anything else.
     pub hand_setup: Option<HandSetup>,
 }
 
@@ -126,9 +128,10 @@ pub enum PortRole {
     Untagged,
 }
 
-/// What a reported switch or access point must be set to, by hand from its own settings page: its
+/// What a switch or an access point must be set to, by hand from its own settings page: its
 /// ports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends
-/// it a RADIUS Disconnect when a device on it moves to another access group.
+/// it a RADIUS Disconnect when a device on it moves to another access group. Its ports by role are
+/// empty while they aren't known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct HandSetup {
     /// The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged.
