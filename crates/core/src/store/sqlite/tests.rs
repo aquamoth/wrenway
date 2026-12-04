@@ -62,6 +62,39 @@ fn a_store_opens_from_its_image_as_it_was_and_an_older_one_is_brought_up_to_date
 }
 
 #[test]
+fn the_links_the_owner_once_confirmed_or_set_by_hand_are_dropped_from_the_state_and_every_revision() {
+    // A store at its seventh migration, whose state and revision hold links the owner confirmed or
+    // set by hand (#149), which links no longer are (#160).
+    let mut older = Connection::open_in_memory().unwrap();
+    for migration in &MIGRATIONS[..7] {
+        older.execute_batch(migration).unwrap();
+    }
+    older.pragma_update(None, "user_version", 7).unwrap();
+    let document = r#"{"activated":true,"links":{"by_hand":[[{"item":"appliance","port":4},{"item":"1","port":1}]]}}"#;
+    older.execute("INSERT INTO state (id, document) VALUES (1, ?1)", [document]).unwrap();
+    older
+        .execute(
+            "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, 'root', 'web', 'Activated', ?2)",
+            ["2030-01-01T10:00:00Z", document],
+        )
+        .unwrap();
+    let older = older.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+
+    let store = SqliteStore::from_image(&older).unwrap();
+
+    let documents: Vec<String> = store
+        .db
+        .prepare("SELECT document FROM state UNION ALL SELECT document FROM revisions")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(documents, [r#"{"activated":true}"#, r#"{"activated":true}"#]);
+    assert!(store.state().unwrap().activated, "the rest stays");
+}
+
+#[test]
 fn a_lease_for_a_new_hardware_address_is_a_new_device_first_seen_then() {
     let mut store = SqliteStore::open_in_memory().unwrap();
 

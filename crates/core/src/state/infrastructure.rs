@@ -15,6 +15,21 @@ impl std::fmt::Display for InfrastructureId {
     }
 }
 
+/// A port on an item of infrastructure: an end of a link, a device's attachment point, or what an
+/// anomaly is on.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ItemPort {
+    /// The item, by its id: `appliance` for the appliance itself.
+    #[schema(value_type = String, example = "appliance")]
+    pub item: InfrastructureId,
+    /// The port on it, by the number printed on it (a switch's bridge port number, which small
+    /// switches print); absent where the appliance can't tell which (an inferred switch's, a switch
+    /// that hasn't answered over SNMP, or an access point's Wi-Fi).
+    #[serde(default)]
+    pub port: Option<u32>,
+}
+
 /// What an item of infrastructure is. A scan tells a switch from an access point; the appliance is
 /// one too, and so is an inferred switch, which the appliance works out from what it hears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]

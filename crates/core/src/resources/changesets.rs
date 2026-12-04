@@ -153,8 +153,8 @@ pub enum Difference {
     /// The household's Wi-Fi, which has no id: brought in by the first trusted access point (`before`
     /// is null), changed, or gone again with a rollback (`after` is null).
     Wifi { before: Option<Wifi>, after: Option<Wifi> },
-    /// A link, by its id: one the change brings (`before` is null), changes (confirmed, say), or
-    /// takes away (`after` is null), as a link set by hand takes the place of another.
+    /// A link, by its id: one the change brings (`before` is null), as a switch trusted brings its own,
+    /// changes, or takes away (`after` is null), as a switch moved to the Black hole takes its own.
     Links { id: String, before: Option<Link>, after: Option<Link> },
     /// An anomaly, by its id: one the change brings, changes (accepted, say), or takes away.
     Anomalies { id: String, before: Option<Anomaly>, after: Option<Anomaly> },

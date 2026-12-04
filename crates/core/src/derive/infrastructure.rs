@@ -2,8 +2,8 @@ use crate::{
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     plan::{self, Plan, Reported},
     resources::{
-        Anomaly, AnomalySpec, AnomalyStatus, Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkSpec,
-        LinkStatus, Port,
+        Anomaly, AnomalySpec, AnomalyStatus, Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkStatus,
+        Port,
     },
     state::{GroupId, InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
     wiring::{self, Facts, InferredSwitch, WiredPort, Wiring},
@@ -233,7 +233,6 @@ pub fn wiring(
         devices,
         known: &known,
         readings,
-        links: &state.links,
         asked_radius: &asked_radius,
     })
 }
@@ -245,7 +244,6 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
         .iter()
         .map(|link| Link {
             id: link.id(),
-            spec: LinkSpec { confirmed: link.confirmed },
             status: LinkStatus {
                 ends: link.ends.to_vec(),
                 source: link.source,
@@ -511,7 +509,6 @@ mod tests {
         assert!(inferred.status.online);
         let link = &links(&wiring)[0];
         assert_eq!(link.status.source, LinkSource::SeveralAddresses);
-        assert!(!link.spec.confirmed, "nobody confirmed it");
     }
 
     #[test]
