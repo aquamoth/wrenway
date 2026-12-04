@@ -1,6 +1,5 @@
 // The Network tab: the wiring scheme of the box's ports and what is plugged into them, variant B of
-// prototype/network-wiring (#140), live; and the household Wi-Fi to share (WifiCard), once there is
-// one.
+// prototype/network-wiring (#140), live. The household's Wi-Fi is on the Home tab (WifiTile).
 //
 // The scheme (Scheme.tsx) draws one item large with its nearest neighbours: at first the router,
 // with the Internet above its WAN port and what is on its LAN ports below. A tap on a neighbour
@@ -26,7 +25,6 @@ import { Path } from './Path'
 import type { Reach } from './ReachDot'
 import { Scheme } from './Scheme'
 import { EVERY_DEVICE, index, pathTo, ROUTER, scheme, type Filter, type Node } from './scheme'
-import { WifiCard } from './WifiCard'
 
 const ROUTER_KEY = `item:${ROUTER}`
 
@@ -36,7 +34,6 @@ export function NetworkTab({ go }: TabProps) {
   const links = useLive('links')
   const anomalies = useLive('anomalies')
   const devices = useLive('devices')
-  const wifi = useLive('wifi')?.[0]
   const reached = useReachable()
   const openSheet = useOpenSheet()
   const [filter, setFilter] = useState<Filter>(EVERY_DEVICE)
@@ -80,7 +77,6 @@ export function NetworkTab({ go }: TabProps) {
           />
         </>
       )}
-      {wifi && <WifiCard wifi={wifi} />}
     </div>
   )
 }
