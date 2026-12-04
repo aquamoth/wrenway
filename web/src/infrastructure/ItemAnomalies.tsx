@@ -1,0 +1,59 @@
+// The anomalies of an item of infrastructure, in its sheet (#151): where the network doesn't carry out
+// the router's plan for it, each as a card outlined orange (needing attention, as its item, port or
+// cable is drawn in the scheme), saying why and, where the router can tell, what would fix it, with
+// **Accept**, which accepts it as the household's proper configuration. Accepting closes it: its card
+// goes, and the orange in the scheme with it. An accepted one isn't shown again; a rollback reopens it.
+//
+// An item's anomalies are those on it or on one of its ports; an inferred switch also shows the one
+// on the port it hangs off, which its own cable leaves from. Accept is an outlined pill, as Confirm
+// is: a sheet may hold several. While the page can't reach the router it is grayed out (ui/send.ts),
+// and a tapped Accept shows a spinner until the appliance has answered.
+import { api, type Anomaly, type Infrastructure, type Schemas } from '../api/client'
+import { useLive } from '../api/live'
+import { write } from '../api/write'
+import { blocked, useSend } from '../ui/send'
+import { Spinner } from '../ui/Spinner'
+
+/** The anomalies the owner hasn't accepted that belong in `item`'s sheet. */
+export function anomaliesOf(item: Infrastructure, anomalies: Anomaly[], links: Schemas['Link'][]): Anomaly[] {
+  // The port the item hangs off, where its own cable leaves from.
+  const up = links.find((l) => l.status.ends[1]?.item === item.id)?.status.ends[0]
+  return anomalies.filter(({ spec, status: { on } }) => {
+    if (spec.accepted) return false
+    if (on.item === item.id) return true
+    return item.spec.kind === 'inferred_switch' && !!up && on.item === up.item && on.port != null && on.port === up.port
+  })
+}
+
+export function ItemAnomalies({ item }: { item: Infrastructure }) {
+  const anomalies = anomaliesOf(item, useLive('anomalies') ?? [], useLive('links') ?? [])
+  const { hint, pending, send } = useSend()
+  if (!anomalies.length) return null
+  const accept = (id: string) => write(api.PATCH('/api/v1/anomalies/{id}', { params: { path: { id } }, body: { spec: { accepted: true } } }))
+  return (
+    <ul className="mt-4 space-y-3">
+      {anomalies.map(({ id, status }) => (
+        <li key={id} className="rounded-2xl border border-orange-300 bg-orange-50 p-4">
+          <p id={`why-${id}`} className="font-medium text-orange-950">
+            {status.why}
+          </p>
+          {status.fix && <p className="mt-1 text-sm text-orange-900">{status.fix}</p>}
+          <button
+            type="button"
+            {...blocked(hint)}
+            aria-busy={pending === id || undefined}
+            aria-describedby={`why-${id}`}
+            onClick={(e) => {
+              e.currentTarget.blur()
+              send(id, () => accept(id))
+            }}
+            className="mt-3 flex items-center gap-1.5 rounded-full border border-blue-600 bg-white px-3 py-1 text-sm font-medium text-blue-700 aria-disabled:opacity-40"
+          >
+            Accept
+            {pending === id && <Spinner />}
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}

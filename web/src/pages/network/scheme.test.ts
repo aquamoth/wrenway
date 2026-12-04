@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Device, Infrastructure } from '../../api/client'
+import type { Anomaly, Device, Infrastructure } from '../../api/client'
 import { EVERY_DEVICE, index, pathTo, scheme, type Link, type Node } from './scheme'
 
 // A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
@@ -11,7 +11,7 @@ import { EVERY_DEVICE, index, pathTo, scheme, type Link, type Node } from './sch
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
   id,
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, group: null, ...extra },
-  status: { adoptable: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1 })) },
+  status: { adoptable: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
 })
 const link = (near: [string, number | null], far: [string, number | null], speed?: number, confirmed = false): Link => ({
   id: `${near[0]}:${near[1]}`,
@@ -99,6 +99,21 @@ describe('the scheme’s tree', () => {
     const loop = [link(['1', 5], ['2', 1], undefined, true), link(['2', 2], ['1', 8], undefined, true)]
     const root = scheme(infrastructure, loop, [], EVERY_DEVICE)!
     expect(shape(root).Router).toEqual(['Hall switch', 'Attic AP', 'Shed switch', 'Inferred switch on port 4'])
+  })
+
+  it('marks what an open anomaly is on, to draw it orange: an item, or a port and the cable leaving it', () => {
+    const anomaly = (id: string, on: [string, number | null], accepted = false): Anomaly => ({
+      id,
+      spec: { accepted },
+      status: { kind: on[1] === null ? 'no_group_vlan' : 'shared_port', on: { item: on[0], port: on[1] }, why: 'Why.', fix: null },
+    })
+    const anomalies = [anomaly('no_group_vlan:2', ['2', null]), anomaly('shared_port:1:5', ['1', 5]), anomaly('no_group_vlan:1', ['1', null], true)]
+    const all = index(scheme(infrastructure, links, devices, EVERY_DEVICE, anomalies)!)
+    expect(all.get('item:2')?.node.attention).toBe(true)
+    expect(all.get('item:1')?.node.attention, 'accepted, so closed').toBe(false)
+    expect(all.get('item:1')?.node.ports.filter((p) => p.attention).map((p) => p.port)).toEqual([5])
+    expect(all.get('item:2')?.up?.attach.attention, 'the cable from the hall switch2019s port 5').toBe(true)
+    expect(all.get('device:4')?.up?.attach.attention).toBeFalsy()
   })
 
   it('has no tree until the appliance lists itself', () => {

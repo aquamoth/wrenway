@@ -1,0 +1,67 @@
+//! The anomalies the owner accepted (#151): where the network doesn't carry out the appliance's plan
+//! ([`crate::plan`]), the owner may accept it as the household's proper configuration, which closes
+//! it. That is intent, so it is in a revision; which anomalies there are stays the appliance's to work
+//! out.
+
+use serde::{Deserialize, Serialize};
+
+use super::ItemPort;
+
+/// What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one
+/// of its ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnomalyKind {
+    /// A reported switch or access point with devices on it that doesn't put them on their group's
+    /// VLAN: it has never asked the appliance's RADIUS server, so its devices are on the LAN untagged,
+    /// kept apart by their group subnets only. On the item.
+    NoGroupVlan,
+    /// Several devices share one port of a reported switch (an inferred switch is on it), so the
+    /// switch can't put each on its group's VLAN. On the port.
+    SharedPort,
+}
+
+impl AnomalyKind {
+    /// How an id writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnomalyKind::NoGroupVlan => "no_group_vlan",
+            AnomalyKind::SharedPort => "shared_port",
+        }
+    }
+}
+
+/// Which anomaly it is: its kind, and the item or port it is on. It stays the same while the anomaly
+/// is there, and comes back the same should it come again, so an accepted one stays closed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnomalyKey {
+    pub kind: AnomalyKind,
+    /// The item it is on, with no port, or the port of the item.
+    pub on: ItemPort,
+}
+
+impl AnomalyKey {
+    /// Its id, as clients name it: its kind and what it is on, `shared_port:1:3` (port 3 of item 1),
+    /// `no_group_vlan:1` (item 1).
+    pub fn id(&self) -> String {
+        match self.on.port {
+            Some(port) => format!("{}:{}:{port}", self.kind.as_str(), self.on.item),
+            None => format!("{}:{}", self.kind.as_str(), self.on.item),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::InfrastructureId;
+
+    #[test]
+    fn an_anomalys_id_is_its_kind_and_the_item_or_port_it_is_on() {
+        let on = |port| ItemPort { item: InfrastructureId("1".into()), port };
+
+        assert_eq!(AnomalyKey { kind: AnomalyKind::SharedPort, on: on(Some(3)) }.id(), "shared_port:1:3");
+        assert_eq!(AnomalyKey { kind: AnomalyKind::NoGroupVlan, on: on(None) }.id(), "no_group_vlan:1");
+    }
+}

@@ -78,6 +78,10 @@ pub struct InfrastructureStatus {
     /// over SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's
     /// can't be told.
     pub ports: Vec<Port>,
+    /// What a reported switch or access point must be set to, by hand from its own settings page, for
+    /// the appliance's plan: worked out from its links ([`crate::plan`]). Null for anything else, and
+    /// for one that hasn't told its ports over SNMP yet.
+    pub hand_setup: Option<HandSetup>,
 }
 
 /// One port of an item of infrastructure: what it runs at, and what is on it.
@@ -87,6 +91,8 @@ pub struct Port {
     pub port: u32,
     /// Whether it is the WAN's port (the appliance's only).
     pub wan: bool,
+    /// Whether it is an access point's Wi-Fi rather than a cable's port.
+    pub wifi: bool,
     /// The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the
     /// switch) doesn't tell.
     pub speed_mbps: Option<u32>,
@@ -100,6 +106,54 @@ pub struct Port {
     /// The one device alone on it, by id.
     #[schema(value_type = Option<String>)]
     pub device: Option<DeviceId>,
+    /// What the appliance's plan has it set to, on a reported switch or access point (see `hand_setup`).
+    /// Null on the appliance's own ports, which it sets up itself, and on anything else.
+    pub role: Option<PortRole>,
+}
+
+/// What the appliance's plan has a port of a reported switch or access point set to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PortRole {
+    /// A trunk: the LAN untagged, every group VLAN tagged, no MAC authentication. On a port with a link
+    /// to the appliance, another switch or an access point.
+    Trunk,
+    /// MAC authentication (MAB) against the appliance's RADIUS server, which puts the device on its
+    /// group's VLAN; on an access point's Wi-Fi, a VLAN per client from RADIUS. On every other port.
+    Mab,
+    /// The LAN untagged, with no MAC authentication: on a port with an inferred switch behind it,
+    /// whose devices are kept apart by their group subnets only.
+    Untagged,
+}
+
+/// What a reported switch or access point must be set to, by hand from its own settings page: its
+/// ports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends
+/// it a RADIUS Disconnect when a device on it moves to another access group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct HandSetup {
+    /// The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged.
+    pub trunks: Vec<u32>,
+    /// The group VLANs a trunk carries tagged, every access group's.
+    pub vlans: Vec<u16>,
+    /// The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
+    /// them takes a VLAN per client from RADIUS.
+    pub mab: Vec<u32>,
+    /// The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind.
+    pub untagged: Vec<u32>,
+    /// The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its
+    /// LAN subnet.
+    #[schema(example = "192.168.77.1")]
+    pub radius_server: Option<String>,
+    /// The port the RADIUS server answers on (UDP).
+    #[schema(example = 1812)]
+    pub radius_port: u16,
+    /// The secret it shares with the appliance's RADIUS server. Null until the appliance has picked
+    /// it.
+    pub radius_secret: Option<String>,
+    /// The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be
+    /// turned on.
+    #[schema(example = 3799)]
+    pub disconnect_port: u16,
 }
 
 /// How the appliance's latest check of a switch or an access point went.

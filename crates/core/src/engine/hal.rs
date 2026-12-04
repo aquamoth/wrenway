@@ -83,7 +83,16 @@ impl Engine {
         }
         if let Some(request) = observation.radius.take() {
             log_radius(&request);
+            // The first request from a switch or an access point says it puts devices on their group's
+            // VLAN: clients hear their separation, and its anomaly gone. Later ones change nothing.
+            let first = self.store().seen_infrastructure().is_ok_and(|all| {
+                all.iter().any(|seen| seen.ip_address == request.client && seen.radius_asked.is_none())
+            });
+            let before = if first { self.shown().ok() } else { None };
             self.record_radius(&request);
+            if let (Some(before), Ok(now)) = (before, self.shown()) {
+                self.announce_all(before.changes(now));
+            }
         }
         if observation == Observation::default() {
             return Ok(());

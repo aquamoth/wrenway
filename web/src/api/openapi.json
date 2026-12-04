@@ -191,6 +191,115 @@
         }
       }
     },
+    "/api/v1/anomalies": {
+      "get": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "List the anomalies, accepted or not, kind by kind: each with what it is on, why, and what would\nfix it.",
+        "operationId": "list_anomalies",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnomalyList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/anomalies/{id}": {
+      "get": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "Read one anomaly.",
+        "operationId": "get_anomaly",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The anomaly's id: its kind and the item, or the item's port, it is on",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Anomaly"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "anomalies"
+        ],
+        "summary": "Accept an anomaly as the household's proper configuration (`accepted: true`), which closes it, or\ntake that back (`false`). It stays accepted should it go and come again. It applies at once, and\nevery live subscriber hears the anomalies as they are now.",
+        "operationId": "update_anomaly",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The anomaly's id: its kind and the item, or the item's port, it is on",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnomalyUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The anomaly, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Anomaly"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/changesets": {
       "post": {
         "tags": [
@@ -2337,6 +2446,122 @@
         },
         "additionalProperties": false
       },
+      "Anomaly": {
+        "type": "object",
+        "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may\naccept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.\nSeparation by group subnet behind an inferred switch on the appliance's own port is the plan\nthere, never an anomaly.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Its id: its kind and the item, or the item's port, it is on (`shared_port:1:3`,\n`no_group_vlan:1`). It stays while the anomaly does, and is the same should it come again.",
+            "example": "shared_port:1:3"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/AnomalySpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AnomalyStatus"
+          }
+        }
+      },
+      "AnomalyKind": {
+        "type": "string",
+        "description": "What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one\nof its ports.",
+        "enum": [
+          "no_group_vlan",
+          "shared_port"
+        ]
+      },
+      "AnomalyList": {
+        "type": "object",
+        "description": "Every anomaly the appliance worked out.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Anomaly"
+            }
+          }
+        }
+      },
+      "AnomalySpec": {
+        "type": "object",
+        "description": "What the owner said about an anomaly.",
+        "required": [
+          "accepted"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "description": "Whether the owner accepted it as the household's proper configuration: then it is closed, and\nclients no longer show it. It stays accepted should it go and come again."
+          }
+        }
+      },
+      "AnomalySpecPatch": {
+        "type": "object",
+        "description": "What a client may change of an anomaly (`PATCH /anomalies/{id}`).",
+        "properties": {
+          "accepted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` accepts it, which closes it; `false` takes that back."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnomalyStatus": {
+        "type": "object",
+        "description": "What the appliance worked out about an anomaly. Only the appliance writes it.",
+        "required": [
+          "kind",
+          "on",
+          "why"
+        ],
+        "properties": {
+          "fix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What would fix it, where the appliance can tell.",
+            "example": "Give each its own port."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AnomalyKind"
+          },
+          "on": {
+            "$ref": "#/components/schemas/ItemPort",
+            "description": "The item it is on, with `port` null; or the port of the item it is on."
+          },
+          "why": {
+            "type": "string",
+            "description": "Why, in words for the owner: what the network doesn't carry out, and what that means.",
+            "example": "Several devices share port 3, so they are kept apart by address only."
+          }
+        }
+      },
+      "AnomalyUpdate": {
+        "type": "object",
+        "description": "The body of `PATCH /anomalies/{id}`: the fields of `spec` to change; any left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/AnomalySpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
       "ApiError": {
         "type": "object",
         "description": "What the API answers when it says no: a stable code for programs and a message for people.",
@@ -2533,6 +2758,90 @@
           }
         ],
         "description": "What a client sends on the socket."
+      },
+      "CollectionEvent_Anomaly": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may\naccept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.\nSeparation by group subnet behind an inferred switch on the appliance's own port is the plan\nthere, never an anomaly.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Its id: its kind and the item, or the item's port, it is on (`shared_port:1:3`,\n`no_group_vlan:1`). It stays while the anomaly does, and is the same should it come again.",
+                      "example": "shared_port:1:3"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/AnomalySpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/AnomalyStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported\nswitch that doesn't put devices on their group's VLAN, or several devices sharing one port of a\nreported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may\naccept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.\nSeparation by group subnet behind an inferred switch on the appliance's own port is the plan\nthere, never an anomaly.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Its id: its kind and the item, or the item's port, it is on (`shared_port:1:3`,\n`no_group_vlan:1`). It stays while the anomaly does, and is the same should it come again.",
+                    "example": "shared_port:1:3"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/AnomalySpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/AnomalyStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
       },
       "CollectionEvent_ConfirmWindow": {
         "oneOf": [
@@ -3938,6 +4247,45 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "An anomaly, by its id: one the change brings, changes (accepted, say), or takes away.",
+            "required": [
+              "id",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Anomaly"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "before": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Anomaly"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "anomalies"
+                ]
+              }
+            }
           }
         ],
         "description": "One item a changeset would change, before and after."
@@ -4156,6 +4504,85 @@
         },
         "additionalProperties": false
       },
+      "HandSetup": {
+        "type": "object",
+        "description": "What a reported switch or access point must be set to, by hand from its own settings page: its\nports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends\nit a RADIUS Disconnect when a device on it moves to another access group.",
+        "required": [
+          "trunks",
+          "vlans",
+          "mab",
+          "untagged",
+          "radius_port",
+          "disconnect_port"
+        ],
+        "properties": {
+          "disconnect_port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be\nturned on.",
+            "example": 3799,
+            "minimum": 0
+          },
+          "mab": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among\nthem takes a VLAN per client from RADIUS."
+          },
+          "radius_port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port the RADIUS server answers on (UDP).",
+            "example": 1812,
+            "minimum": 0
+          },
+          "radius_secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The secret it shares with the appliance's RADIUS server. Null until the appliance has picked\nit."
+          },
+          "radius_server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its\nLAN subnet.",
+            "example": "192.168.77.1"
+          },
+          "trunks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged."
+          },
+          "untagged": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind."
+          },
+          "vlans": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The group VLANs a trunk carries tagged, every access group's."
+          }
+        }
+      },
       "Infrastructure": {
         "type": "object",
         "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point a scan found, or an inferred switch the appliance works out from what it\nhears on its ports.",
@@ -4300,6 +4727,17 @@
             ],
             "format": "date-time",
             "description": "When a scan first found a switch or an access point."
+          },
+          "hand_setup": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HandSetup",
+                "description": "What a reported switch or access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). Null for anything else, and\nfor one that hasn't told its ports over SNMP yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "hardware_address": {
             "type": [
@@ -5082,6 +5520,30 @@
                 "$ref": "#/components/schemas/NewLinkSpec"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Accept an anomaly, which closes it, or take that back, as `PATCH /anomalies/{id}` does.",
+            "required": [
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "shared_port:1:3"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_anomaly"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/AnomalySpecPatch"
+              }
+            }
           }
         ],
         "description": "One change in a changeset: what one single write does, with what it names (the path's id) and\nwhat it sends (its body)."
@@ -5100,7 +5562,8 @@
         "description": "One port of an item of infrastructure: what it runs at, and what is on it.",
         "required": [
           "port",
-          "wan"
+          "wan",
+          "wifi"
         ],
         "properties": {
           "both_can_mbps": {
@@ -5132,6 +5595,17 @@
             "description": "Its number, as printed on the item.",
             "minimum": 0
           },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PortRole",
+                "description": "What the appliance's plan has it set to, on a reported switch or access point (see `hand_setup`).\nNull on the appliance's own ports, which it sets up itself, and on anything else."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "speed_mbps": {
             "type": [
               "integer",
@@ -5144,8 +5618,21 @@
           "wan": {
             "type": "boolean",
             "description": "Whether it is the WAN's port (the appliance's only)."
+          },
+          "wifi": {
+            "type": "boolean",
+            "description": "Whether it is an access point's Wi-Fi rather than a cable's port."
           }
         }
+      },
+      "PortRole": {
+        "type": "string",
+        "description": "What the appliance's plan has a port of a reported switch or access point set to.",
+        "enum": [
+          "trunk",
+          "mab",
+          "untagged"
+        ]
       },
       "Preview": {
         "type": "object",
@@ -5892,6 +6379,27 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/CollectionEvent_Anomaly"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "anomalies"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/CollectionEvent_Job"
               },
               {
@@ -6164,6 +6672,7 @@
           "setup",
           "infrastructure",
           "links",
+          "anomalies",
           "jobs",
           "wifi",
           "revert_notice"

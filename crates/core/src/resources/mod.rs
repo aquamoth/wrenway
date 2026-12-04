@@ -3,6 +3,7 @@
 //! send them. One file per resource.
 
 mod accounts;
+mod anomalies;
 mod changesets;
 mod devices;
 mod groups;
@@ -17,13 +18,14 @@ mod wans;
 mod wifi;
 
 pub use accounts::{Account, AccountSpec, AccountStatus};
+pub use anomalies::{Anomaly, AnomalyKind, AnomalySpec, AnomalySpecPatch, AnomalyStatus};
 pub use changesets::{
     AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
     PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};
-pub use infrastructure::{Check, Infrastructure, InfrastructureStatus, Port, Spec as ItemSpec};
+pub use infrastructure::{Check, HandSetup, Infrastructure, InfrastructureStatus, Port, PortRole, Spec as ItemSpec};
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress, ScanResult};
 pub use links::{ItemPort, Link, LinkSource, LinkSpec, LinkSpecPatch, LinkStatus, NewLink, NewLinkSpec, Separation};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};

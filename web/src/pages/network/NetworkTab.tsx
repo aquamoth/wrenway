@@ -7,7 +7,8 @@
 // moves the scheme to it, with what it hangs off above it and the way back to the router on top
 // (Path.tsx); a tap on the item in focus opens its sheet, and a tap on a device the device's. A
 // neighbour's own neighbours fold away (+N) and unfold in place. Filters above it (Filters.tsx) pick
-// which known devices it draws.
+// which known devices it draws. Where the network doesn't carry out the router's plan, an anomaly the
+// owner hasn't accepted draws what it is on orange: an item, a port, the cable leaving that port.
 //
 // What today's list said stays: the Internet, the router and each switch and access point have a dot
 // before their names that says whether they are reachable, live (the Internet while the WAN's lease
@@ -33,6 +34,7 @@ export function NetworkTab({ go }: TabProps) {
   const wan = useLive('wans')?.[0]
   const infrastructure = useLive('infrastructure')
   const links = useLive('links')
+  const anomalies = useLive('anomalies')
   const devices = useLive('devices')
   const wifi = useLive('wifi')?.[0]
   const reached = useReachable()
@@ -41,7 +43,7 @@ export function NetworkTab({ go }: TabProps) {
   const [focusKey, setFocus] = useState(ROUTER_KEY)
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
 
-  const root = useMemo(() => infrastructure && links && devices && scheme(infrastructure, links, devices, filter), [infrastructure, links, devices, filter])
+  const root = useMemo(() => infrastructure && links && devices && scheme(infrastructure, links, devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies])
   const all = useMemo(() => root && index(root), [root])
   // An item that left the scheme (no longer trusted, say) takes the scheme back to the router.
   const focus = all?.get(focusKey) ?? all?.get(ROUTER_KEY)

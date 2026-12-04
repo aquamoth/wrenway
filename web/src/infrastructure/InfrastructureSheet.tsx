@@ -3,12 +3,13 @@
 // Nothing is adoptable in this build, so each is set up by hand from its own settings page (the
 // steps), checked by the router (it reads it over SNMP), and then trusted, which makes it Reported.
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
-// Under that, its links (ItemLinks), and what the router knows of it: its address is where its own
-// settings page is.
+// Under that, its anomalies with Accept (ItemAnomalies), a reported one's hand-setup steps, which open
+// a sheet of their own (HandSetupSheet), its links (ItemLinks), and what the router knows of it: its
+// address is where its own settings page is.
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by hand, so their sheet has only their name, their links, and for an
-// inferred switch what it may be; the router's has a row that shows the Settings tab (`onSettings`).
+// inferred switch what it may be and the anomaly on the port it is on; the router's has a row that shows the Settings tab (`onSettings`).
 //
 // State lives in the controls: while the check runs its button says so, and a check that failed says
 // so in the button's own label. The sheet reads the item live by id, so it follows the appliance.
@@ -19,9 +20,12 @@ import { IN_PLACE, write } from '../api/write'
 import type { SheetProps } from '../ui/sheets'
 import type { Action } from '../ui/ActionBar'
 import { BottomSheet, SLIDE_AWAY } from '../ui/BottomSheet'
+import { useOpenSheet } from '../ui/sheets'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import { ICON, isSetUpByHand } from './InfrastructureRow'
+import { HandSetupSheet } from './HandSetupSheet'
+import { ItemAnomalies } from './ItemAnomalies'
 import { ItemLinks } from './ItemLinks'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
@@ -35,6 +39,7 @@ async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPat
 export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProps & { id: string; onSettings?: () => void }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
   const [checking, setChecking] = useState(false)
+  const openSheet = useOpenSheet()
   if (!item) return null
   if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} />
 
@@ -85,6 +90,13 @@ export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProp
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
       <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">{body}</div>
+      <ItemAnomalies item={item} />
+      {item.spec.trusted && item.status.hand_setup && (
+        <button type="button" onClick={() => openSheet((sheet) => <HandSetupSheet id={item.id} {...sheet} />)} className={`mt-4 ${ROW}`}>
+          <span className="min-w-0 flex-1 font-medium">Hand-setup steps</span>
+          <span className="text-xl text-slate-300" aria-hidden="true">›</span>
+        </button>
+      )}
       <ItemLinks item={item} />
       <Details item={item} />
     </BottomSheet>
@@ -106,9 +118,10 @@ function WorkedOutSheet({ item, open, onClose, onSettings }: SheetProps & { item
       {item.spec.kind === 'inferred_switch' && (
         <p className="mt-4 rounded-2xl bg-white p-4 text-slate-600 shadow-sm">Several devices answer behind this port, and nothing there says what it is: an unmanaged switch, or a computer running virtual machines. Its devices are kept apart by address only.</p>
       )}
+      <ItemAnomalies item={item} />
       <ItemLinks item={item} />
       {onSettings && (
-        <button type="button" onClick={settings} className="mt-6 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50">
+        <button type="button" onClick={settings} className={`mt-6 ${ROW}`}>
           <span className="min-w-0 flex-1 font-medium">Settings</span>
           <span className="text-xl text-slate-300" aria-hidden="true">›</span>
         </button>
@@ -137,3 +150,6 @@ function Details({ item }: { item: Infrastructure }) {
     </Section>
   )
 }
+
+/** A row that opens a sheet of its own. */
+const ROW = 'flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50'

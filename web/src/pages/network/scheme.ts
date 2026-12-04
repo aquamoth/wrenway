@@ -10,10 +10,13 @@
 //   link reaches, a device with no attachment point, as after the box restarted) hangs off the router
 //   with no port, as the core hangs a device no switch learned off the switch nearest the box.
 //
+// **Anomalies** the owner hasn't accepted mark what they are on, to draw it orange: an item, or a
+// port of one, and the cable that leaves that port.
+//
 // The infrastructure drawn is the router, every inferred switch, and every switch and access point the
 // owner trusted, but one in the Black hole: today's Network tab's list. The filter only ever takes out
 // devices (`Filter`): infrastructure always stays.
-import type { Device, Infrastructure, Schemas } from '../../api/client'
+import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
 
 export type Link = Schemas['Link']
 export type Kind = Infrastructure['spec']['kind'] | 'device'
@@ -32,8 +35,10 @@ export type Node = {
   online: boolean
   /** A device's access group, by id. */
   group?: string
-  /** A panel's ports by number, as the appliance lists them, and which is the WAN's. */
-  ports: { port: number; wan: boolean }[]
+  /** A panel's ports by number, as the appliance lists them, which is the WAN's, and which has an open anomaly. */
+  ports: { port: number; wan: boolean; attention?: boolean }[]
+  /** Whether an anomaly the owner hasn't accepted is on it. */
+  attention?: boolean
   /** What hangs off it: by port, in port order, then what is on no port. */
   children: Attach[]
 }
@@ -50,6 +55,8 @@ export type Attach = {
   speed?: number
   /** A link the appliance worked out that nobody confirmed (never a device's cable, which is no link). */
   unconfirmed?: boolean
+  /** Whether an anomaly the owner hasn't accepted is on the parent's port it is on, so on its cable. */
+  attention?: boolean
   /** A device's Wi-Fi signal, in dBm, while it is online, where its access point tells. */
   signal?: number
   item: Node
@@ -79,7 +86,10 @@ export function isDrawn(item: Infrastructure): boolean {
 }
 
 /** The scheme's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
-export function scheme(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter): Node | undefined {
+export function scheme(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter, anomalies: Anomaly[] = []): Node | undefined {
+  const open = anomalies.filter((a) => !a.spec.accepted).map((a) => a.status.on)
+  const onItem = (id: string) => open.some((on) => on.item === id && on.port == null)
+  const onPort = (id: string, port?: number | null) => port != null && open.some((on) => on.item === id && on.port === port)
   const nodes = new Map<string, Node>()
   for (const item of infrastructure.filter(isDrawn)) {
     nodes.set(item.id, {
@@ -89,7 +99,8 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
       name: item.spec.name,
       model: item.status.model ?? undefined,
       online: item.status.online,
-      ports: item.status.ports.map(({ port, wan }) => ({ port, wan })),
+      ports: item.status.ports.map(({ port, wan }) => ({ port, wan, attention: onPort(item.id, port) })),
+      attention: onItem(item.id),
       children: [],
     })
   }
@@ -110,7 +121,7 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
       // A link the tree can't take yet, or at all: to something not drawn, to what already hangs
       // somewhere, or off what isn't placed.
       if (!parent || !child || placed.has(child.id) || !placed.has(parent.id)) continue
-      parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, unconfirmed: !spec.confirmed, item: child })
+      parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, unconfirmed: !spec.confirmed, attention: onPort(parent.id, near.port), item: child })
       placed.add(child.id)
       more = true
     }

@@ -34,9 +34,10 @@
 //! the box) that learned it, but its uplink: behind a link there, it is attached to the item at the
 //! link's far end; on an access point's radio, to the access point; with others there that no link
 //! leads to, to the inferred switch on that port (source `several_addresses`); alone there, to the
-//! port itself. A device no switch learned is attached to the root. Its separation is weak in each
-//! case: it is on the LAN untagged behind a switch. (Its group VLAN, which would make it strong, comes
-//! with the plan.)
+//! port itself. A device no switch learned is attached to the root. Its separation is weak, since it is
+//! on the LAN untagged behind a switch, but alone on a port of a switch, or on the Wi-Fi of an access
+//! point, that has asked the appliance's RADIUS server (`asked_radius`): the plan has MAB there, or a
+//! VLAN per Wi-Fi client, so it is on its group's VLAN, strongly separated.
 //!
 //! **A Wi-Fi client an access point lists** with its signal ([`ItemReading::stations`], #155) is on
 //! that access point's Wi-Fi, with that signal, whatever the forwarding tables say: the access point
@@ -60,7 +61,8 @@
 //! an access point the appliance knows counts: one set by hand to an item no longer reported is left
 //! out.
 //!
-//! A later slice adds the plan.
+//! What each reported switch must be set to, and where the network doesn't carry that out, is worked
+//! out from the wiring by the plan ([`crate::plan`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,6 +103,9 @@ pub struct Facts<'a> {
     pub readings: &'a Readings,
     /// The links the owner confirmed, and those set by hand.
     pub links: &'a LinkIntent,
+    /// The reported switches and access points that put devices on their group's VLAN: those that
+    /// have asked the appliance's RADIUS server (MAB, or a VLAN per Wi-Fi client), by id.
+    pub asked_radius: &'a BTreeSet<InfrastructureId>,
 }
 
 /// How the network is cabled, as far as the appliance can tell.
@@ -141,6 +146,8 @@ pub struct WiredPort {
     pub port: u32,
     /// Whether it is the WAN's (the box's only).
     pub wan: bool,
+    /// Whether it is an access point's Wi-Fi rather than a cable's port.
+    pub wifi: bool,
     /// The speed it runs at now, in Mbit/s.
     pub speed_mbps: Option<u32>,
     /// The fastest speed it and the far end both advertise, in Mbit/s, where it tells (the box's own
@@ -242,8 +249,15 @@ pub fn wire(facts: Facts) -> Wiring {
         let speed = facts.speeds.get(&port);
         let speed_mbps = speed.and_then(|s| s.speed_mbps);
         let both_can_mbps = speed.and_then(both_can);
-        let mut box_port =
-            WiredPort { port, wan: Some(port) == facts.wan, speed_mbps, both_can_mbps, link: None, device: None };
+        let mut box_port = WiredPort {
+            port,
+            wan: Some(port) == facts.wan,
+            wifi: false,
+            speed_mbps,
+            both_can_mbps,
+            link: None,
+            device: None,
+        };
         let here = ItemPort { item: appliance(), port: Some(port) };
         let everyone = match box_port.wan {
             true => BTreeSet::new(),
@@ -320,7 +334,15 @@ pub fn wire(facts: Facts) -> Wiring {
 
 /// A reported item's port as its reading has it, with nothing on it yet.
 fn unlinked(p: &crate::readings::ReadPort) -> WiredPort {
-    WiredPort { port: p.port, wan: false, speed_mbps: p.speed_mbps, both_can_mbps: None, link: None, device: None }
+    WiredPort {
+        port: p.port,
+        wan: false,
+        wifi: p.wifi,
+        speed_mbps: p.speed_mbps,
+        both_can_mbps: None,
+        link: None,
+        device: None,
+    }
 }
 
 /// The port of the box, or of a reported item, at `end`, where the wiring has it.
@@ -578,8 +600,12 @@ impl Tree {
                 Some((id, station.signal_dbm))
             });
             if let (Someone::Device(device), Some((id, signal))) = (someone, station) {
-                let attachment =
-                    Attachment { signal_dbm: Some(signal), ..weakly(ItemPort { item: id.clone(), port: None }, None) };
+                let attachment = Attachment {
+                    signal_dbm: Some(signal),
+                    // A VLAN per Wi-Fi client, from RADIUS, once the access point asks for them.
+                    separation: on_vlans(facts, id),
+                    ..weakly(ItemPort { item: id.clone(), port: None }, None)
+                };
                 wiring.attachments.insert(device.clone(), attachment);
                 continue;
             }
@@ -609,6 +635,7 @@ impl Tree {
             let ports = reading.ports.iter().map(|p| WiredPort {
                 port: p.port,
                 wan: false,
+                wifi: p.wifi,
                 speed_mbps: p.speed_mbps,
                 both_can_mbps: None,
                 link: match Some(p.port) == self.up_port(id) {
@@ -627,8 +654,16 @@ impl Tree {
                     wiring.attachments.insert(device, weakly(ItemPort { item: child.clone(), port: None }, None));
                 }
             } else if on_wifi {
+                // A VLAN per Wi-Fi client, from RADIUS, once the access point asks for them.
+                let separation = on_vlans(facts, &id);
                 for device in devices {
-                    wiring.attachments.insert(device, weakly(ItemPort { item: id.clone(), port: None }, None));
+                    let attachment = Attachment {
+                        point: ItemPort { item: id.clone(), port: None },
+                        separation,
+                        link_speed_mbps: None,
+                        signal_dbm: None,
+                    };
+                    wiring.attachments.insert(device, attachment);
                 }
             } else if here.len() > 1 {
                 let inferred = inferred_id(&id, on);
@@ -651,9 +686,13 @@ impl Tree {
                     port.link = Some(inferred);
                 }
             } else {
+                // Its port gets MAB, which puts it on its group's VLAN once the switch asks.
+                let separation = on_vlans(facts, &id);
                 for device in devices {
                     let point = ItemPort { item: id.clone(), port: Some(on) };
-                    wiring.attachments.insert(device.clone(), weakly(point, speed(&id, Some(on))));
+                    let attachment =
+                        Attachment { point, separation, link_speed_mbps: speed(&id, Some(on)), signal_dbm: None };
+                    wiring.attachments.insert(device.clone(), attachment);
                     if let Some(port) = items.get_mut(&id).and_then(|ports| ports.iter_mut().find(|p| p.port == on)) {
                         port.device = Some(device);
                     }
@@ -669,6 +708,13 @@ impl Tree {
         }
         wiring.items.extend(items);
     }
+}
+
+/// How strongly a device alone on a port of the reported `id`, or on its Wi-Fi, is kept apart: strongly
+/// once `id` has asked the appliance's RADIUS server, which puts it on its group's VLAN; until then it
+/// is on the LAN untagged.
+fn on_vlans(facts: &Facts, id: &InfrastructureId) -> Separation {
+    if facts.asked_radius.contains(id) { Separation::Strong } else { Separation::Weak }
 }
 
 fn reading_of<'a>(facts: &Facts<'a>, id: &InfrastructureId) -> Option<&'a ItemReading> {
@@ -730,6 +776,7 @@ mod tests {
             known,
             readings: &Readings::new(),
             links: &LinkIntent::default(),
+            asked_radius: &BTreeSet::new(),
         })
     }
 
@@ -752,6 +799,7 @@ mod tests {
             known: &[],
             readings: &Readings::new(),
             links: &LinkIntent::default(),
+            asked_radius: &BTreeSet::new(),
         });
 
         assert_eq!(
@@ -768,6 +816,7 @@ mod tests {
             &WiredPort {
                 port: 2,
                 wan: false,
+                wifi: false,
                 speed_mbps: Some(1000),
                 both_can_mbps: Some(1000),
                 link: None,
@@ -931,6 +980,7 @@ mod tests {
             known: &[],
             readings: &Readings::new(),
             links: &LinkIntent::default(),
+            asked_radius: &BTreeSet::new(),
         });
 
         assert_eq!((wiring.links[0].speed_mbps, wiring.links[0].both_can_mbps), (Some(100), Some(1000)));
@@ -1015,6 +1065,7 @@ mod tests {
             known: &known,
             readings: &readings,
             links: &LinkIntent::default(),
+            asked_radius: &BTreeSet::new(),
         })
     }
 
@@ -1269,11 +1320,69 @@ mod tests {
         assert_eq!(item_port(&wiring, &hall(), 5).device, Some(DeviceId("2".into())));
         assert_eq!(
             item_port(&wiring, &hall(), 1),
-            &WiredPort { port: 1, wan: false, speed_mbps: Some(1000), both_can_mbps: None, link: None, device: None }
+            &WiredPort {
+                port: 1,
+                wan: false,
+                wifi: false,
+                speed_mbps: Some(1000),
+                both_can_mbps: None,
+                link: None,
+                device: None
+            }
         );
         assert_eq!(wiring.links.len(), 1, "a device is no item of infrastructure: no link");
     }
 
+    #[test]
+    fn behind_a_switch_or_access_point_that_asked_radius_a_device_alone_on_a_port_or_on_its_wifi_is_strongly_separated()
+    {
+        // The hall switch on the box's port 3 asked the appliance's RADIUS server: the laptop alone on
+        // its port 5 is on its group's VLAN. The tablet and the printer share its port 6, behind an
+        // unmanaged switch, which gets no MAB. The attic access point on its port 4 asked too: the
+        // phone on its Wi-Fi is on its group's VLAN.
+        use crate::readings::ReadPort;
+        const PRINTER: &str = "02:00:00:00:00:03";
+        let hall_reading = reading(
+            8,
+            &[(THE_APPLIANCE, 8), (LAPTOP, 5), (TABLET, 6), (PRINTER, 6), (ATTIC_AP, 4), (PHONE, 4)],
+            &[(4, ATTIC_AP, 1)],
+        );
+        let mut attic_reading = reading(1, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[(1, HALL_SWITCH, 4)]);
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
+        let heard: Vec<HeardAddress> = [HALL_SWITCH, ATTIC_AP, LAPTOP, TABLET, PRINTER, PHONE]
+            .iter()
+            .map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 })
+            .collect();
+        let devices = [device("1", &[TABLET]), device("2", &[LAPTOP]), device("3", &[PRINTER]), device("5", &[PHONE])];
+        let known = [(hall(), HALL_SWITCH.to_string()), (attic(), ATTIC_AP.to_string())];
+        let readings: Readings = [(hall(), hall_reading), (attic(), attic_reading)].into_iter().collect();
+        let wired = |asked_radius: &BTreeSet<InfrastructureId>| {
+            wire(Facts {
+                ports: &[1, 2, 3, 4],
+                wan: Some(1),
+                heard: &heard,
+                speeds: &BTreeMap::new(),
+                devices: &devices,
+                known: &known,
+                readings: &readings,
+                links: &LinkIntent::default(),
+                asked_radius,
+            })
+        };
+        let separation = |wiring: &Wiring, id: &str| wiring.attachments[&DeviceId(id.into())].separation;
+
+        let asked = wired(&BTreeSet::from([hall(), attic()]));
+        assert_eq!(separation(&asked, "2"), Separation::Strong, "alone on a port, so on its VLAN by MAB");
+        assert_eq!(separation(&asked, "5"), Separation::Strong, "on Wi-Fi, a VLAN per client from RADIUS");
+        assert_eq!(separation(&asked, "1"), Separation::Weak, "behind an unmanaged switch");
+        assert_eq!(separation(&asked, "3"), Separation::Weak, "behind an unmanaged switch");
+        assert!(item_port(&asked, &attic(), 2).wifi, "the access point's radio");
+
+        let not_yet = wired(&BTreeSet::new());
+        for id in ["1", "2", "3", "5"] {
+            assert_eq!(separation(&not_yet, id), Separation::Weak, "on the LAN untagged until it asks");
+        }
+    }
     #[test]
     fn a_device_no_reported_switch_learned_is_on_the_switch_nearest_the_box() {
         // Its entry aged out of the hall switch's forwarding table.
@@ -1311,6 +1420,7 @@ mod tests {
             known: &known,
             readings: &readings,
             links,
+            asked_radius: &BTreeSet::new(),
         })
     }
 
@@ -1405,6 +1515,7 @@ mod tests {
                 known: &known,
                 readings: &readings,
                 links,
+                asked_radius: &BTreeSet::new(),
             })
         };
         assert_eq!(wired(&LinkIntent::default()).trunks(), Vec::<u32>::new());

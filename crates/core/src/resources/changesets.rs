@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Device, Group, Infrastructure, Link, Moment, Revision, RevisionId, Schedule, Wan, WanId, Wifi};
+use super::{Anomaly, Device, Group, Infrastructure, Link, Moment, Revision, RevisionId, Schedule, Wan, WanId, Wifi};
 use crate::{
     changeset::Operation,
     state::{DeviceId, GroupId, InfrastructureId, ScheduleId},
@@ -156,6 +156,8 @@ pub enum Difference {
     /// A link, by its id: one the change brings (`before` is null), changes (confirmed, say), or
     /// takes away (`after` is null), as a link set by hand takes the place of another.
     Links { id: String, before: Option<Link>, after: Option<Link> },
+    /// An anomaly, by its id: one the change brings, changes (accepted, say), or takes away.
+    Anomalies { id: String, before: Option<Anomaly>, after: Option<Anomaly> },
 }
 
 /// A reason a change is risky: something it may cut off from the appliance's management.

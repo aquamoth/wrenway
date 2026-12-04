@@ -100,10 +100,11 @@ use crate::{
     recovery::{self, Hearing},
     refusal::Refusal,
     resources::{
-        Account, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow, Device, Group, Infrastructure,
-        InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Link, LinkSpecPatch, NewLinkSpec, Preview,
-        PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId,
-        RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId, Wifi,
+        Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow,
+        Device, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Link,
+        LinkSpecPatch, NewLinkSpec, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice,
+        RevertNoticeStatus, Revision, RevisionId, RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId,
+        Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -154,6 +155,8 @@ pub enum Changed {
     Infrastructures(Vec<Infrastructure>),
     /// Every link, as they are now: whenever any came, went or changed.
     Links(Vec<Link>),
+    /// Every anomaly, as they are now: whenever any came, went or changed (accepted, say).
+    Anomalies(Vec<Anomaly>),
     /// A job as it is now: it started, went on, or ended.
     Job(Job),
     /// The household's Wi-Fi as it is now: people changed it, the first trusted access point brought
@@ -455,13 +458,14 @@ impl Engine {
 }
 
 /// What clients see of what the appliance observes, worked out at once: every device, item of
-/// infrastructure and link. Comparing two tells clients what an observation, or a change, did to
+/// infrastructure, link and anomaly. Comparing two tells clients what an observation, or a change, did to
 /// them ([`Shown::changes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Shown {
     devices: Vec<Device>,
     infrastructure: Vec<Infrastructure>,
     links: Vec<Link>,
+    anomalies: Vec<Anomaly>,
 }
 
 impl Shown {
@@ -479,12 +483,13 @@ impl Shown {
             devices: derive::devices(state, seen, online, &wiring),
             infrastructure: derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some()),
             links: derive::links(&wiring),
+            anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring)),
         }
     }
 
     /// What clients must hear for what changed from `self` to `now`: each device and item of
     /// infrastructure that isn't as it was, or all of them when one is gone, so that clients drop
-    /// it; and every link when any isn't as it was.
+    /// it; and every link when any isn't as it was, as every anomaly.
     fn changes(&self, now: Shown) -> Vec<Changed> {
         let mut changed = Vec::new();
         if self.devices.iter().any(|d| !now.devices.iter().any(|n| n.id == d.id)) {
@@ -504,6 +509,9 @@ impl Shown {
         }
         if self.links != now.links {
             changed.push(Changed::Links(now.links));
+        }
+        if self.anomalies != now.anomalies {
+            changed.push(Changed::Anomalies(now.anomalies));
         }
         changed
     }

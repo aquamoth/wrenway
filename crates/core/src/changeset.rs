@@ -24,11 +24,11 @@ use crate::{
     derive, group_addressing,
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     refusal::Refusal,
-    resources::{Difference, LinkSpecPatch, NewLinkSpec, RevisionId, Wan, WanId},
+    resources::{AnomalySpecPatch, Difference, LinkSpecPatch, NewLinkSpec, RevisionId, Wan, WanId},
     state::{
-        DeviceId, DeviceSpecPatch, Ends, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch, ItemPort,
-        Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec,
-        WifiSpecPatch, links_clash,
+        AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, Ends, GroupId, GroupSpecPatch, InfrastructureId,
+        InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State,
+        WanSpecPatch, WifiSpec, WifiSpecPatch, links_clash,
     },
 };
 
@@ -94,6 +94,12 @@ pub enum Operation {
     },
     /// Set a link by hand, as `POST /links` does: it wins over what the appliance works out.
     CreateLink { spec: NewLinkSpec },
+    /// Accept an anomaly, which closes it, or take that back, as `PATCH /anomalies/{id}` does.
+    UpdateAnomaly {
+        #[schema(example = "shared_port:1:3")]
+        id: String,
+        spec: AnomalySpecPatch,
+    },
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
@@ -299,6 +305,24 @@ impl Operation {
                 after.links.by_hand.push(ends.clone());
                 format!("Set the link {} by hand", between(state, context, ends))
             }
+            Operation::UpdateAnomaly { id, spec: patch } => {
+                let readings = context.readings.cloned().unwrap_or_default();
+                let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
+                let plan = derive::plan(state, context.infrastructure, &wiring);
+                let anomaly = plan.anomalies.iter().find(|a| a.key.id() == *id).ok_or_else(|| no_anomaly(id))?;
+                let what = anomaly_said(state, context, &anomaly.key);
+                match patch.accepted {
+                    Some(true) if !anomaly.accepted => {
+                        after.accepted_anomalies.push(anomaly.key.clone());
+                        format!("Accepted that {what}")
+                    }
+                    Some(false) if anomaly.accepted => {
+                        after.accepted_anomalies.retain(|key| *key != anomaly.key);
+                        format!("Took back accepting that {what}")
+                    }
+                    _ => return Ok(None),
+                }
+            }
         };
         Ok(Some(Made { state: after, summary }))
     }
@@ -321,11 +345,11 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
     Ok((after != *state).then(|| Made { state: after, summary: summaries.join("; ") }))
 }
 
-/// Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link,
-/// that differs from `before` to `after`, as clients would see it then: what people set, and what the
+/// Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link and
+/// anomaly, that differs from `before` to `after`, as clients would see it then: what people set, and what the
 /// appliance works out from it at `context.now`, with what it observes (`online`) as it is now. In the
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
-/// Wi-Fi, the links.
+/// Wi-Fi, the links, the anomalies.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks, readings } = *context;
     let readings = readings.cloned().unwrap_or_default();
@@ -366,21 +390,35 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     if wifi.0 != wifi.1 {
         diff.push(Difference::Wifi { before: wifi.0, after: wifi.1 });
     }
-    // Links come and go, so each id in either is compared.
-    let (links_before, links_after) = (derive::links(&wiring_before), derive::links(&wiring_after));
-    let mut ids: Vec<&String> = Vec::new();
-    for id in links_before.iter().chain(&links_after).map(|link| &link.id) {
-        if ids.contains(&id) {
-            continue;
-        }
-        ids.push(id);
-        let find = |links: &[crate::resources::Link]| links.iter().find(|link| link.id == *id).cloned();
-        let (before, after) = (find(&links_before), find(&links_after));
-        if before != after {
-            diff.push(Difference::Links { id: id.clone(), before, after });
+    // Links and anomalies come and go, so each id in either is compared.
+    let links = come_and_go(derive::links(&wiring_before), derive::links(&wiring_after), |link| &link.id);
+    diff.extend(links.map(|(id, before, after)| Difference::Links { id, before, after }));
+    let anomalies = |state, wiring| derive::anomalies(&derive::plan(state, context.infrastructure, wiring));
+    let anomalies =
+        come_and_go(anomalies(before, &wiring_before), anomalies(after, &wiring_after), |anomaly| &anomaly.id);
+    diff.extend(anomalies.map(|(id, before, after)| Difference::Anomalies { id, before, after }));
+    diff
+}
+
+/// Each item, by its id (`id`), in `before` or `after` or both, that differs from one to the other: as
+/// it was (`None` where it came with the change) and as it is (`None` where it went), in the order
+/// they are listed.
+fn come_and_go<T: Clone + PartialEq>(
+    before: Vec<T>,
+    after: Vec<T>,
+    id: impl Fn(&T) -> &String,
+) -> impl Iterator<Item = (String, Option<T>, Option<T>)> {
+    let mut ids: Vec<String> = Vec::new();
+    for item in before.iter().chain(&after) {
+        if !ids.contains(id(item)) {
+            ids.push(id(item).clone());
         }
     }
-    diff
+    ids.into_iter().filter_map(move |key| {
+        let find = |items: &[T]| items.iter().find(|item| *id(item) == key).cloned();
+        let (was, now) = (find(&before), find(&after));
+        (was != now).then_some((key, was, now))
+    })
 }
 
 /// Each item of `after` that differs from the item with its id (`id`) in `before`, with that one.
@@ -441,6 +479,8 @@ enum Touched {
     Wifi,
     /// The links the owner confirmed or set by hand: a link set by hand takes the place of others.
     Links,
+    /// The anomalies the owner accepted.
+    Anomalies,
 }
 
 impl Operation {
@@ -456,6 +496,7 @@ impl Operation {
             Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
             Operation::UpdateWifi { .. } => Touched::Wifi,
             Operation::UpdateLink { .. } | Operation::CreateLink { .. } => Touched::Links,
+            Operation::UpdateAnomaly { .. } => Touched::Anomalies,
         }
     }
 }
@@ -475,6 +516,7 @@ impl Touched {
             Touched::Infrastructure(id) => a.infrastructure.get(id) == b.infrastructure.get(id),
             Touched::Wifi => a.wifi == b.wifi,
             Touched::Links => a.links == b.links,
+            Touched::Anomalies => a.accepted_anomalies == b.accepted_anomalies,
         }
     }
 
@@ -489,6 +531,7 @@ impl Touched {
             Touched::Infrastructure(id) => format!("switch or access point {id}"),
             Touched::Wifi => "the Wi-Fi".into(),
             Touched::Links => "the links".into(),
+            Touched::Anomalies => "the anomalies".into(),
         }
     }
 }
@@ -534,6 +577,20 @@ pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
 
 pub(crate) fn no_link(id: &str) -> Refusal {
     Refusal::not_found("no_such_link", format!("There is no link {id}."))
+}
+
+pub(crate) fn no_anomaly(id: &str) -> Refusal {
+    Refusal::not_found("no_such_anomaly", format!("There is no anomaly {id}."))
+}
+
+/// What an anomaly says, as a summary names it after "Accepted that": `several devices share port 3
+/// of switch "hall-switch"`.
+fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
+    let on = end_name(state, context, &key.on);
+    match key.kind {
+        AnomalyKind::NoGroupVlan => format!("{on} doesn't put devices on their group's VLAN"),
+        AnomalyKind::SharedPort => format!("several devices share {on}"),
+    }
 }
 
 /// A link's ends as a summary names them: `from port 3 of the router to port 8 of switch

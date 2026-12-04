@@ -99,6 +99,7 @@ export type Block = Schemas['Block']
 export type Day = Schemas['Day']
 export type OverrideKind = Schemas['OverrideKind']
 export type Infrastructure = Schemas['Infrastructure']
+export type Anomaly = Schemas['Anomaly']
 export type Job = Schemas['Job']
 export type Wifi = Schemas['Wifi']
 

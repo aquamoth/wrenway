@@ -1,6 +1,6 @@
 // The wiring scheme on the Network tab, drawn from its layout (layout.ts) at the width it is given:
 // the cables underneath, each as thick as the speed it runs at (Wi-Fi dotted, a link the appliance
-// worked out that nobody confirmed dashed), and over them every item as a list, so each is a control
+// worked out that nobody confirmed dashed, one leaving a port with an open anomaly orange), and over them every item as a list, so each is a control
 // of its own:
 //
 // - the Internet, above the router, and every switch and access point, each with the dot that says
@@ -23,7 +23,7 @@ import { FOLD, INTERNET, LABEL, layout, type Cable, type Placed } from './layout
 import { ReachDot, type Reach } from './ReachDot'
 import { SignalBadge } from './SignalBadge'
 import type { Attach, Node } from './scheme'
-import { cableWidth } from './shapes'
+import { ATTENTION, cableWidth } from './shapes'
 
 export type SchemeProps = {
   focus: Node
@@ -69,7 +69,7 @@ export function Scheme(props: SchemeProps) {
 function CableLine({ cable }: { cable: Cable }) {
   const { attach } = cable
   const wifi = !!attach?.wifi
-  const stroke = cable.from === 'internet' ? '#3b82f6' : wifi ? '#38bdf8' : '#94a3b8'
+  const stroke = attach?.attention ? ATTENTION : cable.from === 'internet' ? '#3b82f6' : wifi ? '#38bdf8' : '#94a3b8'
   return (
     <polyline
       points={cable.points.map((p) => `${p.x},${p.y}`).join(' ')}

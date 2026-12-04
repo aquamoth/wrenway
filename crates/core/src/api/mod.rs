@@ -23,6 +23,7 @@
 //! (`into_make_service_with_connect_info::<SocketAddr>()`), as [`crate::web::serve`] does.
 
 mod accounts;
+mod anomalies;
 mod caller;
 mod changesets;
 mod deadline;
@@ -113,6 +114,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(schedules::routes())
         .merge(infrastructure::routes())
         .merge(links::routes())
+        .merge(anomalies::routes())
         .merge(jobs::routes())
         .merge(wifi::routes())
         .merge(events::routes())
