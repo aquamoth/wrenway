@@ -24,10 +24,11 @@ use crate::{
     derive, group_addressing,
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     refusal::Refusal,
-    resources::{Difference, RevisionId, Wan, WanId},
+    resources::{Difference, LinkSpecPatch, NewLinkSpec, RevisionId, Wan, WanId},
     state::{
-        DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch, Override,
-        OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
+        DeviceId, DeviceSpecPatch, Ends, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch, ItemPort,
+        Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec,
+        WifiSpecPatch, links_clash,
     },
 };
 
@@ -84,6 +85,15 @@ pub enum Operation {
     },
     /// Change the household's Wi-Fi, as `PATCH /wifi` does.
     UpdateWifi { spec: WifiSpecPatch },
+    /// Confirm a link the appliance worked out, or take the confirmation back, as
+    /// `PATCH /links/{id}` does.
+    UpdateLink {
+        #[schema(example = "appliance:3")]
+        id: String,
+        spec: LinkSpecPatch,
+    },
+    /// Set a link by hand, as `POST /links` does: it wins over what the appliance works out.
+    CreateLink { spec: NewLinkSpec },
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
@@ -249,6 +259,46 @@ impl Operation {
                 after.wifi = Some(spec);
                 summary
             }
+            Operation::UpdateLink { id, spec: patch } => {
+                let readings = context.readings.cloned().unwrap_or_default();
+                let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
+                let link = wiring.links.iter().find(|link| link.id() == *id).ok_or_else(|| no_link(id))?;
+                let between = between(state, context, &link.ends);
+                match patch.confirmed {
+                    Some(true) if !link.confirmed => {
+                        after.links.confirmed.push(link.ends.clone());
+                        format!("Confirmed the link {between}")
+                    }
+                    Some(false) if state.links.by_hand.contains(&link.ends) => {
+                        return Err(Refusal::invalid(
+                            "set_by_hand",
+                            "A link set by hand stays confirmed: set another one by hand, or roll back.",
+                        ));
+                    }
+                    Some(false) if link.confirmed => {
+                        after.links.confirmed.retain(|ends| *ends != link.ends);
+                        format!("Took back the confirmation of the link {between}")
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            Operation::CreateLink { spec } => {
+                let ends = &spec.ends;
+                for end in ends {
+                    check_link_end(state, context, end)?;
+                }
+                if ends[0].item == ends[1].item {
+                    return Err(Refusal::invalid("invalid_link", "A link runs between two items, not within one."));
+                }
+                if state.links.by_hand.contains(ends) {
+                    return Ok(None);
+                }
+                // What it takes the place of goes, so no two links set by hand ever clash.
+                after.links.by_hand.retain(|other| !links_clash(other, ends));
+                after.links.confirmed.retain(|other| !links_clash(other, ends));
+                after.links.by_hand.push(ends.clone());
+                format!("Set the link {} by hand", between(state, context, ends))
+            }
         };
         Ok(Some(Made { state: after, summary }))
     }
@@ -271,10 +321,11 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
     Ok((after != *state).then(|| Made { state: after, summary: summaries.join("; ") }))
 }
 
-/// Every device, access group, WAN, schedule, switch and access point, and the Wi-Fi, that differs
-/// from `before` to `after`, as clients would see it then: what people set, and what the appliance
-/// works out from it at `context.now`, with what it observes (`online`) as it is now. In the order the
-/// API lists them: devices, access groups, WANs, schedules, switches and access points, the Wi-Fi.
+/// Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link,
+/// that differs from `before` to `after`, as clients would see it then: what people set, and what the
+/// appliance works out from it at `context.now`, with what it observes (`online`) as it is now. In the
+/// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
+/// Wi-Fi, the links.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks, readings } = *context;
     let readings = readings.cloned().unwrap_or_default();
@@ -314,6 +365,20 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let wifi = (derive::wifi(before, context.infrastructure), derive::wifi(after, context.infrastructure));
     if wifi.0 != wifi.1 {
         diff.push(Difference::Wifi { before: wifi.0, after: wifi.1 });
+    }
+    // Links come and go, so each id in either is compared.
+    let (links_before, links_after) = (derive::links(&wiring_before), derive::links(&wiring_after));
+    let mut ids: Vec<&String> = Vec::new();
+    for id in links_before.iter().chain(&links_after).map(|link| &link.id) {
+        if ids.contains(&id) {
+            continue;
+        }
+        ids.push(id);
+        let find = |links: &[crate::resources::Link]| links.iter().find(|link| link.id == *id).cloned();
+        let (before, after) = (find(&links_before), find(&links_after));
+        if before != after {
+            diff.push(Difference::Links { id: id.clone(), before, after });
+        }
     }
     diff
 }
@@ -374,6 +439,8 @@ enum Touched {
     ScheduleIds,
     Infrastructure(InfrastructureId),
     Wifi,
+    /// The links the owner confirmed or set by hand: a link set by hand takes the place of others.
+    Links,
 }
 
 impl Operation {
@@ -388,6 +455,7 @@ impl Operation {
             | Operation::OverrideBlock { id, .. } => Touched::Schedule(id.clone()),
             Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
             Operation::UpdateWifi { .. } => Touched::Wifi,
+            Operation::UpdateLink { .. } | Operation::CreateLink { .. } => Touched::Links,
         }
     }
 }
@@ -406,6 +474,7 @@ impl Touched {
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
             Touched::Infrastructure(id) => a.infrastructure.get(id) == b.infrastructure.get(id),
             Touched::Wifi => a.wifi == b.wifi,
+            Touched::Links => a.links == b.links,
         }
     }
 
@@ -419,6 +488,7 @@ impl Touched {
             Touched::ScheduleIds => "the schedules".into(),
             Touched::Infrastructure(id) => format!("switch or access point {id}"),
             Touched::Wifi => "the Wi-Fi".into(),
+            Touched::Links => "the links".into(),
         }
     }
 }
@@ -460,6 +530,86 @@ pub(crate) fn not_set_up_by_hand(id: &InfrastructureId) -> Option<Refusal> {
 
 pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
     Refusal::not_found("no_such_infrastructure", format!("There is no item of infrastructure {id}."))
+}
+
+pub(crate) fn no_link(id: &str) -> Refusal {
+    Refusal::not_found("no_such_link", format!("There is no link {id}."))
+}
+
+/// A link's ends as a summary names them: `from port 3 of the router to port 8 of switch
+/// "hall-switch"`.
+fn between(state: &State, context: &Context, ends: &Ends) -> String {
+    let [near, far] = ends;
+    format!("from {} to {}", end_name(state, context, near), end_name(state, context, far))
+}
+
+/// One end of a link as a summary names it: `port 3 of the router`, `access point "attic-ap"`.
+fn end_name(state: &State, context: &Context, end: &ItemPort) -> String {
+    let item = match context.infrastructure.iter().find(|seen| seen.id == end.item) {
+        _ if end.item == crate::wiring::appliance() => "the router".to_string(),
+        Some(seen) => {
+            let spec = derive::infrastructure_spec(state, seen);
+            format!("{} \"{}\"", spec.kind.word(), spec.name)
+        }
+        None if end.item.0.starts_with("inferred-") => "an inferred switch".into(),
+        None => format!("item {}", end.item),
+    };
+    match end.port {
+        Some(port) => format!("port {port} of {item}"),
+        None => item,
+    }
+}
+
+/// Refused unless `end` can be an end of a link set by hand: a port of the appliance's own but the
+/// WAN's, or a switch or an access point the appliance knows (reported), at one of its ports where its
+/// reading tells them, or with no port where its port isn't known. An inferred switch can't: the
+/// appliance works it out from what it hears, and a link set by hand on its port takes its place.
+fn check_link_end(state: &State, context: &Context, end: &ItemPort) -> Result<(), Refusal> {
+    let invalid = |message: String| Refusal::invalid("invalid_link", message);
+    if end.item == crate::wiring::appliance() {
+        let Some(ports) = context.ports else {
+            return Err(Refusal::invalid(
+                "no_hal",
+                "The appliance can't reach its hardware right now, so it can't tell its ports. Try again in a moment.",
+            ));
+        };
+        let Some(port) = end.port else { return Err(invalid("A link on the router names the router's port.".into())) };
+        if !ports.all.contains(&port) {
+            return Err(invalid(format!("The router has no port {port}.")));
+        }
+        if derive::wan_port(state, Some(&ports.leases)) == Some(port) {
+            return Err(invalid(format!("Port {port} is the WAN's: it leads to the internet, not to a switch.")));
+        }
+        return Ok(());
+    }
+    if end.item.0.starts_with("inferred-") {
+        return Err(invalid(
+            "An inferred switch is worked out by the router: link its port to a switch or an access point instead."
+                .into(),
+        ));
+    }
+    let seen =
+        context.infrastructure.iter().find(|seen| seen.id == end.item).ok_or_else(|| no_infrastructure(&end.item))?;
+    let spec = derive::infrastructure_spec(state, seen);
+    if !spec.trusted || spec.group == GroupId::black_hole() {
+        return Err(Refusal::invalid(
+            "not_reported",
+            format!("The router doesn't know {} \"{}\": trust it first.", spec.kind.word(), spec.name),
+        ));
+    }
+    let ports = context.readings.and_then(|readings| readings.get(&end.item)).map(|r| &r.ports);
+    if let (Some(port), Some(ports)) = (end.port, ports)
+        && !ports.is_empty()
+        && !ports.iter().any(|p| p.port == port)
+    {
+        return Err(invalid(format!("{} \"{}\" has no port {port}.", capitalised(spec.kind.word()), spec.name)));
+    }
+    Ok(())
+}
+
+fn capitalised(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 pub(crate) fn no_wifi() -> Refusal {

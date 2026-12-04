@@ -1,6 +1,6 @@
 use crate::{
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
-    resources::{Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkStatus, Port},
+    resources::{Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkSpec, LinkStatus, Port},
     state::{GroupId, InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
     wiring::{self, Facts, InferredSwitch, WiredPort, Wiring},
 };
@@ -157,6 +157,7 @@ pub fn wiring(
         devices,
         known: &known,
         readings,
+        links: &state.links,
     })
 }
 
@@ -167,10 +168,10 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
         .iter()
         .map(|link| Link {
             id: link.id(),
+            spec: LinkSpec { confirmed: link.confirmed },
             status: LinkStatus {
                 ends: link.ends.to_vec(),
                 source: link.source,
-                confirmed: false,
                 speed_mbps: link.speed_mbps,
                 both_can_mbps: link.both_can_mbps,
             },
@@ -415,7 +416,7 @@ mod tests {
         assert!(inferred.status.online);
         let link = &links(&wiring)[0];
         assert_eq!(link.status.source, LinkSource::SeveralAddresses);
-        assert!(!link.status.confirmed, "nobody confirmed it");
+        assert!(!link.spec.confirmed, "nobody confirmed it");
     }
 
     #[test]

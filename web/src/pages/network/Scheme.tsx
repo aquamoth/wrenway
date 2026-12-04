@@ -1,6 +1,7 @@
 // The wiring scheme on the Network tab, drawn from its layout (layout.ts) at the width it is given:
-// the cables underneath, each as thick as the speed it runs at (Wi-Fi dotted), and over them every
-// item as a list, so each is a control of its own:
+// the cables underneath, each as thick as the speed it runs at (Wi-Fi dotted, a link the appliance
+// worked out that nobody confirmed dashed), and over them every item as a list, so each is a control
+// of its own:
 //
 // - the Internet, above the router, and every switch and access point, each with the dot that says
 //   whether it is reachable before its name (ReachDot), the name on the page's own grey, so a
@@ -74,7 +75,7 @@ function CableLine({ cable }: { cable: Cable }) {
       fill="none"
       stroke={stroke}
       strokeWidth={cableWidth(attach?.speed, wifi)}
-      strokeDasharray={wifi ? '2 4' : undefined}
+      strokeDasharray={wifi ? '2 4' : attach?.unconfirmed ? '6 4' : undefined}
       strokeLinejoin="round"
       strokeOpacity={attach?.item.kind === 'device' && !attach.item.online ? 0.5 : 1}
     />

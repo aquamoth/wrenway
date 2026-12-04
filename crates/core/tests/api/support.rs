@@ -40,8 +40,7 @@ use wrenway_core::{
     web::certificate::Certificate,
 };
 use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
-use wrenway_snmp::Agent;
-pub use wrenway_snmp::{Kind, Neighbour, Port};
+pub use wrenway_snmp::{Agent, Kind, Neighbour, Port};
 
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
@@ -249,7 +248,8 @@ impl TestCore {
 
     /// Something at `ip_address` that answers as `answering` does, and tells of its `ports` too: what
     /// each runs at, the hardware addresses it learned there and its LLDP neighbour, as the hardware
-    /// simulator's switches and access points do.
+    /// simulator's switches and access points do. It gives the agent, whose tables `Agent::replace`
+    /// changes while it runs, as a switch's change.
     pub async fn answering_wired(
         &mut self,
         ip_address: &str,
@@ -257,11 +257,12 @@ impl TestCore {
         mac: &str,
         (name, model): (&str, &str),
         ports: &[Port],
-    ) {
+    ) -> Agent {
         let agent = Agent::wired(kind, bytes(mac), name, model, ports);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
-        self.agents.push(tokio::spawn(agent.serve(socket)));
+        self.agents.push(tokio::spawn(agent.clone().serve(socket)));
+        agent
     }
 
     /// Everything `answering` put on the network stops answering, as a switch does that was unplugged
