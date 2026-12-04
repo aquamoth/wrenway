@@ -351,6 +351,11 @@ async fn the_owner_confirms_a_link_the_appliance_worked_out() {
     let (core, hall, desk, _) = two_switches().await;
     let path = format!("/api/v1/links/{hall}:3");
     assert_eq!(core.get(&path).await.1["spec"], json!({ "confirmed": false }));
+    let operation = json!({ "op": "update_link", "id": format!("{hall}:3"), "spec": { "confirmed": true } });
+    let (_, preview) = core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": [operation] } })).await;
+    let diff = &preview["status"]["diff"];
+    assert_eq!((&diff[0]["resource"], &diff[0]["id"]), (&json!("links"), &json!(format!("{hall}:3"))), "{preview}");
+    assert_eq!(diff[0]["after"]["spec"], json!({ "confirmed": true }));
 
     let (status, link) = core.patch(&path, json!({ "spec": { "confirmed": true } })).await;
 
