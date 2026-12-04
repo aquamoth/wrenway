@@ -1,29 +1,31 @@
 //! The anomalies the owner accepted (#151): where the network doesn't carry out the appliance's plan
-//! ([`crate::plan`]), the owner may accept it as the household's proper configuration, which closes
-//! it. That is intent, so it is in a revision; which anomalies there are stays the appliance's to work
-//! out.
+//! ([`crate::plan`]) because of a limitation the household may live with, the owner may accept it,
+//! which closes it. That is intent, so it is in a revision; which anomalies there are stays the
+//! appliance's to work out. A fault can't be accepted: it clears itself once the appliance no longer
+//! sees it (#159).
 
 use serde::{Deserialize, Serialize};
 
 use super::ItemPort;
 
 /// What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one
-/// of its ports.
+/// of its ports. A kind is a limitation the owner may choose to live with, which names what accepting
+/// it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AnomalyKind {
-    /// A reported switch or access point with devices on it that doesn't put them on their group's
-    /// VLAN: it has never asked the appliance's RADIUS server, so its devices are on the LAN untagged,
-    /// kept apart by their group subnets only. On the item.
+    /// A reported switch or access point that doesn't put devices on their group's VLAN: a device
+    /// connected on it while it had never asked the appliance's RADIUS server, so its devices are on
+    /// the LAN untagged, kept apart by their group subnets only. On the item. A limitation.
     NoGroupVlan,
     /// Several devices share one port of a reported switch (an inferred switch is on it), so the
-    /// switch can't put each on its group's VLAN. On the port.
+    /// switch can't put each on its group's VLAN. On the port. A limitation.
     SharedPort,
     /// A cable runs slower than both its ends can (a worn cable, or a bad port): on the port it leaves,
-    /// nearer the appliance, of the box or of a reported switch.
+    /// nearer the appliance, of the box or of a reported switch. A fault.
     SlowCable,
     /// A port of a reported switch whose VLAN settings, read back over SNMP, aren't what its
-    /// hand-setup steps say for its role. On the port.
+    /// hand-setup steps say for its role. On the port. A fault.
     VlanSettings,
 }
 
@@ -35,6 +37,16 @@ impl AnomalyKind {
             AnomalyKind::SharedPort => "shared_port",
             AnomalyKind::SlowCable => "slow_cable",
             AnomalyKind::VlanSettings => "vlan_settings",
+        }
+    }
+
+    /// For a limitation the owner may choose to live with, what accepting it keeps, as its button
+    /// says; `None` for a fault, which can't be accepted.
+    pub fn keep(self) -> Option<&'static str> {
+        match self {
+            AnomalyKind::NoGroupVlan => Some("Keep apart by address only"),
+            AnomalyKind::SharedPort => Some("Leave them on one port"),
+            AnomalyKind::SlowCable | AnomalyKind::VlanSettings => None,
         }
     }
 }

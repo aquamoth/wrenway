@@ -102,9 +102,10 @@ pub fn infrastructure(
 }
 
 /// The plan for the wiring ([`plan::plan`]): for each switch and access point the owner trusted
-/// (reported), but those in the Black hole, whether it has asked the appliance's RADIUS server; every
-/// access group's group VLAN, in order; the appliance's LAN address, where its RADIUS server answers,
-/// and the secret; and the anomalies the owner accepted.
+/// (reported), but those in the Black hole, whether it has asked the appliance's RADIUS server, and
+/// whether a device connected on it while it never had; every access group's group VLAN, in order;
+/// the appliance's LAN address, where its RADIUS server answers, and the secret; and the anomalies
+/// the owner accepted.
 pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wiring) -> Plan {
     let asked = super::doing_radius(state, infrastructure);
     let reported: Vec<Reported> = infrastructure
@@ -113,7 +114,12 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
             let spec = spec(state, seen);
             spec.trusted && spec.group != GroupId::black_hole()
         })
-        .map(|seen| Reported { id: seen.id.clone(), kind: seen.kind, asked_radius: asked.contains_key(&seen.id) })
+        .map(|seen| Reported {
+            id: seen.id.clone(),
+            kind: seen.kind,
+            asked_radius: asked.contains_key(&seen.id),
+            connected_unasked: seen.connected_unasked.is_some(),
+        })
         .collect();
     let mut vlans: Vec<u16> = super::groups(state, None).into_iter().filter_map(|group| group.spec.vlan).collect();
     vlans.sort_unstable();
@@ -141,6 +147,7 @@ pub fn anomalies(plan: &Plan) -> Vec<Anomaly> {
                 on: anomaly.key.on.clone(),
                 why: anomaly.why.clone(),
                 fix: anomaly.fix.clone(),
+                keep: anomaly.key.kind.keep().map(Into::into),
             },
         })
         .collect()
@@ -311,6 +318,7 @@ mod tests {
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
             radius_asked: None,
+            connected_unasked: None,
         }
     }
 

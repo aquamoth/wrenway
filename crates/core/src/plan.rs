@@ -23,9 +23,11 @@
 //! **Anomalies**: where the network doesn't carry out the plan, on a reported item or one of its
 //! ports, or on a port of the box a slow cable leaves, one of each kind (`KINDS`) per item or port it
 //! is on (a cable's is on its port nearer the box). Its identity is its kind and what it is on
-//! ([`AnomalyKey`]), so one the owner accepted stays closed, whenever it comes back. There is no
-//! anomaly for an inferred switch on the box's own port: separation by group subnet is the plan there.
-//! A new kind is a variant of [`AnomalyKind`] and a function in `KINDS`.
+//! ([`AnomalyKey`]). A limitation the owner may live with ([`AnomalyKind::keep`]) can be accepted,
+//! and one accepted stays closed, whenever it comes back; a fault can't be, and clears itself once
+//! the network no longer shows it (#159). There is no anomaly for an inferred switch on the box's own
+//! port: separation by group subnet is the plan there. A new kind is a variant of [`AnomalyKind`] and
+//! a function in `KINDS`, a limitation or a fault by its `keep`.
 //!
 //! **The settings read back** (#153): where a reported switch tells its ports' VLAN settings over
 //! SNMP ([`crate::readings::PortVlans`], in [`Wiring::vlans`]), each port with a role is checked
@@ -69,6 +71,9 @@ pub struct Reported {
     pub kind: InfrastructureKind,
     /// Whether it has asked the appliance's RADIUS server: it puts devices on their group's VLAN.
     pub asked_radius: bool,
+    /// Whether a device connected on it (a new lease, or it came online) while it had never asked the
+    /// appliance's RADIUS server: the evidence that it doesn't put devices on their group's VLAN.
+    pub connected_unasked: bool,
 }
 
 /// The plan, and where the network doesn't carry it out.
@@ -96,7 +101,7 @@ pub struct ItemPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anomaly {
     pub key: AnomalyKey,
-    /// Whether the owner accepted it, which closes it.
+    /// Whether the owner accepted it, which closes it: only a limitation can be.
     pub accepted: bool,
     pub why: String,
     pub fix: Option<String>,
@@ -147,7 +152,7 @@ pub fn plan(facts: Facts) -> Plan {
     for (kind, find) in KINDS {
         for Found { on, why, fix } in find(&facts) {
             let key = AnomalyKey { kind: *kind, on };
-            let accepted = facts.accepted.contains(&key);
+            let accepted = kind.keep().is_some() && facts.accepted.contains(&key);
             plan.anomalies.push(Anomaly { key, accepted, why, fix });
         }
     }
@@ -282,14 +287,15 @@ fn vlans_said(vlans: &[u16], one: &str, several: &str) -> String {
     }
 }
 
-/// A reported switch or access point with devices on it that hasn't asked the appliance's RADIUS
-/// server: it doesn't put them on their group's VLAN, so they are on the LAN untagged.
+/// A reported switch or access point on which a device connected while it had never asked the
+/// appliance's RADIUS server: it doesn't put devices on their group's VLAN, so they are on the LAN
+/// untagged. Raised on that evidence, not on trust, so the owner can set a switch up by its steps
+/// first; one that has asked RADIUS never has it.
 fn no_group_vlan(facts: &Facts) -> Vec<Found> {
-    let attachments = &facts.wiring.attachments;
     facts
         .reported
         .iter()
-        .filter(|r| !r.asked_radius && attachments.values().any(|a| a.point.item == r.id))
+        .filter(|r| !r.asked_radius && r.connected_unasked)
         .map(|r| {
             let (what, fix) = match r.kind {
                 InfrastructureKind::AccessPoint => (
@@ -455,15 +461,22 @@ mod tests {
     }
 
     fn reported(id: InfrastructureId, kind: InfrastructureKind, asked_radius: bool) -> Reported {
-        Reported { id, kind, asked_radius }
+        Reported { id, kind, asked_radius, connected_unasked: false }
     }
 
-    /// Every switch and access point of the household, none of which has asked RADIUS yet.
+    /// `reported`, where a device has connected without it asking RADIUS.
+    fn connected(reported: Reported) -> Reported {
+        Reported { connected_unasked: true, ..reported }
+    }
+
+    /// Every switch and access point of the household, none of which has asked RADIUS yet: the
+    /// laptop has connected on the hall switch, and the phone on the attic access point's Wi-Fi,
+    /// since; nobody on the desk switch.
     fn none_asked() -> Vec<Reported> {
         vec![
-            reported(hall(), InfrastructureKind::Switch, false),
+            connected(reported(hall(), InfrastructureKind::Switch, false)),
             reported(desk(), InfrastructureKind::Switch, false),
-            reported(attic(), InfrastructureKind::AccessPoint, false),
+            connected(reported(attic(), InfrastructureKind::AccessPoint, false)),
         ]
     }
 
@@ -573,15 +586,31 @@ mod tests {
             on(&attic()).expect("the phone is on its Wi-Fi").why,
             "This access point can't put devices on their group's VLAN, so its devices are kept apart by address only."
         );
-        assert!(on(&desk()).is_none(), "nothing is on the desk switch, so nothing is left untagged");
+        assert!(on(&desk()).is_none(), "nobody connected on the desk switch, so nothing shows it");
+    }
+
+    #[test]
+    fn a_freshly_trusted_switch_has_no_no_group_vlan_until_a_device_on_it_connects_without_it_asking_radius() {
+        let no_group_vlan = |plan: &Plan| -> Vec<String> {
+            plan.anomalies.iter().filter(|a| a.key.kind == AnomalyKind::NoGroupVlan).map(|a| a.key.id()).collect()
+        };
+        let the_hall = |asked_radius| reported(hall(), InfrastructureKind::Switch, asked_radius);
+
+        let fresh = planned(&household(), &[the_hall(false)], &[]);
+        let connected_unasked = planned(&household(), &[connected(the_hall(false))], &[]);
+        let asked = planned(&household(), &[connected(the_hall(true))], &[]);
+
+        assert_eq!(no_group_vlan(&fresh), Vec::<String>::new(), "the laptop on it is no evidence yet");
+        assert_eq!(no_group_vlan(&connected_unasked), ["no_group_vlan:1"]);
+        assert_eq!(no_group_vlan(&asked), Vec::<String>::new(), "a switch that asked RADIUS never has it");
     }
 
     #[test]
     fn once_a_switch_has_asked_radius_it_puts_devices_on_their_vlan() {
         let asked = vec![
-            reported(hall(), InfrastructureKind::Switch, true),
+            connected(reported(hall(), InfrastructureKind::Switch, true)),
             reported(desk(), InfrastructureKind::Switch, false),
-            reported(attic(), InfrastructureKind::AccessPoint, true),
+            connected(reported(attic(), InfrastructureKind::AccessPoint, true)),
         ];
 
         let plan = planned(&household(), &asked, &[]);
@@ -623,10 +652,12 @@ mod tests {
     fn an_accepted_anomaly_that_comes_again_is_still_closed() {
         let accepted = [AnomalyKey { kind: AnomalyKind::NoGroupVlan, on: at(&desk(), None) }];
         let mut wiring = household();
-        // A device plugged into the desk switch's port 3 brings the desk switch's anomaly.
+        // A device plugged into the desk switch's port 3 connects, which brings its anomaly.
         wiring.attachments.insert(DeviceId("8".into()), attached(at(&desk(), Some(3)), Separation::Weak));
+        let mut reported = none_asked();
+        reported[1] = connected(reported[1].clone());
 
-        let plan = planned(&wiring, &none_asked(), &accepted);
+        let plan = planned(&wiring, &reported, &accepted);
 
         assert_eq!(open(&plan), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6"]);
     }
@@ -695,13 +726,24 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_slow_cable_stays_closed() {
+    fn a_slow_cable_is_a_fault_which_cant_be_accepted_and_clears_once_fixed() {
+        // Accepted by a build from before faults couldn't be.
         let accepted = [AnomalyKey { kind: AnomalyKind::SlowCable, on: at(&appliance(), Some(2)) }];
 
-        let plan = planned(&with_the_television_on_port_2(Some(100), Some(1000)), &none_asked(), &accepted);
+        let slow_now = planned(&with_the_television_on_port_2(Some(100), Some(1000)), &none_asked(), &accepted);
+        let fixed = planned(&with_the_television_on_port_2(Some(1000), Some(1000)), &none_asked(), &accepted);
 
-        assert!(slow(&plan)[0].accepted);
-        assert!(!open(&plan).iter().any(|id| id.starts_with("slow_cable")));
+        assert_eq!(AnomalyKind::SlowCable.keep(), None);
+        assert!(!slow(&slow_now)[0].accepted);
+        assert!(open(&slow_now).contains(&"slow_cable:appliance:2".to_string()));
+        assert!(slow(&fixed).is_empty());
+    }
+
+    #[test]
+    fn a_limitation_the_owner_may_live_with_names_what_accepting_it_keeps() {
+        assert_eq!(AnomalyKind::NoGroupVlan.keep(), Some("Keep apart by address only"));
+        assert_eq!(AnomalyKind::SharedPort.keep(), Some("Leave them on one port"));
+        assert_eq!(AnomalyKind::VlanSettings.keep(), None, "a fault");
     }
 
     fn vlans(pvid: u16, tagged: &[u16], untagged: &[u16]) -> PortVlans {
@@ -843,11 +885,13 @@ mod tests {
     }
 
     #[test]
-    fn an_accepted_vlan_settings_anomaly_stays_closed() {
+    fn a_vlan_settings_anomaly_is_a_fault_which_cant_be_accepted_and_clears_once_fixed() {
         let accepted = [AnomalyKey { kind: AnomalyKind::VlanSettings, on: at(&hall(), Some(2)) }];
 
-        let plan = planned(&read_back(&[(2, vlans(1, &[10], &[1]))]), &none_asked(), &accepted);
+        let wrong = planned(&read_back(&[(2, vlans(1, &[10], &[1]))]), &none_asked(), &accepted);
+        let fixed = planned(&read_back(&[]), &none_asked(), &accepted);
 
-        assert_eq!(open(&plan), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6"]);
+        assert_eq!(open(&wrong), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6", "vlan_settings:1:2"]);
+        assert_eq!(open(&fixed), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6"]);
     }
 }

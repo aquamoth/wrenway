@@ -1,6 +1,6 @@
 //! `/api/v1/anomalies`: where the network doesn't carry out the appliance's plan for it, as the
-//! appliance works it out; the owner accepts one as the household's proper configuration, which
-//! closes it (#151).
+//! appliance works it out (#151); the owner accepts a limitation the household may live with, which
+//! closes it, and a fault clears itself once fixed (#159).
 
 use std::sync::Arc;
 
@@ -31,8 +31,8 @@ pub struct AnomalyUpdate {
     pub spec: AnomalySpecPatch,
 }
 
-/// List the anomalies, accepted or not, kind by kind: each with what it is on, why, and what would
-/// fix it.
+/// List the anomalies, accepted or not, kind by kind: each with what it is on, why, what would fix
+/// it, and for a limitation, what accepting it keeps.
 #[utoipa::path(get, path = "/anomalies", tag = "anomalies", responses((status = 200, body = AnomalyList)))]
 async fn list_anomalies(State(engine): State<Arc<Engine>>) -> Result<Json<AnomalyList>, Rejection> {
     Ok(Json(AnomalyList { items: engine.anomalies()? }))
@@ -50,16 +50,21 @@ async fn get_anomaly(State(engine): State<Arc<Engine>>, Path(id): Path<String>) 
     Ok(Json(engine.anomaly(&id)?))
 }
 
-/// Accept an anomaly as the household's proper configuration (`accepted: true`), which closes it, or
-/// take that back (`false`). It stays accepted should it go and come again. It applies at once, and
-/// every live subscriber hears the anomalies as they are now.
+/// Accept a limitation the household may live with (`accepted: true`), keeping what its
+/// `status.keep` says, which closes it, or take that back (`false`). It stays accepted should it go
+/// and come again. A fault can't be accepted (422 `not_acceptable`): it clears itself once fixed. It
+/// applies at once, and every live subscriber hears the anomalies as they are now.
 #[utoipa::path(
     patch,
     path = "/anomalies/{id}",
     tag = "anomalies",
     params(("id" = String, Path, description = "The anomaly's id: its kind and the item, or the item's port, it is on")),
     request_body = AnomalyUpdate,
-    responses((status = 200, description = "The anomaly, changed", body = Anomaly), (status = 404, body = ApiError))
+    responses(
+        (status = 200, description = "The anomaly, changed", body = Anomaly),
+        (status = 404, body = ApiError),
+        (status = 422, description = "A fault, which can't be accepted", body = ApiError)
+    )
 )]
 async fn update_anomaly(
     State(engine): State<Arc<Engine>>,
