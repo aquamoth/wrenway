@@ -139,7 +139,7 @@ A cable between two ports, each on an item of infrastructure, the box included: 
 _Avoid_: uplink, downlink (a link has no direction), connection
 
 **Anomaly**:
-Where the network doesn't carry out the appliance's plan, such as a reported switch that can't put devices on their group VLAN, several devices sharing one port of a reported switch, or a reported switch whose settings don't match its hand-setup steps. The owner sees it on the item, port or device, with why and, where the appliance can tell, what would fix it. The owner may accept it as the household's proper configuration, which closes it. Separation by group subnet behind an inferred switch on the box's own port is the plan there, not an anomaly. There is no minimum separation the appliance refuses to place a device below.
+Where the network doesn't carry out the appliance's plan, such as a reported switch that can't put devices on their group VLAN, several devices sharing one port of a reported switch, a reported switch whose settings don't match its hand-setup steps, or a cable that runs slower than both its ends can (where both tell what they can). The owner sees it on the item, port or device, with why and, where the appliance can tell, what would fix it. The owner may accept it as the household's proper configuration, which closes it. Separation by group subnet behind an inferred switch on the box's own port is the plan there, not an anomaly. There is no minimum separation the appliance refuses to place a device below.
 _Avoid_: warning, alert (alerts reach the owner outside the UI), error, drift (the HAL's word for a hand change on the box)
 
 **Inferred switch**:
