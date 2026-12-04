@@ -3,7 +3,7 @@
 // Nothing is adoptable in this build, so each is set up by hand from its own settings page (the
 // steps), checked by the router (it reads it over SNMP), and then trusted, which makes it Reported.
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
-// Under that, its anomalies with Accept (ItemAnomalies), a reported one's hand-setup steps, which open
+// Under that, its anomalies (ItemAnomalies), a reported one's hand-setup steps, which open
 // a sheet of their own (HandSetupSheet), its links (ItemLinks), and what the router knows of it: its
 // address is where its own settings page is.
 //

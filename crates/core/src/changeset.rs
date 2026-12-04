@@ -94,7 +94,7 @@ pub enum Operation {
     },
     /// Set a link by hand, as `POST /links` does: it wins over what the appliance works out.
     CreateLink { spec: NewLinkSpec },
-    /// Accept an anomaly, which closes it, or take that back, as `PATCH /anomalies/{id}` does.
+    /// Accept a limitation, which closes it, or take that back, as `PATCH /anomalies/{id}` does.
     UpdateAnomaly {
         #[schema(example = "shared_port:1:3")]
         id: String,
@@ -312,6 +312,12 @@ impl Operation {
                 let anomaly = plan.anomalies.iter().find(|a| a.key.id() == *id).ok_or_else(|| no_anomaly(id))?;
                 let what = anomaly_said(state, context, &anomaly.key);
                 match patch.accepted {
+                    Some(true) if anomaly.key.kind.keep().is_none() => {
+                        return Err(Refusal::invalid(
+                            "not_acceptable",
+                            format!("The anomaly {id} is a fault, which can't be accepted: it clears once fixed."),
+                        ));
+                    }
                     Some(true) if !anomaly.accepted => {
                         after.accepted_anomalies.push(anomaly.key.clone());
                         format!("Accepted that {what}")

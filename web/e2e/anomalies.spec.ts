@@ -1,10 +1,13 @@
 // The plan on the Network tab at phone width (#151): a reported switch's hand-setup steps, worked out
 // from its links, with the router's address and the RADIUS secret; and the anomalies, where the
 // network doesn't carry out the plan, drawn orange on the item, port or cable they are on, each with
-// why, a fix and Accept in the item's sheet. Accepting one closes it; a switch that asks the router's
-// RADIUS server puts its devices on their VLAN, which closes its own. A cable slower than both its
-// ends can (#152) shows its speed on its wire, orange, and its anomaly in the sheet of the device or
-// switch at its end. What counts as an anomaly is the plan's unit tests' (crates/core/src/plan.rs).
+// why and a fix in the item's sheet. A limitation the household may live with has a button that
+// names what accepting it keeps (#159), which closes it; a fault has none, and clears itself once
+// fixed. A switch shows it doesn't put devices on their VLAN only once a device connects on it
+// without it asking the router's RADIUS server, and one that asks closes that. A cable slower than
+// both its ends can (#152) shows its speed on its wire, orange, and its anomaly in the sheet of the
+// device or switch at its end. What counts as an anomaly is the plan's unit tests'
+// (crates/core/src/plan.rs).
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -80,19 +83,32 @@ test('a reported switch’s sheet holds its hand-setup steps, with the router’
   expect(radius_secret).toMatch(/^[a-z0-9]{24}$/)
 })
 
-test('the owner sees anomalies in orange on the switch and the shared port’s cable, and accepts one, which closes it', async ({ testbed }) => {
-  const { page, hall } = await household(testbed)
+/** The desktop leaves the network and comes back where it was, on the hall switch's port 1: it connects again. */
+async function reconnect(testbed: Testbed) {
+  await testbed.sim('leave', DESKTOP)
+  await testbed.sim('lease', DESKTOP, '--hostname', 'desktop')
+}
 
-  // The switch puts no device on its group's VLAN, and the laptop and the printer share its port 2.
-  await expect(outlined(page)).toHaveCount(1)
+test('the owner sees anomalies in orange on the switch and the shared port’s cable, and keeps one, which closes it', async ({ testbed }) => {
+  const { page, hall } = await household(testbed)
+  // The laptop and the printer share the switch's port 2. Nobody has connected on the switch since it
+  // was trusted, so nothing shows yet that it doesn't put devices on their group's VLAN.
   await expect(orangeCables(page)).toHaveCount(1)
+  await expect(outlined(page)).toHaveCount(0)
+
+  // The desktop connects again, and the switch never asks the router's RADIUS server.
+  await reconnect(testbed)
+
+  await expect(outlined(page)).toHaveCount(1)
   await tap(page, 'hall-switch')
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   const shared = sheet.getByRole('listitem').filter({ hasText: 'Several devices share port 2' })
-  await expect(shared).toHaveText('Several devices share port 2, so they are kept apart by address only.Give each its own port.Accept')
-  await expect(sheet.getByText("This switch can't put devices on their group's VLAN, so its devices are kept apart by address only.")).toBeVisible()
+  await expect(shared).toHaveText('Several devices share port 2, so they are kept apart by address only.Give each its own port.Leave them on one port')
+  await expect(sheet.getByRole('listitem').filter({ hasText: "This switch can't put devices" })).toHaveText(
+    "This switch can't put devices on their group's VLAN, so its devices are kept apart by address only.If it can do MAC authentication (MAB), set it up by its hand-setup steps.Keep apart by address only",
+  )
 
-  await shared.getByRole('button', { name: 'Accept' }).click()
+  await shared.getByRole('button', { name: 'Leave them on one port' }).click()
 
   await expect(shared).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -105,6 +121,7 @@ test('the owner sees anomalies in orange on the switch and the shared port’s c
 
 test('once the switch asks the router’s RADIUS server, its devices are on their VLAN and its anomaly closes', async ({ testbed }) => {
   const { page } = await household(testbed)
+  await reconnect(testbed)
   await expect(outlined(page)).toHaveCount(1)
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).radius?.clients).toEqual(['127.0.3.10'])
 
@@ -118,7 +135,7 @@ test('once the switch asks the router’s RADIUS server, its devices are on thei
 /** A slow cable's speed, on its wire. */
 const speedBadge = (page: Page, said: string) => page.getByRole('img', { name: `Runs at ${said}, slower than both ends can` })
 
-test('a cable slower than both its ends can shows its speed on the wire, and the device’s sheet says why, until accepted', async ({ testbed }) => {
+test('a cable slower than both its ends can shows its speed on the wire, and the device’s sheet says why, until it is fixed', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.activate()
@@ -132,16 +149,16 @@ test('a cable slower than both its ends can shows its speed on the wire, and the
   await scheme(page).getByRole('button', { name: /^television / }).click()
   const sheet = page.getByRole('dialog', { name: 'television' })
   const slow = sheet.getByRole('listitem').filter({ hasText: 'Port 3 runs at' })
-  await expect(slow).toHaveText('Port 3 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.Try another cable, or another port.Accept')
+  await expect(slow).toHaveText('Port 3 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.Try another cable, or another port.')
+  await expect(slow.getByRole('button')).toHaveCount(0)
 
-  await slow.getByRole('button', { name: 'Accept' }).click()
+  // Another cable: the port runs at 1 Gbit/s.
+  await testbed.sim('speed', '3', '1000', '--can', '1000')
 
   await expect(slow).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(speedBadge(page, '100 Mbit/s')).toHaveCount(0)
   await expect(orangeCables(page)).toHaveCount(0)
-  const { body } = await testbed.get('/api/v1/revisions')
-  expect((body as { items: { status: { summary: string } }[] }).items[0].status.summary).toBe('Accepted that the cable on port 3 of the router runs slower than both its ends can')
 })
 
 test('a slow cable on a reported switch’s port, as the switch tells over MAU-MIB, is shown on its wire and in both sheets', async ({ testbed }) => {
@@ -181,5 +198,7 @@ test('a switch set up as its steps say has no anomaly for its VLAN settings, and
   await expect.poll(settings).toEqual([`vlan_settings:${hall.id}:1`])
   await expect(orangeCables(page)).toHaveCount(2)
   await tap(page, 'hall-switch')
-  await expect(page.getByRole('dialog', { name: 'hall-switch' }).getByText("Port 1 isn't set up as the steps say: its PVID is 99, not 1.")).toBeVisible()
+  const card = page.getByRole('dialog', { name: 'hall-switch' }).getByRole('listitem').filter({ hasText: "Port 1 isn't set up as the steps say" })
+  await expect(card).toHaveText("Port 1 isn't set up as the steps say: its PVID is 99, not 1.Leave port 1 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.")
+  await expect(card.getByRole('button')).toHaveCount(0)
 })

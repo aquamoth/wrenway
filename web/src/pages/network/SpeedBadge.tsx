@@ -1,7 +1,7 @@
 // A slow cable's speed, on its wire (#140, #152): an orange pill (needing attention, as the cable is)
 // with the speed it runs at, short ("100M"), where the layout puts it (SPEED, layout.ts): on a
 // device's wire just above its icon, or on a switch's elbow. It is no control of its own: the item at
-// the cable's end opens the sheet that says why, and Accept.
+// the cable's end opens the sheet that says why. It goes once the cable runs as fast as both ends can.
 import { SPEED } from './layout'
 import type { Point } from './shapes'
 import { speedSaid, speedText } from './speed'
