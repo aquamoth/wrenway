@@ -14,9 +14,11 @@
 // port of one, and the cable that leaves that port (to a device too). A slow cable's is marked so as
 // well, to show its speed on the wire.
 //
-// The infrastructure drawn is the router, every inferred switch, and every switch and access point the
-// owner trusted, but one in the Black hole: today's Network tab's list. The filter only ever takes out
-// devices (`Filter`): infrastructure always stays.
+// The infrastructure drawn is the router, every inferred switch, and every switch and access point a
+// scan found, but one in the Black hole. One nobody trusted yet (#164) is `untrusted`: no link
+// reaches it, since the router reads only what it trusts, so it hangs off the router with no port,
+// and its sheet sets it up, checks it and trusts it. The filter only ever takes out devices
+// (`Filter`): infrastructure always stays.
 import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
 
 export type Link = Schemas['Link']
@@ -38,6 +40,8 @@ export type Node = {
   group?: string
   /** A panel's ports by number, as the appliance lists them, which is the WAN's, and which has an open anomaly. */
   ports: { port: number; wan: boolean; attention?: boolean }[]
+  /** A switch or an access point a scan found that nobody trusted yet. */
+  untrusted?: boolean
   /** Whether an anomaly the owner hasn't accepted is on it. */
   attention?: boolean
   /** What hangs off it: by port, in port order, then what is on no port. */
@@ -79,11 +83,11 @@ export function shows(filter: Filter, device: Device): boolean {
   return true
 }
 
-/** Whether an item of infrastructure is in the scheme: the router, an inferred switch, or one the owner trusted that isn't in the Black hole. */
+/** Whether an item of infrastructure is in the scheme: the router, an inferred switch, or a switch or an access point that isn't in the Black hole, trusted or not. */
 export function isDrawn(item: Infrastructure): boolean {
-  const { kind, trusted, group } = item.spec
+  const { kind, group } = item.spec
   if (kind === 'appliance' || kind === 'inferred_switch') return true
-  return !!trusted && group !== 'black_hole'
+  return group !== 'black_hole'
 }
 
 /** The scheme's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
@@ -102,6 +106,7 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
       name: item.spec.name,
       model: item.status.model ?? undefined,
       online: item.status.online,
+      untrusted: item.spec.trusted === false,
       ports: item.status.ports.map(({ port, wan }) => ({ port, wan, attention: onPort(item.id, port) })),
       attention: onItem(item.id),
       children: [],

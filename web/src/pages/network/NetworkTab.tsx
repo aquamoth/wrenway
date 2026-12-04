@@ -1,5 +1,6 @@
 // The Network tab: the wiring scheme of the box's ports and what is plugged into them, variant B of
-// prototype/network-wiring (#140), live. The household's Wi-Fi is on the Home tab (WifiTile).
+// prototype/network-wiring (#140), live. The household's Wi-Fi is on the Home tab (WifiTile). Scan,
+// right of the title, looks for switches and access points plugged in since (ScanButton, #164).
 //
 // The scheme (Scheme.tsx) draws one item large with its nearest neighbours: at first the router,
 // with the Internet above its WAN port and what is on its LAN ports below. A tap on a neighbour
@@ -23,6 +24,7 @@ import { useOpenSheet } from '../../ui/sheets'
 import { Filters } from './Filters'
 import { Path } from './Path'
 import type { Reach } from './ReachDot'
+import { ScanButton } from './ScanButton'
 import { Scheme } from './Scheme'
 import { EVERY_DEVICE, index, pathTo, ROUTER, scheme, type Filter, type Node } from './scheme'
 
@@ -58,7 +60,10 @@ export function NetworkTab({ go }: TabProps) {
 
   return (
     <div>
-      <h1 className="mt-6 mb-3 text-2xl font-bold">Network</h1>
+      <div className="mt-6 mb-3 flex items-center justify-between gap-2">
+        <h1 className="text-2xl font-bold">Network</h1>
+        <ScanButton />
+      </div>
       <Filters filter={filter} onChange={setFilter} />
       {/* Nothing until the appliance has said. */}
       {wan && all && focus && (

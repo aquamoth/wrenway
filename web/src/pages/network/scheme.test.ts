@@ -5,7 +5,7 @@ import { EVERY_DEVICE, index, pathTo, scheme, type Link, type Node } from './sch
 // A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
 // (reported) on port 3, an inferred switch on port 4 with a laptop behind it, the attic access point
 // on port 5 of the hall switch with a phone on its Wi-Fi, a printer on port 2 of the hall switch, a
-// shed switch the owner trusted that no link reaches, a switch nobody trusted, and a tablet not heard
+// shed switch the owner trusted that no link reaches, a switch a scan found that nobody trusted yet, and a tablet not heard
 // on any port since the box restarted.
 
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
@@ -60,7 +60,7 @@ describe('the scheme’s tree', () => {
   it('hangs each item off its link’s nearer end and each device off its attachment point, in port order', () => {
     const root = scheme(infrastructure, links, devices, EVERY_DEVICE)!
     expect(shape(root)).toEqual({
-      Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'tablet'],
+      Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch', 'tablet'],
       'Hall switch': ['printer@2', 'Attic AP@5'],
       'Attic AP': ['phone~'],
       'Inferred switch on port 4': ['laptop'],
@@ -78,9 +78,9 @@ describe('the scheme’s tree', () => {
 
   it('draws only online or only offline devices, and hides an access group’s, but keeps every switch and access point', () => {
     const online = scheme(infrastructure, links, devices, { show: 'online', hidden: new Set() })!
-    expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
+    expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
     const offline = scheme(infrastructure, links, devices, { show: 'offline', hidden: new Set(['home']) })!
-    expect(shape(offline)).toEqual({ Router: ['Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch'], 'Hall switch': ['Attic AP@5'] })
+    expect(shape(offline)).toEqual({ Router: ['Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['Attic AP@5'] })
   })
 
   it('hangs an item whose link ends on no port the appliance can tell off its parent with no port', () => {
@@ -132,6 +132,19 @@ describe('the scheme’s tree', () => {
     expect(all.get('item:1')?.node.ports.filter((p) => p.attention).map((p) => p.port)).toEqual([2])
     expect(all.get('device:4')?.up?.attach.attention, 'the printer’s cable, from the hall switch’s port 2').toBe(true)
     expect(all.get('device:1')?.up?.attach.attention).toBe(false)
+  })
+
+
+  it('draws a switch or an access point a scan found and nobody trusted yet off the router with no port, marked untrusted, but none in the Black hole', () => {
+    const found = [...infrastructure, infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }), infra('6', 'switch', 'Gone switch', { trusted: true, group: 'black_hole' })]
+    const all = index(scheme(found, links, devices, EVERY_DEVICE)!)
+    expect(all.get('item:4')?.up?.parent.name).toBe('Router')
+    expect(all.get('item:4')?.up?.attach.port).toBeUndefined()
+    expect(all.get('item:4')?.node.untrusted).toBe(true)
+    expect(all.get('item:1')?.node.untrusted).toBe(false)
+    expect(all.get('item:appliance')?.node.untrusted).toBe(false)
+    expect(all.get('item:5')).toBeUndefined()
+    expect(all.get('item:6')).toBeUndefined()
   })
 
   it('has no tree until the appliance lists itself', () => {
