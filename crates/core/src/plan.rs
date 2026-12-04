@@ -23,10 +23,16 @@
 //! ([`AnomalyKey`]), so one the owner accepted stays closed, whenever it comes back. There is no
 //! anomaly for an inferred switch on the box's own port: separation by group subnet is the plan there.
 //! A new kind is a variant of [`AnomalyKind`] and a function in `KINDS`.
+//!
+//! **The settings read back** (#153): where a reported switch tells its ports' VLAN settings over
+//! SNMP ([`crate::readings::PortVlans`], in [`Wiring::vlans`]), each port with a role is checked
+//! against it ([`differences`]), and one that differs is an anomaly on the port. A switch that
+//! doesn't tell them isn't checked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
+    readings::PortVlans,
     resources::{HandSetup, PortRole},
     state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, ItemPort},
     wiring::Wiring,
@@ -100,29 +106,17 @@ struct Found {
 type Finds = fn(&Facts) -> Vec<Found>;
 
 /// Every kind of anomaly, in the order they are listed, each with how it is found.
-const KINDS: &[(AnomalyKind, Finds)] =
-    &[(AnomalyKind::NoGroupVlan, no_group_vlan), (AnomalyKind::SharedPort, shared_port)];
+const KINDS: &[(AnomalyKind, Finds)] = &[
+    (AnomalyKind::NoGroupVlan, no_group_vlan),
+    (AnomalyKind::SharedPort, shared_port),
+    (AnomalyKind::VlanSettings, vlan_settings),
+];
 
 /// The plan the facts say.
 pub fn plan(facts: Facts) -> Plan {
     let mut plan = Plan::default();
     for reported in facts.reported {
-        let Some(ports) = facts.wiring.items.get(&reported.id) else { continue };
-        let up = facts.wiring.links.iter().find(|link| link.ends[1].item == reported.id).and_then(|l| l.ends[1].port);
-        let Some(up) = up else { continue };
-        let inferred: BTreeSet<&InfrastructureId> = facts.wiring.inferred.iter().map(|i| &i.id).collect();
-        let roles: BTreeMap<u32, PortRole> = ports
-            .iter()
-            .map(|p| {
-                let role = match &p.link {
-                    _ if p.port == up => PortRole::Trunk,
-                    Some(item) if inferred.contains(item) => PortRole::Untagged,
-                    Some(_) => PortRole::Trunk,
-                    None => PortRole::Mab,
-                };
-                (p.port, role)
-            })
-            .collect();
+        let Some(roles) = roles(&facts, &reported.id) else { continue };
         let with = |role: PortRole| roles.iter().filter(|(_, r)| **r == role).map(|(port, _)| *port).collect();
         let hand_setup = HandSetup {
             trunks: with(PortRole::Trunk),
@@ -144,6 +138,134 @@ pub fn plan(facts: Facts) -> Plan {
         }
     }
     plan
+}
+
+/// Each port's role on the reported item `id`; `None` while the wiring doesn't know its way up, or
+/// has none of its ports.
+fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>> {
+    let ports = facts.wiring.items.get(id)?;
+    let up = facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?;
+    let inferred: BTreeSet<&InfrastructureId> = facts.wiring.inferred.iter().map(|i| &i.id).collect();
+    let roles = ports
+        .iter()
+        .map(|p| {
+            let role = match &p.link {
+                _ if p.port == up => PortRole::Trunk,
+                Some(item) if inferred.contains(item) => PortRole::Untagged,
+                Some(_) => PortRole::Trunk,
+                None => PortRole::Mab,
+            };
+            (p.port, role)
+        })
+        .collect();
+    Some(roles)
+}
+
+/// A port of a reported switch whose VLAN settings, read back, aren't what its role says
+/// ([`differences`]). A switch that doesn't tell them, or whose way up isn't known, isn't checked, nor
+/// is an access point's Wi-Fi, whose VLAN comes per client.
+fn vlan_settings(facts: &Facts) -> Vec<Found> {
+    let mut found = Vec::new();
+    for reported in facts.reported {
+        let (Some(read), Some(roles)) = (facts.wiring.vlans.get(&reported.id), roles(facts, &reported.id)) else {
+            continue;
+        };
+        let ports = facts.wiring.items.get(&reported.id).map(Vec::as_slice).unwrap_or_default();
+        for (port, role) in roles {
+            if ports.iter().any(|p| p.port == port && p.wifi) {
+                continue;
+            }
+            let Some(set) = read.get(&port) else { continue };
+            let differences = differences(role, set, facts.vlans);
+            if differences.is_empty() {
+                continue;
+            }
+            let fix = match role {
+                PortRole::Trunk => format!("Make port {port} a trunk: the LAN untagged, every group VLAN tagged."),
+                PortRole::Mab => {
+                    format!("Leave port {port} on the LAN untagged, with MAC authentication (MAB) picking its VLAN.")
+                }
+                PortRole::Untagged => format!("Leave port {port} on the LAN untagged, with no group VLAN."),
+            };
+            found.push(Found {
+                on: ItemPort { item: reported.id.clone(), port: Some(port) },
+                why: format!("Port {port} isn't set up as the steps say: {}.", differences.join("; ")),
+                fix: Some(fix),
+            });
+        }
+    }
+    found
+}
+
+/// How a port's VLAN settings as read (`set`) differ from what its role says, given every group
+/// VLAN (`groups`), in words; empty when they don't.
+///
+/// - A **trunk** has the LAN untagged (its PVID is 1, and VLAN 1 is untagged on it) and every group
+///   VLAN tagged, none untagged. Other VLANs tagged on it do no harm.
+/// - A **MAB** port carries no group VLAN tagged, so it is no trunk, and its PVID is 1 or a group
+///   VLAN: MAC authentication puts it on the VLAN of the device it hears, which some switches tell
+///   as the PVID. A PVID set by hand to a group VLAN can't be told from that, so it isn't one.
+/// - An **untagged** port (an inferred switch behind it) has the LAN untagged and no group VLAN.
+pub fn differences(role: PortRole, set: &PortVlans, groups: &[u16]) -> Vec<String> {
+    let mut differences = Vec::new();
+    let in_groups =
+        |vlans: &BTreeSet<u16>| -> Vec<u16> { vlans.iter().copied().filter(|v| groups.contains(v)).collect() };
+    let lan_untagged = |differences: &mut Vec<String>| {
+        if let Some(pvid) = set.pvid.filter(|p| *p != LAN_VLAN) {
+            differences.push(format!("its PVID is {pvid}, not {LAN_VLAN}"));
+        }
+        if !set.untagged.contains(&LAN_VLAN) {
+            differences.push(format!("the LAN (VLAN {LAN_VLAN}) isn't untagged on it"));
+        }
+    };
+    match role {
+        PortRole::Trunk => {
+            lan_untagged(&mut differences);
+            let missing: Vec<u16> =
+                groups.iter().copied().filter(|v| !set.tagged.contains(v) && !set.untagged.contains(v)).collect();
+            if !missing.is_empty() {
+                differences.push(format!("{} tagged on it", vlans_said(&missing, "isn't", "aren't")));
+            }
+            let untagged = in_groups(&set.untagged);
+            if !untagged.is_empty() {
+                differences.push(format!("{} untagged on it, not tagged", vlans_said(&untagged, "is", "are")));
+            }
+        }
+        PortRole::Mab => {
+            if let Some(pvid) = set.pvid.filter(|p| *p != LAN_VLAN && !groups.contains(p)) {
+                differences.push(format!("its PVID is {pvid}, not {LAN_VLAN}"));
+            }
+            let tagged = in_groups(&set.tagged);
+            if !tagged.is_empty() {
+                differences.push(format!("{} tagged on it", vlans_said(&tagged, "is", "are")));
+            }
+        }
+        PortRole::Untagged => {
+            lan_untagged(&mut differences);
+            for (vlans, how) in [(in_groups(&set.tagged), "tagged"), (in_groups(&set.untagged), "untagged")] {
+                if !vlans.is_empty() {
+                    differences.push(format!("{} {how} on it", vlans_said(&vlans, "is", "are")));
+                }
+            }
+        }
+    }
+    differences
+}
+
+/// The untagged LAN's VLAN.
+const LAN_VLAN: u16 = 1;
+
+/// VLANs as a sentence names them, with the verb for one (`one`) or several (`several`): `VLAN 20
+/// isn't`, `VLANs 20 and 30 aren't`, `VLANs 10, 20 and 30 aren't`.
+fn vlans_said(vlans: &[u16], one: &str, several: &str) -> String {
+    match vlans {
+        [vlan] => format!("VLAN {vlan} {one}"),
+        [rest @ .., last] => {
+            let rest: Vec<String> = rest.iter().map(u16::to_string).collect();
+            format!("VLANs {} and {last} {several}", rest.join(", "))
+        }
+        [] => String::new(),
+    }
 }
 
 /// A reported switch or access point with devices on it that hasn't asked the appliance's RADIUS
@@ -256,6 +378,7 @@ mod tests {
                 (desk(), ports(8, &[(1, &hall())], &[])),
                 (attic(), ports(2, &[(1, &hall())], &[2])),
             ]),
+            vlans: BTreeMap::new(),
             links: vec![
                 link(at(&appliance(), Some(3)), at(&hall(), Some(8))),
                 link(at(&appliance(), Some(4)), at(&inferred_box, None)),
@@ -425,6 +548,153 @@ mod tests {
         wiring.attachments.insert(DeviceId("8".into()), attached(at(&desk(), Some(3)), Separation::Weak));
 
         let plan = planned(&wiring, &none_asked(), &accepted);
+
+        assert_eq!(open(&plan), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6"]);
+    }
+
+    fn vlans(pvid: u16, tagged: &[u16], untagged: &[u16]) -> PortVlans {
+        PortVlans {
+            pvid: Some(pvid),
+            tagged: tagged.iter().copied().collect(),
+            untagged: untagged.iter().copied().collect(),
+        }
+    }
+
+    /// The household, with the hall switch telling its VLAN settings: set up as its steps say (its
+    /// trunks on ports 2, 4 and 8, every other port as it came: the LAN untagged), but `wrong` ports.
+    fn read_back(wrong: &[(u32, PortVlans)]) -> Wiring {
+        let mut wiring = household();
+        let set: BTreeMap<u32, PortVlans> = (1..=8)
+            .map(|port| match wrong.iter().find(|(p, _)| *p == port) {
+                Some((_, vlans)) => (port, vlans.clone()),
+                None if [2, 4, 8].contains(&port) => (port, vlans(1, &[10, 20, 30, 40], &[1])),
+                None => (port, vlans(1, &[], &[1])),
+            })
+            .collect();
+        wiring.vlans.insert(hall(), set);
+        wiring
+    }
+
+    fn settings_anomalies(plan: &Plan) -> Vec<(String, String, Option<String>)> {
+        plan.anomalies
+            .iter()
+            .filter(|a| a.key.kind == AnomalyKind::VlanSettings)
+            .map(|a| (a.key.id(), a.why.clone(), a.fix.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_switch_set_up_as_its_steps_say_has_no_vlan_settings_anomaly() {
+        let plan = planned(&read_back(&[]), &none_asked(), &[]);
+
+        assert_eq!(settings_anomalies(&plan), []);
+    }
+
+    #[test]
+    fn a_switch_that_doesnt_tell_its_vlan_settings_isnt_checked() {
+        let plan = planned(&household(), &none_asked(), &[]);
+
+        assert_eq!(settings_anomalies(&plan), []);
+    }
+
+    #[test]
+    fn a_trunk_missing_group_vlans_is_an_anomaly_on_its_port_saying_what_differs() {
+        // The trunk to the desk switch carries only VLANs 10 and 40.
+        let plan = planned(&read_back(&[(2, vlans(1, &[10, 40], &[1]))]), &none_asked(), &[]);
+
+        assert_eq!(
+            settings_anomalies(&plan),
+            [(
+                "vlan_settings:1:2".to_string(),
+                "Port 2 isn't set up as the steps say: VLANs 20 and 30 aren't tagged on it.".to_string(),
+                Some("Make port 2 a trunk: the LAN untagged, every group VLAN tagged.".to_string()),
+            )]
+        );
+    }
+
+    #[test]
+    fn each_role_is_checked_for_what_its_steps_say() {
+        let groups = [10, 20, 30, 40];
+        let said = |role, set: PortVlans| differences(role, &set, &groups);
+        let trunk = vlans(1, &[10, 20, 30, 40], &[1]);
+
+        assert_eq!(said(PortRole::Trunk, trunk.clone()), Vec::<String>::new());
+        assert_eq!(
+            said(PortRole::Trunk, PortVlans { tagged: [99].into(), ..trunk.clone() }),
+            ["VLANs 10, 20, 30 and 40 aren't tagged on it"],
+            "another VLAN tagged on a trunk does no harm"
+        );
+        assert_eq!(
+            said(PortRole::Trunk, vlans(10, &[20, 30, 40], &[10])),
+            ["its PVID is 10, not 1", "the LAN (VLAN 1) isn't untagged on it", "VLAN 10 is untagged on it, not tagged"],
+            "an access port on VLAN 10 where the steps say trunk"
+        );
+
+        assert_eq!(said(PortRole::Mab, vlans(1, &[], &[1])), Vec::<String>::new(), "as switches come");
+        assert_eq!(
+            said(PortRole::Mab, vlans(20, &[], &[20])),
+            Vec::<String>::new(),
+            "MAC authentication put the device on its group's VLAN"
+        );
+        assert_eq!(said(PortRole::Mab, vlans(99, &[], &[99])), ["its PVID is 99, not 1"]);
+        assert_eq!(said(PortRole::Mab, trunk.clone()), ["VLANs 10, 20, 30 and 40 are tagged on it"], "a trunk");
+
+        assert_eq!(said(PortRole::Untagged, vlans(1, &[], &[1])), Vec::<String>::new());
+        assert_eq!(
+            said(PortRole::Untagged, vlans(20, &[10], &[20])),
+            [
+                "its PVID is 20, not 1",
+                "the LAN (VLAN 1) isn't untagged on it",
+                "VLAN 10 is tagged on it",
+                "VLAN 20 is untagged on it"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mab_port_or_one_with_an_inferred_switch_set_up_wrong_is_an_anomaly_with_its_own_fix() {
+        let wiring = read_back(&[(5, vlans(1, &[10, 20, 30, 40], &[1])), (6, vlans(30, &[], &[30]))]);
+
+        let plan = planned(&wiring, &none_asked(), &[]);
+
+        assert_eq!(
+            settings_anomalies(&plan),
+            [
+                (
+                    "vlan_settings:1:5".to_string(),
+                    "Port 5 isn't set up as the steps say: VLANs 10, 20, 30 and 40 are tagged on it.".to_string(),
+                    Some(
+                        "Leave port 5 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.".to_string()
+                    ),
+                ),
+                (
+                    "vlan_settings:1:6".to_string(),
+                    "Port 6 isn't set up as the steps say: its PVID is 30, not 1; the LAN (VLAN 1) isn't untagged on it; VLAN 30 is untagged on it.".to_string(),
+                    Some("Leave port 6 on the LAN untagged, with no group VLAN.".to_string()),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_access_points_wifi_and_a_switch_whose_way_up_isnt_known_arent_checked() {
+        let mut wiring = read_back(&[]);
+        wiring
+            .vlans
+            .insert(attic(), BTreeMap::from([(1, vlans(1, &[10, 20, 30, 40], &[1])), (2, vlans(77, &[], &[77]))]));
+        wiring.vlans.insert(desk(), BTreeMap::from([(3, vlans(77, &[], &[77]))]));
+        wiring.links.retain(|l| l.ends[1].item != desk());
+
+        let plan = planned(&wiring, &none_asked(), &[]);
+
+        assert_eq!(settings_anomalies(&plan), []);
+    }
+
+    #[test]
+    fn an_accepted_vlan_settings_anomaly_stays_closed() {
+        let accepted = [AnomalyKey { kind: AnomalyKind::VlanSettings, on: at(&hall(), Some(2)) }];
+
+        let plan = planned(&read_back(&[(2, vlans(1, &[10], &[1]))]), &none_asked(), &accepted);
 
         assert_eq!(open(&plan), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6"]);
     }

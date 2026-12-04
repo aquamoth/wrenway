@@ -64,6 +64,27 @@ pub struct Port {
     /// A radio's Wi-Fi clients, each with the signal it hears them at in dBm, which its registration
     /// table lists as RouterOS's does (MIKROTIK-MIB's `mtxrWlRtabTable`).
     pub stations: Vec<([u8; 6], i32)>,
+    /// What it is set to carry, which Q-BRIDGE-MIB tells (`dot1qPvid`, `dot1qVlanStaticTable`);
+    /// `None` on every port: it doesn't tell its VLAN settings.
+    pub vlans: Option<Vlans>,
+}
+
+/// A port's VLAN settings, as Q-BRIDGE-MIB tells of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vlans {
+    /// The VLAN an untagged frame that arrives on it is put in (`dot1qPvid`).
+    pub pvid: u16,
+    /// The VLANs it sends tagged.
+    pub tagged: Vec<u16>,
+    /// The VLANs it sends untagged.
+    pub untagged: Vec<u16>,
+}
+
+impl Default for Vlans {
+    /// A port as switches come: on VLAN 1, untagged, and nothing else.
+    fn default() -> Self {
+        Vlans { pvid: 1, tagged: Vec::new(), untagged: vec![1] }
+    }
 }
 
 /// An LLDP neighbour, as a switch's `lldpRemTable` tells of it.
@@ -98,7 +119,8 @@ impl Agent {
     /// bridge's ports (`dot1dBasePortIfIndex`), its forwarding table as a VLAN-aware switch keeps it
     /// (Q-BRIDGE-MIB's `dot1qTpFdbTable`, in forwarding database 1: its own address, and every address
     /// each port learned), its LLDP neighbours (`lldpRemTable`), and each radio's Wi-Fi clients with
-    /// their signal, as RouterOS lists them (`mtxrWlRtabTable`).
+    /// their signal, as RouterOS lists them (`mtxrWlRtabTable`). Where its ports tell their VLAN
+    /// settings, it answers Q-BRIDGE-MIB's `dot1qPvid` and `dot1qVlanStaticTable` too.
     pub fn wired(kind: Kind, hardware_address: [u8; 6], name: &str, model: &str, ports: &[Port]) -> Agent {
         Agent::new(system(kind, name, model).into_iter().chain(wiring(hardware_address, ports)))
     }
@@ -218,6 +240,42 @@ fn wiring(hardware_address: [u8; 6], ports: &[Port]) -> Vec<(Oid, Value)> {
             let at = [&mac(address)[..], &[n]].concat();
             values.push((row(mib::MTXR_WL_RTAB_STRENGTH, &at), Value::Integer(i64::from(*signal))));
         }
+    }
+    values.extend(vlans(ports));
+    values
+}
+
+/// Q-BRIDGE-MIB's VLAN settings of `ports`, those that tell them: each one's `dot1qPvid`, and for
+/// each VLAN on any of them, the ports that send it (`dot1qVlanStaticEgressPorts`) and those that send
+/// it untagged (`dot1qVlanStaticUntaggedPorts`), as port lists.
+fn vlans(ports: &[Port]) -> Vec<(Oid, Value)> {
+    let mut values = Vec::new();
+    // Each VLAN with the ports that send it, and whether untagged.
+    let mut sent: BTreeMap<u16, Vec<(u32, bool)>> = BTreeMap::new();
+    for (n, port) in (1..).zip(ports) {
+        let Some(vlans) = &port.vlans else { continue };
+        values.push((row(mib::DOT1Q_PVID, &[n]), Value::Gauge(u32::from(vlans.pvid))));
+        for vlan in &vlans.tagged {
+            sent.entry(*vlan).or_default().push((n, false));
+        }
+        for vlan in &vlans.untagged {
+            sent.entry(*vlan).or_default().push((n, true));
+        }
+    }
+    let octets = ports.len().div_ceil(8);
+    let port_list = |members: &[u32]| {
+        let mut list = vec![0u8; octets];
+        for port in members {
+            let at = (port - 1) as usize;
+            list[at / 8] |= 0x80 >> (at % 8);
+        }
+        Value::Bytes(list)
+    };
+    for (vlan, on) in sent {
+        let egress: Vec<u32> = on.iter().map(|(port, _)| *port).collect();
+        let untagged: Vec<u32> = on.iter().filter(|(_, untagged)| *untagged).map(|(port, _)| *port).collect();
+        values.push((row(mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, &[u32::from(vlan)]), port_list(&egress)));
+        values.push((row(mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS, &[u32::from(vlan)]), port_list(&untagged)));
     }
     values
 }
