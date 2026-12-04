@@ -365,7 +365,7 @@ impl World {
         if !fits {
             return Err(PlugError::NoSuchPort);
         }
-        if item == hardware_address || under(&inner, item).contains(hardware_address) {
+        if item == hardware_address || under(&inner, hardware_address).contains(item.as_str()) {
             return Err(PlugError::BehindItself);
         }
         Ok(())
@@ -1282,6 +1282,8 @@ mod tests {
         runtime.block_on(async {
             let hall = switch(HALL, "hall-switch", 4, 4, None);
             world.answer_snmp(wrenway_snmp::Kind::Switch, Ipv4Addr::new(127, 0, 6, 6), hall, Some(2)).await.unwrap();
+            let desk = switch(DESK, "desk-switch", 4, 4, Some((HALL.into(), Some(3))));
+            world.answer_snmp(wrenway_snmp::Kind::Switch, Ipv4Addr::new(127, 0, 6, 7), desk, None).await.unwrap();
         });
         world.lease(TABLET.into(), None, None, Some((HALL.into(), Some(1))));
 
@@ -1290,5 +1292,8 @@ mod tests {
         assert_eq!(world.plug_check(LAPTOP, &(HALL.into(), None)), Err(PlugError::NoSuchPort), "a switch's port");
         assert_eq!(world.plug_check(LAPTOP, &(TABLET.into(), Some(1))), Err(PlugError::NoSuchItem));
         assert_eq!(world.plug_check(HALL, &(HALL.into(), Some(1))), Err(PlugError::BehindItself));
+        assert_eq!(world.plug_check(HALL, &(DESK.into(), Some(1))), Err(PlugError::BehindItself), "behind what is behind it");
+        assert_eq!(world.plug_check(TABLET, &(HALL.into(), Some(2))), Ok(()), "moved to another port of the same switch");
+        assert_eq!(world.plug_check(TABLET, &(DESK.into(), Some(1))), Ok(()), "moved behind a switch further out");
     }
 }
