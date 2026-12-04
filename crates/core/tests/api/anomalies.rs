@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use wrenway_hal::{Observation, RadiusRequest, Time};
+use wrenway_snmp::Vlans;
 
 use crate::{
     links::{DESKTOP, HALL_SWITCH, LAPTOP, PRINTER, THE_APPLIANCE, heard, newest_summary, reported, switch_port},
@@ -16,6 +17,12 @@ use crate::{
 /// unmanaged switch on its port 2; nothing on its ports 3 and 5. It gives the core and the hall
 /// switch's id.
 async fn the_household() -> (TestCore, String) {
+    household(None).await
+}
+
+/// The household, with the hall switch telling each of its five ports' VLAN settings as `vlans` says,
+/// where it says.
+async fn household(vlans: Option<[Vlans; 5]>) -> (TestCore, String) {
     let mut core = TestCore::signed_in().await;
     core.report_upstream(1, true);
     core.get_until("/api/v1/wans", |wans| wans["items"][0]["spec"]["port"] == 1).await;
@@ -23,18 +30,23 @@ async fn the_household() -> (TestCore, String) {
     for (address, name) in [(DESKTOP, "desktop"), (LAPTOP, "laptop"), (PRINTER, "printer")] {
         core.report_lease(address, name).await;
     }
-    let ports = [
+    let mut ports = [
         switch_port(Some(1000), &[DESKTOP], None),
         switch_port(Some(1000), &[LAPTOP, PRINTER], None),
         switch_port(None, &[], None),
         switch_port(Some(1000), &[THE_APPLIANCE], None),
         switch_port(None, &[], None),
     ];
+    if let Some(vlans) = vlans {
+        for (port, vlans) in ports.iter_mut().zip(vlans) {
+            port.vlans = Some(vlans);
+        }
+    }
     core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &ports).await;
     core.scanned().await;
     let hall = reported(&core, "hall-switch").await;
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
-    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() >= 2).await;
     (core, hall)
 }
 
@@ -220,4 +232,72 @@ async fn once_the_switch_asks_radius_its_devices_are_on_their_vlan() {
     };
     assert_eq!(separation("desktop"), json!("strong"), "alone on a MAB port, on its group's VLAN");
     assert_eq!(separation("laptop"), json!("weak"), "behind an unmanaged switch");
+}
+
+/// What a port is set to carry: its PVID, the VLANs tagged and those untagged on it.
+fn set(pvid: u16, tagged: &[u16], untagged: &[u16]) -> Vlans {
+    Vlans { pvid, tagged: tagged.to_vec(), untagged: untagged.to_vec() }
+}
+
+/// The hall switch's ports as its hand-setup steps say, with every group VLAN (`vlans`): its uplink,
+/// port 4, a trunk; port 2, with an unmanaged switch behind it, on the LAN untagged; the others as
+/// switches come, for MAC authentication.
+fn as_the_steps_say(vlans: &[u16]) -> [Vlans; 5] {
+    let lan = set(1, &[], &[1]);
+    [lan.clone(), lan.clone(), lan.clone(), set(1, vlans, &[1]), lan]
+}
+
+#[tokio::test]
+async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_and_one_with_a_port_wrong_has_one() {
+    // The appliance's group VLANs, 10, 20, 30 and 40 as it picks them for the four built-in groups.
+    let groups = [10, 20, 30, 40];
+    let (core, _) = household(Some(as_the_steps_say(&groups))).await;
+    let (_, list) = core.get("/api/v1/groups").await;
+    let mut vlans: Vec<u16> =
+        list["items"].as_array().unwrap().iter().filter_map(|g| g["spec"]["vlan"].as_u64()).map(|v| v as u16).collect();
+    vlans.sort_unstable();
+    assert_eq!(vlans, groups);
+
+    let (_, list) = core.get("/api/v1/anomalies").await;
+    assert!(ids(&list).iter().all(|id| !id.starts_with("vlan_settings")), "set up as the steps say: {list}");
+
+    // The trunk misses VLAN 30, and port 1 was put on VLAN 99 by hand.
+    let mut wrong = as_the_steps_say(&[10, 20, 40]);
+    wrong[0] = set(99, &[], &[99]);
+    let (core, hall) = household(Some(wrong)).await;
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 4).await;
+    let settings: Vec<&Value> =
+        list["items"].as_array().unwrap().iter().filter(|a| a["status"]["kind"] == "vlan_settings").collect();
+    assert_eq!(
+        settings,
+        [
+            &json!({
+                "id": format!("vlan_settings:{hall}:1"),
+                "spec": { "accepted": false },
+                "status": {
+                    "kind": "vlan_settings",
+                    "on": { "item": hall, "port": 1 },
+                    "why": "Port 1 isn't set up as the steps say: its PVID is 99, not 1.",
+                    "fix": "Leave port 1 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.",
+                }
+            }),
+            &json!({
+                "id": format!("vlan_settings:{hall}:4"),
+                "spec": { "accepted": false },
+                "status": {
+                    "kind": "vlan_settings",
+                    "on": { "item": hall, "port": 4 },
+                    "why": "Port 4 isn't set up as the steps say: VLAN 30 isn't tagged on it.",
+                    "fix": "Make port 4 a trunk: the LAN untagged, every group VLAN tagged.",
+                }
+            }),
+        ]
+    );
+
+    let path = format!("/api/v1/anomalies/vlan_settings:{hall}:4");
+    assert_eq!(core.patch(&path, json!({ "spec": { "accepted": true } })).await.0, 200);
+    assert_eq!(
+        newest_summary(&core).await,
+        json!("Accepted that port 4 of switch \"hall-switch\" isn't set up as the steps say")
+    );
 }

@@ -19,6 +19,9 @@ pub enum AnomalyKind {
     /// Several devices share one port of a reported switch (an inferred switch is on it), so the
     /// switch can't put each on its group's VLAN. On the port.
     SharedPort,
+    /// A port of a reported switch whose VLAN settings, read back over SNMP, aren't what its
+    /// hand-setup steps say for its role. On the port.
+    VlanSettings,
 }
 
 impl AnomalyKind {
@@ -27,6 +30,7 @@ impl AnomalyKind {
         match self {
             AnomalyKind::NoGroupVlan => "no_group_vlan",
             AnomalyKind::SharedPort => "shared_port",
+            AnomalyKind::VlanSettings => "vlan_settings",
         }
     }
 }

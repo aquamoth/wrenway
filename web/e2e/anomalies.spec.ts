@@ -24,13 +24,21 @@ const orangeCables = (page: Page) => page.locator(`svg polyline[stroke="${ORANGE
 
 type Switch = { id: string; spec: { name: string }; status: { hand_setup: { radius_server: string; radius_secret: string; vlans: number[] } } }
 
+/** Scans again, which has the router read every reported switch again at once. */
+async function scan(testbed: Testbed) {
+  const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
+  const jobPath = `/api/v1/jobs/${(job as { id: string }).id}`
+  await expect.poll(async () => ((await testbed.get(jobPath)).body as { status: { state: string } }).status.state).not.toBe('running')
+}
+
 /**
  * An activated appliance with the hall switch, reported, on the box's port 3 by its port 8: the
  * desktop alone on its port 1, the laptop and the printer behind an unmanaged switch on its port 2.
- * The switch hasn't asked the router's RADIUS server yet. Gives the phone on the Network tab, moved to
- * the hall switch, and the switch as the API has it.
+ * The switch hasn't asked the router's RADIUS server yet; `setUp` runs before it is scanned, checked
+ * and trusted. Gives the phone on the Network tab, moved to the hall switch, and the switch as the API
+ * has it.
  */
-async function household(testbed: Testbed): Promise<{ page: Page; hall: Switch }> {
+async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise<{ page: Page; hall: Switch }> {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
@@ -38,9 +46,8 @@ async function household(testbed: Testbed): Promise<{ page: Page; hall: Switch }
   await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--on', HALL_SWITCH, '--port', '1')
   await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--on', HALL_SWITCH, '--port', '2')
   await testbed.sim('lease', PRINTER, '--hostname', 'printer', '--on', HALL_SWITCH, '--port', '2')
-  const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
-  const jobPath = `/api/v1/jobs/${(job as { id: string }).id}`
-  await expect.poll(async () => ((await testbed.get(jobPath)).body as { status: { state: string } }).status.state).not.toBe('running')
+  await setUp?.()
+  await scan(testbed)
   const listed = ((await testbed.get('/api/v1/infrastructure')).body as { items: Switch[] }).items.find((i) => i.spec.name === 'hall-switch')!
   expect((await testbed.request('POST', `/api/v1/infrastructure/${listed.id}/check`)).status).toBe(200)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${listed.id}`, { spec: { trusted: true } })).status).toBe(200)
@@ -105,4 +112,27 @@ test('once the switch asks the router’s RADIUS server, its devices are on thei
   await expect(outlined(page)).toHaveCount(0)
   await scheme(page).getByRole('button', { name: /^desktop / }).click()
   await expect(page.getByRole('dialog', { name: 'desktop' }).getByText('Strong')).toBeVisible()
+})
+
+test('a switch set up as its steps say has no anomaly for its VLAN settings, and a port set up otherwise has one', async ({ testbed }) => {
+  // The owner set the hall switch up by its steps: its uplink, port 8, a trunk with every group VLAN
+  // tagged, and every other port as it came. It tells its VLAN settings over Q-BRIDGE-MIB.
+  const { page, hall } = await household(testbed, async () => {
+    const { body } = await testbed.get('/api/v1/groups')
+    const vlans = (body as { items: { spec: { vlan: number | null } }[] }).items.flatMap((g) => g.spec.vlan ?? [])
+    await testbed.sim('vlan', '8', '--on', HALL_SWITCH, '--tagged', vlans.join(','))
+  })
+  const settings = async () =>
+    ((await testbed.get('/api/v1/anomalies')).body as { items: { id: string }[] }).items.map((a) => a.id).filter((id) => id.startsWith('vlan_settings'))
+  await expect(orangeCables(page)).toHaveCount(1)
+  expect(await settings()).toEqual([])
+
+  // Someone puts the desktop's port on VLAN 99 by hand; the router reads the switch again.
+  await testbed.sim('vlan', '1', '--on', HALL_SWITCH, '--pvid', '99')
+  await scan(testbed)
+
+  await expect.poll(settings).toEqual([`vlan_settings:${hall.id}:1`])
+  await expect(orangeCables(page)).toHaveCount(2)
+  await tap(page, 'hall-switch')
+  await expect(page.getByRole('dialog', { name: 'hall-switch' }).getByText("Port 1 isn't set up as the steps say: its PVID is 99, not 1.")).toBeVisible()
 })

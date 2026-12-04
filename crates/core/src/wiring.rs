@@ -70,7 +70,7 @@ use wrenway_hal::{HeardAddress, PortSpeed};
 
 use crate::{
     observations::{Readings, SeenDevice},
-    readings::ItemReading,
+    readings::{ItemReading, PortVlans},
     resources::{ItemPort, LinkSource, Separation},
     state::{DeviceId, Ends, InfrastructureId, LinkIntent, links_clash},
 };
@@ -116,6 +116,9 @@ pub struct Wiring {
     /// The ports of each reported switch or access point the wiring reaches and has a reading of, in
     /// order.
     pub items: BTreeMap<InfrastructureId, Vec<WiredPort>>,
+    /// What each reported switch or access point that answered tells of its ports' VLAN settings, by
+    /// port, where it tells them (Q-BRIDGE-MIB), for the plan to check against its hand-setup steps.
+    pub vlans: BTreeMap<InfrastructureId, BTreeMap<u32, PortVlans>>,
     /// Every link, in the order of the box's ports, each port's from the box outwards.
     pub links: Vec<Link>,
     /// Every inferred switch, in the order of the links to them.
@@ -313,10 +316,13 @@ pub fn wire(facts: Facts) -> Wiring {
     }
 
     // Every reported item that answered has its ports, reached or not, so the owner can link it by
-    // hand.
+    // hand, and their VLAN settings where it tells them.
     for (id, _) in facts.known {
         if let Some(reading) = facts.readings.get(id) {
             wiring.items.entry(id.clone()).or_insert_with(|| reading.ports.iter().map(unlinked).collect());
+            if let Some(vlans) = &reading.vlans {
+                wiring.vlans.insert(id.clone(), vlans.clone());
+            }
         }
     }
     let counts = |end: &ItemPort| match end.item == appliance() {
@@ -1041,6 +1047,7 @@ mod tests {
                 .map(|(address, port)| Learned { hardware_address: address.to_string(), port: *port })
                 .collect(),
             stations: vec![],
+            vlans: None,
         }
     }
 

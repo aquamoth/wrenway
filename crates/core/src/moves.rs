@@ -192,6 +192,7 @@ mod tests {
                     .map(|(a, port)| Learned { hardware_address: a.to_string(), port: *port })
                     .collect(),
                 stations: vec![],
+                vlans: None,
             };
             (hall(), reading)
         });

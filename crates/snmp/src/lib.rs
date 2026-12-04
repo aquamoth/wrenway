@@ -22,7 +22,7 @@ use rasn_snmp::{
 };
 
 #[cfg(feature = "agent")]
-pub use agent::{Agent, Kind, Neighbour, Port};
+pub use agent::{Agent, Kind, Neighbour, Port, Vlans};
 pub use client::{Client, Error};
 
 /// The community a read is made with: `public`, which most switches and access points read with
@@ -64,6 +64,17 @@ pub mod mib {
     pub const DOT1Q_TP_FDB_PORT: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 2, 2, 1, 2];
     /// The `dot1qTpFdbStatus` column: how each entry got there ([`LEARNED`], …).
     pub const DOT1Q_TP_FDB_STATUS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 2, 2, 1, 3];
+    /// The `dot1qPvid` column (Q-BRIDGE-MIB's `dot1qPortVlanTable`, a `VlanIndex`, sent as a
+    /// `Gauge32`): the VLAN a port puts an untagged frame that arrives on it in, by the bridge port's
+    /// number.
+    pub const DOT1Q_PVID: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 5, 1, 1];
+    /// The `dot1qVlanStaticEgressPorts` column (Q-BRIDGE-MIB's `dot1qVlanStaticTable`, a `PortList`):
+    /// the ports set up to send each VLAN's frames, tagged or untagged, indexed by the VLAN's id. A
+    /// `PortList` has one bit per bridge port: the first octet's highest bit is port 1.
+    pub const DOT1Q_VLAN_STATIC_EGRESS_PORTS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 2];
+    /// The `dot1qVlanStaticUntaggedPorts` column (a `PortList`): those of the ports that send each
+    /// VLAN's frames untagged.
+    pub const DOT1Q_VLAN_STATIC_UNTAGGED_PORTS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 4];
 
     /// The `lldpRemChassisIdSubtype` column (LLDP-MIB's `lldpRemTable`): what each neighbour's chassis
     /// id is ([`CHASSIS_MAC`], …). The table is indexed by `lldpRemTimeMark`, `lldpRemLocalPortNum`

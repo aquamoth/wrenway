@@ -182,6 +182,25 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
+    /// A port of a switch (one `snmp` runs) is set to carry VLANs, as the owner sets one up by hand:
+    /// from then on the switch tells its VLAN settings over Q-BRIDGE-MIB, every port not set as
+    /// switches come (the LAN untagged, nothing else). It prints what the port is set to as JSON.
+    Vlan {
+        /// The switch's port.
+        port: u32,
+        /// The switch, by its hardware address.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: String,
+        /// The VLAN an untagged frame that arrives on it goes in: 1, the LAN, unless told.
+        #[arg(long)]
+        pvid: Option<u16>,
+        /// The VLANs it carries tagged, such as 10,20,30,40: none unless told.
+        #[arg(long, value_delimiter = ',', value_name = "VLANS")]
+        tagged: Option<Vec<u16>>,
+        /// The VLANs it carries untagged: its PVID unless told.
+        #[arg(long, value_delimiter = ',', value_name = "VLANS")]
+        untagged: Option<Vec<u16>>,
+    },
     /// A disk is put in the box: an NVMe disk, in the next slot on the board, which the HAL lists while
     /// the box runs live (`run --live`). It prints the disk as JSON.
     Disk {
@@ -380,6 +399,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&running.port_speed).expect("JSON"));
+            Ok(())
+        }
+        Command::Vlan { port, on, pvid, tagged, untagged } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let set = conn
+                .vlan(&on, port, pvid, tagged, untagged)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&set).expect("JSON"));
             Ok(())
         }
         Command::Disk { model, size, serial } => {
