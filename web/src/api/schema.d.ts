@@ -64,6 +64,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/anomalies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the anomalies, accepted or not, kind by kind: each with what it is on, why, and what would
+         *     fix it.
+         */
+        get: operations["list_anomalies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/anomalies/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one anomaly. */
+        get: operations["get_anomaly"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Accept an anomaly as the household's proper configuration (`accepted: true`), which closes it, or
+         *     take that back (`false`). It stays accepted should it go and come again. It applies at once, and
+         *     every live subscriber hears the anomalies as they are now.
+         */
+        patch: operations["update_anomaly"];
+        trace?: never;
+    };
     "/api/v1/changesets": {
         parameters: {
             query?: never;
@@ -1001,6 +1043,67 @@ export interface components {
         AccountUpdate: {
             spec: components["schemas"]["AccountSpecPatch"];
         };
+        /**
+         * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
+         *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
+         *     reported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may
+         *     accept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.
+         *     Separation by group subnet behind an inferred switch on the appliance's own port is the plan
+         *     there, never an anomaly.
+         */
+        Anomaly: {
+            /**
+             * @description Its id: its kind and the item, or the item's port, it is on (`shared_port:1:3`,
+             *     `no_group_vlan:1`). It stays while the anomaly does, and is the same should it come again.
+             * @example shared_port:1:3
+             */
+            id: string;
+            spec: components["schemas"]["AnomalySpec"];
+            status: components["schemas"]["AnomalyStatus"];
+        };
+        /**
+         * @description What kind of anomaly it is: what in the plan isn't carried out. Each kind is on an item, or on one
+         *     of its ports.
+         * @enum {string}
+         */
+        AnomalyKind: "no_group_vlan" | "shared_port";
+        /** @description Every anomaly the appliance worked out. */
+        AnomalyList: {
+            items: components["schemas"]["Anomaly"][];
+        };
+        /** @description What the owner said about an anomaly. */
+        AnomalySpec: {
+            /**
+             * @description Whether the owner accepted it as the household's proper configuration: then it is closed, and
+             *     clients no longer show it. It stays accepted should it go and come again.
+             */
+            accepted: boolean;
+        };
+        /** @description What a client may change of an anomaly (`PATCH /anomalies/{id}`). */
+        AnomalySpecPatch: {
+            /** @description `true` accepts it, which closes it; `false` takes that back. */
+            accepted?: boolean | null;
+        };
+        /** @description What the appliance worked out about an anomaly. Only the appliance writes it. */
+        AnomalyStatus: {
+            /**
+             * @description What would fix it, where the appliance can tell.
+             * @example Give each its own port.
+             */
+            fix?: string | null;
+            kind: components["schemas"]["AnomalyKind"];
+            /** @description The item it is on, with `port` null; or the port of the item it is on. */
+            on: components["schemas"]["ItemPort"];
+            /**
+             * @description Why, in words for the owner: what the network doesn't carry out, and what that means.
+             * @example Several devices share port 3, so they are kept apart by address only.
+             */
+            why: string;
+        };
+        /** @description The body of `PATCH /anomalies/{id}`: the fields of `spec` to change; any left out stay as they are. */
+        AnomalyUpdate: {
+            spec: components["schemas"]["AnomalySpecPatch"];
+        };
         /** @description What the API answers when it says no: a stable code for programs and a message for people. */
         ApiError: {
             /** @example invalid_name */
@@ -1079,6 +1182,42 @@ export interface components {
             topic: components["schemas"]["Topic"];
             /** @enum {string} */
             type: "subscribe";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_Anomaly: {
+            items: {
+                /**
+                 * @description Its id: its kind and the item, or the item's port, it is on (`shared_port:1:3`,
+                 *     `no_group_vlan:1`). It stays while the anomaly does, and is the same should it come again.
+                 * @example shared_port:1:3
+                 */
+                id: string;
+                spec: components["schemas"]["AnomalySpec"];
+                status: components["schemas"]["AnomalyStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
+             *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
+             *     reported switch. The appliance works anomalies out by itself ([`crate::plan`]); the owner may
+             *     accept one as the household's proper configuration (`PATCH /anomalies/{id}`), which closes it.
+             *     Separation by group subnet behind an inferred switch on the appliance's own port is the plan
+             *     there, never an anomaly.
+             */
+            item: {
+                /**
+                 * @description Its id: its kind and the item, or the item's port, it is on (`shared_port:1:3`,
+                 *     `no_group_vlan:1`). It stays while the anomaly does, and is the same should it come again.
+                 * @example shared_port:1:3
+                 */
+                id: string;
+                spec: components["schemas"]["AnomalySpec"];
+                status: components["schemas"]["AnomalyStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
         CollectionEvent_ConfirmWindow: {
@@ -1539,6 +1678,12 @@ export interface components {
             id: string;
             /** @enum {string} */
             resource: "links";
+        } | {
+            after?: components["schemas"]["Anomaly"] | null;
+            before?: components["schemas"]["Anomaly"] | null;
+            id: string;
+            /** @enum {string} */
+            resource: "anomalies";
         };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
@@ -1667,6 +1812,48 @@ export interface components {
             spec: components["schemas"]["GroupSpecPatch"];
         };
         /**
+         * @description What a reported switch or access point must be set to, by hand from its own settings page: its
+         *     ports by role, and the appliance's RADIUS server, which answers its MAC authentication and sends
+         *     it a RADIUS Disconnect when a device on it moves to another access group.
+         */
+        HandSetup: {
+            /**
+             * Format: int32
+             * @description The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be
+             *     turned on.
+             * @example 3799
+             */
+            disconnect_port: number;
+            /**
+             * @description The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
+             *     them takes a VLAN per client from RADIUS.
+             */
+            mab: number[];
+            /**
+             * Format: int32
+             * @description The port the RADIUS server answers on (UDP).
+             * @example 1812
+             */
+            radius_port: number;
+            /**
+             * @description The secret it shares with the appliance's RADIUS server. Null until the appliance has picked
+             *     it.
+             */
+            radius_secret?: string | null;
+            /**
+             * @description The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its
+             *     LAN subnet.
+             * @example 192.168.77.1
+             */
+            radius_server?: string | null;
+            /** @description The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged. */
+            trunks: number[];
+            /** @description The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind. */
+            untagged: number[];
+            /** @description The group VLANs a trunk carries tagged, every access group's. */
+            vlans: number[];
+        };
+        /**
          * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
          *     switch or an access point a scan found, or an inferred switch the appliance works out from what it
          *     hears on its ports.
@@ -1756,6 +1943,7 @@ export interface components {
              * @description When a scan first found a switch or an access point.
              */
             first_seen?: string | null;
+            hand_setup?: components["schemas"]["HandSetup"] | null;
             /**
              * @description A switch's or an access point's hardware (MAC) address.
              * @example 02:00:00:00:00:21
@@ -2106,6 +2294,12 @@ export interface components {
             /** @enum {string} */
             op: "create_link";
             spec: components["schemas"]["NewLinkSpec"];
+        } | {
+            /** @example shared_port:1:3 */
+            id: string;
+            /** @enum {string} */
+            op: "update_anomaly";
+            spec: components["schemas"]["AnomalySpecPatch"];
         };
         /**
          * @description What a client asks an override to do to a block. `skip`: a block that hasn't started doesn't
@@ -2135,6 +2329,7 @@ export interface components {
              * @description Its number, as printed on the item.
              */
             port: number;
+            role?: components["schemas"]["PortRole"] | null;
             /**
              * Format: int32
              * @description The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the
@@ -2143,7 +2338,14 @@ export interface components {
             speed_mbps?: number | null;
             /** @description Whether it is the WAN's port (the appliance's only). */
             wan: boolean;
+            /** @description Whether it is an access point's Wi-Fi rather than a cable's port. */
+            wifi: boolean;
         };
+        /**
+         * @description What the appliance's plan has a port of a reported switch or access point set to.
+         * @enum {string}
+         */
+        PortRole: "trunk" | "mab" | "untagged";
         /**
          * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
          *     is the changeset with `base` filled in, ready to apply as it is.
@@ -2453,6 +2655,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_Link"] & {
             /** @enum {string} */
             topic: "links";
+        }) | (components["schemas"]["CollectionEvent_Anomaly"] & {
+            /** @enum {string} */
+            topic: "anomalies";
         }) | (components["schemas"]["CollectionEvent_Job"] & {
             /** @enum {string} */
             topic: "jobs";
@@ -2565,7 +2770,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "jobs" | "wifi" | "revert_notice";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice";
         /**
          * @description The kind of client a change came through.
          * @enum {string}
@@ -2868,6 +3073,90 @@ export interface operations {
                 };
             };
             /** @description There is no such account, such as before the admin password is saved */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_anomalies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnomalyList"];
+                };
+            };
+        };
+    };
+    get_anomaly: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The anomaly's id: its kind and the item, or the item's port, it is on */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Anomaly"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_anomaly: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The anomaly's id: its kind and the item, or the item's port, it is on */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnomalyUpdate"];
+            };
+        };
+        responses: {
+            /** @description The anomaly, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Anomaly"];
+                };
+            };
             404: {
                 headers: {
                     [name: string]: unknown;

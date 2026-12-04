@@ -96,8 +96,11 @@ struct Found {
     fix: Option<String>,
 }
 
+/// How one kind of anomaly is found.
+type Finds = fn(&Facts) -> Vec<Found>;
+
 /// Every kind of anomaly, in the order they are listed, each with how it is found.
-const KINDS: &[(AnomalyKind, fn(&Facts) -> Vec<Found>)] =
+const KINDS: &[(AnomalyKind, Finds)] =
     &[(AnomalyKind::NoGroupVlan, no_group_vlan), (AnomalyKind::SharedPort, shared_port)];
 
 /// The plan the facts say.

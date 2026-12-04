@@ -33,7 +33,8 @@ use super::{caller::Caller, deadline, session};
 use crate::{
     engine::{Changed, Engine},
     resources::{
-        ConfirmWindow, Device, Group, Infrastructure, Job, Link, RevertNotice, Revision, Schedule, Setup, Wan, Wifi,
+        Anomaly, ConfirmWindow, Device, Group, Infrastructure, Job, Link, RevertNotice, Revision, Schedule, Setup, Wan,
+        Wifi,
     },
 };
 
@@ -77,6 +78,9 @@ pub enum Topic {
     /// Every link the appliance worked out. Links come and go as the appliance hears its ports, so the
     /// topic sends its `snapshot` again with every change.
     Links,
+    /// Every anomaly the appliance worked out, accepted or not. Anomalies come and go as the wiring
+    /// changes, so the topic sends its `snapshot` again with every change.
+    Anomalies,
     /// Every job since the appliance started, such as a scan: each as it starts, goes on and ends.
     Jobs,
     /// The household's Wi-Fi: a list of one item once the appliance has Wi-Fi to configure, and of
@@ -114,6 +118,7 @@ pub enum ServerMessage {
     Setup(CollectionEvent<Setup>),
     Infrastructure(CollectionEvent<Infrastructure>),
     Links(CollectionEvent<Link>),
+    Anomalies(CollectionEvent<Anomaly>),
     Jobs(CollectionEvent<Job>),
     Wifi(CollectionEvent<Wifi>),
     RevertNotice(CollectionEvent<RevertNotice>),
@@ -240,6 +245,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::Setup => engine.setup().map(|setup| ServerMessage::Setup(Snapshot { items: vec![setup] })),
         Topic::Infrastructure => engine.infrastructure().map(|items| ServerMessage::Infrastructure(Snapshot { items })),
         Topic::Links => engine.links().map(|items| ServerMessage::Links(Snapshot { items })),
+        Topic::Anomalies => engine.anomalies().map(|items| ServerMessage::Anomalies(Snapshot { items })),
         Topic::Jobs => Ok(ServerMessage::Jobs(Snapshot { items: engine.jobs() })),
         Topic::Wifi => engine.wifi().map(|wifi| ServerMessage::Wifi(Snapshot { items: wifi.into_iter().collect() })),
         Topic::RevertNotice => {
@@ -276,6 +282,7 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
             (Topic::Infrastructure, ServerMessage::Infrastructure(CollectionEvent::Snapshot { items }))
         }
         Changed::Links(items) => (Topic::Links, ServerMessage::Links(CollectionEvent::Snapshot { items })),
+        Changed::Anomalies(items) => (Topic::Anomalies, ServerMessage::Anomalies(CollectionEvent::Snapshot { items })),
         Changed::Job(item) => (Topic::Jobs, ServerMessage::Jobs(Item { item })),
         // It has no id, so it is sent whole: one item, or none once a rollback took it away.
         Changed::Wifi(wifi) => {

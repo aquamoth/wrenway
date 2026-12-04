@@ -195,6 +195,35 @@ impl Engine {
         .await
     }
 
+    /// Every anomaly the appliance worked out, accepted or not: kind by kind, in the order of the items
+    /// and ports they are on.
+    pub fn anomalies(&self) -> Result<Vec<Anomaly>, Error> {
+        Ok(self.shown()?.anomalies)
+    }
+
+    pub fn anomaly(&self, id: &str) -> Result<Anomaly, Error> {
+        let anomaly = self.anomalies()?.into_iter().find(|anomaly| anomaly.id == id);
+        Ok(anomaly.ok_or_else(|| crate::changeset::no_anomaly(id))?)
+    }
+
+    /// Accepts an anomaly as the household's proper configuration, which closes it, or takes that
+    /// back. It is saved the one way every change is, a revision from Activate on, and clients hear
+    /// the anomalies as they are now.
+    pub async fn update_anomaly(
+        &self,
+        id: &str,
+        patch: &AnomalySpecPatch,
+        by: Option<Author>,
+    ) -> Result<Anomaly, Error> {
+        let operation = Operation::UpdateAnomaly { id: id.into(), spec: patch.clone() };
+        // It places no device, so it hands the rules no caller.
+        self.write(operation, by, None, |engine, _, state| {
+            let anomaly = engine.shown_in(state)?.anomalies.into_iter().find(|anomaly| anomaly.id == id);
+            Ok(anomaly.ok_or_else(|| crate::changeset::no_anomaly(id))?)
+        })
+        .await
+    }
+
     /// Sets a link by hand: it wins over what the appliance works out, in place of any link on either
     /// of its ports and any other to its farther item, and stays whatever a new reading says. Clients
     /// hear the links, and each item and device it changed.

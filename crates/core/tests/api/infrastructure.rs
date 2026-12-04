@@ -66,6 +66,7 @@ async fn a_scan_answers_202_with_a_job_and_lists_the_switches_and_access_points_
                 "first_seen": switch["status"]["first_seen"],
                 "last_seen": switch["status"]["last_seen"],
                 "ports": [],
+                "hand_setup": null,
             }
         })
     );

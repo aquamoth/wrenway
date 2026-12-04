@@ -1,0 +1,223 @@
+//! The plan the API shows: a reported switch's hand-setup steps and each port's role in
+//! `/api/v1/infrastructure`, and `/api/v1/anomalies`, where the network doesn't carry it out, which
+//! the owner may accept.
+
+use serde_json::{Value, json};
+
+use wrenway_hal::{Observation, RadiusRequest, Time};
+
+use crate::{
+    links::{DESKTOP, HALL_SWITCH, LAPTOP, PRINTER, THE_APPLIANCE, heard, newest_summary, reported, switch_port},
+    support::{Kind, TestCore},
+};
+
+/// An activated appliance with the household: the modem on port 1; the hall switch, reported, on the
+/// box's port 4 by its port 4; the desktop alone on its port 1; the laptop and the printer behind an
+/// unmanaged switch on its port 2; nothing on its ports 3 and 5. It gives the core and the hall
+/// switch's id.
+async fn the_household() -> (TestCore, String) {
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    core.get_until("/api/v1/wans", |wans| wans["items"][0]["spec"]["port"] == 1).await;
+    assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
+    for (address, name) in [(DESKTOP, "desktop"), (LAPTOP, "laptop"), (PRINTER, "printer")] {
+        core.report_lease(address, name).await;
+    }
+    let ports = [
+        switch_port(Some(1000), &[DESKTOP], None),
+        switch_port(Some(1000), &[LAPTOP, PRINTER], None),
+        switch_port(None, &[], None),
+        switch_port(Some(1000), &[THE_APPLIANCE], None),
+        switch_port(None, &[], None),
+    ];
+    core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &ports).await;
+    core.scanned().await;
+    let hall = reported(&core, "hall-switch").await;
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
+    (core, hall)
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    list["items"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// The hall switch asked the appliance's RADIUS server for the desktop, on its port 1.
+fn the_switch_asked_radius() -> Observation {
+    Observation::radius(RadiusRequest {
+        client: "127.0.5.2".into(),
+        hardware_address: DESKTOP.into(),
+        port: Some(1),
+        port_id: None,
+        seen: Time("2030-01-01T00:00:00Z".parse().unwrap()),
+    })
+}
+
+#[tokio::test]
+async fn a_reported_switch_has_hand_setup_steps_with_the_routers_address_and_the_radius_secret() {
+    let (core, hall) = the_household().await;
+
+    let (status, switch) = core.get(&format!("/api/v1/infrastructure/{hall}")).await;
+
+    assert_eq!(status, 200);
+    let roles: Vec<&Value> = switch["status"]["ports"].as_array().unwrap().iter().map(|p| &p["role"]).collect();
+    assert_eq!(roles, [&json!("mab"), &json!("untagged"), &json!("mab"), &json!("trunk"), &json!("mab")]);
+    let (_, router) = core.get("/api/v1/infrastructure/appliance").await;
+    let (_, groups) = core.get("/api/v1/groups").await;
+    let mut vlans: Vec<u64> =
+        groups["items"].as_array().unwrap().iter().filter_map(|g| g["spec"]["vlan"].as_u64()).collect();
+    vlans.sort_unstable();
+    let steps = &switch["status"]["hand_setup"];
+    assert_eq!(
+        steps,
+        &json!({
+            "trunks": [4],
+            "vlans": vlans,
+            "mab": [1, 3, 5],
+            "untagged": [2],
+            "radius_server": router["status"]["ip_address"],
+            "radius_port": 1812,
+            "radius_secret": steps["radius_secret"],
+            "disconnect_port": 3799,
+        })
+    );
+    assert!(router["status"]["ip_address"].is_string());
+    assert_eq!(steps["radius_secret"].as_str().map(str::len), Some(24), "the secret the appliance picked");
+    assert!(vlans.len() >= 3, "every access group's VLAN: {vlans:?}");
+    assert_eq!(router["status"]["hand_setup"], Value::Null, "the router sets up its own ports");
+    assert!(router["status"]["ports"].as_array().unwrap().iter().all(|p| p["role"].is_null()));
+}
+
+#[tokio::test]
+async fn the_anomalies_say_where_a_reported_switch_doesnt_carry_out_the_plan() {
+    let (core, hall) = the_household().await;
+
+    let (status, list) = core.get("/api/v1/anomalies").await;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        list["items"],
+        json!([
+            {
+                "id": format!("no_group_vlan:{hall}"),
+                "spec": { "accepted": false },
+                "status": {
+                    "kind": "no_group_vlan",
+                    "on": { "item": hall, "port": null },
+                    "why": "This switch can't put devices on their group's VLAN, so its devices are kept apart by address only.",
+                    "fix": "If it can do MAC authentication (MAB), set it up by its hand-setup steps.",
+                }
+            },
+            {
+                "id": format!("shared_port:{hall}:2"),
+                "spec": { "accepted": false },
+                "status": {
+                    "kind": "shared_port",
+                    "on": { "item": hall, "port": 2 },
+                    "why": "Several devices share port 2, so they are kept apart by address only.",
+                    "fix": "Give each its own port.",
+                }
+            },
+        ])
+    );
+    let (status, one) = core.get(&format!("/api/v1/anomalies/shared_port:{hall}:2")).await;
+    assert_eq!((status, &one), (200, &list["items"][1]));
+    let (status, refusal) = core.get("/api/v1/anomalies/shared_port:9:9").await;
+    assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_anomaly")));
+}
+
+#[tokio::test]
+async fn an_inferred_switch_on_the_routers_own_port_is_no_anomaly() {
+    let (core, _) = the_household().await;
+
+    // A television and a console behind an unmanaged switch on the box's port 3.
+    core.report_lease("02:00:00:00:00:06", "television").await;
+    core.report_lease("02:00:00:00:00:07", "console").await;
+    core.mock.report(heard(&[
+        (HALL_SWITCH, 4),
+        (DESKTOP, 4),
+        (LAPTOP, 4),
+        (PRINTER, 4),
+        ("02:00:00:00:00:06", 3),
+        ("02:00:00:00:00:07", 3),
+    ]));
+    core.get_until("/api/v1/links/appliance:3", |link| link["status"]["source"] == "several_addresses").await;
+
+    let (_, list) = core.get("/api/v1/anomalies").await;
+    assert_eq!(ids(&list).len(), 2, "still only the hall switch's: {list}");
+}
+
+#[tokio::test]
+async fn the_owner_accepts_an_anomaly_which_closes_it_as_a_revision() {
+    let (core, hall) = the_household().await;
+    let mut live = core.live().await;
+    live.subscribe("anomalies").await;
+    assert_eq!(live.next().await["items"], core.get("/api/v1/anomalies").await.1["items"]);
+    let path = format!("/api/v1/anomalies/shared_port:{hall}:2");
+    let operation =
+        json!({ "op": "update_anomaly", "id": format!("shared_port:{hall}:2"), "spec": { "accepted": true } });
+    let (_, preview) = core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": [operation] } })).await;
+    let diff = &preview["status"]["diff"];
+    assert_eq!((&diff[0]["resource"], &diff[0]["after"]["spec"]), (&json!("anomalies"), &json!({ "accepted": true })));
+
+    let (status, accepted) = core.patch(&path, json!({ "spec": { "accepted": true } })).await;
+
+    assert_eq!(status, 200, "{accepted}");
+    assert_eq!(accepted["spec"], json!({ "accepted": true }));
+    assert_eq!(
+        newest_summary(&core).await,
+        json!("Accepted that several devices share port 2 of switch \"hall-switch\"")
+    );
+    let next = live.next().await;
+    assert_eq!((next["topic"].as_str(), next["kind"].as_str()), (Some("anomalies"), Some("snapshot")));
+    assert_eq!(next["items"][1]["spec"], json!({ "accepted": true }));
+    let (status, _) = core.patch(&path, json!({ "spec": { "accepted": true } })).await;
+    assert_eq!(status, 200, "accepting it again changes nothing");
+    assert_eq!(
+        newest_summary(&core).await,
+        json!("Accepted that several devices share port 2 of switch \"hall-switch\"")
+    );
+
+    let (_, back) = core.patch(&path, json!({ "spec": { "accepted": false } })).await;
+    assert_eq!(back["spec"], json!({ "accepted": false }));
+    assert_eq!(
+        newest_summary(&core).await,
+        json!("Took back accepting that several devices share port 2 of switch \"hall-switch\"")
+    );
+    let (status, refusal) =
+        core.patch("/api/v1/anomalies/shared_port:9:9", json!({ "spec": { "accepted": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_anomaly")));
+}
+
+#[tokio::test]
+async fn an_accepted_anomaly_stays_closed_when_it_goes_and_comes_again() {
+    let (core, hall) = the_household().await;
+    let path = format!("/api/v1/anomalies/shared_port:{hall}:2");
+    assert_eq!(core.patch(&path, json!({ "spec": { "accepted": true } })).await.0, 200);
+
+    // The laptop and the printer leave the box's hearing: the HAL restarts, and hears only the switch.
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4)]));
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 1).await;
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
+
+    assert_eq!(list["items"][1]["id"], json!(format!("shared_port:{hall}:2")));
+    assert_eq!(list["items"][1]["spec"], json!({ "accepted": true }));
+}
+
+#[tokio::test]
+async fn once_the_switch_asks_radius_its_devices_are_on_their_vlan() {
+    let (core, hall) = the_household().await;
+
+    core.mock.report(the_switch_asked_radius());
+
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 1).await;
+    assert_eq!(ids(&list), [format!("shared_port:{hall}:2")]);
+    let (_, devices) = core.get("/api/v1/devices").await;
+    let separation = |name: &str| {
+        let device = devices["items"].as_array().unwrap().iter().find(|d| d["spec"]["name"] == name).unwrap();
+        device["status"]["separation"].clone()
+    };
+    assert_eq!(separation("desktop"), json!("strong"), "alone on a MAB port, on its group's VLAN");
+    assert_eq!(separation("laptop"), json!("weak"), "behind an unmanaged switch");
+}

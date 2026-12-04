@@ -8,12 +8,12 @@ use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed};
 use crate::support::{Agent, Kind, Neighbour, Port, TestCore, bytes};
 
 const TABLET: &str = "02:00:00:00:00:01";
-const LAPTOP: &str = "02:00:00:00:00:02";
-const DESKTOP: &str = "02:00:00:00:00:03";
+pub(crate) const LAPTOP: &str = "02:00:00:00:00:02";
+pub(crate) const DESKTOP: &str = "02:00:00:00:00:03";
 const A_VIRTUAL_MACHINE: &str = "02:00:00:00:00:99";
-const HALL_SWITCH: &str = "02:00:00:00:00:21";
+pub(crate) const HALL_SWITCH: &str = "02:00:00:00:00:21";
 
-fn heard(on: &[(&str, u32)]) -> Observation {
+pub(crate) fn heard(on: &[(&str, u32)]) -> Observation {
     let addresses = on.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
     Observation::heard(Heard { addresses })
 }
@@ -71,13 +71,19 @@ async fn the_router_lists_its_ports_with_their_speeds_and_what_is_on_each() {
     assert_eq!(
         router["status"]["ports"],
         json!([
-            { "port": 1, "wan": true, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null },
-            { "port": 2, "wan": false, "speed_mbps": 1000, "both_can_mbps": 1000, "link": null, "device": tablet["id"] },
+            { "port": 1, "wan": true, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null, "role": null },
             {
-                "port": 3, "wan": false, "speed_mbps": 100, "both_can_mbps": 1000,
-                "link": "inferred-appliance-3", "device": null
+                "port": 2, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": 1000, "link": null,
+                "device": tablet["id"], "role": null
             },
-            { "port": 4, "wan": false, "speed_mbps": null, "both_can_mbps": null, "link": switch_id, "device": null },
+            {
+                "port": 3, "wan": false, "wifi": false, "speed_mbps": 100, "both_can_mbps": 1000,
+                "link": "inferred-appliance-3", "device": null, "role": null
+            },
+            {
+                "port": 4, "wan": false, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": switch_id,
+                "device": null, "role": null
+            },
         ])
     );
 }
@@ -183,10 +189,10 @@ async fn the_links_arrive_on_the_live_updates_and_again_when_they_change() {
 
 const DESK_SWITCH: &str = "02:00:00:00:00:22";
 /// The appliance's own address on the LAN, which its switches learn on their uplinks.
-const THE_APPLIANCE: &str = "02:00:00:00:00:fe";
+pub(crate) const THE_APPLIANCE: &str = "02:00:00:00:00:fe";
 
 /// A port of a switch, running at `speed`, that learned `learned` and hears `neighbour` over LLDP.
-fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Option<(&str, u32, &str)>) -> Port {
+pub(crate) fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Option<(&str, u32, &str)>) -> Port {
     Port {
         speed_mbps: speed,
         wifi: false,
@@ -200,7 +206,7 @@ fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Option<(&str, u3
 }
 
 /// Scans, checks and trusts the switch or access point named `name`, and gives its id.
-async fn reported(core: &TestCore, name: &str) -> String {
+pub(crate) async fn reported(core: &TestCore, name: &str) -> String {
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
     let id = item["id"].as_str().unwrap().to_string();
@@ -248,11 +254,26 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
     assert_eq!(
         switch["status"]["ports"],
         json!([
-            { "port": 1, "wan": false, "speed_mbps": 100, "both_can_mbps": null, "link": null, "device": desktop["id"] },
-            { "port": 2, "wan": false, "speed_mbps": 1000, "both_can_mbps": null, "link": inferred, "device": null },
-            { "port": 3, "wan": false, "speed_mbps": 1000, "both_can_mbps": null, "link": desk, "device": null },
-            { "port": 4, "wan": false, "speed_mbps": 1000, "both_can_mbps": null, "link": "appliance", "device": null },
-            { "port": 5, "wan": false, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null },
+            {
+                "port": 1, "wan": false, "wifi": false, "speed_mbps": 100, "both_can_mbps": null, "link": null,
+                "device": desktop["id"], "role": "mab"
+            },
+            {
+                "port": 2, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null, "link": inferred,
+                "device": null, "role": "untagged"
+            },
+            {
+                "port": 3, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null, "link": desk,
+                "device": null, "role": "trunk"
+            },
+            {
+                "port": 4, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null,
+                "link": "appliance", "device": null, "role": "trunk"
+            },
+            {
+                "port": 5, "wan": false, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": null,
+                "device": null, "role": "mab"
+            },
         ])
     );
     let (_, links) = core.get("/api/v1/links").await;
@@ -298,7 +319,7 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
 
 // ---- the owner's say: confirming a link, and setting one by hand ----
 
-const PRINTER: &str = "02:00:00:00:00:04";
+pub(crate) const PRINTER: &str = "02:00:00:00:00:04";
 
 /// The hall switch's ports: the desktop alone on its port 1, the desk switch on its port 3 (the two
 /// name each other over LLDP), the box on its port 4, its uplink, and nothing on its port 5.
@@ -342,7 +363,7 @@ async fn two_switches() -> (TestCore, String, String, Agent) {
     (core, hall, desk, hall_agent)
 }
 
-async fn newest_summary(core: &TestCore) -> Value {
+pub(crate) async fn newest_summary(core: &TestCore) -> Value {
     core.get("/api/v1/revisions").await.1["items"][0]["status"]["summary"].clone()
 }
 
