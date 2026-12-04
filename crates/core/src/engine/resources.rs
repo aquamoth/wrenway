@@ -15,8 +15,11 @@ impl Engine {
     /// connection, never by anything the client says.
     pub fn device_at(&self, address: IpAddr) -> Result<Option<DeviceId>, Error> {
         // An IPv4 client of a listener on IPv6 shows as `::ffff:192.0.2.10`; leases are IPv4.
-        let seen = self.store().seen_device_at(&address.to_canonical().to_string())?;
-        Ok(seen.map(|d| d.id))
+        let store = self.store();
+        let seen = store.seen_device_at(&address.to_canonical().to_string())?;
+        // A forgotten device is nobody.
+        let forgotten = store.state()?.forgotten_devices;
+        Ok(seen.map(|d| d.id).filter(|id| !forgotten.contains(id)))
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<Device, Error> {
@@ -60,11 +63,27 @@ impl Engine {
         self.write(operation, by, caller, |engine, _, state| engine.device_in(state, id)).await
     }
 
+    /// Forgets a device (#163): everything set for it goes (its name, its access group, a pause), and
+    /// it is listed nowhere and handed to the HAL nowhere, so the HAL treats it as any device it doesn't
+    /// know, in Untrusted. It is a revision like any change, and a rollback to before it brings the
+    /// device back as it was. Heard again, it is a new device: at once, when the HAL sees it on the
+    /// network now. `caller` is the device the request comes from: the lockout rules keep it from
+    /// forgetting itself ([`rules::check`]).
+    pub async fn forget_device(
+        &self,
+        id: &DeviceId,
+        by: Option<Author>,
+        caller: Option<&DeviceId>,
+    ) -> Result<(), Error> {
+        self.write(Operation::ForgetDevice { id: id.clone() }, by, caller, |_, _, _| Ok(())).await
+    }
+
     /// Device `id` as it is in `state`.
     pub(super) fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
         let (seen, devices, infrastructure) = {
             let store = self.store();
-            (store.seen_device(id)?.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
+            let seen = store.seen_device(id)?.filter(|_| !state.forgotten_devices.contains(id));
+            (seen.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
         Ok(derive::device(state, &seen, &self.online(), &wiring))
@@ -233,6 +252,15 @@ impl Engine {
         .await
     }
 
+    /// Forgets a switch or an access point (#163), as [`Engine::forget_device`] forgets a device: everything
+    /// set for it goes (its name, its access group, trust, the anomalies accepted on it), and with it its
+    /// links and its place at the HAL (the RADIUS server no longer answers it). Heard or found again,
+    /// it is a new one. Refused for the appliance and an inferred switch, which nobody set up.
+    pub async fn forget_infrastructure(&self, id: &InfrastructureId, by: Option<Author>) -> Result<(), Error> {
+        // It places no device, so it hands the rules no caller.
+        self.write(Operation::ForgetInfrastructure { id: id.clone() }, by, None, |_, _, _| Ok(())).await
+    }
+
     // ---- the household's Wi-Fi ----
 
     /// The household's Wi-Fi, or `None` while the appliance has none to configure.
@@ -262,7 +290,12 @@ impl Engine {
         if let Some(refusal) = changeset::not_set_up_by_hand(id) {
             return Err(refusal.into());
         }
-        let seen = self.store().seen_infrastructure_item(id)?.ok_or_else(|| no_infrastructure(id))?;
+        let seen = {
+            let store = self.store();
+            let forgotten = store.state()?.forgotten_infrastructure;
+            store.seen_infrastructure_item(id)?.filter(|_| !forgotten.contains(id))
+        };
+        let seen = seen.ok_or_else(|| no_infrastructure(id))?;
         let passed = match (&self.scanner, seen.ip_address.parse()) {
             (Some(scanner), Ok(address)) => {
                 scanner.read(address).await.is_some_and(|found| found.hardware_address == seen.hardware_address)

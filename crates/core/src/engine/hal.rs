@@ -120,8 +120,10 @@ impl Engine {
             // A switch or an access point that asked for an address is no device: its lease is where it
             // is now, which its check reads. Either way clients hear what it changed, the wiring too: an
             // address heard on a port may be a device's now.
-            let before = self.shown()?;
+            // A forgotten one heard again is a new one.
             let address = lease.hardware_address.to_ascii_lowercase();
+            changed.extend(self.come_back_as_new(&conn, |heard| heard == address).await?);
+            let before = self.shown()?;
             let had = self.store().seen_devices()?.into_iter().find(|d| d.hardware_addresses.contains(&address));
             self.store().record_lease(lease, now)?;
             // A new lease, not a renewal: a device that connected.
@@ -141,6 +143,10 @@ impl Engine {
                     online.remove(&address);
                 }
             })?);
+            // A forgotten one that comes online is a new one.
+            if presence.online {
+                changed.extend(self.come_back_as_new(&conn, |heard| heard == address).await?);
+            }
             if came && self.on_a_switch_unasked(&address)?.is_some() {
                 let before = self.shown()?;
                 self.device_connected(&address, hal.now().await?.now.0)?;
@@ -187,6 +193,64 @@ impl Engine {
         // What was observed is kept whatever the HAL or the store says, so clients hear of it.
         self.announce_all(changed);
         handed
+    }
+
+    /// Every forgotten device, switch and access point that is heard again (any of its hardware
+    /// addresses passes `heard`) comes back as a new one (#163): what was observed of it is dropped,
+    /// and it is recorded anew, first seen now by the HAL's clock, with nothing set for it, in
+    /// Untrusted. Gives what clients must hear of it. A rollback to before it was forgotten no longer
+    /// brings the old one back then: it is the new one from now on.
+    ///
+    /// Called with what the HAL sees on the network once a change is made (a device online when it is
+    /// forgotten comes back at once), and with each hardware address the HAL reports or a scan finds,
+    /// before it is recorded. Under the connection lock.
+    pub(super) async fn come_back_as_new(
+        &self,
+        conn: &HalConnection,
+        heard: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Changed>, Error> {
+        let (devices, items) = {
+            let store = self.store();
+            let state = store.state()?;
+            let devices: Vec<DeviceId> = store
+                .seen_devices()?
+                .into_iter()
+                .filter(|seen| state.forgotten_devices.contains(&seen.id))
+                .filter(|seen| seen.hardware_addresses.iter().any(|address| heard(address)))
+                .map(|seen| seen.id)
+                .collect();
+            let items: Vec<InfrastructureId> = store
+                .seen_infrastructure()?
+                .into_iter()
+                .filter(|seen| state.forgotten_infrastructure.contains(&seen.id) && heard(&seen.hardware_address))
+                .map(|seen| seen.id)
+                .collect();
+            (devices, items)
+        };
+        if devices.is_empty() && items.is_empty() {
+            return Ok(vec![]);
+        }
+        // Stamped by the HAL's clock, or its last reading while no HAL is connected.
+        let at = match conn.hal.clone() {
+            Some(hal) => hal.now().await?.now.0,
+            None => match self.now() {
+                Some(now) => now.timestamp(),
+                None => return Ok(vec![]),
+            },
+        };
+        let before = self.shown()?;
+        {
+            let mut store = self.store();
+            for id in &devices {
+                let new = store.record_device_anew(id, at)?;
+                tracing::info!("forgotten device {id} was heard again: it is device {} now", new.id);
+            }
+            for id in &items {
+                let new = store.record_infrastructure_anew(id, at)?;
+                tracing::info!("forgotten item {id} was heard again: it is item {} now", new.id);
+            }
+        }
+        Ok(before.changes(self.shown()?))
     }
 
     /// Keeps that the switch or access point `request` came from does RADIUS: the store records when it

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Device, Group } from '../api/client'
-import { groupPauseRuledOut, moveRuledOut, pauseRuledOut } from './lockout'
+import { forgetRuledOut, groupPauseRuledOut, moveRuledOut, pauseRuledOut } from './lockout'
 
 const device = (over: { group?: string; paused?: boolean; mine?: boolean; name?: string } = {}): Device => ({
   id: '1',
@@ -56,5 +56,14 @@ describe('pausing a group', () => {
   it('is never ruled out while the page knows no device, or none is this one', () => {
     expect(groupPauseRuledOut(group('home'), undefined)).toBeUndefined()
     expect(groupPauseRuledOut(group('home'), [device({ mine: false })])).toBeUndefined()
+  })
+})
+
+describe('forgetting a device', () => {
+  it('is ruled out only for this device, which would come back in Untrusted', () => {
+    const untrusted = group('untrusted', { management: false })
+    expect(forgetRuledOut(device(), untrusted)).toBe('"tablet" is the device you are using: forgetting it could cut you off, so you can\'t forget it.')
+    expect(forgetRuledOut(device({ mine: false }), untrusted)).toBeUndefined()
+    expect(forgetRuledOut(device(), group('untrusted'))).toBeUndefined()
   })
 })

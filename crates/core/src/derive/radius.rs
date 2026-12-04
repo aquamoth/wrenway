@@ -22,6 +22,8 @@ use crate::{
 /// accepted with no VLAN: every device is on the LAN subnet then, and no port of the box carries a
 /// group VLAN ([`super::networks`]).
 pub fn radius(state: &State, dhcp: &Dhcp, infrastructure: &[SeenInfrastructure], admitted: Option<&str>) -> Radius {
+    let infrastructure = super::known_infrastructure(state, infrastructure);
+    let infrastructure = infrastructure.as_ref();
     let vlan_of = |id: &GroupId| super::group(state, id, None).and_then(|group| group.spec.vlan);
     let clients = clients(state, infrastructure).map(|(_, address)| address).collect();
     let mut devices = Vec::new();
@@ -47,7 +49,8 @@ pub fn radius(state: &State, dhcp: &Dhcp, infrastructure: &[SeenInfrastructure],
 /// a RADIUS Disconnect ([`crate::moves`]); one on a switch that hasn't asked yet follows at its next
 /// renewal, as behind an unmanaged switch.
 pub fn doing_radius(state: &State, infrastructure: &[SeenInfrastructure]) -> DoingRadius {
-    clients(state, infrastructure)
+    let infrastructure = super::known_infrastructure(state, infrastructure);
+    clients(state, &infrastructure)
         .filter(|(seen, _)| seen.radius_asked.is_some())
         .map(|(seen, address)| (seen.id.clone(), address))
         .collect()

@@ -43,6 +43,12 @@ pub enum Operation {
         id: DeviceId,
         spec: DeviceSpecPatch,
     },
+    /// Forget a device, as `DELETE /devices/{id}` does: everything set for it goes, and it is listed
+    /// nowhere; heard again, it is a new device, in Untrusted.
+    ForgetDevice {
+        #[schema(value_type = String, example = "1")]
+        id: DeviceId,
+    },
     /// Change an access group, as `PATCH /groups/{id}` does.
     UpdateGroup {
         #[schema(value_type = String, example = "home")]
@@ -82,6 +88,12 @@ pub enum Operation {
         #[schema(value_type = String, example = "1")]
         id: InfrastructureId,
         spec: InfrastructureSpecPatch,
+    },
+    /// Forget a switch or an access point, as `DELETE /infrastructure/{id}` does: everything set for it
+    /// goes, its links and anomalies with it; found or heard again, it is a new one, in Untrusted.
+    ForgetInfrastructure {
+        #[schema(value_type = String, example = "1")]
+        id: InfrastructureId,
     },
     /// Change the household's Wi-Fi, as `PATCH /wifi` does.
     UpdateWifi { spec: WifiSpecPatch },
@@ -146,7 +158,7 @@ impl Operation {
         let mut after = state.clone();
         let summary = match self {
             Operation::UpdateDevice { id, spec: patch } => {
-                let seen = context.seen.iter().find(|seen| seen.id == *id).ok_or_else(|| no_device(id))?;
+                let seen = known_device(state, context, id)?;
                 let current = derive::device_spec(state, seen);
                 let spec = patch.apply_to(&current, &state.group_ids())?;
                 // A name given to a device still on its default spec is saved, even when it is the
@@ -222,12 +234,32 @@ impl Operation {
                 after = overridden;
                 summary
             }
+            Operation::ForgetDevice { id } => {
+                let name = derive::device_spec(state, known_device(state, context, id)?).name;
+                after.devices.remove(id);
+                after.forgotten_devices.insert(id.clone());
+                // Before Activate it may be the device driving setup: then nobody does.
+                if after.driving_setup.as_ref() == Some(id) {
+                    after.driving_setup = None;
+                }
+                format!("Forgot device \"{name}\"")
+            }
+            Operation::ForgetInfrastructure { id } => {
+                if let Some(refusal) = not_set_up_by_hand(id) {
+                    return Err(refusal);
+                }
+                let spec = derive::infrastructure_spec(state, known_infrastructure(state, context, id)?);
+                after.infrastructure.remove(id);
+                after.forgotten_infrastructure.insert(id.clone());
+                // The anomalies accepted on it, or on its ports, go with it.
+                after.accepted_anomalies.retain(|key| key.on.item != *id);
+                format!("Forgot {} \"{}\"", spec.kind.word(), spec.name)
+            }
             Operation::UpdateInfrastructure { id, spec: patch } => {
                 if let Some(refusal) = not_set_up_by_hand(id) {
                     return Err(refusal);
                 }
-                let seen =
-                    context.infrastructure.iter().find(|seen| seen.id == *id).ok_or_else(|| no_infrastructure(id))?;
+                let seen = known_infrastructure(state, context, id)?;
                 let current = derive::infrastructure_spec(state, seen);
                 let checked = context.checks.and_then(|checks| checks.get(id)).copied().unwrap_or(false);
                 let spec = patch.apply_to(&current, &state.group_ids(), checked)?;
@@ -312,7 +344,8 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let readings = readings.cloned().unwrap_or_default();
     let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);
     let (wiring_before, wiring_after) = (wired(before), wired(after));
-    let devices = changed(
+    // A device goes when it is forgotten, so each id in either is compared.
+    let devices = come_and_go(
         derive::devices(before, seen, online, &wiring_before),
         derive::devices(after, seen, online, &wiring_after),
         |d| &d.id,
@@ -320,7 +353,7 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let groups = changed(derive::groups(before, now), derive::groups(after, now), |g| &g.id);
     let wans = changed(derive::wans(before, ports), derive::wans(after, ports), |w| &w.id);
     let mut diff: Vec<Difference> = devices
-        .map(|(before, after)| Difference::Devices { id: after.id.clone(), before, after })
+        .map(|(id, before, after)| Difference::Devices { id, before, after })
         .chain(groups.map(|(before, after)| Difference::Groups { id: after.id.clone(), before, after }))
         .chain(wans.map(|(before, after)| Difference::Wans { id: after.id.clone(), before, after }))
         .collect();
@@ -333,16 +366,13 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
         (before != after).then(|| Difference::Schedules { id: id.clone(), before, after })
     }));
     let checks = checks.cloned().unwrap_or_default();
-    let infrastructure = changed(
+    // An item goes when it is forgotten, and an inferred switch comes and goes with the wiring.
+    let infrastructure = come_and_go(
         derive::infrastructure(before, infrastructure, &checks, online, &wiring_before, ports.is_some()),
         derive::infrastructure(after, infrastructure, &checks, online, &wiring_after, ports.is_some()),
         |item| &item.id,
     );
-    diff.extend(infrastructure.map(|(before, after)| Difference::Infrastructure {
-        id: after.id.clone(),
-        before,
-        after,
-    }));
+    diff.extend(infrastructure.map(|(id, before, after)| Difference::Infrastructure { id, before, after }));
     let wifi = (derive::wifi(before, context.infrastructure), derive::wifi(after, context.infrastructure));
     if wifi.0 != wifi.1 {
         diff.push(Difference::Wifi { before: wifi.0, after: wifi.1 });
@@ -360,12 +390,12 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
 /// Each item, by its id (`id`), in `before` or `after` or both, that differs from one to the other: as
 /// it was (`None` where it came with the change) and as it is (`None` where it went), in the order
 /// they are listed.
-fn come_and_go<T: Clone + PartialEq>(
+fn come_and_go<T: Clone + PartialEq, K: Clone + PartialEq>(
     before: Vec<T>,
     after: Vec<T>,
-    id: impl Fn(&T) -> &String,
-) -> impl Iterator<Item = (String, Option<T>, Option<T>)> {
-    let mut ids: Vec<String> = Vec::new();
+    id: impl Fn(&T) -> &K,
+) -> impl Iterator<Item = (K, Option<T>, Option<T>)> {
+    let mut ids: Vec<K> = Vec::new();
     for item in before.iter().chain(&after) {
         if !ids.contains(id(item)) {
             ids.push(id(item).clone());
@@ -441,14 +471,16 @@ enum Touched {
 impl Operation {
     fn touches(&self) -> Touched {
         match self {
-            Operation::UpdateDevice { id, .. } => Touched::Device(id.clone()),
+            Operation::UpdateDevice { id, .. } | Operation::ForgetDevice { id } => Touched::Device(id.clone()),
             Operation::UpdateGroup { id, .. } => Touched::Group(id.clone()),
             Operation::UpdateWan { .. } => Touched::Wan,
             Operation::CreateSchedule { .. } => Touched::ScheduleIds,
             Operation::UpdateSchedule { id, .. }
             | Operation::DeleteSchedule { id }
             | Operation::OverrideBlock { id, .. } => Touched::Schedule(id.clone()),
-            Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
+            Operation::UpdateInfrastructure { id, .. } | Operation::ForgetInfrastructure { id } => {
+                Touched::Infrastructure(id.clone())
+            }
             Operation::UpdateWifi { .. } => Touched::Wifi,
             Operation::UpdateAnomaly { .. } => Touched::Anomalies,
         }
@@ -462,12 +494,18 @@ impl Touched {
             state.overrides.iter().filter(|o| o.schedule == *id).cloned().collect()
         };
         match self {
-            Touched::Device(id) => a.devices.get(id) == b.devices.get(id),
+            Touched::Device(id) => {
+                a.devices.get(id) == b.devices.get(id)
+                    && a.forgotten_devices.contains(id) == b.forgotten_devices.contains(id)
+            }
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
             Touched::Wan => a.wan_port == b.wan_port,
             Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
-            Touched::Infrastructure(id) => a.infrastructure.get(id) == b.infrastructure.get(id),
+            Touched::Infrastructure(id) => {
+                a.infrastructure.get(id) == b.infrastructure.get(id)
+                    && a.forgotten_infrastructure.contains(id) == b.forgotten_infrastructure.contains(id)
+            }
             Touched::Wifi => a.wifi == b.wifi,
             Touched::Anomalies => a.accepted_anomalies == b.accepted_anomalies,
         }
@@ -499,6 +537,23 @@ pub(crate) fn find_wan(wans: Vec<Wan>, id: &WanId) -> Result<Wan, Refusal> {
         .ok_or_else(|| Refusal::not_found("no_such_wan", format!("There is no WAN {}.", id.0)))
 }
 
+/// Device `id` as the appliance has seen it, unless someone forgot it in `state`.
+fn known_device<'a>(state: &State, context: &Context<'a>, id: &DeviceId) -> Result<&'a SeenDevice, Refusal> {
+    let seen = context.seen.iter().find(|seen| seen.id == *id && !state.forgotten_devices.contains(id));
+    seen.ok_or_else(|| no_device(id))
+}
+
+/// Switch or access point `id` as a scan found it, unless someone forgot it in `state`.
+fn known_infrastructure<'a>(
+    state: &State,
+    context: &Context<'a>,
+    id: &InfrastructureId,
+) -> Result<&'a SeenInfrastructure, Refusal> {
+    let seen =
+        context.infrastructure.iter().find(|seen| seen.id == *id && !state.forgotten_infrastructure.contains(id));
+    seen.ok_or_else(|| no_infrastructure(id))
+}
+
 pub(crate) fn no_device(id: &DeviceId) -> Refusal {
     Refusal::not_found("no_such_device", format!("There is no device {id}."))
 }
@@ -513,12 +568,12 @@ pub(crate) fn no_schedule(id: &ScheduleId) -> Refusal {
 
 /// Refused, with 422 `not_set_up_by_hand`, for the appliance and an inferred switch, which the
 /// appliance works out by itself: only a switch or an access point a scan found is set up by hand,
-/// so only one can be changed or checked.
+/// so only one can be changed, checked or forgotten.
 pub(crate) fn not_set_up_by_hand(id: &InfrastructureId) -> Option<Refusal> {
     (id.0 == crate::wiring::APPLIANCE || id.0.starts_with("inferred-")).then(|| {
         Refusal::invalid(
             "not_set_up_by_hand",
-            "Only a switch or an access point set up by hand can be changed or checked.",
+            "Only a switch or an access point set up by hand can be changed, checked or forgotten.",
         )
     })
 }
@@ -581,5 +636,54 @@ mod tests {
         let pairs: Vec<_> = changed(before, after, |(id, _)| id).collect();
 
         assert_eq!(pairs, [(("garage", 1), ("garage", 2))]);
+    }
+
+    fn seen(id: &str) -> SeenDevice {
+        SeenDevice {
+            id: DeviceId(id.into()),
+            hardware_addresses: vec![format!("02:00:00:00:00:0{id}")],
+            ip_address: None,
+            hostname: Some("tablet".into()),
+            first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn forgetting_a_device_drops_what_was_set_for_it_and_nothing_more_can_be_done_to_it() {
+        let seen = [seen("1")];
+        let context = Context { seen: &seen, ..Default::default() };
+        let id = DeviceId("1".into());
+        let mut state = State::default();
+        let named = DeviceSpecPatch { name: Some("Kitchen tablet".into()), ..Default::default() };
+        state = Operation::UpdateDevice { id: id.clone(), spec: named.clone() }
+            .apply(&state, &context)
+            .unwrap()
+            .unwrap()
+            .state;
+
+        let Made { state: forgotten, summary } =
+            Operation::ForgetDevice { id: id.clone() }.apply(&state, &context).unwrap().unwrap();
+
+        assert_eq!(summary, "Forgot device \"Kitchen tablet\"");
+        assert_eq!(forgotten.devices.get(&id), None);
+        assert_eq!(forgotten.forgotten_devices, [id.clone()].into());
+        for later in
+            [Operation::ForgetDevice { id: id.clone() }, Operation::UpdateDevice { id: id.clone(), spec: named }]
+        {
+            assert_eq!(later.apply(&forgotten, &context).unwrap_err().code(), "no_such_device");
+        }
+    }
+
+    #[test]
+    fn a_device_forgotten_since_a_preview_that_names_it_has_changed_since_the_preview() {
+        let id = DeviceId("1".into());
+        let mut current = State::default();
+        current.forgotten_devices.insert(id.clone());
+        let operations = [Operation::UpdateDevice { id, spec: DeviceSpecPatch::default() }];
+
+        let refusal = check_unchanged(&operations, RevisionId(3), &State::default(), &current).unwrap_err();
+
+        assert_eq!(refusal.code(), "changed_since_preview");
     }
 }

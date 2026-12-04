@@ -14,7 +14,7 @@ pub fn wifi(state: &State, infrastructure: &[SeenInfrastructure]) -> Option<Wifi
 /// that isn't in the Black hole. Trust and the Black hole are set apart, so one may be both: then it
 /// serves nobody.
 pub fn access_points(state: &State, infrastructure: &[SeenInfrastructure]) -> Vec<InfrastructureId> {
-    infrastructure
+    super::known_infrastructure(state, infrastructure)
         .iter()
         .filter(|seen| seen.kind == InfrastructureKind::AccessPoint)
         .filter(|seen| {

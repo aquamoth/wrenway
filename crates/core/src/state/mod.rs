@@ -37,7 +37,7 @@ pub use time_zone::check_time_zone;
 pub use wans::WanSpecPatch;
 pub use wifi::{MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, WifiSpec, WifiSpecPatch};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +116,16 @@ pub struct State {
     /// (see [`AnomalyKey`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_anomalies: Vec<AnomalyKey>,
+    /// The devices someone forgot (#163): the appliance lists them nowhere and places them nowhere,
+    /// though the store keeps what it observed of each, so that a rollback to before brings one back
+    /// as it was. Once a forgotten device is heard again, it is a new device, and what was observed
+    /// of the old one is dropped. Left out of the document while there are none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub forgotten_devices: BTreeSet<DeviceId>,
+    /// The switches and access points someone forgot, as [`State::forgotten_devices`] are: one heard
+    /// again, or found again by a scan, is a new one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub forgotten_infrastructure: BTreeSet<InfrastructureId>,
 }
 
 impl State {
