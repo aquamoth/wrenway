@@ -2,8 +2,9 @@
 // from its links, with the router's address and the RADIUS secret; and the anomalies, where the
 // network doesn't carry out the plan, drawn orange on the item, port or cable they are on, each with
 // why, a fix and Accept in the item's sheet. Accepting one closes it; a switch that asks the router's
-// RADIUS server puts its devices on their VLAN, which closes its own. What counts as an anomaly is the
-// plan's unit tests' (crates/core/src/plan.rs).
+// RADIUS server puts its devices on their VLAN, which closes its own. A cable slower than both its
+// ends can (#152) shows its speed on its wire, orange, and its anomaly in the sheet of the device or
+// switch at its end. What counts as an anomaly is the plan's unit tests' (crates/core/src/plan.rs).
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -113,6 +114,52 @@ test('once the switch asks the router’s RADIUS server, its devices are on thei
   await scheme(page).getByRole('button', { name: /^desktop / }).click()
   await expect(page.getByRole('dialog', { name: 'desktop' }).getByText('Strong')).toBeVisible()
 })
+
+/** A slow cable's speed, on its wire. */
+const speedBadge = (page: Page, said: string) => page.getByRole('img', { name: `Runs at ${said}, slower than both ends can` })
+
+test('a cable slower than both its ends can shows its speed on the wire, and the device’s sheet says why, until accepted', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await testbed.sim('lease', '02:00:00:00:00:06', '--hostname', 'television', '--port', '3')
+  await testbed.sim('speed', '3', '100', '--can', '1000')
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/#network')
+
+  await expect(speedBadge(page, '100 Mbit/s')).toHaveText('100M')
+  await expect(orangeCables(page)).toHaveCount(1)
+  await scheme(page).getByRole('button', { name: /^television / }).click()
+  const sheet = page.getByRole('dialog', { name: 'television' })
+  const slow = sheet.getByRole('listitem').filter({ hasText: 'Port 3 runs at' })
+  await expect(slow).toHaveText('Port 3 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.Try another cable, or another port.Accept')
+
+  await slow.getByRole('button', { name: 'Accept' }).click()
+
+  await expect(slow).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(speedBadge(page, '100 Mbit/s')).toHaveCount(0)
+  await expect(orangeCables(page)).toHaveCount(0)
+  const { body } = await testbed.get('/api/v1/revisions')
+  expect((body as { items: { status: { summary: string } }[] }).items[0].status.summary).toBe('Accepted that the cable on port 3 of the router runs slower than both its ends can')
+})
+
+test('a slow cable on a reported switch’s port, as the switch tells over MAU-MIB, is shown on its wire and in both sheets', async ({ testbed }) => {
+  // The desktop's cable runs at 100 Mbit/s although both ends can do 1 Gbit/s, as the switch tells
+  // over MAU-MIB.
+  const { page } = await household(testbed, async () => {
+    await testbed.sim('speed', '1', '100', '--can', '1000', '--on', HALL_SWITCH)
+  })
+
+  await expect(speedBadge(page, '100 Mbit/s')).toHaveText('100M')
+  await tap(page, 'hall-switch')
+  const why = 'Port 1 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.'
+  await expect(page.getByRole('dialog', { name: 'hall-switch' }).getByText(why)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await scheme(page).getByRole('button', { name: /^desktop / }).click()
+  await expect(page.getByRole('dialog', { name: 'desktop' }).getByText(why)).toBeVisible()
+})
+
 
 test('a switch set up as its steps say has no anomaly for its VLAN settings, and a port set up otherwise has one', async ({ testbed }) => {
   // The owner set the hall switch up by its steps: its uplink, port 8, a trunk with every group VLAN

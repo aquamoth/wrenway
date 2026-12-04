@@ -4,13 +4,15 @@
 
 use serde_json::{Value, json};
 
-use wrenway_hal::{Observation, RadiusRequest, Time};
+use wrenway_hal::{Observation, PortSpeed, RadiusRequest, Time};
 use wrenway_snmp::Vlans;
 
 use crate::{
     links::{DESKTOP, HALL_SWITCH, LAPTOP, PRINTER, THE_APPLIANCE, heard, newest_summary, reported, switch_port},
     support::{Kind, TestCore},
 };
+
+const TELEVISION: &str = "02:00:00:00:00:06";
 
 /// An activated appliance with the household: the modem on port 1; the hall switch, reported, on the
 /// box's port 4 by its port 4; the desktop alone on its port 1; the laptop and the printer behind an
@@ -232,6 +234,51 @@ async fn once_the_switch_asks_radius_its_devices_are_on_their_vlan() {
     };
     assert_eq!(separation("desktop"), json!("strong"), "alone on a MAB port, on its group's VLAN");
     assert_eq!(separation("laptop"), json!("weak"), "behind an unmanaged switch");
+}
+
+#[tokio::test]
+async fn a_cable_slower_than_both_its_ends_can_is_an_anomaly_on_its_port_which_the_owner_may_accept() {
+    let (core, _) = the_household().await;
+    // The television alone on the box's port 3, at 100 Mbit/s although both NICs advertise 1 Gbit/s.
+    core.report_lease(TELEVISION, "television").await;
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4), (TELEVISION, 3)]));
+    core.mock.report(Observation::port_speed(PortSpeed {
+        port: 3,
+        speed_mbps: Some(100),
+        advertised_mbps: vec![1000, 100, 10],
+        partner_mbps: vec![1000, 100, 10],
+    }));
+
+    let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 3).await;
+
+    assert_eq!(
+        list["items"][2],
+        json!({
+            "id": "slow_cable:appliance:3",
+            "spec": { "accepted": false },
+            "status": {
+                "kind": "slow_cable",
+                "on": { "item": "appliance", "port": 3 },
+                "why": "Port 3 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.",
+                "fix": "Try another cable, or another port.",
+            }
+        })
+    );
+    let path = "/api/v1/anomalies/slow_cable:appliance:3";
+    assert_eq!(core.patch(path, json!({ "spec": { "accepted": true } })).await.0, 200);
+    assert_eq!(
+        newest_summary(&core).await,
+        json!("Accepted that the cable on port 3 of the router runs slower than both its ends can")
+    );
+
+    // Where the television's NIC tells nothing of what it advertises, nobody can tell.
+    core.mock.report(Observation::port_speed(PortSpeed {
+        port: 3,
+        speed_mbps: Some(100),
+        advertised_mbps: vec![1000, 100, 10],
+        partner_mbps: vec![],
+    }));
+    core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 2).await;
 }
 
 /// What a port is set to carry: its PVID, the VLANs tagged and those untagged on it.

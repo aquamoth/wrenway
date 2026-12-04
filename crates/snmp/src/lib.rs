@@ -99,6 +99,74 @@ pub mod mib {
     /// as `mtxrWlRtabTable` is, by the client's hardware address and the radio's `ifIndex`.
     pub const MTXR_WIFI_REGISTRATION_SIGNAL: &[u32] = &[1, 3, 6, 1, 4, 1, 14988, 1, 1, 21, 4, 1, 6];
 
+    /// The `ifMauAutoNegCapAdvertisedBits` column (MAU-MIB's `ifMauAutoNegTable`, RFC 4836): what each
+    /// interface advertises while it negotiates its link, as IANA-MAU-MIB's `IANAifMauAutoNegCapBits`
+    /// ([`AUTO_NEG_SPEEDS`]). The table is indexed by `ifMauIfIndex` (the interface's `ifIndex`) and
+    /// `ifMauIndex` (its MAU, 1 on a plain port).
+    pub const IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS: &[u32] = &[1, 3, 6, 1, 2, 1, 26, 5, 1, 1, 10];
+    /// The `ifMauAutoNegCapReceivedBits` column: what the far end advertised, as the interface heard
+    /// it while negotiating, in the same bits.
+    pub const IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS: &[u32] = &[1, 3, 6, 1, 2, 1, 26, 5, 1, 1, 11];
+    /// The speeds `IANAifMauAutoNegCapBits` names, in Mbit/s, by bit (bit 0 is the first octet's
+    /// highest), up to 10 Gbit/s: 10BASE-T (1, 2), 100BASE-T4, -TX and -T2 (3 to 7), 1000BASE-X, -T
+    /// and -KX (12 to 15, 17), 1000BASE-T1 (23), 10GBASE-T, -KX4 and -KR (16, 18, 19), and 2.5 and 5
+    /// Gbit/s (34 to 37). Pause bits, and faster speeds, read as none.
+    pub const AUTO_NEG_SPEEDS: &[(usize, u32)] = &[
+        (1, 10),
+        (2, 10),
+        (3, 100),
+        (4, 100),
+        (5, 100),
+        (6, 100),
+        (7, 100),
+        (12, 1000),
+        (13, 1000),
+        (14, 1000),
+        (15, 1000),
+        (16, 10000),
+        (17, 1000),
+        (18, 10000),
+        (19, 10000),
+        (23, 1000),
+        (34, 2500),
+        (35, 5000),
+        (36, 2500),
+        (37, 5000),
+    ];
+
+    /// The speeds, in Mbit/s, that `IANAifMauAutoNegCapBits` `bits` name ([`AUTO_NEG_SPEEDS`]), each
+    /// once, slowest first.
+    pub fn auto_neg_speeds(bits: &[u8]) -> Vec<u32> {
+        let set = |bit: usize| bits.get(bit / 8).is_some_and(|octet| octet & (0x80 >> (bit % 8)) != 0);
+        let mut speeds: Vec<u32> = AUTO_NEG_SPEEDS.iter().filter(|(bit, _)| set(*bit)).map(|(_, s)| *s).collect();
+        speeds.sort_unstable();
+        speeds.dedup();
+        speeds
+    }
+
+    /// The `IANAifMauAutoNegCapBits` of a port that advertises `speeds` (in Mbit/s), each at full
+    /// duplex over twisted pair: 10BASE-T, 100BASE-TX, 1000BASE-T, 2.5GBASE-T, 5GBASE-T, 10GBASE-T.
+    /// A speed it has no bit for is left out.
+    pub fn auto_neg_bits(speeds: &[u32]) -> Vec<u8> {
+        let full_duplex = |speed: u32| match speed {
+            10 => Some(2),
+            100 => Some(5),
+            1000 => Some(15),
+            2500 => Some(34),
+            5000 => Some(35),
+            10000 => Some(16),
+            _ => None,
+        };
+        let mut bits = Vec::new();
+        for bit in speeds.iter().filter_map(|s| full_duplex(*s)) {
+            if bits.len() <= bit / 8 {
+                bits.resize(bit / 8 + 1, 0);
+            }
+            bits[bit / 8] |= 0x80 >> (bit % 8);
+        }
+        bits
+    }
+
     /// `sysServices`' bit for layer 2: it bridges frames, as a switch or an access point does.
     pub const BRIDGES: i64 = 2;
     /// `sysServices` of something that doesn't bridge: layers 4 and 7, as a printer or a NAS says.
@@ -211,5 +279,27 @@ fn answer_of(bind: VarBind) -> Answer {
             Answer::Value(name, Value::Gauge(gauge.0))
         }
         _ => Answer::Missing,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mib::{auto_neg_bits, auto_neg_speeds};
+
+    #[test]
+    fn auto_negotiation_bits_name_the_speeds_a_port_advertises() {
+        // 10BASE-T half and full duplex, 100BASE-TX full duplex, the pause bits, 1000BASE-T full duplex.
+        assert_eq!(auto_neg_speeds(&[0b0110_0100, 0b1000_0001]), [10, 100, 1000]);
+        // 2.5GBASE-T, in the fifth octet.
+        assert_eq!(auto_neg_speeds(&[0, 0, 0, 0, 0b0010_0000]), [2500]);
+        assert_eq!(auto_neg_speeds(&[]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn the_bits_of_what_a_port_advertises_read_back_as_its_speeds() {
+        let speeds = [10, 100, 1000, 2500, 5000, 10000];
+
+        assert_eq!(auto_neg_bits(&[1000]), [0, 0b0000_0001]);
+        assert_eq!(auto_neg_speeds(&auto_neg_bits(&speeds)), speeds);
     }
 }

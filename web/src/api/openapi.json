@@ -2474,6 +2474,7 @@
         "enum": [
           "no_group_vlan",
           "shared_port",
+          "slow_cable",
           "vlan_settings"
         ]
       },

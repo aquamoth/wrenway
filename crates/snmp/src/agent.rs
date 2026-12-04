@@ -64,6 +64,13 @@ pub struct Port {
     /// A radio's Wi-Fi clients, each with the signal it hears them at in dBm, which its registration
     /// table lists as RouterOS's does (MIKROTIK-MIB's `mtxrWlRtabTable`).
     pub stations: Vec<([u8; 6], i32)>,
+    /// The speeds it advertises while it negotiates its link, in Mbit/s, which MAU-MIB's
+    /// `ifMauAutoNegTable` tells (`ifMauAutoNegCapAdvertisedBits`); empty: it answers no MAU-MIB for
+    /// the port, as many switches don't.
+    pub advertised_mbps: Vec<u32>,
+    /// The speeds the far end advertised, as the port heard while negotiating
+    /// (`ifMauAutoNegCapReceivedBits`).
+    pub partner_mbps: Vec<u32>,
     /// What it is set to carry, which Q-BRIDGE-MIB tells (`dot1qPvid`, `dot1qVlanStaticTable`);
     /// `None` on every port: it doesn't tell its VLAN settings.
     pub vlans: Option<Vlans>,
@@ -119,8 +126,10 @@ impl Agent {
     /// bridge's ports (`dot1dBasePortIfIndex`), its forwarding table as a VLAN-aware switch keeps it
     /// (Q-BRIDGE-MIB's `dot1qTpFdbTable`, in forwarding database 1: its own address, and every address
     /// each port learned), its LLDP neighbours (`lldpRemTable`), and each radio's Wi-Fi clients with
-    /// their signal, as RouterOS lists them (`mtxrWlRtabTable`). Where its ports tell their VLAN
-    /// settings, it answers Q-BRIDGE-MIB's `dot1qPvid` and `dot1qVlanStaticTable` too.
+    /// their signal, as RouterOS lists them (`mtxrWlRtabTable`), and what each port that
+    /// advertises speeds and the far end advertised while negotiating (MAU-MIB's `ifMauAutoNegTable`).
+    /// Where its ports tell their VLAN settings, it answers Q-BRIDGE-MIB's `dot1qPvid` and
+    /// `dot1qVlanStaticTable` too.
     pub fn wired(kind: Kind, hardware_address: [u8; 6], name: &str, model: &str, ports: &[Port]) -> Agent {
         Agent::new(system(kind, name, model).into_iter().chain(wiring(hardware_address, ports)))
     }
@@ -239,6 +248,13 @@ fn wiring(hardware_address: [u8; 6], ports: &[Port]) -> Vec<(Oid, Value)> {
             // mtxrWlRtabAddr, then mtxrWlRtabIface: the radio's interface, N.
             let at = [&mac(address)[..], &[n]].concat();
             values.push((row(mib::MTXR_WL_RTAB_STRENGTH, &at), Value::Integer(i64::from(*signal))));
+        }
+        if !port.advertised_mbps.is_empty() {
+            // ifMauIfIndex N, ifMauIndex 1.
+            let at = [n, 1];
+            let bits = |speeds: &[u32]| Value::Bytes(mib::auto_neg_bits(speeds));
+            values.push((row(mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS, &at), bits(&port.advertised_mbps)));
+            values.push((row(mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS, &at), bits(&port.partner_mbps)));
         }
     }
     values.extend(vlans(ports));

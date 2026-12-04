@@ -59,7 +59,7 @@ impl PortsInterface {
     /// advertise every speed up to `can_mbps`, as a NIC tells (left out: the NIC tells none, as a
     /// virtual one). With `on`, it is that port of the switch with that hardware address the
     /// simulator runs (`org.wrenway.simulator.Snmp`) instead, whose agent tells its speed from then
-    /// on; a switch tells no speeds it and the far end advertise, so `can_mbps` is left out.
+    /// on, `can_mbps` over MAU-MIB.
     async fn speed(
         &self,
         port: u32,
@@ -70,7 +70,7 @@ impl PortsInterface {
         if let Some(on) = on {
             let port_speed = self
                 .0
-                .set_item_speed(&on.to_ascii_lowercase(), port, speed_mbps)
+                .set_item_speed(&on.to_ascii_lowercase(), port, speed_mbps, can_mbps)
                 .ok_or(PortsError::NoSuchSwitchPort { on, port })?;
             println!("switch port speed: {}", serde_json::to_string(&port_speed).unwrap_or_default());
             return Ok(Running { port_speed });

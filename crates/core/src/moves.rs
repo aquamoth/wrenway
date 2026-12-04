@@ -184,7 +184,9 @@ mod tests {
         use crate::readings::{ItemReading, Learned, ReadPort};
         let readings = learned.map(|learned| {
             let reading = ItemReading {
-                ports: (1..=8).map(|port| ReadPort { port, speed_mbps: Some(1000), wifi: false }).collect(),
+                ports: (1..=8)
+                    .map(|port| ReadPort { port, speed_mbps: Some(1000), both_can_mbps: None, wifi: false })
+                    .collect(),
                 neighbours: vec![],
                 learned: learned
                     .iter()

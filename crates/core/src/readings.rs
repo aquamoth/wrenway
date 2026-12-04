@@ -10,6 +10,12 @@
 //! `ifOperStatus` and `ifHighSpeed` say whether its link is up and what it runs at. One with no bridge
 //! port table has its Ethernet and Wi-Fi interfaces as its ports, by their `ifIndex`.
 //!
+//! **What a port and the far end both can do** comes from MAU-MIB, where the switch answers it: the
+//! speeds the port advertised while negotiating its link (`ifMauAutoNegCapAdvertisedBits`) and those
+//! it heard the far end advertise (`ifMauAutoNegCapReceivedBits`); the fastest in both is what the
+//! cable could run at, so one slower is a slow cable ([`crate::plan`]). Many switches don't answer
+//! it, and then nobody can tell.
+//!
 //! **Its forwarding table** is Q-BRIDGE-MIB's (`dot1qTpFdbTable`), as a VLAN-aware switch keeps it,
 //! or BRIDGE-MIB's (`dot1dTpFdbTable`) when that one is empty; only `learned` entries count: an
 //! address someone behind that port sent from. **Its LLDP neighbours** are `lldpRemTable`'s: the
@@ -91,6 +97,9 @@ pub struct ReadPort {
     pub port: u32,
     /// The speed its link runs at, in Mbit/s; `None` while its link is down, or it doesn't tell.
     pub speed_mbps: Option<u32>,
+    /// The fastest speed it and the far end both advertise, in Mbit/s, where it tells (MAU-MIB);
+    /// `None` where it doesn't, or either advertises none.
+    pub both_can_mbps: Option<u32>,
     /// Whether it is a Wi-Fi radio (`ifType` 71): an access point's clients are behind it.
     pub wifi: bool,
 }
@@ -142,6 +151,8 @@ pub async fn read(client: &Client) -> Option<ItemReading> {
         mib::LLDP_REM_PORT_ID_SUBTYPE,
         mib::LLDP_REM_PORT_ID,
         mib::LLDP_REM_SYS_NAME,
+        mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS,
+        mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS,
         mib::DOT1Q_PVID,
         mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS,
         mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS,
@@ -215,6 +226,15 @@ impl Table {
             Value::Bytes(bytes) => Some(bytes),
             _ => None,
         }
+    }
+
+    /// The fastest speed `interface` and the far end both advertise, from its first MAU's
+    /// auto-negotiation (MAU-MIB); `None` where it tells none, or they share none.
+    fn both_can(&self, interface: u32) -> Option<u32> {
+        let mau = self.rows(mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS).keys().find(|i| i.first() == Some(&interface))?;
+        let speeds = |column| self.bytes(column, mau).map(mib::auto_neg_speeds).unwrap_or_default();
+        let partner = speeds(mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS);
+        speeds(mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS).into_iter().filter(|s| partner.contains(s)).max()
     }
 
     fn reading(&self) -> ItemReading {
@@ -295,6 +315,7 @@ impl Table {
                 ReadPort {
                     port,
                     speed_mbps: speed.filter(|s| up && *s > 0),
+                    both_can_mbps: self.both_can(interface),
                     wifi: self.integer(mib::IF_TYPE, &[interface]) == Some(mib::WIFI),
                 }
             })
@@ -450,10 +471,10 @@ mod tests {
         assert_eq!(
             reading.ports,
             vec![
-                ReadPort { port: 1, speed_mbps: Some(1000), wifi: false },
-                ReadPort { port: 2, speed_mbps: Some(100), wifi: false },
-                ReadPort { port: 3, speed_mbps: Some(1000), wifi: false },
-                ReadPort { port: 4, speed_mbps: None, wifi: false },
+                ReadPort { port: 1, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+                ReadPort { port: 2, speed_mbps: Some(100), both_can_mbps: None, wifi: false },
+                ReadPort { port: 3, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+                ReadPort { port: 4, speed_mbps: None, both_can_mbps: None, wifi: false },
             ]
         );
         assert_eq!(
@@ -476,13 +497,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_switch_that_answers_mau_mib_tells_the_fastest_speed_it_and_the_far_end_both_advertise() {
+        // The hall switch: the desk switch on port 2 at 100 Mbit/s, although both advertise up to 1
+        // Gbit/s; the tablet on port 3, whose NIC advertises up to 100 Mbit/s; port 1 tells nothing of
+        // what it advertises, and port 4 heard nothing from a far end.
+        let advertising = |speed, can: &[u32], partner: &[u32]| Port {
+            advertised_mbps: can.into(),
+            partner_mbps: partner.into(),
+            ..port(Some(speed), &[], None)
+        };
+        let ports = [
+            port(Some(1000), &[APPLIANCE], None),
+            advertising(100, &[10, 100, 1000], &[10, 100, 1000]),
+            advertising(100, &[10, 100, 1000], &[10, 100]),
+            advertising(1000, &[10, 100, 1000], &[]),
+        ];
+        let client = serving(Agent::wired(Kind::Switch, HALL, "hall-switch", "Example GS-4", &ports)).await;
+
+        let reading = read(&client).await.unwrap();
+
+        let both_can: Vec<Option<u32>> = reading.ports.iter().map(|p| p.both_can_mbps).collect();
+        assert_eq!(both_can, [None, Some(1000), Some(100), None]);
+    }
+
+    #[tokio::test]
     async fn an_access_points_radio_is_a_port_of_its_own() {
         let ports = [port(Some(1000), &[APPLIANCE], None), Port { wifi: true, ..port(Some(866), &[TABLET], None) }];
         let client = serving(Agent::wired(Kind::AccessPoint, DESK, "attic-ap", "Example AP-2", &ports)).await;
 
         let reading = read(&client).await.unwrap();
 
-        assert_eq!(reading.ports[1], ReadPort { port: 2, speed_mbps: Some(866), wifi: true });
+        assert_eq!(reading.ports[1], ReadPort { port: 2, speed_mbps: Some(866), both_can_mbps: None, wifi: true });
         assert!(reading.learned.contains(&Learned { hardware_address: "02:00:00:00:00:01".into(), port: 2 }));
         assert_eq!(reading.stations, vec![], "it lists no Wi-Fi clients of its own");
     }
@@ -566,8 +611,8 @@ mod tests {
         assert_eq!(
             reading.ports,
             vec![
-                ReadPort { port: 1, speed_mbps: Some(1000), wifi: false },
-                ReadPort { port: 2, speed_mbps: None, wifi: false },
+                ReadPort { port: 1, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+                ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: false },
             ],
             "a port whose link is down runs at no speed, whatever it says"
         );

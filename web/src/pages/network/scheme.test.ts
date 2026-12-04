@@ -116,6 +116,20 @@ describe('the scheme’s tree', () => {
     expect(all.get('device:4')?.up?.attach.attention).toBeFalsy()
   })
 
+  it('marks a slow cable, to show its speed on the wire: a device’s alone on a port, or a link’s', () => {
+    const slow = (on: [string, number], accepted = false): Anomaly => ({
+      id: `slow_cable:${on[0]}:${on[1]}`,
+      spec: { accepted },
+      status: { kind: 'slow_cable', on: { item: on[0], port: on[1] }, why: 'Why.', fix: 'Fix.' },
+    })
+    const all = index(scheme(infrastructure, links, devices, EVERY_DEVICE, [slow(['appliance', 2]), slow(['appliance', 4]), slow(['1', 2], true)])!)
+    expect(all.get('device:1')?.up?.attach).toMatchObject({ slow: true, attention: true, speed: 1000 })
+    expect(all.get('item:inferred-appliance-4')?.up?.attach).toMatchObject({ slow: true, attention: true, speed: 100 })
+    expect(all.get('device:4')?.up?.attach, 'accepted, so closed').toMatchObject({ slow: false, attention: false })
+    expect(all.get('item:1')?.up?.attach.slow).toBe(false)
+  })
+
+
   it('marks the cable to a device alone on a port with an open anomaly', () => {
     const settings: Anomaly = {
       id: 'vlan_settings:1:2',

@@ -178,7 +178,7 @@ enum Command {
         #[arg(long, value_name = "MBPS")]
         can: Option<u32>,
         /// A port of the switch with this hardware address (one `snmp` runs) instead of the box's:
-        /// its agent tells the speed from then on. A switch tells no --can.
+        /// its agent tells the speed from then on, and --can over MAU-MIB.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SIGNAL, layout, type Cable, type Layout } from './layout'
+import { SIGNAL, SPEED, layout, type Cable, type Layout } from './layout'
 import { index, type Attach, type Node } from './scheme'
 import { PORT, type Point } from './shapes'
 
@@ -14,14 +14,17 @@ const router = (children: Attach[]): Node => ({ key: 'item:appliance', id: 'appl
 const on = (port: number | undefined, node: Node, uplink?: number): Attach => ({ port, uplink, wifi: false, speed: 1000, item: node })
 const wifi = (node: Node, signal?: number): Attach => ({ wifi: true, signal, item: node })
 const devices = (n: number, from = 1) => Array.from({ length: n }, (_, i) => on(from + i, device(`device ${from + i}`)))
+/** A cable slower than both its ends can: its speed shown on the wire. */
+const slowly = (a: Attach): Attach => ({ ...a, speed: 100, slow: true })
 
-/** A household with something of each kind, and a switch with many devices. */
+/** A household with something of each kind, a switch with many devices, and slow cables here and there. */
 function household(): Node {
   const attic = item('access_point', 'Attic AP', 0, [wifi(device('tablet'), -48), wifi(device('phone'), -71), wifi(device('watch'))])
   const desk = item('inferred_switch', 'Inferred switch on port 7', 0, [on(undefined, device('laptop')), on(undefined, device('a virtual machine'))])
-  const hall = item('switch', 'Hall switch', 8, [on(2, device('printer')), on(3, attic, 1), ...devices(3, 4), on(7, desk), on(undefined, device('somewhere behind it'))], 'Example GS-8')
-  const office = item('switch', 'Office switch', 16, [...devices(13, 1), on(16, item('switch', 'Lab switch', 0, [on(undefined, device('lab pc'))]), 1)], 'Example GS-16')
-  return router([on(2, device('desktop')), on(3, hall, 8), on(4, office, 15), on(undefined, device('not heard since the restart')), on(undefined, item('switch', 'Shed switch', 0, []))])
+  const [four, five, six] = devices(3, 4)
+  const hall = item('switch', 'Hall switch', 8, [on(2, device('printer')), on(3, attic, 1), four, slowly(five), six, slowly(on(7, desk)), on(undefined, device('somewhere behind it'))], 'Example GS-8')
+  const office = item('switch', 'Office switch', 16, [...devices(13, 1).map((a, i) => (i === 12 ? slowly(a) : a)), on(16, item('switch', 'Lab switch', 0, [on(undefined, device('lab pc'))]), 1)], 'Example GS-16')
+  return router([slowly(on(2, device('desktop'))), slowly(on(3, hall, 8)), on(4, office, 15), on(undefined, device('not heard since the restart')), on(undefined, item('switch', 'Shed switch', 0, []))])
 }
 
 /** Every infrastructure item in the tree unfolded, or none. */
@@ -50,8 +53,8 @@ function crossings(l: Layout): string[] {
 }
 
 /**
- * Checks each Wi-Fi device's signal badge sits on its own wire, just above its icon, and no other
- * cable runs under it.
+ * Checks each Wi-Fi device's signal badge sits on its own wire, just above its icon, and each slow
+ * cable's speed badge on its cable, and that no other cable runs under either.
  */
 function checkBadges(l: Layout) {
   for (const p of l.placed) {
@@ -60,17 +63,31 @@ function checkBadges(l: Layout) {
     const own = l.cables.find((c) => c.to === p.node.key)!
     const end = own.points.at(-1)!
     expect(end.x > box.left && end.x < box.right && end.y >= box.bottom, `${p.node.name}: its badge on its wire, above its icon`).toBe(true)
-    const edges: Segment[] = [
-      [{ x: box.left, y: box.top }, { x: box.right, y: box.top }],
-      [{ x: box.left, y: box.bottom }, { x: box.right, y: box.bottom }],
-      [{ x: box.left, y: box.top }, { x: box.left, y: box.bottom }],
-      [{ x: box.right, y: box.top }, { x: box.right, y: box.bottom }],
-    ]
-    const inside = (q: Point) => q.x > box.left && q.x < box.right && q.y > box.top && q.y < box.bottom
-    for (const c of l.cables.filter((c) => c !== own)) {
-      const under = segments(c).some((s) => inside(s[0]) || edges.some((e) => meet(s, e)))
-      expect(under, `${c.from}→${c.to} under ${p.node.name}'s badge`).toBe(false)
-    }
+    clear(l, box, own, p.node.name)
+  }
+  for (const own of l.cables) {
+    if (!own.attach?.slow) continue
+    const at = own.badge!
+    expect(at, `${own.to}: a slow cable has its speed on it`).toBeDefined()
+    const box = { left: at.x - SPEED.w / 2, right: at.x + SPEED.w / 2, top: at.y - SPEED.h / 2, bottom: at.y + SPEED.h / 2 }
+    const on = segments(own).some(([a, b]) => meet([a, b], [at, at]))
+    expect(on, `${own.to}: its speed badge on its cable`).toBe(true)
+    clear(l, box, own, own.to)
+  }
+}
+
+/** Checks no cable but `own` runs under `box`. */
+function clear(l: Layout, box: { left: number; right: number; top: number; bottom: number }, own: Cable, name: string) {
+  const edges: Segment[] = [
+    [{ x: box.left, y: box.top }, { x: box.right, y: box.top }],
+    [{ x: box.left, y: box.bottom }, { x: box.right, y: box.bottom }],
+    [{ x: box.left, y: box.top }, { x: box.left, y: box.bottom }],
+    [{ x: box.right, y: box.top }, { x: box.right, y: box.bottom }],
+  ]
+  const inside = (q: Point) => q.x > box.left && q.x < box.right && q.y > box.top && q.y < box.bottom
+  for (const c of l.cables.filter((c) => c !== own)) {
+    const under = segments(c).some((s) => inside(s[0]) || edges.some((e) => meet(s, e)))
+    expect(under, `${c.from}→${c.to} under ${name}'s badge`).toBe(false)
   }
 }
 
