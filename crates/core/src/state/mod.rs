@@ -10,6 +10,7 @@
 //! document saved before it still reads.
 
 mod accounts;
+mod anomalies;
 mod devices;
 mod groups;
 mod infrastructure;
@@ -22,6 +23,7 @@ mod wans;
 mod wifi;
 
 pub use accounts::{Account, AccountId, Role, check_password};
+pub use anomalies::{AnomalyKey, AnomalyKind};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
 pub use infrastructure::{
@@ -116,6 +118,10 @@ pub struct State {
     /// document while there are none, so a state saved before them reads, and writes, the same.
     #[serde(default, skip_serializing_if = "LinkIntent::is_empty")]
     pub links: LinkIntent,
+    /// The anomalies the owner accepted as the household's proper configuration, which closes them
+    /// (see [`AnomalyKey`]). Left out of the document while there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_anomalies: Vec<AnomalyKey>,
 }
 
 impl State {

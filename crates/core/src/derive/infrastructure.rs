@@ -1,6 +1,10 @@
 use crate::{
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
-    resources::{Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkSpec, LinkStatus, Port},
+    plan::{self, Plan, Reported},
+    resources::{
+        Anomaly, AnomalySpec, AnomalyStatus, Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkSpec,
+        LinkStatus, Port,
+    },
     state::{GroupId, InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
     wiring::{self, Facts, InferredSwitch, WiredPort, Wiring},
 };
@@ -8,8 +12,9 @@ use crate::{
 /// A switch or an access point a scan found, as clients see it: what the scan found, what people set
 /// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), whether it is
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
-/// and its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
-/// and read). Nothing is adoptable in this build.
+/// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
+/// and read), each with its role in the plan, and what the plan has it set to by hand. Nothing is
+/// adoptable in this build.
 pub fn infrastructure_item(
     state: &State,
     seen: &SeenInfrastructure,
@@ -17,6 +22,20 @@ pub fn infrastructure_item(
     online: &Online,
     wiring: &Wiring,
 ) -> Infrastructure {
+    let all = std::slice::from_ref(seen);
+    item(state, seen, checks, online, wiring, &plan(state, all, wiring))
+}
+
+fn item(
+    state: &State,
+    seen: &SeenInfrastructure,
+    checks: &Checks,
+    online: &Online,
+    wiring: &Wiring,
+    plan: &Plan,
+) -> Infrastructure {
+    let planned = plan.items.get(&seen.id);
+    let role = |port: u32| planned.and_then(|p| p.roles.get(&port)).copied();
     Infrastructure {
         id: seen.id.clone(),
         spec: spec(state, seen).into(),
@@ -33,20 +52,27 @@ pub fn infrastructure_item(
             }),
             first_seen: Some(seen.first_seen),
             last_seen: Some(seen.last_seen),
-            ports: wiring.items.get(&seen.id).map(|ports| ports.iter().map(port).collect()).unwrap_or_default(),
+            ports: wiring
+                .items
+                .get(&seen.id)
+                .map(|ports| ports.iter().map(|p| Port { role: role(p.port), ..port(p) }).collect())
+                .unwrap_or_default(),
+            hand_setup: planned.map(|p| p.hand_setup.clone()),
         },
     }
 }
 
-/// A port as clients see it.
+/// A port as clients see it, with no role in the plan.
 fn port(p: &WiredPort) -> Port {
     Port {
         port: p.port,
         wan: p.wan,
+        wifi: p.wifi,
         speed_mbps: p.speed_mbps,
         both_can_mbps: p.both_can_mbps,
         link: p.link.clone(),
         device: p.device.clone(),
+        role: None,
     }
 }
 
@@ -62,10 +88,56 @@ pub fn infrastructure(
     wiring: &Wiring,
     hal: bool,
 ) -> Vec<Infrastructure> {
+    let plan = plan(state, seen, wiring);
     seen.iter()
-        .map(|s| infrastructure_item(state, s, checks, online, wiring))
+        .map(|s| item(state, s, checks, online, wiring, &plan))
         .chain(std::iter::once(appliance(state, wiring, hal)))
         .chain(wiring.inferred.iter().map(|i| inferred(i, online, |id| name_of(state, seen, id))))
+        .collect()
+}
+
+/// The plan for the wiring ([`plan::plan`]): for each switch and access point the owner trusted
+/// (reported), but those in the Black hole, whether it has asked the appliance's RADIUS server; every
+/// access group's group VLAN, in order; the appliance's LAN address, where its RADIUS server answers,
+/// and the secret; and the anomalies the owner accepted.
+pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wiring) -> Plan {
+    let asked = super::doing_radius(state, infrastructure);
+    let reported: Vec<Reported> = infrastructure
+        .iter()
+        .filter(|seen| {
+            let spec = spec(state, seen);
+            spec.trusted && spec.group != GroupId::black_hole()
+        })
+        .map(|seen| Reported { id: seen.id.clone(), kind: seen.kind, asked_radius: asked.contains_key(&seen.id) })
+        .collect();
+    let mut vlans: Vec<u16> = super::groups(state, None).into_iter().filter_map(|group| group.spec.vlan).collect();
+    vlans.sort_unstable();
+    vlans.dedup();
+    let radius_server = state.lan.map(|lan| lan.address().to_string());
+    plan::plan(plan::Facts {
+        wiring,
+        reported: &reported,
+        vlans: &vlans,
+        radius_server: radius_server.as_deref(),
+        radius_secret: state.radius_secret.as_deref(),
+        accepted: &state.accepted_anomalies,
+    })
+}
+
+/// Every anomaly, as clients see it, accepted or not.
+pub fn anomalies(plan: &Plan) -> Vec<Anomaly> {
+    plan.anomalies
+        .iter()
+        .map(|anomaly| Anomaly {
+            id: anomaly.key.id(),
+            spec: AnomalySpec { accepted: anomaly.accepted },
+            status: AnomalyStatus {
+                kind: anomaly.key.kind,
+                on: anomaly.key.on.clone(),
+                why: anomaly.why.clone(),
+                fix: anomaly.fix.clone(),
+            },
+        })
         .collect()
 }
 
@@ -86,6 +158,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
             first_seen: None,
             last_seen: None,
             ports,
+            hand_setup: None,
         },
     }
 }
@@ -124,14 +197,16 @@ fn inferred(
             first_seen: None,
             last_seen: None,
             ports: Vec::new(),
+            hand_setup: None,
         },
     }
 }
 
 /// The wiring: how the network is cabled, from what the HAL heard on the box's ports and what they
 /// run at (`ports`; nothing while no HAL is connected), the devices, the switches and access points
-/// the owner trusted (reported), but those in the Black hole, which are off the network, and what
-/// each of those told of its wiring over SNMP lately (`readings`).
+/// the owner trusted (reported), but those in the Black hole, which are off the network, what each
+/// of those told of its wiring over SNMP lately (`readings`), and which of them have asked the
+/// appliance's RADIUS server, so put devices on their group's VLAN.
 pub fn wiring(
     state: &State,
     devices: &[SeenDevice],
@@ -149,6 +224,7 @@ pub fn wiring(
         .map(|seen| (seen.id.clone(), seen.hardware_address.clone()))
         .collect();
     let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
+    let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
     wiring::wire(Facts {
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
@@ -158,6 +234,7 @@ pub fn wiring(
         known: &known,
         readings,
         links: &state.links,
+        asked_radius: &asked_radius,
     })
 }
 
@@ -369,22 +446,35 @@ mod tests {
         assert_eq!(
             appliance.status.ports,
             vec![
-                Port { port: 1, wan: false, speed_mbps: None, both_can_mbps: None, link: None, device: None },
+                Port {
+                    port: 1,
+                    wan: false,
+                    wifi: false,
+                    speed_mbps: None,
+                    both_can_mbps: None,
+                    link: None,
+                    device: None,
+                    role: None
+                },
                 Port {
                     port: 2,
                     wan: false,
+                    wifi: false,
                     speed_mbps: Some(1000),
                     both_can_mbps: Some(1000),
                     link: None,
                     device: Some(DeviceId("1".into())),
+                    role: None,
                 },
                 Port {
                     port: 3,
                     wan: false,
+                    wifi: false,
                     speed_mbps: None,
                     both_can_mbps: None,
                     link: Some(InfrastructureId("1".into())),
                     device: None,
+                    role: None,
                 },
             ]
         );

@@ -108,6 +108,7 @@ mod tests {
         let port = |port: u32, link: &str| WiredPort {
             port,
             wan: false,
+            wifi: false,
             speed_mbps: None,
             both_can_mbps: None,
             link: Some(InfrastructureId(link.into())),

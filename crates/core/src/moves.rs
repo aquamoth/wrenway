@@ -207,6 +207,7 @@ mod tests {
             known: &known,
             readings: &readings,
             links: &Default::default(),
+            asked_radius: &Default::default(),
         })
     }
 
