@@ -156,7 +156,7 @@ The wizard follows the same rules: every move (Next, Skip, Back, Forward) is sav
 
 ## Sharing
 
-- **The Wi-Fi to a visitor**: its name and password are shown as they are, since a visitor types what they see, with a QR code in the WIFI: format that a phone's camera joins with. **Share** hands both to the phone's share sheet; a browser without one offers **Copy password** instead, which says "Copied" once it has.
+- **The Wi-Fi to a visitor**, in its sheet from the Wi-Fi tile on Home: its name and password are shown as they are, since a visitor types what they see, with a QR code in the WIFI: format that a phone's camera joins with. The copy icon (two overlapping squares) right of the password copies it, and turns to a check once it has. No hint text and no text button.
 
 ## Motion and focus
 
