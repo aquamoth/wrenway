@@ -86,8 +86,8 @@ impl Caller {
     pub(super) fn mark_preview(&self, mut preview: Preview) -> Preview {
         for difference in &mut preview.status.diff {
             if let Difference::Devices { before, after, .. } = difference {
-                *before = self.mark(before.clone());
-                *after = self.mark(after.clone());
+                *before = before.take().map(|device| self.mark(device));
+                *after = after.take().map(|device| self.mark(device));
             }
         }
         preview

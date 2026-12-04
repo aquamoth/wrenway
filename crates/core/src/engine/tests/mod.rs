@@ -7,6 +7,7 @@ mod activate;
 mod anomalies;
 mod changesets;
 mod devices;
+mod forget;
 mod group_subnets;
 mod groups;
 mod infrastructure;

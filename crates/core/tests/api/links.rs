@@ -35,7 +35,7 @@ fn item<'a>(list: &'a Value, id: &str) -> &'a Value {
 /// virtual machine behind an unmanaged switch on port 3, whose cable runs at 100 Mbit/s although both
 /// ends can do 1 Gbit/s; the hall switch, set up by hand and trusted, with the desktop behind it, on
 /// port 4.
-async fn the_household() -> (TestCore, Value) {
+pub(crate) async fn the_household() -> (TestCore, Value) {
     let mut core = TestCore::signed_in().await;
     core.report_upstream(1, true);
     let tablet = core.report_lease(TABLET, "tablet").await;

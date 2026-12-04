@@ -256,7 +256,13 @@ export interface paths {
         get: operations["get_device"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Forget a device that is gone for good: everything set for it goes (its name, its access group, a
+         *     pause), and it is listed nowhere. It is a revision like any change, so a rollback to before it
+         *     brings the device back as it was. Should the device connect again, it is a new device, in
+         *     Untrusted: at once, when the appliance sees it on the network now.
+         */
+        delete: operations["forget_device"];
         options?: never;
         head?: never;
         /**
@@ -383,7 +389,14 @@ export interface paths {
         get: operations["get_infrastructure"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Forget a switch or an access point that is gone for good: everything set for it goes (its name,
+         *     its access group, trust), with its links and the anomalies accepted on it, and it is listed
+         *     nowhere. It is a revision like any change, so a rollback to before it brings it back as it was.
+         *     Should it be heard or found again, it is a new one, in Untrusted: at once, when the appliance sees
+         *     it on the network now.
+         */
+        delete: operations["forget_infrastructure"];
         options?: never;
         head?: never;
         /**
@@ -1644,8 +1657,8 @@ export interface components {
         };
         /** @description One item a changeset would change, before and after. */
         Difference: {
-            after: components["schemas"]["Device"];
-            before: components["schemas"]["Device"];
+            after?: components["schemas"]["Device"] | null;
+            before?: components["schemas"]["Device"] | null;
             id: string;
             /** @enum {string} */
             resource: "devices";
@@ -1668,8 +1681,8 @@ export interface components {
             /** @enum {string} */
             resource: "schedules";
         } | {
-            after: components["schemas"]["Infrastructure"];
-            before: components["schemas"]["Infrastructure"];
+            after?: components["schemas"]["Infrastructure"] | null;
+            before?: components["schemas"]["Infrastructure"] | null;
             id: string;
             /** @enum {string} */
             resource: "infrastructure";
@@ -2211,6 +2224,11 @@ export interface components {
             op: "update_device";
             spec: components["schemas"]["DeviceSpecPatch"];
         } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "forget_device";
+        } | {
             /** @example home */
             id: string;
             /** @enum {string} */
@@ -2255,6 +2273,11 @@ export interface components {
             /** @enum {string} */
             op: "update_infrastructure";
             spec: components["schemas"]["InfrastructureSpecPatch"];
+        } | {
+            /** @example 1 */
+            id: string;
+            /** @enum {string} */
+            op: "forget_infrastructure";
         } | {
             /** @enum {string} */
             op: "update_wifi";
@@ -3424,6 +3447,44 @@ export interface operations {
             };
         };
     };
+    forget_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It is the device the request comes from (`cuts_your_own_access`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     update_device: {
         parameters: {
             query?: never;
@@ -3686,6 +3747,44 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    forget_infrastructure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't set up by hand: the appliance itself, or an inferred switch (`not_set_up_by_hand`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

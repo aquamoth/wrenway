@@ -93,6 +93,9 @@ impl Engine {
     /// address is no device from then on, and clients hear every device without it.
     pub(super) async fn found(&self, found: &Found, at: jiff::Timestamp) -> Result<Recorded, Error> {
         let mut conn = self.connection.lock().await;
+        // A forgotten one found again is a new one.
+        let renewed = self.come_back_as_new(&conn, |address| address == found.hardware_address).await?;
+        self.announce_all(renewed);
         let before = self.shown()?;
         let recorded = match found.kind {
             Some(kind) => Recorded::Infrastructure(self.store().record_infrastructure(found, kind, at)?.id),

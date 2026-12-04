@@ -74,6 +74,18 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     let Some(device) = caller.filter(|_| !rollback) else { return Ok(()) };
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
     let name = &was.name;
+    if after.forgotten_devices.contains(&device.id) && !before.forgotten_devices.contains(&device.id) {
+        // Forgotten, it is heard again at once, as a new device: in Untrusted, with nothing set for it.
+        let mut as_new = State { activated: true, ..after.clone() };
+        as_new.forgotten_devices.remove(&device.id);
+        as_new.devices.remove(&device.id);
+        if !reaches_management(&as_new, device) {
+            return Err(locked_out(format!(
+                "\"{name}\" is the device you are using: forgetting it could cut you off, so you can't forget it."
+            )));
+        }
+        return Ok(());
+    }
     if is.group != was.group && !reaches_management(&State { activated: true, ..after.clone() }, device) {
         let to = derive::group(after, &is.group, None).map_or(is.group.0.clone(), |group| group.spec.name);
         return Err(locked_out(format!(
@@ -448,6 +460,40 @@ mod tests {
                 "\"device-1\" is the device you are using: moving it to access group \"Visitors\" could cut you off, so you can't move it."
             )
         );
+    }
+
+    /// `state` with device `id` forgotten.
+    fn forgot(mut state: State, id: &str) -> State {
+        state.devices.remove(&DeviceId(id.into()));
+        state.forgotten_devices.insert(DeviceId(id.into()));
+        state
+    }
+
+    #[test]
+    fn the_caller_can_not_forget_the_device_it_is_using_since_it_comes_back_in_untrusted() {
+        let caller = seen("1");
+        let at_home = with_device(activated(), "1", GroupId::home(), false);
+
+        assert_eq!(
+            check(&Change { caller: Some(&caller), ..change(&at_home, &forgot(at_home.clone(), "1")) }),
+            locked_out(
+                "\"device-1\" is the device you are using: forgetting it could cut you off, so you can't forget it."
+            )
+        );
+        // Another device may be forgotten, and so may it from no device the appliance can tell.
+        let other = seen("2");
+        assert!(check(&Change { caller: Some(&other), ..change(&at_home, &forgot(at_home.clone(), "1")) }).is_ok());
+        assert!(check(&change(&at_home, &forgot(at_home.clone(), "1"))).is_ok());
+    }
+
+    #[test]
+    fn the_caller_may_forget_its_device_when_untrusted_would_keep_its_management_access() {
+        let caller = seen("1");
+        let mut state = with_device(activated(), "1", GroupId::home(), false);
+        let untrusted = GroupSpec { management: true, ..GroupId::untrusted().default_spec().unwrap() };
+        state.groups.insert(GroupId::untrusted(), untrusted);
+
+        assert!(check(&Change { caller: Some(&caller), ..change(&state, &forgot(state.clone(), "1")) }).is_ok());
     }
 
     /// `state` with Visitors given management access, as no client can set yet: a second group that

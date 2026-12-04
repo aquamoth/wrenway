@@ -118,11 +118,12 @@ pub struct PreviewStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(tag = "resource", rename_all = "snake_case")]
 pub enum Difference {
+    /// A device: changed, or forgotten (`after` is null).
     Devices {
         #[schema(value_type = String)]
         id: DeviceId,
-        before: Device,
-        after: Device,
+        before: Option<Device>,
+        after: Option<Device>,
     },
     Groups {
         #[schema(value_type = String)]
@@ -143,12 +144,13 @@ pub enum Difference {
         before: Option<Schedule>,
         after: Option<Schedule>,
     },
-    /// A switch or an access point.
+    /// An item of infrastructure: a switch or an access point changed or forgotten (`after` is null), or
+    /// an inferred switch the change brings (`before` is null), changes or takes away.
     Infrastructure {
         #[schema(value_type = String)]
         id: InfrastructureId,
-        before: Infrastructure,
-        after: Infrastructure,
+        before: Option<Infrastructure>,
+        after: Option<Infrastructure>,
     },
     /// The household's Wi-Fi, which has no id: brought in by the first trusted access point (`before`
     /// is null), changed, or gone again with a rollback (`after` is null).
