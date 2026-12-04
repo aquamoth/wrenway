@@ -52,6 +52,16 @@ pub struct Answered {
     pub answering: Answering,
 }
 
+/// What `vlan` set a switch's port to carry.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct SetVlans {
+    pub on: String,
+    pub port: u32,
+    pub pvid: u16,
+    pub tagged: Vec<u16>,
+    pub untagged: Vec<u16>,
+}
+
 /// How many ports a switch has unless told: eight, as many small switches.
 const SWITCH_PORTS: u32 = 8;
 
@@ -134,6 +144,32 @@ impl SnmpInterface {
         println!("answering SNMP: {}", serde_json::to_string(&answering).unwrap_or_default());
         Ok(Answered { answering })
     }
+
+    /// Port `port` of the switch with the hardware address `on` (one `answer` runs) is set to carry
+    /// the LAN untagged as `pvid` says (1 when left out), the VLANs in `tagged` tagged (none when left
+    /// out), and those in `untagged` untagged (`pvid` when left out), replacing what it was set to.
+    /// From then on the switch tells its VLAN settings over Q-BRIDGE-MIB, every port not set as
+    /// switches come; until then it doesn't tell them.
+    async fn vlan(
+        &self,
+        on: String,
+        port: u32,
+        pvid: Option<u16>,
+        tagged: Option<Vec<u16>>,
+        untagged: Option<Vec<u16>>,
+    ) -> Result<SetVlans, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        let pvid = pvid.unwrap_or(1);
+        let vlans = wrenway_snmp::Vlans {
+            pvid,
+            tagged: tagged.unwrap_or_default(),
+            untagged: untagged.unwrap_or_else(|| vec![pvid]),
+        };
+        let vlans = self.0.set_item_vlans(&item, port, vlans).ok_or(SnmpError::NoSuchSwitchPort)?;
+        let set = SetVlans { on: item, port, pvid: vlans.pvid, tagged: vlans.tagged, untagged: vlans.untagged };
+        println!("switch port VLANs: {}", serde_json::to_string(&set).unwrap_or_default());
+        Ok(set)
+    }
 }
 
 #[zlink::proxy("org.wrenway.simulator.Snmp")]
@@ -152,6 +188,14 @@ pub trait SnmpProxy {
         uplink: Option<u32>,
         lldp: Option<bool>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
+    async fn vlan(
+        &mut self,
+        on: &str,
+        port: u32,
+        pvid: Option<u16>,
+        tagged: Option<Vec<u16>>,
+        untagged: Option<Vec<u16>>,
+    ) -> zlink::Result<Result<SetVlans, SnmpError>>;
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

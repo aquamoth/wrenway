@@ -143,9 +143,9 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
       port,
       wifi,
       speed: device.status.link_speed_mbps ?? undefined,
-      attention: onPort(parent.id, port),
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
+      attention: onPort(parent.id, port),
       item: { key: `device:${device.id}`, id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, ports: [], children: [] },
     })
   }

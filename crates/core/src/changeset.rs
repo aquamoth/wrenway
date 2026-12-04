@@ -591,6 +591,7 @@ fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
         AnomalyKind::NoGroupVlan => format!("{on} doesn't put devices on their group's VLAN"),
         AnomalyKind::SharedPort => format!("several devices share {on}"),
         AnomalyKind::SlowCable => format!("the cable on {on} runs slower than both its ends can"),
+        AnomalyKind::VlanSettings => format!("{on} isn't set up as the steps say"),
     }
 }
 

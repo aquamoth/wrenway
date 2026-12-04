@@ -22,6 +22,9 @@ pub enum AnomalyKind {
     /// A cable runs slower than both its ends can (a worn cable, or a bad port): on the port it leaves,
     /// nearer the appliance, of the box or of a reported switch.
     SlowCable,
+    /// A port of a reported switch whose VLAN settings, read back over SNMP, aren't what its
+    /// hand-setup steps say for its role. On the port.
+    VlanSettings,
 }
 
 impl AnomalyKind {
@@ -31,6 +34,7 @@ impl AnomalyKind {
             AnomalyKind::NoGroupVlan => "no_group_vlan",
             AnomalyKind::SharedPort => "shared_port",
             AnomalyKind::SlowCable => "slow_cable",
+            AnomalyKind::VlanSettings => "vlan_settings",
         }
     }
 }

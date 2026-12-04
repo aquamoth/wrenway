@@ -129,6 +129,19 @@ describe('the scheme’s tree', () => {
     expect(all.get('item:1')?.up?.attach.slow).toBe(false)
   })
 
+
+  it('marks the cable to a device alone on a port with an open anomaly', () => {
+    const settings: Anomaly = {
+      id: 'vlan_settings:1:2',
+      spec: { accepted: false },
+      status: { kind: 'vlan_settings', on: { item: '1', port: 2 }, why: 'Why.', fix: null },
+    }
+    const all = index(scheme(infrastructure, links, devices, EVERY_DEVICE, [settings])!)
+    expect(all.get('item:1')?.node.ports.filter((p) => p.attention).map((p) => p.port)).toEqual([2])
+    expect(all.get('device:4')?.up?.attach.attention, 'the printer’s cable, from the hall switch’s port 2').toBe(true)
+    expect(all.get('device:1')?.up?.attach.attention).toBe(false)
+  })
+
   it('has no tree until the appliance lists itself', () => {
     expect(scheme(infrastructure.filter((i) => i.id !== 'appliance'), links, devices, EVERY_DEVICE)).toBeUndefined()
   })

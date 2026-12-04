@@ -32,8 +32,15 @@
 //! and the radio's `ifIndex`. Another make's table is one more entry there. An access point that
 //! answers none still has its Wi-Fi clients on its radio by its forwarding table, with no signal
 //! ([`crate::wiring`]).
+//!
+//! **Its VLAN settings**, where it tells them (#153), are Q-BRIDGE-MIB's: each port's `dot1qPvid`,
+//! and for each VLAN the ports set up to send it (`dot1qVlanStaticEgressPorts`) and those of them
+//! that send it untagged (`dot1qVlanStaticUntaggedPorts`). The static table is what was set by hand,
+//! not what MAC authentication put a port on since. Many switches don't answer these (the newer
+//! IEEE8021-Q-BRIDGE-MIB isn't read), and one that doesn't is simply not checked against its
+//! hand-setup steps ([`crate::plan`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wrenway_snmp::{Client, Oid, Value, mib};
 
@@ -67,6 +74,20 @@ pub struct ItemReading {
     pub learned: Vec<Learned>,
     /// An access point's Wi-Fi clients with their signal, where it lists them (`STATION_TABLES`).
     pub stations: Vec<Station>,
+    /// Each port's VLAN settings, by its number, where it tells them over Q-BRIDGE-MIB; `None` when
+    /// it doesn't, so they can't be checked.
+    pub vlans: Option<BTreeMap<u32, PortVlans>>,
+}
+
+/// What one port of a switch is set to carry, as Q-BRIDGE-MIB tells of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PortVlans {
+    /// The VLAN an untagged frame that arrives on it is put in (`dot1qPvid`), where it tells.
+    pub pvid: Option<u16>,
+    /// The VLANs it is set to send tagged: in its VLANs' egress ports, not their untagged ports.
+    pub tagged: BTreeSet<u16>,
+    /// The VLANs it is set to send untagged.
+    pub untagged: BTreeSet<u16>,
 }
 
 /// One port of a switch or an access point, as it tells of it.
@@ -132,6 +153,9 @@ pub async fn read(client: &Client) -> Option<ItemReading> {
         mib::LLDP_REM_SYS_NAME,
         mib::IF_MAU_AUTO_NEG_CAP_ADVERTISED_BITS,
         mib::IF_MAU_AUTO_NEG_CAP_RECEIVED_BITS,
+        mib::DOT1Q_PVID,
+        mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS,
+        mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS,
     ] {
         table.add(column, walk(column).await.unwrap_or_default());
     }
@@ -214,12 +238,51 @@ impl Table {
     }
 
     fn reading(&self) -> ItemReading {
+        let ports = self.ports();
         ItemReading {
-            ports: self.ports(),
+            vlans: self.vlans(&ports),
+            ports,
             neighbours: self.neighbours(),
             learned: self.learned(),
             stations: Vec::new(),
         }
+    }
+
+    /// Each of `ports`' VLAN settings: its `dot1qPvid`, and the VLANs whose static egress port list
+    /// has it, untagged where their untagged port list has it too. `None` unless the switch answers
+    /// both `dot1qPvid` and `dot1qVlanStaticEgressPorts`, which is how it tells it has VLAN settings
+    /// to read.
+    fn vlans(&self, ports: &[ReadPort]) -> Option<BTreeMap<u32, PortVlans>> {
+        let egress = self.rows(mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS);
+        if egress.is_empty() || self.rows(mib::DOT1Q_PVID).is_empty() {
+            return None;
+        }
+        // A port list's bit for `port`: the first octet's highest bit is port 1.
+        let has = |list: Option<&[u8]>, port: u32| {
+            let at = usize::try_from(port.checked_sub(1)?).ok()?;
+            Some(list?.get(at / 8)? & (0x80 >> (at % 8)) != 0)
+        };
+        let vlans = ports
+            .iter()
+            .map(|p| {
+                let mut vlans = PortVlans {
+                    pvid: self.integer(mib::DOT1Q_PVID, &[p.port]).and_then(|v| u16::try_from(v).ok()),
+                    ..PortVlans::default()
+                };
+                for index in egress.keys() {
+                    let Some(vlan) = index.as_slice().first().and_then(|v| u16::try_from(*v).ok()) else { continue };
+                    if has(self.bytes(mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, index), p.port) != Some(true) {
+                        continue;
+                    }
+                    match has(self.bytes(mib::DOT1Q_VLAN_STATIC_UNTAGGED_PORTS, index), p.port) {
+                        Some(true) => vlans.untagged.insert(vlan),
+                        _ => vlans.tagged.insert(vlan),
+                    };
+                }
+                (p.port, vlans)
+            })
+            .collect();
+        Some(vlans)
     }
 
     /// Each bridge port with its interface, or each Ethernet and Wi-Fi interface where there is no
@@ -334,7 +397,7 @@ mod tests {
     use std::{net::Ipv4Addr, time::Duration};
 
     use tokio::net::UdpSocket;
-    use wrenway_snmp::{Agent, Kind, Neighbour as Heard, Port};
+    use wrenway_snmp::{Agent, Kind, Neighbour as Heard, Port, Vlans};
 
     use super::*;
 
@@ -353,6 +416,41 @@ mod tests {
 
     fn port(speed: Option<u32>, learned: &[[u8; 6]], neighbour: Option<Heard>) -> Port {
         Port { speed_mbps: speed, learned: learned.to_vec(), neighbour, ..Port::default() }
+    }
+
+    fn vlans(pvid: u16, tagged: &[u16], untagged: &[u16]) -> Option<Vlans> {
+        Some(Vlans { pvid, tagged: tagged.to_vec(), untagged: untagged.to_vec() })
+    }
+
+    #[tokio::test]
+    async fn a_switch_that_tells_its_vlan_settings_reads_with_each_ports_pvid_and_vlans() {
+        // The hall switch with nine ports, so its port lists take two octets: its port 9 a trunk (the
+        // LAN untagged, VLANs 10 and 20 tagged); port 1 put on VLAN 20 by hand; the rest as it came.
+        let mut ports: Vec<Port> = (1..=9).map(|_| Port { vlans: Some(Vlans::default()), ..Port::default() }).collect();
+        ports[8].vlans = vlans(1, &[10, 20], &[1]);
+        ports[0].vlans = vlans(20, &[], &[20]);
+        let client = serving(Agent::wired(Kind::Switch, HALL, "hall-switch", "Example GS-9", &ports)).await;
+
+        let reading = read(&client).await.unwrap();
+
+        let vlans = reading.vlans.expect("it tells them");
+        let set = |pvid: u16, tagged: &[u16], untagged: &[u16]| PortVlans {
+            pvid: Some(pvid),
+            tagged: tagged.iter().copied().collect(),
+            untagged: untagged.iter().copied().collect(),
+        };
+        assert_eq!(vlans[&9], set(1, &[10, 20], &[1]), "the trunk, in the second octet");
+        assert_eq!(vlans[&1], set(20, &[], &[20]));
+        assert_eq!(vlans[&2], set(1, &[], &[1]));
+        assert_eq!(vlans.len(), 9);
+    }
+
+    #[tokio::test]
+    async fn a_switch_that_doesnt_tell_its_vlan_settings_has_none_to_check() {
+        let client =
+            serving(Agent::wired(Kind::Switch, HALL, "hall-switch", "Example GS-4", &[port(None, &[], None)])).await;
+
+        assert_eq!(read(&client).await.unwrap().vlans, None);
     }
 
     #[tokio::test]
