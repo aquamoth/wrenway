@@ -4,8 +4,10 @@
 // to it, and the path on top back; a neighbour's own neighbours unfold in place; filters pick which
 // devices it draws. The Internet, the router and each switch and access point keep the dot that says
 // whether they are reachable. The owner walks the network along the links the router worked out,
-// which nobody confirms or changes (#160). A Wi-Fi device's wire carries its signal, as its access point
-// tells (#155). The household's Wi-Fi is on the Home tab (home-wifi.spec.ts). That
+// which nobody confirms or changes (#160). A Wi-Fi device's wire, solid blue, carries its signal, as
+// its access point tells (#155, #166). A switch in the Black hole stays on the scheme, with its pill,
+// and its sheet takes it out again; a device in Untrusted, or a switch nobody trusted, is hidden while
+// it is offline (#166). The household's Wi-Fi is on the Home tab (home-wifi.spec.ts). That
 // no two cables cross, and each runs from its port to its neighbour's uplink, is the layout's unit
 // tests' (src/pages/network/layout.test.ts).
 import type { Page } from '@playwright/test'
@@ -16,6 +18,8 @@ const LAPTOP = '02:00:00:00:00:02'
 const A_VIRTUAL_MACHINE = '02:00:00:00:00:03'
 const PRINTER = '02:00:00:00:00:04'
 const HALL_SWITCH = '02:00:00:00:00:21'
+/** Blue, as the Wi-Fi's wires are drawn (`BLUE` in src/pages/network/shapes.ts). */
+const BLUE = '#3b82f6'
 
 const scheme = (page: Page) => page.getByRole('list', { name: 'Network' })
 /** The item of the scheme named `name`: a switch, an access point or the router by its name, a device by its name and its group's. */
@@ -43,6 +47,13 @@ async function scanAndTrust(testbed: Testbed, trust: string[], blackHole: string
     const spec = trust.includes(name) ? { trusted: true } : { trusted: true, group: 'black_hole' }
     expect((await testbed.request('PATCH', `/api/v1/infrastructure/${found.id}`, { spec })).status).toBe(200)
   }
+}
+
+/** Moves the device with this hardware address to `group`, as its sheet does. Needs a session. */
+async function moveTo(testbed: Testbed, hardwareAddress: string, group: string) {
+  const items = ((await testbed.get('/api/v1/devices')).body as { items: { id: string; status: { hardware_addresses: string[] } }[] }).items
+  const found = items.find((d) => d.status.hardware_addresses.includes(hardwareAddress))!
+  expect((await testbed.request('PATCH', `/api/v1/devices/${found.id}`, { spec: { group } })).status).toBe(200)
 }
 
 /** A switch or an access point answering SNMP, plugged into port `port` of the box. */
@@ -144,8 +155,10 @@ test('a tap on a neighbour moves the scheme to it, with the way back on top; a n
   await expect(device(page, 'printer')).toHaveCount(0)
 })
 
-test('the filters draw online, offline or all known devices, and hide an access group’s, but never a switch', async ({ testbed }) => {
+test('the filters draw online, offline or all known devices, and hide an access group’s, but never a trusted switch', async ({ testbed }) => {
   const page = await household(testbed)
+  // The virtual machine is a visitor's: offline, it stays.
+  await moveTo(testbed, A_VIRTUAL_MACHINE, 'visitors')
   await testbed.sim('leave', A_VIRTUAL_MACHINE)
   await item(page, 'Inferred switch on port 4').getByRole('button', { name: "Show what's on Inferred switch on port 4" }).click()
   await expect(device(page, 'build-vm')).toBeVisible()
@@ -163,7 +176,17 @@ test('the filters draw online, offline or all known devices, and hide an access 
   await expect(device(page, 'desktop')).toHaveCount(0)
   await expect(item(page, 'hall-switch')).toBeVisible()
 
-  // Home's devices hidden: the desktop goes, Untrusted's stay, and so does every switch.
+  // The laptop, in Untrusted, leaves: hidden, even among the offline ones.
+  await filters.getByRole('button', { name: 'All' }).click()
+  await expect(device(page, 'laptop')).toBeVisible()
+  await testbed.sim('leave', LAPTOP)
+  await expect(device(page, 'laptop')).toHaveCount(0)
+  await filters.getByRole('button', { name: 'Offline' }).click()
+  await expect(device(page, 'build-vm')).toBeVisible()
+  await expect(device(page, 'laptop')).toHaveCount(0)
+  await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--port', '4')
+
+  // Home's devices hidden: the desktop goes, Untrusted's stay, and so does every trusted switch.
   await filters.getByRole('button', { name: 'All' }).click()
   await filters.getByRole('button', { name: 'Home' }).click()
   await expect(filters.getByRole('button', { name: 'Home' })).toHaveAttribute('aria-pressed', 'false')
@@ -182,14 +205,15 @@ test('each trusted switch and access point shows whether it is reachable, live, 
   await plugged(testbed, 'switch', '127.0.3.12', '02:00:00:00:00:23', 'desk-switch', 'Example GS-5', 4)
   await testbed.answering('switch', '127.0.3.13', '02:00:00:00:00:24', 'old-switch', 'Example GS-4')
   await testbed.activate()
-  // The desk switch is found but never trusted; the old one is trusted but in the Black hole.
+  // The desk switch is found but never trusted; the old one is trusted but in the Black hole: both
+  // hang off the router with their group's pill.
   await scanAndTrust(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
   const page = await networkTab(testbed)
 
   for (const name of ['Router', 'hall-switch', 'attic-ap']) await expect(reachable(item(page, name))).toBeVisible()
   await expect(reachable(internet(page))).toBeVisible()
-  await expect(item(page, 'desk-switch')).toHaveCount(0)
-  await expect(item(page, 'old-switch')).toHaveCount(0)
+  await expect(reachable(item(page, 'desk-switch Untrusted'))).toBeVisible()
+  await expect(reachable(item(page, 'old-switch Black hole'))).toBeVisible()
 
   await testbed.sim('leave', HALL_SWITCH)
   await expect(unreachable(item(page, 'hall-switch'))).toBeVisible()
@@ -218,6 +242,9 @@ test('a Wi-Fi device’s wire carries its signal as its access point tells it, a
   await expect(path(page)).toHaveText('Router›attic-ap')
   await expect(device(page, 'phone').getByRole('img', { name: 'Signal −71 dBm' })).toBeVisible()
   await expect(device(page, 'tablet').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
+  // Their wires are solid blue, not dotted.
+  await expect(page.locator(`svg polyline[stroke="${BLUE}"]`)).toHaveCount(2)
+  await expect(page.locator('svg polyline[stroke-dasharray]')).toHaveCount(0)
 
   await device(page, 'phone').click()
   const sheet = page.getByRole('dialog', { name: 'phone' })
@@ -335,4 +362,64 @@ test('Scan on the Network tab finds a switch plugged in after Activate, untruste
   await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
   const links = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Links' })
   await expect(links.getByRole('listitem').filter({ hasText: 'Port 3' })).toContainText('hall-switch')
+})
+
+test('a switch moved to the Black hole stays on the scheme with its pill, the Black hole’s chip hides it, and its sheet takes it out again', async ({ testbed }) => {
+  // The owner's case: a switch heard again after a Forget is new, in Untrusted, and the owner moves it
+  // to the Black hole.
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await scanAndTrust(testbed, [])
+  const page = await networkTab(testbed)
+  const untrusted = item(page, 'hall-switch Untrusted')
+  await untrusted.getByRole('button', { name: 'hall-switch Untrusted', exact: true }).click()
+  const sheet = page.getByRole('dialog', { name: 'hall-switch' })
+  await sheet.getByRole('button', { name: 'Move to the Black hole' }).click()
+  await expect(sheet.getByText(/^In the Black hole\./)).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // It hangs off the router with no port, as an untrusted one does, with the Black hole's pill.
+  const holed = item(page, 'hall-switch Black hole')
+  await expect(holed).toBeVisible()
+  await expect(untrusted).toHaveCount(0)
+  await expect(path(page)).toHaveText('Router')
+
+  const filters = page.getByRole('group', { name: 'Devices shown' })
+  await filters.getByRole('button', { name: 'Black hole' }).click()
+  await expect(holed).toHaveCount(0)
+  await filters.getByRole('button', { name: 'Black hole' }).click()
+  await expect(holed).toBeVisible()
+
+  // A tap opens its sheet, which takes it out of the Black hole: back in Untrusted.
+  await holed.getByRole('button', { name: 'hall-switch Black hole', exact: true }).click()
+  await sheet.getByRole('button', { name: 'Take it out of the Black hole' }).click()
+  await expect(sheet.getByRole('button', { name: 'Check its settings' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(untrusted).toBeVisible()
+  await expect(holed).toHaveCount(0)
+})
+
+test('a switch nobody trusted is hidden while it is offline, and shows again once it is back; a device in Untrusted too', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--port', '2')
+  await scanAndTrust(testbed, [])
+  const page = await networkTab(testbed)
+  const found = item(page, 'hall-switch Untrusted')
+  await expect(found).toBeVisible()
+  await expect(device(page, 'desktop')).toContainText('Untrusted')
+
+  await testbed.sim('leave', HALL_SWITCH)
+  await testbed.sim('leave', DESKTOP)
+  await expect(found).toHaveCount(0)
+  await expect(device(page, 'desktop')).toHaveCount(0)
+
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--port', '2')
+  await expect(found).toBeVisible()
+  await expect(device(page, 'desktop')).toContainText('Untrusted')
 })

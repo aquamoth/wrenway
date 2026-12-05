@@ -135,16 +135,56 @@ describe('the scheme’s tree', () => {
   })
 
 
-  it('draws a switch or an access point a scan found and nobody trusted yet off the router with no port, marked untrusted, but none in the Black hole', () => {
-    const found = [...infrastructure, infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }), infra('6', 'switch', 'Gone switch', { trusted: true, group: 'black_hole' })]
-    const all = index(scheme(found, links, devices, EVERY_DEVICE)!)
-    expect(all.get('item:4')?.up?.parent.name).toBe('Router')
-    expect(all.get('item:4')?.up?.attach.port).toBeUndefined()
-    expect(all.get('item:4')?.node.untrusted).toBe(true)
-    expect(all.get('item:1')?.node.untrusted).toBe(false)
-    expect(all.get('item:appliance')?.node.untrusted).toBe(false)
-    expect(all.get('item:5')).toBeUndefined()
-    expect(all.get('item:6')).toBeUndefined()
+  it('draws a switch or an access point a scan found and nobody trusted yet, or one in the Black hole, off the router with no port, with its group', () => {
+    const found = [
+      ...infrastructure,
+      infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }),
+      infra('6', 'switch', 'Gone switch', { trusted: true, group: 'black_hole' }, [1, 2]),
+    ]
+    // A link the router still knows reaches the Black-holed switch: it hangs off the router all the same.
+    const all = index(scheme(found, [...links, link(['appliance', 5], ['6', 1])], devices, EVERY_DEVICE)!)
+    for (const id of ['4', '5', '6']) {
+      expect(all.get(`item:${id}`)?.up?.parent.name).toBe('Router')
+      expect(all.get(`item:${id}`)?.up?.attach.port).toBeUndefined()
+    }
+    expect(all.get('item:4')?.node.apart).toBe('untrusted')
+    expect(all.get('item:5')?.node.apart).toBe('black_hole')
+    expect(all.get('item:6')?.node.apart).toBe('black_hole')
+    expect(all.get('item:1')?.node.apart).toBeUndefined()
+    expect(all.get('item:appliance')?.node.apart).toBeUndefined()
+  })
+
+  it('hides a switch or an access point with its group: the Black hole’s, or Untrusted’s nobody trusted, but never a trusted one', () => {
+    const found = [
+      ...infrastructure.map((i) => (i.spec.kind === 'switch' || i.spec.kind === 'access_point' ? { ...i, spec: { ...i.spec, group: 'untrusted' } } : i)),
+      infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }),
+    ]
+    const noHole = index(scheme(found, links, devices, { show: 'all', hidden: new Set(['black_hole']) })!)
+    expect(noHole.get('item:5')).toBeUndefined()
+    expect(noHole.get('item:4')).toBeDefined()
+    const noUntrusted = index(scheme(found, links, devices, { show: 'all', hidden: new Set(['untrusted']) })!)
+    expect(noUntrusted.get('item:4')).toBeUndefined()
+    expect(noUntrusted.get('item:5')).toBeDefined()
+    for (const id of ['1', '2', '3']) expect(noUntrusted.get(`item:${id}`), 'trusted').toBeDefined()
+    expect(noUntrusted.get('device:4'), 'the printer, in Untrusted').toBeUndefined()
+  })
+
+  it('leaves out a device in Untrusted while it is offline, and a switch or an access point nobody trusted, even when the filter asks for offline ones', () => {
+    const found = [...infrastructure, infra('7', 'switch', 'Unplugged switch', { trusted: false, group: 'untrusted' }), infra('8', 'switch', 'Old switch', { trusted: false, group: 'black_hole' })]
+    const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false } } : i)
+    const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4]), device('7', 'old phone', 'black_hole', false)]
+    for (const show of ['all', 'offline'] as const) {
+      const all = index(scheme(found.map(offline), links, heard, { show, hidden: new Set() })!)
+      expect(all.get('device:6'), show).toBeUndefined()
+      expect(all.get('item:7'), show).toBeUndefined()
+      expect(all.get('device:7'), `${show}: in the Black hole`).toBeDefined()
+      expect(all.get('item:8'), `${show}: in the Black hole`).toBeDefined()
+      expect(all.get('item:3'), `${show}: trusted`).toBeDefined()
+    }
+    // Online again, each shows as it was.
+    const back = index(scheme(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true } } : d)), EVERY_DEVICE)!)
+    expect(back.get('device:6')?.up?.parent.name).toBe('Hall switch')
+    expect(back.get('item:7')?.node.apart).toBe('untrusted')
   })
 
   it('has no tree until the appliance lists itself', () => {

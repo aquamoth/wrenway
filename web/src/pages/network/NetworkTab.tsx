@@ -7,7 +7,7 @@
 // moves the scheme to it, with what it hangs off above it and the way back to the router on top
 // (Path.tsx); a tap on the item in focus opens its sheet, and a tap on a device the device's. A
 // neighbour's own neighbours fold away (+N) and unfold in place. Filters above it (Filters.tsx) pick
-// which known devices it draws. Where the network doesn't carry out the router's plan, an anomaly the
+// which known devices it draws; what the web UI hides (devices/shown.ts) it never draws. Where the network doesn't carry out the router's plan, an anomaly the
 // owner hasn't accepted draws what it is on orange: an item, a port, the cable leaving that port.
 //
 // What today's list said stays: the Internet, the router and each switch and access point have a dot

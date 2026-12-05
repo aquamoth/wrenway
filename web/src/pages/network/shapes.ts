@@ -104,3 +104,12 @@ export function cableWidth(speed: number | undefined, wifi = false): number {
 
 /** Orange, needing attention (docs/design/interaction.md, Colour): what an open anomaly is on. */
 export const ATTENTION = '#f97316'
+
+/** Blue: the Internet's cable, and the Wi-Fi from an access point to its devices. */
+export const BLUE = '#3b82f6'
+
+/** A cable's colour: orange where an open anomaly is, blue for the Internet's or on Wi-Fi (solid, as every cable, #166), grey on a wire. */
+export function cableColour(attach: Attach | undefined, internet = false): string {
+  if (attach?.attention) return ATTENTION
+  return internet || attach?.wifi ? BLUE : '#94a3b8'
+}

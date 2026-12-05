@@ -1,5 +1,6 @@
 // The Home tab's card for the devices in Untrusted, by name, while there are any: amber, since each
-// one waits for someone to decide where it belongs. It opens Untrusted.
+// one waits for someone to decide where it belongs: those the web UI shows, so not one offline
+// (devices/shown.ts, handed in by the Home tab). It opens Untrusted.
 import type { Device } from '../../api/client'
 import { useOpenSheet } from '../../ui/sheets'
 import { GroupSheet } from '../../groups/GroupSheet'

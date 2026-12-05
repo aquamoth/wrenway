@@ -1,6 +1,7 @@
 // The Home tab's card for the household's devices: how many there are, and how many are on the
-// network now. A device in the Black hole is off the network for good, so it isn't counted, as on
-// variant A of prototype/daily-phone-ui. It opens the Devices tab.
+// network now, of those the web UI shows (devices/shown.ts, handed in by the Home tab). A device in
+// the Black hole is off the network for good, so it isn't counted, as on variant A of
+// prototype/daily-phone-ui. It opens the Devices tab.
 import type { Device } from '../../api/client'
 import type { TabProps } from '../../daily/tab'
 import { plural } from '../../ui/plural'

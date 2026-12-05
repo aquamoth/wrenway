@@ -1,11 +1,12 @@
 // The wiring scheme on the Network tab, drawn from its layout (layout.ts) at the width it is given:
-// the cables underneath, each as thick as the speed it runs at (Wi-Fi dotted, one leaving a port with
-// an open anomaly orange), and over them every item as a list, so each is a control of its own:
+// the cables underneath, each as thick as the speed it runs at (Wi-Fi solid blue, one leaving a port
+// with an open anomaly orange), and over them every item as a list, so each is a control of its own:
 //
 // - the Internet, above the router, and every switch and access point, each with the dot that says
 //   whether it is reachable before its name (ReachDot), the name on the page's own grey, so a
-//   cable running down to the item passes behind it; one a scan found that nobody trusted yet has
-//   the Untrusted pill after its name, and a tap on it opens its sheet, to set it up (#164);
+//   cable running down to the item passes behind it; one apart, which a scan found and nobody trusted
+//   yet (#164) or which is in the Black hole (#166), has its group's pill after its name, and a tap
+//   on it opens its sheet, to set it up or take it out of the Black hole;
 // - the item in focus, drawn large, which opens its sheet; what it hangs off, above it, and each
 //   neighbour of infrastructure below it, which the scheme moves to;
 // - a neighbour's fold, right of it: +N while its own neighbours are folded away, − while they show;
@@ -26,7 +27,7 @@ import { ReachDot, type Reach } from './ReachDot'
 import { SignalBadge } from './SignalBadge'
 import { SpeedBadge } from './SpeedBadge'
 import type { Attach, Node } from './scheme'
-import { ATTENTION, cableWidth } from './shapes'
+import { cableColour, cableWidth } from './shapes'
 
 export type SchemeProps = {
   focus: Node
@@ -73,14 +74,12 @@ export function Scheme(props: SchemeProps) {
 function CableLine({ cable }: { cable: Cable }) {
   const { attach } = cable
   const wifi = !!attach?.wifi
-  const stroke = attach?.attention ? ATTENTION : cable.from === 'internet' ? '#3b82f6' : wifi ? '#38bdf8' : '#94a3b8'
   return (
     <polyline
       points={cable.points.map((p) => `${p.x},${p.y}`).join(' ')}
       fill="none"
-      stroke={stroke}
+      stroke={cableColour(attach, cable.from === 'internet')}
       strokeWidth={cableWidth(attach?.speed, wifi)}
-      strokeDasharray={wifi ? '2 4' : undefined}
       strokeLinejoin="round"
       strokeOpacity={attach?.item.kind === 'device' && !attach.item.online ? 0.5 : 1}
     />
@@ -90,8 +89,8 @@ function CableLine({ cable }: { cable: Cable }) {
 function InfrastructureItem({ placed, reach, onItem, onMove, onFold }: { placed: Placed } & SchemeProps) {
   const { node, shape, scale, role } = placed
   const focus = role === 'focus'
-  // One nobody trusted yet has nothing on it to move to: a tap opens its sheet, to set it up.
-  const tap = () => (focus || node.untrusted ? onItem(node) : onMove(node))
+  // One apart has nothing on it to move to: a tap opens its sheet, to set it up or take it out of the Black hole.
+  const tap = () => (focus || node.apart ? onItem(node) : onMove(node))
   return (
     <li className={cx('absolute', role === 'up' && 'opacity-70')} style={{ left: placed.x, top: placed.y - LABEL }}>
       {/* The item is the button: its name and its drawing, as wide as its drawing, its name running on
@@ -99,7 +98,7 @@ function InfrastructureItem({ placed, reach, onItem, onMove, onFold }: { placed:
       <button type="button" onClick={tap} className="block rounded-lg text-left active:bg-slate-900/5" style={{ width: shape.w * scale }}>
         <span className={cx('flex h-5 w-max max-w-56 items-center gap-1 bg-slate-100 pr-1 pl-4 leading-5', focus ? 'text-sm font-bold' : 'text-xs font-semibold')}>
           <span className="truncate">{node.name}</span>
-          {node.untrusted && <GroupPill id="untrusted" small />}
+          {node.apart && <GroupPill id={node.apart} small />}
         </span>
         <ItemArt node={node} shape={shape} scale={scale} uplink={placed.attach?.uplink} />
       </button>
