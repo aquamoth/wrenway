@@ -103,7 +103,7 @@ A switch or access point whose model is on the supported list, so the appliance 
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
-A switch or access point the appliance doesn't configure: the owner set it up by hand, the appliance checked that it can read it, and the owner trusted it. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
+A switch or access point the appliance doesn't configure, which the owner trusted: "this is mine", so from then on the appliance reads it and answers its RADIUS requests. Trust comes first; then the owner sets it up by hand, and the appliance's **check** of its settings confirms that setup by reading it, which it does only for one that is trusted. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 _Avoid_: unmanaged, unsupported
 
 **LAN subnet**:

@@ -55,8 +55,8 @@ async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise
   const online = async () => ((await testbed.get('/api/v1/devices')).body as { items: Device[] }).items.filter((d) => d.status.online).flatMap((d) => d.status.hardware_addresses)
   await expect.poll(online).toEqual(expect.arrayContaining([DESKTOP, LAPTOP, PRINTER]))
   const listed = await testbed.found('hall-switch')
-  expect((await testbed.request('POST', `/api/v1/infrastructure/${listed.id}/check`)).status).toBe(200)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${listed.id}`, { spec: { trusted: true } })).status).toBe(200)
+  expect((await testbed.request('POST', `/api/v1/infrastructure/${listed.id}/check`)).status).toBe(200)
   const path = `/api/v1/infrastructure/${listed.id}`
   await expect.poll(async () => !!((await testbed.get(path)).body as Switch).status.hand_setup).toBe(true)
   const hall = (await testbed.get(path)).body as Switch

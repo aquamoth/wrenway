@@ -6,15 +6,16 @@
 // switch behind stay on the LAN untagged; every other port gets MAC authentication (MAB) against the
 // router, and an access point's Wi-Fi a VLAN per client from RADIUS), or the rule they follow while
 // they aren't known, before it is trusted; then the router as the RADIUS server, with the secret to
-// copy, and RADIUS Disconnect turned on.
+// copy (the copy icon, as the Wi-Fi password has), and RADIUS Disconnect turned on.
 //
-// An item not trusted yet lists them in its own sheet, above Check its settings and Trust
-// (HandSetupSteps); a trusted one has a row that opens them in a sheet of their own over its sheet
-// (HandSetupSheet). Both read the item live by id, so the steps follow the links.
-import { useEffect, useState } from 'react'
+// Trust comes first, then these steps, then the check that confirms them (#170): until that check
+// has passed, the item's own sheet lists them (HandSetupSteps); after, a row opens them in a sheet
+// of their own over its sheet (HandSetupSheet). Both read the item live by id, so the steps follow
+// the links.
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { BottomSheet } from '../ui/BottomSheet'
+import { CopyButton } from '../ui/CopyButton'
 import { cx } from '../ui/cx'
 import type { SheetProps } from '../ui/sheets'
 import { portSteps } from './handSetup'
@@ -58,19 +59,12 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
   )
 }
 
-/** The RADIUS secret, shown as it is, since it is typed into the switch, with Copy where the browser can. */
+/** The RADIUS secret, shown as it is, since it is typed into the switch, with the copy icon where the browser can copy. */
 function Secret({ secret }: { secret: string }) {
-  const [copied, setCopied] = useState(false)
-  useEffect(() => setCopied(false), [secret])
-  const copy = () => navigator.clipboard.writeText(secret).then(() => setCopied(true), () => setCopied(false))
   return (
     <span className="mt-1 flex items-center justify-between gap-3">
       <code className="font-mono break-all select-all">{secret}</code>
-      {navigator.clipboard && (
-        <button type="button" onClick={() => void copy()} className="min-h-10 shrink-0 rounded-lg px-2 text-sm font-semibold text-blue-600 active:bg-blue-50">
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-      )}
+      <CopyButton text={secret} label="Copy secret" />
     </span>
   )
 }

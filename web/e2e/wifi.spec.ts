@@ -36,12 +36,12 @@ async function heard(testbed: Testbed): Promise<Page> {
   return page
 }
 
-/** Checks and trusts the access point from its sheet on the switches and access points step. */
+/** Trusts the access point from its sheet on the switches and access points step. */
 async function trust(page: Page) {
   await row(page, /attic-ap/).click()
-  await button(page, 'Check its settings').click()
   await button(page, 'Trust').click()
-  await button(page, 'Done').click()
+  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(row(page, /attic-ap/)).toContainText('Reported')
 }
 

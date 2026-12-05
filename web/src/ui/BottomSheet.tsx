@@ -5,7 +5,8 @@
 //
 // Its actions, if it has any, are in an action bar pinned under its content. An action that leaves
 // dismisses the sheet, and takes effect once the sheet has slid away, so nothing changes under the
-// slide.
+// slide. Controls of its own that must never move, such as a switch's Trust and Check settings side
+// by side (`bar`), are pinned there too, above the action bar.
 //
 // Sheets can stack, such as a device opened from its group's sheet: Esc dismisses only the top one.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -15,7 +16,7 @@ import { cx } from './cx'
 /** How long the sheet takes to slide away, in milliseconds. */
 export const SLIDE_AWAY = 200
 
-export function BottomSheet({ open, onClose, label, actions, children }: { open: boolean; onClose: () => void; label: string; actions?: Action[]; children: ReactNode }) {
+export function BottomSheet({ open, onClose, label, actions, bar, children }: { open: boolean; onClose: () => void; label: string; actions?: Action[]; bar?: ReactNode; children: ReactNode }) {
   const [mounted, setMounted] = useState(open)
   const [shown, setShown] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
@@ -61,11 +62,12 @@ export function BottomSheet({ open, onClose, label, actions, children }: { open:
         <button type="button" aria-label="Dismiss" onClick={onClose} className="mx-auto flex h-7 w-20 shrink-0 items-center justify-center">
           <span className="h-1.5 w-10 rounded-full bg-slate-300" />
         </button>
-        <div className={cx('overflow-y-auto px-5', actions ? 'pb-4' : 'pb-8')}>{children}</div>
-        {actions && (
-          <div className="px-5 pt-2 pb-6">
+        <div className={cx('overflow-y-auto px-5', actions || bar ? 'pb-4' : 'pb-8')}>{children}</div>
+        {(actions || bar) && (
+          <div className="flex flex-col gap-2 px-5 pt-2 pb-6">
+            {bar}
             {/* One that leaves and sends nothing, such as Done, stays local once it dismisses the sheet. */}
-            <ActionBar actions={actions.map((a) => (a.leaves ? { ...a, local: a.local || !a.onClick, onClick: () => leave(a) } : a))} />
+            {actions && <ActionBar actions={actions.map((a) => (a.leaves ? { ...a, local: a.local || !a.onClick, onClick: () => leave(a) } : a))} />}
           </div>
         )}
       </div>
