@@ -7,10 +7,10 @@
 // in under the head, and a section of its own (such as its schedules) above its devices.
 import { useId, useState } from 'react'
 import { api, MAX_NAME, type Group } from '../api/client'
-import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
 import type { SheetProps } from '../ui/sheets'
 import { DeviceList } from '../devices/DeviceList'
+import { useShownDevices } from '../devices/shown'
 import { useSchedules } from '../schedules/live'
 import { ScheduleList } from '../schedules/ScheduleList'
 import { BottomSheet } from '../ui/BottomSheet'
@@ -77,9 +77,9 @@ function GroupAbout({ group }: { group: Group }) {
   )
 }
 
-/** Every device in the group, live. */
+/** Every device in the group the web UI shows, live. */
 function GroupDevices({ group }: { group: Group }) {
-  const devices = useLive('devices')?.filter((d) => d.spec.group === group.id)
+  const devices = useShownDevices()?.filter((d) => d.spec.group === group.id)
   return (
     <Section title="Devices">
       <DeviceList devices={devices} empty="No devices." />

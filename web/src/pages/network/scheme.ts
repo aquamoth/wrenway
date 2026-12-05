@@ -15,11 +15,16 @@
 // well, to show its speed on the wire.
 //
 // The infrastructure drawn is the router, every inferred switch, and every switch and access point a
-// scan found, but one in the Black hole. One nobody trusted yet (#164) is `untrusted`: no link
-// reaches it, since the router reads only what it trusts, so it hangs off the router with no port,
-// and its sheet sets it up, checks it and trusts it. The filter only ever takes out devices
-// (`Filter`): infrastructure always stays.
+// scan found. One nobody trusted yet (#164), and one in the Black hole (#166), is `apart`: the router
+// reads neither, so it hangs off the router with no port, whatever link the router still knows to
+// it, and its sheet sets it up and trusts it, or takes it out of the Black hole.
+//
+// What the web UI hides (devices/shown.ts, #166) is left out: a device in Untrusted while it is
+// offline, and a switch or an access point nobody trusted while it is offline. The filter (`Filter`)
+// takes out devices, and with an access group a switch or an access point apart in it: a trusted one
+// always stays.
 import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
+import { isShown } from '../../devices/shown'
 
 export type Link = Schemas['Link']
 export type Kind = Infrastructure['spec']['kind'] | 'device'
@@ -40,8 +45,8 @@ export type Node = {
   group?: string
   /** A panel's ports by number, as the appliance lists them, which is the WAN's, and which has an open anomaly. */
   ports: { port: number; wan: boolean; attention?: boolean }[]
-  /** A switch or an access point a scan found that nobody trusted yet. */
-  untrusted?: boolean
+  /** A switch or an access point the router doesn't read, by the group whose pill follows its name: one a scan found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). It hangs off the router with no port, and a tap opens its sheet. */
+  apart?: 'untrusted' | 'black_hole'
   /** Whether an anomaly the owner hasn't accepted is on it. */
   attention?: boolean
   /** What hangs off it: by port, in port order, then what is on no port. */
@@ -75,19 +80,24 @@ export const EVERY_DEVICE: Filter = { show: 'all', hidden: new Set() }
 /** The router's id as an item of infrastructure (`APPLIANCE` in crates/core/src/wiring.rs). */
 export const ROUTER = 'appliance'
 
-/** Whether the scheme draws a device, as the filter says. */
+/** Whether the scheme draws a device: one the web UI shows, as the filter says. */
 export function shows(filter: Filter, device: Device): boolean {
-  if (filter.hidden.has(device.spec.group)) return false
+  if (!isShown(device) || filter.hidden.has(device.spec.group)) return false
   if (filter.show === 'online') return device.status.online
   if (filter.show === 'offline') return !device.status.online
   return true
 }
 
-/** Whether an item of infrastructure is in the scheme: the router, an inferred switch, or a switch or an access point that isn't in the Black hole, trusted or not. */
-export function isDrawn(item: Infrastructure): boolean {
-  const { kind, group } = item.spec
-  if (kind === 'appliance' || kind === 'inferred_switch') return true
-  return group !== 'black_hole'
+/** Why a switch or an access point is apart (`Node.apart`): in the Black hole, or nobody trusted it yet. */
+export function apartIn(item: Infrastructure): Node['apart'] {
+  if (item.spec.group === 'black_hole') return 'black_hole'
+  return item.spec.trusted === false ? 'untrusted' : undefined
+}
+
+/** Whether the scheme draws an item of infrastructure: one the web UI shows, but one apart in a group the filter hides. */
+export function isDrawn(filter: Filter, item: Infrastructure): boolean {
+  const apart = apartIn(item)
+  return isShown(item) && !(apart && filter.hidden.has(apart))
 }
 
 /** The scheme's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
@@ -98,7 +108,7 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
     port != null && open.some(({ status }) => status.on.item === id && status.on.port === port && (!kind || status.kind === kind))
   const slow = (id: string, port?: number | null) => onPort(id, port, 'slow_cable')
   const nodes = new Map<string, Node>()
-  for (const item of infrastructure.filter(isDrawn)) {
+  for (const item of infrastructure.filter((i) => isDrawn(filter, i))) {
     nodes.set(item.id, {
       key: `item:${item.id}`,
       id: item.id,
@@ -106,7 +116,7 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
       name: item.spec.name,
       model: item.status.model ?? undefined,
       online: item.status.online,
-      untrusted: item.spec.trusted === false,
+      apart: apartIn(item),
       ports: item.status.ports.map(({ port, wan }) => ({ port, wan, attention: onPort(item.id, port) })),
       attention: onItem(item.id),
       children: [],
@@ -116,14 +126,14 @@ export function scheme(infrastructure: Infrastructure[], links: Link[], devices:
   if (!root) return undefined
 
   // Links come from the box outwards, so the item at a link's nearer end is placed before it. A link
-  // the tree can't take (to something not drawn, to what already hangs somewhere, or off what isn't
-  // placed) is left out, and whatever no link placed hangs off the router.
+  // the tree can't take (to something not drawn, to what already hangs somewhere, off what isn't
+  // placed, or to or from what is apart) is left out, and whatever no link placed hangs off the router.
   const placed = new Set([ROUTER])
   for (const { status } of links) {
     const [near, far] = status.ends
     const parent = nodes.get(near?.item ?? '')
     const child = nodes.get(far?.item ?? '')
-    if (!parent || !child || placed.has(child.id) || !placed.has(parent.id)) continue
+    if (!parent || !child || parent.apart || child.apart || placed.has(child.id) || !placed.has(parent.id)) continue
     parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
     placed.add(child.id)
   }

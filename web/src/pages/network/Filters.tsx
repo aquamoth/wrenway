@@ -1,6 +1,8 @@
 // Which known devices the wiring scheme draws, above it: all, only those online, or only those
-// offline, one choice of three; and one chip per access group, which hides its devices while it is
-// off. Switches and access points always stay. Each control's state is in itself (pressed or not),
+// offline, one choice of three; and one chip per access group, the Black hole's too, which hides its
+// devices while it is off, and a switch or an access point apart in it (one in the Black hole, or one
+// nobody trusted yet in Untrusted). A trusted switch or access point always stays, and what the web
+// UI hides (devices/shown.ts) stays hidden. Each control's state is in itself (pressed or not),
 // and the row scrolls sideways on a phone rather than wrapping, so nothing under it moves.
 import { useGroups } from '../../groups/live'
 import { lookOf } from '../../groups/look'
