@@ -1,11 +1,12 @@
 //! `cargo xtask`: the project's own task runner, in Rust so that it runs wherever cargo does.
 //!
-//! `cargo xtask test [--full] [SUITE ...]` runs the test suites, in the order lint, rust, behaviour
-//! (on Linux only), web, e2e: the quick ones (lint, rust, web) when none is named, every one with
-//! `--full`, which a branch passes before it is merged into `development`, or the ones named.
-//! Each suite's output goes to the terminal
-//! and to `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It exits 0
-//! only when every suite passed.
+//! `cargo xtask test [--full] [SUITE ...]` runs the test suites: the quick ones (lint, rust, web)
+//! when none is named, every one with `--full`, which a branch passes before it is merged into
+//! `development`, or the ones named. The quick ones run first, one after another, in that order;
+//! then, only when they all passed, the heavy ones (behaviour, on Linux only, and e2e) at the same
+//! time. Each suite's output goes to the terminal (each line under the suite's name while two run at
+//! once) and to `test-results/<suite>.log`, and `test-results/summary.json` says which passed. It
+//! exits 0 only when every suite passed.
 //!
 //! `cargo xtask image [--debug]` builds the alpha's image (see `image.rs`).
 //!
@@ -20,7 +21,7 @@ mod layout;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, ExitCode, Stdio},
     sync::{Arc, Mutex},
     thread,
@@ -34,11 +35,17 @@ struct Suite {
     /// Whether it runs on this platform. One that doesn't is neither run nor named here.
     here: bool,
     /// Whether the quick run (`cargo xtask test` with no suite named) leaves it out: it takes
-    /// minutes, so it runs with `--full`, before a branch is merged, or when named.
+    /// minutes, so it runs with `--full`, before a branch is merged, or when named. The heavy ones
+    /// run after the quick ones, at the same time.
     heavy: bool,
 }
 
 const PNPM: &str = if cfg!(windows) { "pnpm.cmd" } else { "pnpm" };
+
+/// The inotify instances the e2e tests hold at most while they run, which the behaviour suite leaves
+/// them when the two run at once: two for each browser of theirs, 15 to 17 measured on 8 workers
+/// (`workers` in `web/playwright.config.ts`; see `docs/design/testing.md`).
+const E2E_INOTIFY: &str = "18";
 
 const SUITES: &[Suite] = &[
     Suite {
@@ -59,13 +66,6 @@ const SUITES: &[Suite] = &[
         heavy: false,
     },
     Suite {
-        name: "behaviour",
-        about: "the Debian HAL in rootless podman containers, played by the core over its socket",
-        commands: &[&["cargo", "test", "-p", "wrenway-behaviour"]],
-        here: cfg!(target_os = "linux"),
-        heavy: true,
-    },
-    Suite {
         name: "web",
         about: "the web UI: generated types up to date, type check, lint, unit tests, production build",
         commands: &[
@@ -78,6 +78,13 @@ const SUITES: &[Suite] = &[
         ],
         here: true,
         heavy: false,
+    },
+    Suite {
+        name: "behaviour",
+        about: "the Debian HAL in rootless podman containers, played by the core over its socket",
+        commands: &[&["cargo", "test", "-p", "wrenway-behaviour"]],
+        here: cfg!(target_os = "linux"),
+        heavy: true,
     },
     Suite {
         name: "e2e",
@@ -102,7 +109,7 @@ fn main() -> ExitCode {
         Some("lab") => lab::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | screen | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites, run in this order (the quick ones when none is named, every one with --full):"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--debug]\n       cargo xtask lab up [--debug] | desktop | screen | down | cable 1|2 up|down | isp 1|2 | reset [--debug]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = if s.heavy { " (--full)" } else { "" };
@@ -130,57 +137,120 @@ fn test(args: &[String]) -> ExitCode {
     let results = root.join("test-results");
     std::fs::create_dir_all(&results).expect("test-results/ can be made");
 
-    let chosen: Vec<&Suite> = here()
+    let (quick, heavy): (Vec<&Suite>, Vec<&Suite>) = here()
         .filter(|s| match names.is_empty() {
             true => full || !s.heavy,
             false => names.iter().any(|n| *n == s.name),
         })
-        .collect();
-    let mut summary = Vec::new();
-    let mut all_passed = true;
-    for suite in chosen {
-        let log_path = results.join(format!("{}.log", suite.name));
-        let started = Instant::now();
-        let failed_command = run_suite(&root, suite, &log_path);
-        let passed = failed_command.is_none();
-        all_passed &= passed;
-        println!("xtask: {} {}", suite.name, if passed { "passed" } else { "FAILED" });
-        summary.push(serde_json::json!({
-            "suite": suite.name,
-            "passed": passed,
-            "failed_command": failed_command,
-            "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-            "log": format!("test-results/{}.log", suite.name),
+        .partition(|s| !s.heavy);
+    let mut outcomes: Vec<Outcome> = quick.iter().map(|suite| run_suite(&root, suite, &[], false)).collect();
+    if outcomes.iter().all(|o| o.passed) {
+        // The heavy suites at once, each its own log, their lines on the terminal under their names.
+        // The e2e tests' browsers take inotify instances from the user's limit, which the behaviour
+        // suite shares out among its containers: it leaves them theirs while the marker is there,
+        // which goes once the e2e tests are done.
+        let together = heavy.len() > 1;
+        let marker = results.join("e2e.running");
+        let reserve = together && heavy.iter().any(|s| s.name == "e2e") && heavy.iter().any(|s| s.name == "behaviour");
+        if reserve {
+            File::create(&marker).expect("test-results/e2e.running can be made");
+        }
+        let marker_path = marker.to_string_lossy().into_owned();
+        let env: Vec<(&str, &str)> = match reserve {
+            true => vec![
+                ("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE", E2E_INOTIFY),
+                ("WRENWAY_BEHAVIOUR_RESERVE_WHILE", &marker_path),
+            ],
+            false => vec![],
+        };
+        let (root, env, marker) = (&root, &env, &marker);
+        outcomes.extend(thread::scope(|scope| {
+            let runs: Vec<_> = heavy
+                .iter()
+                .map(|suite| {
+                    scope.spawn(move || match suite.name {
+                        "behaviour" => run_suite(root, suite, env, together),
+                        "e2e" => {
+                            let outcome = run_suite(root, suite, &[], together);
+                            let _ = std::fs::remove_file(marker);
+                            outcome
+                        }
+                        _ => run_suite(root, suite, &[], together),
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().expect("a suite's thread ran")).collect::<Vec<_>>()
         }));
+        let _ = std::fs::remove_file(marker);
+    } else {
+        for suite in heavy {
+            println!("xtask: {} not run: a quick suite failed", suite.name);
+            // Not last time's log, which would tell another run's story.
+            let _ = std::fs::remove_file(results.join(format!("{}.log", suite.name)));
+            outcomes.push(Outcome { suite: suite.name, passed: false, failed_command: None, seconds: None });
+        }
     }
-    let summary = serde_json::json!({ "passed": all_passed, "suites": summary });
+    let all_passed = outcomes.iter().all(|o| o.passed);
+    let suites: Vec<_> = outcomes
+        .iter()
+        .map(|o| match o.seconds {
+            Some(seconds) => serde_json::json!({
+                "suite": o.suite,
+                "passed": o.passed,
+                "failed_command": o.failed_command,
+                "seconds": seconds,
+                "log": format!("test-results/{}.log", o.suite),
+            }),
+            None => serde_json::json!({ "suite": o.suite, "passed": false, "skipped": true }),
+        })
+        .collect();
+    let summary = serde_json::json!({ "passed": all_passed, "suites": suites });
     let text = serde_json::to_string_pretty(&summary).expect("JSON") + "\n";
     std::fs::write(results.join("summary.json"), &text).expect("test-results/summary.json can be written");
     println!("xtask: results in test-results/ (summary.json, <suite>.log, behaviour/, e2e/)");
     if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// Runs a suite's commands, every one even after a failure. Gives the first failing command.
-fn run_suite(root: &Path, suite: &Suite, log_path: &PathBuf) -> Option<String> {
-    let log = Arc::new(Mutex::new(File::create(log_path).expect("the log can be created")));
-    let mut first_failure = None;
+/// How a suite went.
+struct Outcome {
+    suite: &'static str,
+    passed: bool,
+    /// The first command that failed.
+    failed_command: Option<String>,
+    /// How long it took, to a tenth; none when it wasn't run.
+    seconds: Option<f64>,
+}
+
+/// Runs a suite's commands, every one even after a failure, with `env` added to theirs. With
+/// `named`, its lines on the terminal start with its name, as when other suites run at once.
+fn run_suite(root: &Path, suite: &Suite, env: &[(&str, &str)], named: bool) -> Outcome {
+    let started = Instant::now();
+    let log_path = root.join("test-results").join(format!("{}.log", suite.name));
+    let log = Arc::new(Mutex::new(File::create(&log_path).expect("the log can be created")));
+    let prefix = if named { format!("{} | ", suite.name) } else { String::new() };
+    let mut failed_command = None;
     for command in suite.commands {
         let line = command.join(" ");
         println!("xtask: {}: {line}", suite.name);
         writeln!(log.lock().unwrap(), "$ {line}").unwrap();
-        let ok = tee(root, command, &log);
-        if !ok && first_failure.is_none() {
-            first_failure = Some(line);
+        let ok = tee(root, command, env, &log, &prefix);
+        if !ok && failed_command.is_none() {
+            failed_command = Some(line);
         }
     }
-    first_failure
+    let passed = failed_command.is_none();
+    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    println!("xtask: {} {} ({seconds} s)", suite.name, if passed { "passed" } else { "FAILED" });
+    Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
 }
 
-/// Runs one command in `root`, copying its output to the terminal and to the log as it comes.
-fn tee(root: &Path, command: &[&str], log: &Arc<Mutex<File>>) -> bool {
+/// Runs one command in `root`, with `env` added to its environment, copying its output to the terminal
+/// (each line after `prefix`) and to the log as it comes.
+fn tee(root: &Path, command: &[&str], env: &[(&str, &str)], log: &Arc<Mutex<File>>, prefix: &str) -> bool {
     let child = Command::new(command[0])
         .args(&command[1..])
         .current_dir(root)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -194,8 +264,8 @@ fn tee(root: &Path, command: &[&str], log: &Arc<Mutex<File>>) -> bool {
             return false;
         }
     };
-    let out = copy(child.stdout.take().unwrap(), log.clone(), false);
-    let err = copy(child.stderr.take().unwrap(), log.clone(), true);
+    let out = copy(child.stdout.take().unwrap(), log.clone(), prefix.to_string(), false);
+    let err = copy(child.stderr.take().unwrap(), log.clone(), prefix.to_string(), true);
     let status = child.wait().expect("the command ran");
     out.join().unwrap();
     err.join().unwrap();
@@ -206,7 +276,12 @@ fn tee(root: &Path, command: &[&str], log: &Arc<Mutex<File>>) -> bool {
 /// Copies `from` to the terminal and the log, line by line, until it ends. A line that isn't UTF-8, such
 /// as a Windows tool's message in the console's code page, is copied as best it reads: the pipe is read
 /// to its end whatever comes, or the command would block on a full pipe.
-fn copy(from: impl Read + Send + 'static, log: Arc<Mutex<File>>, to_stderr: bool) -> thread::JoinHandle<()> {
+fn copy(
+    from: impl Read + Send + 'static,
+    log: Arc<Mutex<File>>,
+    prefix: String,
+    to_stderr: bool,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut from = BufReader::new(from);
         let mut bytes = Vec::new();
@@ -214,9 +289,9 @@ fn copy(from: impl Read + Send + 'static, log: Arc<Mutex<File>>, to_stderr: bool
             let text = String::from_utf8_lossy(&bytes);
             let line = text.trim_end_matches(['\n', '\r']);
             if to_stderr {
-                eprintln!("{line}");
+                eprintln!("{prefix}{line}");
             } else {
-                println!("{line}");
+                println!("{prefix}{line}");
             }
             let _ = writeln!(log.lock().unwrap(), "{line}");
             bytes.clear();

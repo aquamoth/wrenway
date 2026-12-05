@@ -46,7 +46,7 @@ test('the step lists every device that asked for an address, in Untrusted, and o
   await expect(row(page, /laptop/)).toContainText('Untrusted')
 })
 
-test('a device is renamed in place and moved to each access group, and another signed-in phone sees it at once', async ({ testbed }) => {
+test('a device is renamed in place and moved to each access group, and another signed-in phone sees it at once', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   const page = await onDevicesStep(testbed)

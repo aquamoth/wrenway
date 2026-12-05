@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -93,8 +93,16 @@ impl Testbed {
         let prepared = preflight::prepared();
         // Only so many containers at once: the rest of the tests wait their turn.
         static AT_ONCE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        let turn = AT_ONCE.get_or_init(|| Arc::new(Semaphore::new(prepared.containers))).clone();
-        let turn = turn.acquire_owned().await.expect("the semaphore is never closed");
+        let turns = AT_ONCE.get_or_init(|| Arc::new(Semaphore::new(prepared.containers))).clone();
+        // More once a reserve of inotify instances is given back (`preflight::Reserve`).
+        static GROWN: AtomicBool = AtomicBool::new(false);
+        if let Some(reserve) = &prepared.reserve
+            && !reserve.while_there.exists()
+            && !GROWN.swap(true, Ordering::Relaxed)
+        {
+            turns.add_permits(reserve.containers.saturating_sub(prepared.containers));
+        }
+        let turn = turns.acquire_owned().await.expect("the semaphore is never closed");
         static STARTED: AtomicU32 = AtomicU32::new(0);
         let run = std::process::id();
         let container = format!("wrenway-behaviour-{run}-{}", STARTED.fetch_add(1, Ordering::Relaxed));

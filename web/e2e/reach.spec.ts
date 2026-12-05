@@ -28,7 +28,7 @@ async function onHome(testbed: Testbed): Promise<{ page: Page; drop: () => Promi
   return { page, drop: async () => socket?.close(), connections: () => connections }
 }
 
-test('when the core stops the banner says the router can\'t be reached after two seconds, and once it is back that it is connected again', async ({ testbed }) => {
+test('when the core stops the banner says the router can\'t be reached after two seconds, and once it is back that it is connected again', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const { page } = await onHome(testbed)
@@ -48,7 +48,7 @@ test('when the core stops the banner says the router can\'t be reached after two
   expect(await heading.boundingBox()).toEqual(before)
 })
 
-test('a live socket that drops and is back at once shows nothing', async ({ testbed }) => {
+test('a live socket that drops and is back at once shows nothing', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const { page, drop, connections } = await onHome(testbed)
@@ -111,7 +111,7 @@ test('on first boot too the banner says the router can\'t be reached, over the w
   await expect(heading).toBeVisible()
 })
 
-test('a link that goes silent without closing the socket shows the banner within seconds, and it recovers', async ({ testbed }) => {
+test('a link that goes silent without closing the socket shows the banner within seconds, and it recovers', { tag: '@timing' }, async ({ testbed }) => {
   test.skip(process.platform === 'win32', 'the core is frozen with SIGSTOP, which Windows has not')
   await testbed.start()
   await testbed.activate()

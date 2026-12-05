@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { chromium, devices, expect, test as base, type Browser, type Page } from '@playwright/test'
-import { canConnect, freePorts, freeUdpPort, until } from './ports'
+import { canConnect, holdPorts, holdUdpPort, until, type Held } from './ports'
 
 export const repo = path.resolve(import.meta.dirname, '../..')
 const bin = path.join(process.env.CARGO_TARGET_DIR ?? path.join(repo, 'target'), 'debug')
@@ -44,12 +44,15 @@ interface Sockets {
   controlAnswers: () => Promise<boolean>
   /** A temporary directory to remove at the end, for Unix sockets. */
   dir?: string
+  /** For TCP, its ports, held until the simulator listens on them. */
+  held?: Held
 }
 
 async function sockets(transport: Transport): Promise<Sockets> {
   if (transport === 'tcp') {
-    const [hal, control] = await freePorts(2)
-    return { hal: `tcp:127.0.0.1:${hal}`, control: `tcp:127.0.0.1:${control}`, controlAnswers: () => canConnect(control) }
+    const held = await holdPorts(2)
+    const [hal, control] = held.ports
+    return { hal: `tcp:127.0.0.1:${hal}`, control: `tcp:127.0.0.1:${control}`, controlAnswers: () => canConnect(control), held }
   }
   // In a short temporary directory: a socket path must be under 108 bytes.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrenway-e2e-'))
@@ -79,23 +82,35 @@ export class Testbed {
   private session?: string
 
   /**
-   * The core's ports, picked free once, so a restarted core is at the same address; and the port the
-   * simulator's switches, access points and printers answer SNMP on, and the core reads them on, so
-   * that testbeds of several checkouts at once never meet on the loopback.
+   * The core's ports, picked free once, so a restarted core is at the same address, and held until
+   * the core first starts (`corePorts`); and the port the simulator's switches, access points and
+   * printers answer SNMP on, and the core reads them on, held on 127.0.0.1 for the testbed's life
+   * (`snmp`; they answer on 127.0.3.x), so that tests running at once, and the testbeds of several
+   * checkouts, never meet on the loopback.
    */
   private constructor(
     private readonly out: string,
     private readonly sockets: Sockets,
-    readonly httpsPort: number,
-    readonly httpPort: number,
-    readonly snmpPort: number,
+    private readonly corePorts: Held,
+    private readonly snmp: Held,
     readonly timeZone: string,
   ) {}
 
+  get httpsPort() {
+    return this.corePorts.ports[0]
+  }
+
+  get httpPort() {
+    return this.corePorts.ports[1]
+  }
+
+  get snmpPort() {
+    return this.snmp.ports[0]
+  }
+
   static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE) {
     fs.mkdirSync(out, { recursive: true })
-    const [https, http] = await freePorts(2)
-    return new Testbed(out, await sockets(transport), https, http, await freeUdpPort(), timeZone)
+    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), timeZone)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -121,6 +136,7 @@ export class Testbed {
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
     const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...options]
+    await this.sockets.held?.release()
     this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
     await until('the simulator', this.sockets.controlAnswers)
   }
@@ -147,12 +163,14 @@ export class Testbed {
    * without a session.
    */
   async startCore() {
+    await this.corePorts.release()
     this.core = this.spawnCore()
     await until('the core to answer', async () => [200, 401].includes((await this.get('/api/v1/setup')).status))
   }
 
   /** Starts the core and resolves with its exit code, for a core that is expected to stop. */
   async coreExitCode(): Promise<number | null> {
+    await this.corePorts.release()
     const core = this.spawnCore()
     return new Promise((resolve) => core.once('exit', (code) => resolve(code)))
   }
@@ -466,6 +484,7 @@ export class Testbed {
     await this.stopCore()
     this.simulator?.kill('SIGTERM')
     if (this.sockets.dir) fs.rmSync(this.sockets.dir, { recursive: true, force: true })
+    await Promise.all([this.sockets.held?.release(), this.corePorts.release(), this.snmp.release()])
   }
 
   /**
