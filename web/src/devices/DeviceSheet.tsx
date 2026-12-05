@@ -29,7 +29,8 @@ import { GroupChooser } from './GroupChooser'
 import { forgetRuledOut } from './lockout'
 import { dbmText } from './signal'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
-import { Go, type Follow } from '../infrastructure/follow'
+import type { Follow } from '../infrastructure/follow'
+import { FollowLink } from '../infrastructure/FollowLink'
 
 export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
   const device = useLive('devices')?.find((d) => d.id === id)
@@ -121,9 +122,9 @@ function attachment(device: Device, infrastructure: Infrastructure[], follow?: F
   if (!point) return '—'
   const item = infrastructure.find((i) => i.id === point.item)
   const name = (
-    <Go to={{ kind: 'item', id: point.item, port: point.port ?? undefined }} follow={follow}>
+    <FollowLink to={{ kind: 'item', id: point.item, port: point.port ?? undefined }} follow={follow}>
       {item?.spec.name ?? point.item}
-    </Go>
+    </FollowLink>
   )
   if (point.port) return <>{name}, port {point.port}</>
   return item?.spec.kind === 'access_point' ? <>{name}, Wi-Fi</> : name

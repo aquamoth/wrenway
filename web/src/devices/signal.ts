@@ -10,3 +10,6 @@ export function bars(dbm: number): 1 | 2 | 3 | 4 {
 export function dbmText(dbm: number): string {
   return `${dbm < 0 ? '−' : ''}${Math.abs(dbm)} dBm`
 }
+
+/** The colour of a signal's filled bars: green from three bars, amber at two, red at one (the map's badge, a sheet's row). */
+export const BAR_COLOUR = { 4: '#059669', 3: '#059669', 2: '#d97706', 1: '#dc2626' } as const

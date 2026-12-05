@@ -9,22 +9,16 @@
 // by side (`bar`), are pinned there too, above the action bar.
 //
 // Sheets can stack, such as a device opened from its group's sheet: Esc dismisses only the top one.
-// One sheet can also switch to another in its place, as following a cable on the Network tab does
-// (#172): inside `SwitchedSheet` a sheet is drawn up at once, with no slide.
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActionBar, type Action } from './ActionBar'
 import { cx } from './cx'
 
 /** How long the sheet takes to slide away, in milliseconds. */
 export const SLIDE_AWAY = 200
 
-/** Whether a sheet takes the place of one already up, and so is drawn up at once rather than sliding up. */
-export const SwitchedSheet = createContext(false)
-
 export function BottomSheet({ open, onClose, label, actions, bar, children }: { open: boolean; onClose: () => void; label: string; actions?: Action[]; bar?: ReactNode; children: ReactNode }) {
   const [mounted, setMounted] = useState(open)
-  const switched = useContext(SwitchedSheet)
-  const [shown, setShown] = useState(switched && open)
+  const [shown, setShown] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
 
   useEffect(() => {

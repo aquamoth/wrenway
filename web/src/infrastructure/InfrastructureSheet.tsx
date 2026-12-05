@@ -7,10 +7,13 @@
 // included (HandSetupSteps). Once it has, the steps are a row that opens a sheet of their own
 // (HandSetupSheet).
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
-// Its port panel comes first, right under its name (PortPanel: with more than one port for a cable),
-// so a cable followed to it shows the port it arrives on. Under the rest, its anomalies
-// (ItemAnomalies), its links where it has no panel (ItemLinks), and what the router knows of it:
-// its address is where its own settings page is. Last in its action bar, Forget this switch (or access
+// One with more than one port for a cable shows its port panel first, right under its name (PortPanel,
+// #172), so a cable followed to it shows the port it arrives on. Under the rest, its anomalies
+// (ItemAnomalies) and what the router knows of it: its address is where its own settings page is. One
+// with a single port, such as most access points (#173), reads like a device's instead: "Connected
+// to" the item and port its cable leads to, a link that follows the cable on the map (`follow`, which
+// only the Network tab hands it), the speed it runs at and whether it is online. An access point's
+// sheet lists its Wi-Fi clients under that (WifiClients). Last in its action bar, Forget this switch (or access
 // point), which asks again in place before it forgets it (#163), with its links.
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
@@ -18,11 +21,11 @@
 // an inferred switch's links, and for an inferred switch what it may be and the anomaly on the port it
 // is on; the router's has a row that shows the Settings tab (`onSettings`).
 //
-// On the Network tab (pages/network/NetworkSheet.tsx) a name at the other end of a cable follows it
-// (`follow`), and the panel opens on the port it arrived on (`port`).
+// On the Network tab a name at the other end of a cable follows it (`follow`, ./follow.ts), and the
+// panel opens on the port it arrived on (`port`).
 //
 // State lives in the controls. The sheet reads the item live by id, so it follows the appliance.
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api, MAX_NAME, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
@@ -32,15 +35,18 @@ import { BottomSheet, SLIDE_AWAY } from '../ui/BottomSheet'
 import { useOpenSheet } from '../ui/sheets'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
+import type { Follow } from './follow'
 import { ICON, isSetUpByHand } from './InfrastructureRow'
 import { HandSetupSheet, HandSetupSteps } from './HandSetupSheet'
 import { ItemAnomalies } from './ItemAnomalies'
-import { ItemLinks } from './ItemLinks'
-import type { Follow } from './follow'
+import { FollowLink } from './FollowLink'
+import { ItemLinks, speedText } from './ItemLinks'
 import { hasPanel } from './ports'
 import { PortPanel } from './PortPanel'
 import { waitsFor } from './trust'
 import { TrustBar } from './TrustBar'
+import { onePort, connectedTo } from './connectedTo'
+import { WifiClients } from './WifiClients'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
@@ -102,8 +108,8 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
           <span className="text-xl text-slate-300" aria-hidden="true">›</span>
         </button>
       )}
-      {!hasPanel(item) && <ItemLinks item={item} follow={follow} />}
-      <Details item={item} />
+      <Details item={item} follow={follow} />
+      {item.spec.kind === 'access_point' && <WifiClients id={item.id} follow={follow} />}
     </BottomSheet>
   )
 }
@@ -136,13 +142,25 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
   )
 }
 
-/** What the router knows of it. */
-function Details({ item }: { item: Infrastructure }) {
-  const rows: [string, string][] = [
-    ['Model', item.status.model ?? '—'],
-    ['Address', item.status.ip_address ?? '—'],
-    ['Hardware address', item.status.hardware_address ?? '—'],
-  ]
+/** What the router knows of it: with a single port, first where that leads, as a device's sheet says it. */
+function Details({ item, follow }: { item: Infrastructure; follow?: Follow }) {
+  const infrastructure = useLive('infrastructure') ?? []
+  const links = useLive('links') ?? []
+  const single = onePort(item)
+  const up = single ? connectedTo(item.id, links) : undefined
+  const rows: [string, ReactNode][] = []
+  if (up) {
+    const name = infrastructure.find((i) => i.id === up.item)?.spec.name ?? up.item
+    const to = (
+      <FollowLink to={{ kind: 'item', id: up.item, port: up.port }} follow={follow}>
+        {name}
+      </FollowLink>
+    )
+    rows.push(['Connected to', up.port ? <>{to}, port {up.port}</> : to])
+    if (up.speed) rows.push(['Speed', speedText(up.speed)])
+  }
+  if (single) rows.push(['State', item.status.online ? 'Online' : 'Offline'])
+  rows.push(['Model', item.status.model ?? '—'], ['Address', item.status.ip_address ?? '—'], ['Hardware address', item.status.hardware_address ?? '—'])
   return (
     <Section title="Details">
       <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">

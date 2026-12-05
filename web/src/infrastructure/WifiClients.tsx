@@ -1,0 +1,43 @@
+// An access point's Wi-Fi clients, in its sheet (#173, as the #161 prototype settled): under a small
+// heading, one row per device online on its Wi-Fi (./clients.ts), with its icon, its name, its access
+// group as a quiet mark, and its signal where the access point tells it. A tap follows to the device:
+// the map moves there and the sheet switches to the device's. Nothing shows while none is online.
+import { useLive } from '../api/live'
+import { DeviceSheet } from '../devices/DeviceSheet'
+import { DEVICE_ICON } from '../devices/icon'
+import { Signal } from '../devices/Signal'
+import { useGroups } from '../groups/live'
+import { lookOf } from '../groups/look'
+import { useOpenSheet } from '../ui/sheets'
+import { Section } from '../ui/Section'
+import { wifiClients } from './clients'
+import type { Follow } from './follow'
+
+export function WifiClients({ id, follow }: { id: string; follow?: Follow }) {
+  const clients = wifiClients(id, useLive('devices') ?? [])
+  const groups = useGroups()
+  const openSheet = useOpenSheet()
+  if (!clients.length) return null
+  // Off the map there is nowhere to move to: the device's sheet opens over this one.
+  const go = (device: string) => (follow ? follow({ kind: 'device', id: device }) : openSheet((sheet) => <DeviceSheet id={device} {...sheet} />))
+  return (
+    <Section title="Wi-Fi clients">
+      <ul className="divide-y divide-slate-100 rounded-2xl bg-white shadow-sm">
+        {clients.map(({ id, spec, status }) => (
+          <li key={id}>
+            <button type="button" onClick={() => go(id)} className="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left active:bg-slate-50">
+              <span className="w-8 text-center text-2xl" aria-hidden="true">{DEVICE_ICON}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{spec.name}</span>
+                <span className="block truncate text-xs text-slate-500">
+                  {lookOf(spec.group).icon} {groups?.find((g) => g.id === spec.group)?.spec.name ?? spec.group}
+                </span>
+              </span>
+              {status.signal_dbm != null && <Signal dbm={status.signal_dbm} />}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  )
+}

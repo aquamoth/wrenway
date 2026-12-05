@@ -1,9 +1,9 @@
-// The links of an item of infrastructure that has no port panel (PortPanel.tsx: an inferred switch, an
-// access point with one port for a cable), in its sheet: one row per cable to another item, in port order,
-// each with the item and port at the other end, and under it where the appliance worked it out from
+// The links of an inferred switch, in its sheet (a hub with more than one port for a cable has its port
+// panel, PortPanel.tsx, and one with a single port a "Connected to" row instead): one row per cable
+// to another item, in port order, each with the item and port at the other end, and under it where the appliance worked it out from
 // and the speed it runs at. The router's WAN port is the Internet's. Under them, how many devices are
 // directly on it. Nothing shows while it has neither. On the Network tab the name at the other end
-// follows the cable there (follow.tsx).
+// follows the cable there (FollowLink.tsx).
 //
 // Links are only what the appliance worked out (#160): nobody confirms or changes one here. Where it
 // can't tell this item's port, the row names none; where it can't tell the other end's, that end is
@@ -13,7 +13,8 @@ import type { Infrastructure, Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { plural } from '../ui/plural'
 import { Section } from '../ui/Section'
-import { Go, type Follow, type Target } from './follow'
+import type { Follow, Target } from './follow'
+import { FollowLink } from './FollowLink'
 
 const SOURCE: Record<Schemas['LinkSource'], string> = {
   box_port: "Heard on the router's own port",
@@ -53,7 +54,7 @@ export function ItemLinks({ item, follow }: { item: Infrastructure; follow?: Fol
               <p className="flex gap-2">
                 {r.port ? <span className="shrink-0 text-slate-500">Port {r.port}</span> : null}
                 <span className="truncate font-medium">
-                  {r.to ? <Go to={r.to} follow={follow}>{r.other}</Go> : r.other}
+                  {r.to ? <FollowLink to={r.to} follow={follow}>{r.other}</FollowLink> : r.other}
                   {r.at ? `, port ${r.at}` : null}
                 </span>
               </p>

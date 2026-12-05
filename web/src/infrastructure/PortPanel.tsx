@@ -8,7 +8,7 @@
 // "Port 3 · Free", "Port 2 · Internet", "Port 8 · Router, port 4 · 2.5 Gbit/s", and an anomaly's reason
 // under it in orange. The panel opens on a port (`firstPort`, or the one a followed cable arrives on),
 // so the line is always there and nothing moves when another port is tapped. The name of what is at
-// the other end follows the cable there (follow.tsx).
+// the other end follows the cable there (FollowLink.tsx).
 import { useState, type ReactNode } from 'react'
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
@@ -16,7 +16,8 @@ import { faceOf } from '../pages/network/models'
 import { ATTENTION } from '../pages/network/shapes'
 import { cx } from '../ui/cx'
 import { plural } from '../ui/plural'
-import { Go, type Follow } from './follow'
+import type { Follow } from './follow'
+import { FollowLink } from './FollowLink'
 import { speedText } from './ItemLinks'
 import { firstPort, portsOf, type PortView } from './ports'
 
@@ -72,14 +73,14 @@ function PortLine({ port, numbered, follow }: { port: PortView; numbered: boolea
   const far = port.far
   let what: ReactNode = 'Free'
   if (far?.kind === 'internet') what = 'Internet'
-  else if (far?.kind === 'device') what = <Go to={{ kind: 'device', id: far.id }} follow={follow}>{far.name}</Go>
+  else if (far?.kind === 'device') what = <FollowLink to={{ kind: 'device', id: far.id }} follow={follow}>{far.name}</FollowLink>
   else if (far?.kind === 'devices') what = plural(far.count, 'device')
   else if (far?.kind === 'item')
     what = (
       <>
-        <Go to={{ kind: 'item', id: far.id, port: far.port }} follow={follow}>
+        <FollowLink to={{ kind: 'item', id: far.id, port: far.port }} follow={follow}>
           {far.name}
-        </Go>
+        </FollowLink>
         {far.port !== undefined && `, port ${far.port}`}
       </>
     )

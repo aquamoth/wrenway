@@ -10,7 +10,7 @@
 // semibold, with its access group under it as a quiet mark (its icon and name, small and grey); a
 // hub's name is bold, with the dot before it that says whether it is reachable (`ReachDot`), and the
 // quiet mark of its group under it while it is apart (one nobody trusted yet, or in the Black hole).
-import { bars, dbmText } from '../../devices/signal'
+import { BAR_COLOUR, bars, dbmText } from '../../devices/signal'
 import { DEVICE_ICON } from '../../devices/icon'
 import { discOf } from './models'
 import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, textWidth, type Iface } from './scene'
@@ -205,8 +205,6 @@ export function InternetArt({ labels, reach }: { labels: boolean; reach: Reach }
   )
 }
 
-const BARS = { 4: '#059669', 3: '#059669', 2: '#d97706', 1: '#dc2626' } as const
-
 /** A Wi-Fi device's signal, on its line: four bars, filled by strength (green, amber, red), and the dBm. */
 export function SignalBadge({ dbm }: { dbm: number }) {
   const n = bars(dbm)
@@ -215,7 +213,7 @@ export function SignalBadge({ dbm }: { dbm: number }) {
     <g role="img" aria-label={`Signal ${text}`} transform="translate(-25,-9)">
       <rect width={50} height={18} rx={9} fill="white" stroke="#bae6fd" />
       {[0, 1, 2, 3].map((i) => (
-        <rect key={i} x={6.5 + i * 4.2} y={13 - (i + 1) * 2.4} width={3} height={(i + 1) * 2.4} rx={0.8} fill={i < n ? BARS[n] : '#cbd5e1'} />
+        <rect key={i} x={6.5 + i * 4.2} y={13 - (i + 1) * 2.4} width={3} height={(i + 1) * 2.4} rx={0.8} fill={i < n ? BAR_COLOUR[n] : '#cbd5e1'} />
       ))}
       <text x={25.5} y={12.5} fontSize={9} fill="#334155">
         {text.replace(' dBm', '')}
