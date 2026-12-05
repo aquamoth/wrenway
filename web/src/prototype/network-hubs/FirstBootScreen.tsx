@@ -1,33 +1,43 @@
-// PROTOTYPE (#161), throwaway: first boot's Scan step, with what the scan found on the same map as
-// the Network tab instead of a list. Trust goes outward from the router one hop at a time: an item
-// behind a switch that isn't trusted yet is greyed, with what it waits for under its name, and its
-// Trust says the same. A tap on an item opens its sheet: the hand-setup steps, then Check its
-// settings, then Trust, which leaves the sheet open, so the owner sees it take.
-import { useMemo, useState } from 'react'
+// PROTOTYPE (#161, #168), throwaway: first boot's view of the network, on the same map as the Network
+// tab. There is no scan: switches and access points appear by themselves as the router hears them,
+// here one a few seconds after the view opens and another a little later. Trust goes outward from the
+// router one hop at a time: an item behind a switch that isn't trusted yet is greyed, with what it
+// waits for under its name, and its Trust says the same. A tap on an item opens its sheet: the
+// hand-setup steps, then Check its settings, then Trust, which leaves the sheet open, so the owner
+// sees it take.
+import { useEffect, useMemo, useState } from 'react'
 import { ActionBar, type Action } from '../../ui/ActionBar'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { InlineField } from '../../ui/InlineField'
 import { cx } from '../../ui/cx'
-import { index, portSteps, SCANNED, type Attach, type Item } from './data'
+import { FIRST_BOOT, HEARD_AFTER, heardSoFar, index, portSteps, type Attach, type Item } from './data'
 import { StarMap, type Mark } from './StarMap'
+import type { Variant } from './layout'
 
 type Setup = { address: 'dhcp' | 'fixed'; fixed: string; checked: boolean; trusted: boolean }
 
-const FIXED: Record<string, string> = { office: '192.168.1.2', ap1: '192.168.1.3' }
+const FIXED: Record<string, string> = { office: '192.168.1.2', ap1: '192.168.1.3', hall: '192.168.1.4' }
 const SECRET = 'k7Qm-2xPa-9vRt-4hLw'
 
 function renamed(item: Item, names: Record<string, string>): Item {
   return { ...item, name: names[item.id] ?? item.name, children: item.children.map((a) => ({ ...a, item: renamed(a.item, names) })) }
 }
 
-export function ScanScreen() {
+const EVERYTHING = [...index(FIRST_BOOT).all.keys()]
+
+export function FirstBootScreen({ variant }: { variant: Variant }) {
   const [names, setNames] = useState<Record<string, string>>({})
   const [setups, setSetups] = useState<Record<string, Setup>>({})
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [sheet, setSheet] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
-  const [scanning, setScanning] = useState(false)
-  const root = useMemo(() => renamed(SCANNED, names), [names])
+  // What the router has heard so far: the rest arrives by itself.
+  const [heard, setHeard] = useState<ReadonlySet<string>>(() => new Set(EVERYTHING.filter((id) => !(id in HEARD_AFTER))))
+  useEffect(() => {
+    const timers = Object.entries(HEARD_AFTER).map(([id, ms]) => setTimeout(() => setHeard((h) => new Set([...h, id])), ms))
+    return () => timers.forEach(clearTimeout)
+  }, [])
+  const root = useMemo(() => renamed(heardSoFar(FIRST_BOOT, heard), names), [heard, names])
   const { parent, all } = useMemo(() => index(root), [root])
 
   const setupOf = (id: string): Setup => setups[id] ?? { address: 'dhcp', fixed: FIXED[id] ?? '', checked: false, trusted: false }
@@ -46,10 +56,7 @@ export function ScanScreen() {
     return { trusted: trusted(item.id) }
   }
 
-  const actions: Action[] = [
-    { label: 'Next', primary: true, leaves: true, local: true },
-    { label: scanning ? 'Scanning…' : 'Scan again', disabled: scanning, onClick: () => (setScanning(true), new Promise((r) => setTimeout(r, 1500)).then(() => setScanning(false))) },
-  ]
+  const actions: Action[] = [{ label: 'Next', primary: true, leaves: true, local: true }]
 
   const item = sheet ? all.get(sheet) : undefined
   const link = sheet ? parent.get(sheet) : undefined
@@ -66,7 +73,7 @@ export function ScanScreen() {
           </div>
           <div className="w-24" />
         </div>
-        <h1 className="mt-4 text-center text-3xl font-bold">Scan your network</h1>
+        <h1 className="mt-4 text-center text-3xl font-bold">Your network</h1>
       </div>
       <div className="min-h-0 flex-1">
         <StarMap
@@ -87,6 +94,7 @@ export function ScanScreen() {
           mark={mark}
           tapOpens
           initial="office"
+          variant={variant}
         />
       </div>
       <div className="pb-safe mx-auto w-full max-w-md shrink-0 px-5 pt-3 pb-5">

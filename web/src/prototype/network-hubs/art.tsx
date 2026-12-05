@@ -2,9 +2,13 @@
 // size (the map scales it). A known model has a look of its own; anything else is drawn plainly.
 // Ports with something on them are coloured: the internet's blue, the uplink's light blue, any other
 // green, one with an open anomaly orange. An inferred switch, which nobody has seen, is a hollow ring
-// with a fork in it and its name in grey italics: no dashed outline.
+// with a fork in it and its name in grey italics: no dashed outline. Two variants (layout.ts, `Variant`):
+// `ports`, a panel with its port squares, each line drawn from its own square; `interfaces`, every
+// hub round, with a numbered circle on its rim for each port in use, turned towards what it leads to.
+// Unused ports get no circle: they lead nowhere, so they have no direction to sit in, and sixteen of
+// them would crowd the rim.
 import { GROUPS, type Attach, type Item } from './data'
-import { PORT, shapeOf } from './layout'
+import { IFACE, PORT, shapeOf, type Shape, type Variant } from './layout'
 
 export const ATTENTION = '#f97316'
 
@@ -24,21 +28,61 @@ export const textWidth = (text: string, size: number, bold = false) => text.leng
 /** The halo that lets a label sit over the lines running under it. */
 const HALO = { paintOrder: 'stroke', stroke: '#f1f5f9', strokeWidth: 4, strokeLinejoin: 'round' } as const
 
-export function HubArt({ item, uplink, selected }: { item: Item; uplink?: number; selected: boolean }) {
-  const shape = shapeOf(item)
+/** Which of a hub's ports have something on them, and how. */
+export function portStates(item: Item, uplink?: number): Map<number, keyof typeof FILL> {
+  const used = new Map<number, keyof typeof FILL>()
+  for (const a of item.children) if (a.port !== undefined) used.set(a.port, a.anomaly ? 'attention' : 'linked')
+  if (uplink !== undefined) used.set(uplink, 'uplink')
+  if (item.wan !== undefined) used.set(item.wan, 'wan')
+  return used
+}
+
+/** An interface circle: a port in use, on a round hub's rim, from its centre at full size. */
+export type Iface = { port: number; x: number; y: number }
+
+/**
+ * A hub, in two layers round its lines: `body` under them, `top` over them. With `ports`, a panel's
+ * body is its case and its top the port squares, so each line shows from its own port across the case;
+ * an access point or an inferred switch is all top, so lines end under it. With `interfaces`, every
+ * hub is all top, its lines ending at its rim on the interface circles.
+ */
+export function HubArt({ item, uplink, selected, variant, upright, layer, ifaces = [] }: { item: Item; uplink?: number; selected: boolean; variant: Variant; upright: boolean; layer: "body" | "top"; ifaces?: Iface[] }) {
+  const shape = shapeOf(item, variant, upright)
   const { w, h } = shape
-  const ring = selected ? <rect x={-w / 2 - 5} y={-h / 2 - 5} width={w + 10} height={h + 10} rx={item.kind === 'ap' || item.kind === 'inferred' ? (h + 10) / 2 : 9} fill="none" stroke="#2563eb" strokeWidth={2.5} /> : null
   const stroke = item.anomaly ? ATTENTION : undefined
+  const look = LOOK[item.model ?? 'generic'] ?? LOOK.generic
+  const used = portStates(item, uplink)
+
+  if (shape.round !== undefined) {
+    if (layer === 'body') return null
+    const r = shape.round
+    const puck = item.model === 'example-ap-puck'
+    const fill = item.kind === 'ap' ? (puck ? 'white' : LOOK.generic.body) : look.body
+    return (
+      <>
+        {selected && <circle r={r + IFACE + 4} fill="none" stroke="#2563eb" strokeWidth={2.5} />}
+        <circle r={r} fill={fill} stroke={stroke ?? (item.kind === 'ap' ? '#94a3b8' : look.stroke)} strokeWidth={stroke ? 2.5 : 1} />
+        {item.kind === 'ap' && puck && <circle r={r - 8} fill="none" stroke="#38bdf8" strokeWidth={3} />}
+        {item.kind === 'ap' && !puck && <text y={5} textAnchor="middle" fontSize={14}>📶</text>}
+        {ifaces.map((f) => {
+          const state = used.get(f.port) ?? 'linked'
+          return (
+            <g key={f.port} transform={`translate(${f.x},${f.y})`}>
+              <circle r={IFACE} fill={FILL[state]} stroke="white" strokeWidth={1.2} />
+              <text y={2.9} textAnchor="middle" fontSize={8} fontWeight={700} fill="white">{f.port}</text>
+            </g>
+          )
+        })}
+      </>
+    )
+  }
+
+  const ring = selected ? <rect x={-w / 2 - 5} y={-h / 2 - 5} width={w + 10} height={h + 10} rx={item.kind === 'ap' || item.kind === 'inferred' ? (h + 10) / 2 : 9} fill="none" stroke="#2563eb" strokeWidth={2.5} /> : null
   if (item.kind === 'router' || item.kind === 'switch') {
-    const look = LOOK[item.model ?? 'generic'] ?? LOOK.generic
-    const used = new Map<number, keyof typeof FILL>()
-    for (const a of item.children) if (a.port !== undefined) used.set(a.port, a.anomaly ? 'attention' : 'linked')
-    if (uplink !== undefined) used.set(uplink, 'uplink')
-    if (item.wan !== undefined) used.set(item.wan, 'wan')
+    if (layer === 'body') return <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={look.rounded} fill={look.body} stroke={stroke ?? look.stroke} strokeWidth={stroke ? 2.5 : 1} />
     return (
       <>
         {ring}
-        <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={look.rounded} fill={look.body} stroke={stroke ?? look.stroke} strokeWidth={stroke ? 2.5 : 1} />
         {[...shape.ports].map(([port, p]) => {
           const state = used.get(port)
           return (
@@ -53,6 +97,7 @@ export function HubArt({ item, uplink, selected }: { item: Item; uplink?: number
       </>
     )
   }
+  if (layer === 'body') return null
   if (item.kind === 'ap') {
     if (item.model === 'example-ap-puck')
       return (
@@ -80,17 +125,20 @@ export function HubArt({ item, uplink, selected }: { item: Item; uplink?: number
   )
 }
 
+/** How far below a hub's centre its name goes: under its case, or under its interfaces. */
+export const labelDrop = (shape: Shape) => shape.h / 2 + (shape.round !== undefined ? IFACE : 0)
+
 /** A hub's name under it, bold; an inferred switch's in grey italics. */
-export function HubLabel({ item, caption }: { item: Item; caption?: string }) {
-  const { h } = shapeOf(item)
+export function HubLabel({ item, shape, caption }: { item: Item; shape: Shape; caption?: string }) {
+  const y = labelDrop(shape)
   const inferred = item.kind === 'inferred'
   return (
     <>
-      <text y={h / 2 + 17} textAnchor="middle" fontSize={12} fontWeight={inferred ? 400 : 700} fontStyle={inferred ? 'italic' : undefined} fill={inferred ? '#64748b' : '#0f172a'} style={HALO}>
+      <text y={y + 17} textAnchor="middle" fontSize={12} fontWeight={inferred ? 400 : 700} fontStyle={inferred ? 'italic' : undefined} fill={inferred ? '#64748b' : '#0f172a'} style={HALO}>
         {item.name}
       </text>
       {caption && (
-        <text y={h / 2 + 31} textAnchor="middle" fontSize={10.5} fill="#475569" style={HALO}>
+        <text y={y + 31} textAnchor="middle" fontSize={10.5} fill="#475569" style={HALO}>
           {caption}
         </text>
       )}
@@ -99,12 +147,11 @@ export function HubLabel({ item, caption }: { item: Item; caption?: string }) {
 }
 
 /** The +N or − beside a hub's name: shows or folds away what hangs off it. */
-export function FoldButton({ item, folded, onToggle }: { item: Item; folded: boolean; onToggle: () => void }) {
-  const { h } = shapeOf(item)
+export function FoldButton({ item, shape, folded, onToggle }: { item: Item; shape: Shape; folded: boolean; onToggle: () => void }) {
   const x = textWidth(item.name, 12, true) / 2 + 16
   return (
     <g
-      transform={`translate(${x},${h / 2 + 13})`}
+      transform={`translate(${x},${labelDrop(shape) + 13})`}
       onClick={(e) => {
         e.stopPropagation()
         onToggle()

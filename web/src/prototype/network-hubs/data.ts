@@ -167,8 +167,28 @@ export const NETWORK: Item = router([
   ),
 ])
 
-/** What first boot's scan finds: a switch on the router's port 4, and an access point on the switch's port 1. */
-export const SCANNED: Item = router([cable(4, officeSwitch([cable(1, livingRoomAp([]), { uplink: 1, speed: 2500 })]), { uplink: 16, speed: 2500 })])
+/**
+ * What first boot hears, as it hears it (there is no scan, #168): a switch on the router's port 4 at
+ * once, then an access point on the switch's port 1, then another switch on its port 2.
+ */
+export const FIRST_BOOT: Item = router([
+  cable(
+    4,
+    officeSwitch([
+      cable(1, livingRoomAp([]), { uplink: 1, speed: 2500 }),
+      cable(2, { id: 'hall', kind: 'switch', name: 'Hall switch', model: 'example-gs8', modelName: 'Example GS-8', ports: 8, children: [] }, { uplink: 1, speed: 1000 }),
+    ]),
+    { uplink: 16, speed: 2500 },
+  ),
+])
+
+/** When each item is first heard, in milliseconds after the view opens; anything else at once. */
+export const HEARD_AFTER: Record<string, number> = { ap1: 3000, hall: 6500 }
+
+/** The tree with only the items heard so far. */
+export function heardSoFar(item: Item, heard: ReadonlySet<string>): Item {
+  return { ...item, children: item.children.filter((a) => heard.has(a.item.id)).map((a) => ({ ...a, item: heardSoFar(a.item, heard) })) }
+}
 
 /** Every item with its parent, so the map can walk up as well as down. */
 export function index(root: Item) {

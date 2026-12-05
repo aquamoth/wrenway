@@ -21,20 +21,49 @@ export type Shape = {
   h: number
   /** Each port's centre, from the item's centre. */
   ports: Map<number, Pt>
+  /** A round hub (the interfaces variant): its radius. */
+  round?: number
 }
 
-export function shapeOf(item: Item): Shape {
+/**
+ * How a hub shows where its lines leave: `ports`, each line from its own port square on the
+ * front panel; or `interfaces`, every hub round, with a small numbered circle on its rim for each
+ * port in use, turned towards what that port leads to.
+ */
+export type Variant = 'ports' | 'interfaces'
+
+/** An interface circle's radius. */
+export const IFACE = 7.5
+
+/** How many ports of a hub have something on them: its children's, its uplink, its internet. */
+export function portsInUse(item: Item): number {
+  return item.children.filter((a) => a.port !== undefined).length + (item.kind === 'router' ? (item.wan !== undefined ? 1 : 0) : 1)
+}
+
+/**
+ * A hub's drawing. With `ports`, a panel lies flat when its fan faces up or down and stands on end
+ * when it faces sideways (`upright`), so its ports run the same way as the lines leaving them.
+ */
+export function shapeOf(item: Item, variant: Variant = 'ports', upright = false): Shape {
+  if (variant === 'interfaces' && (item.kind === 'router' || item.kind === 'switch' || item.kind === 'ap')) {
+    // Round, and wide enough that its interfaces space out round the rim.
+    const base = item.kind === 'ap' ? 20 : 24
+    const r = Math.max(base, (portsInUse(item) * (2 * IFACE + 4) * 1.3) / (2 * Math.PI))
+    return { w: 2 * r, h: 2 * r, ports: new Map(), round: r }
+  }
   if (item.kind === 'router' || item.kind === 'switch') {
     const n = item.ports ?? 0
     const rows = n > 8 ? 2 : 1
     const cols = Math.ceil(n / rows)
-    const w = cols * STEP - (STEP - PORT) + 2 * PAD
-    const h = rows * STEP - (STEP - PORT) + 2 * PAD
+    const along = cols * STEP - (STEP - PORT) + 2 * PAD
+    const across = rows * STEP - (STEP - PORT) + 2 * PAD
+    const [w, h] = upright ? [across, along] : [along, across]
     const ports = new Map<number, Pt>()
     for (let p = 1; p <= n; p++) {
-      // Two rows as on the front of a switch: odd ports on top, even ports under them.
+      // Two rows as on the front of a switch: odd ports on top (on the left, stood on end), even ports beside them.
       const [c, r] = rows === 2 ? [Math.floor((p - 1) / 2), (p - 1) % 2] : [p - 1, 0]
-      ports.set(p, { x: -w / 2 + PAD + c * STEP + PORT / 2, y: -h / 2 + PAD + r * STEP + PORT / 2 })
+      const [x, y] = upright ? [r, c] : [c, r]
+      ports.set(p, { x: -w / 2 + PAD + x * STEP + PORT / 2, y: -h / 2 + PAD + y * STEP + PORT / 2 })
     }
     return { w, h, ports }
   }
@@ -70,25 +99,26 @@ function wedge(sub: Plan, d: number): number {
   return 2 * half
 }
 
-function plan(item: Item, folded: ReadonlySet<string>, root: boolean): Plan {
-  const shape = shapeOf(item)
+function plan(item: Item, folded: ReadonlySet<string>, root: boolean, variant: Variant): Plan {
+  const shape = shapeOf(item, variant)
   const half = Math.hypot(shape.w, shape.h) / 2
   // The router's internet is one of its spokes, on the port it is on, like anything else it has.
   const internet: Attach[] = root && item.wan !== undefined ? [{ port: item.wan, speed: 1000, item: INTERNET }] : []
   const kids = [...(folded.has(item.id) ? [] : item.children), ...internet].sort((a, b) => (a.port ?? 99) - (b.port ?? 99))
   const span = (root ? 360 : 280) * RAD
-  const subs = kids.map((a) => (isHub(a.item) ? plan(a.item, folded, false) : undefined))
+  const subs = kids.map((a) => (isHub(a.item) ? plan(a.item, folded, false, variant) : undefined))
   // How far a hub's drawing reaches back towards its parent.
   const back = (sub: Plan) => Math.max(0, ...sub.blots.map((b) => b.r - b.x))
   // The devices' ring: as small as their names allow, with room left for the hubs. A hub behind it
   // sits as far out as its own drawing needs to clear this one, and further until every wedge fits
   // the arc: the line to it is as long as both need.
   const devices = subs.filter((s) => !s).length
-  let r = Math.max(half + 56, 92)
+  // A round hub's name and fold sit closer under it, so its devices keep a little further off.
+  let r = shape.round !== undefined ? Math.max(half + 72, 108) : Math.max(half + 56, 92)
   const hubRoom = (subs.length - devices) * 40 * RAD
   while (devices * 2 * Math.atan(DEVICE / r) > span - hubRoom) r *= 1.05
   // Each hub's share of what the devices leave, by what it needs close in; out until it fits it.
-  const base = (sub: Plan) => Math.max(r * 0.9, half + back(sub) + 24)
+  const base = (sub: Plan) => Math.max(r * 1.1, half + back(sub) + 24)
   const deviceNeed = 2 * Math.atan(DEVICE / r)
   const close = subs.map((s) => (s ? wedge(s, base(s)) + 6 * RAD : 0))
   const left = span - devices * deviceNeed
@@ -136,6 +166,8 @@ export type Placed = {
   attach?: Attach
   /** Its children are folded away. */
   folded: boolean
+  /** Its fan faces sideways, so a panel stands on end (the ports variant). */
+  upright: boolean
 }
 
 /**
@@ -152,20 +184,20 @@ function mirror(outward: number, root: boolean): 1 | -1 {
 }
 
 /** Every item where it sits, the root at 0,0 with its biggest spoke facing `down` (an angle). */
-export function layout(root: Item, folded: ReadonlySet<string>, down: number): Map<string, Placed> {
+export function layout(root: Item, folded: ReadonlySet<string>, down: number, variant: Variant): Map<string, Placed> {
   const out = new Map<string, Placed>()
   const place = (p: Plan, x: number, y: number, outward: number, parent?: Item, attach?: Attach) => {
-    out.set(p.item.id, { item: p.item, x, y, parent, attach, folded: folded.has(p.item.id) && p.item.children.length > 0 })
+    out.set(p.item.id, { item: p.item, x, y, parent, attach, folded: folded.has(p.item.id) && p.item.children.length > 0, upright: !!parent && Math.abs(Math.cos(outward)) > Math.abs(Math.sin(outward)) })
     const m = mirror(outward, !parent)
     for (const k of p.kids) {
       const a = outward + m * k.angle
       const cx = x + Math.cos(a) * k.dist
       const cy = y + Math.sin(a) * k.dist
       if (k.plan) place(k.plan, cx, cy, a, p.item, k.attach)
-      else out.set(k.attach.item.id, { item: k.attach.item, x: cx, y: cy, parent: p.item, attach: k.attach, folded: false })
+      else out.set(k.attach.item.id, { item: k.attach.item, x: cx, y: cy, parent: p.item, attach: k.attach, folded: false, upright: false })
     }
   }
-  place(plan(root, folded, true), 0, 0, down)
+  place(plan(root, folded, true, variant), 0, 0, down)
   return out
 }
 

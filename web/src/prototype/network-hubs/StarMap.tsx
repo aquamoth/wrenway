@@ -3,11 +3,11 @@
 // (layout.ts, `lens`). Dragging moves the focus with the finger, and on letting go the hub nearest the
 // centre becomes the selected one and slides into the centre. A tap on a hub selects it; a tap on the
 // selected hub, or on a device, opens its sheet. Pinching (or Ctrl and the wheel, or a trackpad's
-// pinch) zooms; the wheel alone pans.
+// pinch) zooms, in fine steps; the wheel pans, up and down, and sideways with Shift or a trackpad.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isHub, type Attach, type Item } from './data'
-import { ATTENTION, cableWidth, DeviceArt, FoldButton, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge } from './art'
-import { layout, lens, shapeOf, type Placed, type Pt } from './layout'
+import { ATTENTION, cableWidth, DeviceArt, FoldButton, HubArt, HubLabel, InternetArt, labelDrop, SignalBadge, SpeedBadge, type Iface } from './art'
+import { IFACE, layout, lens, shapeOf, type Placed, type Pt, type Variant } from './layout'
 
 /** How the Scan step marks an item: greyed, with a word on why; or trusted. */
 export type Mark = { dim?: boolean; caption?: string; trusted?: boolean }
@@ -21,17 +21,19 @@ export type StarMapProps = {
   mark?: (item: Item) => Mark | undefined
   /** A tap on any hub opens its sheet, as well as selecting it. */
   tapOpens?: boolean
+  /** Where a hub's lines leave it: its port squares, or interface circles on its rim. */
+  variant: Variant
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
 
-export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens }: StarMapProps) {
+export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens, variant }: StarMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
   const wide = size.w > size.h * 1.15
   const base = size.w >= 900 ? 1.2 : 1
-  const target = useMemo(() => layout(root, folded, wide ? 0 : Math.PI / 2), [root, folded, wide])
+  const target = useMemo(() => layout(root, folded, wide ? 0 : Math.PI / 2, variant), [root, folded, wide, variant])
   const pos = useTweened(target)
 
   // The camera: the selected hub, how far the view is off it, and the zoom.
@@ -112,7 +114,8 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens 
     if (Math.hypot(dx, dy) > 6) dragged.current = true
     let z = g.z
     if (g.d && ps.length > 1) {
-      z = clampZoom(g.z * (Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) / g.d))
+      // Half as quick as the fingers part, for a finer zoom.
+      z = clampZoom(g.z * Math.sqrt(Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) / g.d))
       dragged.current = true
       setZoom(z)
     }
@@ -125,7 +128,9 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens 
     if (dragged.current) snap()
   }
 
-  // The wheel: pans, or zooms with Ctrl (a trackpad's pinch), and settles on a hub once it stops.
+  // The wheel: pans (up and down; left and right with Shift, or a trackpad's sideways swipe), or
+  // zooms with Ctrl (a trackpad's pinch) in steps as fine as the wheel's own: a mouse notch zooms by
+  // about a seventh, a trackpad smoothly. It settles on a hub once it stops.
   useEffect(() => {
     const el = box.current
     if (!el) return
@@ -133,10 +138,16 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
       cancelAnimationFrame(glide.current)
-      if (e.ctrlKey) setZoom((z) => clampZoom(z * Math.exp(-e.deltaY * 0.01)))
+      // Lines or pages, as some browsers count a notch, to pixels.
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1
+      const dx = e.deltaX * unit
+      const dy = e.deltaY * unit
+      if (e.ctrlKey) setZoom((z) => clampZoom(z * Math.exp(-dy * 0.0015)))
       else {
         const z = live.current.zoom * live.current.base
-        setOffset((o) => ({ x: o.x + e.deltaX / z, y: o.y + e.deltaY / z }))
+        // Shift turns the wheel sideways, where the browser hasn't already done so.
+        const [px, py] = e.shiftKey && dx === 0 ? [dy, 0] : [dx, dy]
+        setOffset((o) => ({ x: o.x + px / z, y: o.y + py / z }))
       }
       clearTimeout(idle)
       idle = window.setTimeout(() => snapRef.current(), 260)
@@ -155,30 +166,72 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens 
   const placedList = [...target.values()].filter((p) => pos.has(p.item.id))
   const at2 = (p: Placed) => pos.get(p.item.id) ?? p
   const screen = (p: Pt) => lens(view, p)
-  /** A port's point on screen, or the item's centre. */
-  const portAt = (p: Placed, port: number | undefined) => {
-    const c = at2(p)
-    const s = screen(c)
-    const off = port !== undefined ? shapeOf(p.item).ports.get(port) : undefined
-    return off ? { x: s.x + off.x * s.scale, y: s.y + off.y * s.scale, scale: s.scale } : s
-  }
+  const shapeFor = (p: Placed) => shapeOf(p.item, variant, p.upright)
 
   const internetPlaced = target.get('internet')
   const internet = internetPlaced ? screen(at2(internetPlaced)) : undefined
+
+  // Interfaces: each round hub's ports in use, each on the rim in the direction of what it leads to
+  // (as the screen draws it), nudged apart where two would overlap.
+  const ifaceAngles = new Map<string, Map<number, number>>()
+  if (variant === 'interfaces')
+    for (const p of placedList) {
+      const r = shapeFor(p).round
+      if (r === undefined) continue
+      const c = screen(at2(p))
+      const towards = (q: Placed | undefined) => {
+        if (!q || !pos.has(q.item.id)) return undefined
+        const t = screen(at2(q))
+        return Math.atan2(t.y - c.y, t.x - c.x)
+      }
+      const wants: { port: number; angle: number }[] = []
+      const want = (port: number | undefined, angle: number | undefined) => port !== undefined && angle !== undefined && wants.push({ port, angle })
+      for (const a of p.item.children) want(a.port, towards(target.get(a.item.id)))
+      if (p.item.wan !== undefined) want(p.item.wan, towards(internetPlaced))
+      if (p.parent) want(p.attach?.uplink, towards(target.get(p.parent.id)))
+      ifaceAngles.set(p.item.id, spread(wants, 2 * Math.asin(Math.min(1, (IFACE + 1.5) / r))))
+    }
+
+  /** Where a line ends at an item: its port square, its interface, its rim, or its centre. */
+  const end = (p: Placed, port: number | undefined, towards: Pt) => {
+    const s = screen(at2(p))
+    const shape = shapeFor(p)
+    if (variant === 'interfaces' && isHub(p.item)) {
+      const r = shape.round ?? shape.w / 2
+      const a = (port !== undefined ? ifaceAngles.get(p.item.id)?.get(port) : undefined) ?? Math.atan2(towards.y - s.y, towards.x - s.x)
+      return { x: s.x + Math.cos(a) * r * s.scale, y: s.y + Math.sin(a) * r * s.scale, scale: s.scale }
+    }
+    const off = port !== undefined ? shape.ports.get(port) : undefined
+    return off ? { x: s.x + off.x * s.scale, y: s.y + off.y * s.scale, scale: s.scale } : s
+  }
 
   const lines = placedList.flatMap((p) => {
     if (!p.parent || !p.attach) return []
     const parent = target.get(p.parent.id)
     if (!parent) return []
     const a = p.attach
-    const from = portAt(parent, a.port)
-    const to = portAt(p, a.uplink)
+    const from = end(parent, a.port, screen(at2(p)))
+    const to = end(p, a.uplink, screen(at2(parent)))
     const k = (from.scale + to.scale) / 2
     const m = mark?.(p.item)
     const offline = p.item.kind === 'device' && p.item.online === false
     const stroke = a.anomaly ? ATTENTION : p.item.kind === 'internet' ? '#3b82f6' : a.wifi ? '#38bdf8' : '#94a3b8'
-    return [{ id: p.item.id, from, to, k, stroke, width: Math.max(1, cableWidth(a) * k), opacity: m?.dim ? 0.35 : offline ? 0.45 : 1, a, scale: to.scale, clear: (Math.hypot(shapeOf(parent.item).w, shapeOf(parent.item).h) / 2) * from.scale + 4 }]
+    const ps = shapeFor(parent)
+    // How far from the line's start a badge keeps clear of its hub.
+    const clear = (ps.round !== undefined ? IFACE : Math.hypot(ps.w, ps.h) / 2) * from.scale + 4
+    return [{ id: p.item.id, from, to, k, stroke, width: Math.max(1, cableWidth(a) * k), opacity: m?.dim ? 0.35 : offline ? 0.45 : 1, a, scale: to.scale, clear }]
   })
+
+  /** A hub's place on screen, and how it is drawn there. */
+  const hubs = placedList
+    .filter((p) => isHub(p.item))
+    .map((p) => {
+      const s = screen(at2(p))
+      const shape = shapeFor(p)
+      const angles = ifaceAngles.get(p.item.id)
+      const ifaces: Iface[] = angles && shape.round !== undefined ? [...angles].map(([port, a]) => ({ port, x: Math.cos(a) * shape.round!, y: Math.sin(a) * shape.round! })) : []
+      return { p, s, shape, ifaces, selected: p.item.id === shownAnchor, m: mark?.(p.item) }
+    })
 
   return (
     <div
@@ -191,6 +244,12 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens 
     >
       {size.w > 0 && (
         <svg width={size.w} height={size.h} className="absolute inset-0" role="img" aria-label="Network map">
+          {/* The hubs' cases, under the lines, so each line shows from its own port square. */}
+          {hubs.map(({ p, s, selected, m }) => (
+            <g key={`body-${p.item.id}`} transform={`translate(${s.x},${s.y}) scale(${s.scale})`} opacity={m?.dim ? 0.4 : 1} filter={m?.dim ? 'grayscale(1)' : undefined} pointerEvents="none">
+              <HubArt item={p.item} uplink={p.attach?.uplink} selected={selected} variant={variant} upright={p.upright} layer="body" />
+            </g>
+          ))}
           {lines.map((l) => (
             <line key={l.id} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} />
           ))}
@@ -232,32 +291,30 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens 
                 </g>
               )
             })}
-          {placedList
-            .filter((p) => isHub(p.item))
-            .map((p) => {
-              const s = screen(at2(p))
-              const selected = p.item.id === shownAnchor
-              const m = mark?.(p.item)
-              const shape = shapeOf(p.item)
-              const labels = selected || s.scale >= 0.42
-              return (
-                <g
-                  key={p.item.id}
-                  data-id={p.item.id}
-                  transform={`translate(${s.x},${s.y}) scale(${s.scale})`}
-                  onClick={tap(() => (selected || tapOpens ? (go(p.item.id), onOpen(p.item, p.parent, p.attach)) : go(p.item.id)))}
-                  style={{ cursor: 'pointer' }}
-                  opacity={m?.dim ? 0.4 : 1}
-                  filter={m?.dim ? 'grayscale(1)' : undefined}
-                >
-                  <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={shape.h + 36} fill="transparent" />
-                  <HubArt item={p.item} uplink={p.attach?.uplink} selected={selected} />
-                  {m?.trusted && <TrustedTick x={shape.w / 2} y={-shape.h / 2} />}
-                  {labels && <HubLabel item={p.item} caption={m?.caption} />}
-                  {labels && p.item.children.length > 0 && !m?.dim && <FoldButton item={p.item} folded={p.folded} onToggle={() => onFold(p.item.id)} />}
-                </g>
-              )
-            })}
+          {hubs.map(({ p, s, ifaces, selected, m }) => (
+            <g key={p.item.id} transform={`translate(${s.x},${s.y}) scale(${s.scale})`} opacity={m?.dim ? 0.4 : 1} filter={m?.dim ? 'grayscale(1)' : undefined} pointerEvents="none">
+              <HubArt item={p.item} uplink={p.attach?.uplink} selected={selected} variant={variant} upright={p.upright} layer="top" ifaces={ifaces} />
+            </g>
+          ))}
+          {hubs.map(({ p, s, shape, selected, m }) => {
+            const labels = selected || s.scale >= 0.42
+            return (
+              <g
+                key={p.item.id}
+                data-id={p.item.id}
+                transform={`translate(${s.x},${s.y}) scale(${s.scale})`}
+                onClick={tap(() => (selected || tapOpens ? (go(p.item.id), onOpen(p.item, p.parent, p.attach)) : go(p.item.id)))}
+                style={{ cursor: 'pointer' }}
+                opacity={m?.dim ? 0.4 : 1}
+                filter={m?.dim ? 'grayscale(1)' : undefined}
+              >
+                <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + 36} fill="transparent" />
+                {m?.trusted && <TrustedTick x={shape.round !== undefined ? shape.round * 0.72 : shape.w / 2} y={shape.round !== undefined ? -shape.round * 0.72 : -shape.h / 2} />}
+                {labels && <HubLabel item={p.item} shape={shape} caption={m?.caption} />}
+                {labels && p.item.children.length > 0 && !m?.dim && <FoldButton item={p.item} shape={shape} folded={p.folded} onToggle={() => onFold(p.item.id)} />}
+              </g>
+            )
+          })}
         </svg>
       )}
     </div>
@@ -274,6 +331,28 @@ function TrustedTick({ x, y }: { x: number; y: number }) {
 }
 
 const clampZoom = (z: number) => Math.min(2.4, Math.max(0.5, z))
+
+/** Interface angles nudged apart until no two are closer than `gap`, each moving as little as it can. */
+function spread(wants: { port: number; angle: number }[], gap: number): Map<number, number> {
+  const list = wants.map((w) => ({ ...w })).sort((a, b) => a.angle - b.angle)
+  const n = list.length
+  const g = Math.min(gap, (2 * Math.PI) / Math.max(1, n))
+  for (let k = 0; k < 40 && n > 1; k++) {
+    let moved = false
+    for (let i = 0; i < n; i++) {
+      const a = list[i]
+      const b = list[(i + 1) % n]
+      const d = b.angle - a.angle + (i === n - 1 ? 2 * Math.PI : 0)
+      if (d < g - 1e-6) {
+        a.angle -= (g - d) / 2
+        b.angle += (g - d) / 2
+        moved = true
+      }
+    }
+    if (!moved) break
+  }
+  return new Map(list.map((w) => [w.port, w.angle]))
+}
 
 function nearestShownAncestor(id: string, target: Map<string, Placed>): string | undefined {
   // A hub folded away under another: the camera stays with the nearest one still drawn.

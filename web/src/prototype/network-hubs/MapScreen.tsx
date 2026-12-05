@@ -6,6 +6,7 @@ import { BottomSheet } from '../../ui/BottomSheet'
 import { cx } from '../../ui/cx'
 import { filtered, GROUPS, NETWORK, type Attach, type Filter, type Item } from './data'
 import { StarMap } from './StarMap'
+import type { Variant } from './layout'
 
 const SHOW: { show: Filter['show']; label: string }[] = [
   { show: 'all', label: 'All' },
@@ -13,7 +14,7 @@ const SHOW: { show: Filter['show']; label: string }[] = [
   { show: 'offline', label: 'Offline' },
 ]
 
-export function MapScreen() {
+export function MapScreen({ variant }: { variant: Variant }) {
   const [filter, setFilter] = useState<Filter>({ show: 'all', hidden: new Set() })
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [sheet, setSheet] = useState<{ item: Item; parent?: Item; attach?: Attach } | null>(null)
@@ -62,6 +63,7 @@ export function MapScreen() {
           root={root}
           folded={folded}
           onFold={fold}
+          variant={variant}
           onOpen={(item, parent, attach) => {
             setSheet({ item, parent, attach })
             setOpen(true)
