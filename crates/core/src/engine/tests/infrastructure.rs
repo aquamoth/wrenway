@@ -75,25 +75,25 @@ pub(super) async fn when_the_hal_goes_away_a_switch_is_unreachable_until_a_hal_s
 }
 
 #[tokio::test]
-pub(super) async fn trust_is_refused_until_the_check_has_passed_and_then_makes_it_reported() {
+pub(super) async fn trust_needs_no_check_and_makes_it_reported_and_only_then_is_it_checked() {
     let (engine, _mock, switch) = with_a_switch().await;
-    let trust = infrastructure_patch(None, None, Some(true));
 
-    let Err(Error::Refused(refusal)) = engine.update_infrastructure(&switch.id, &trust, None).await else {
-        panic!("refused")
-    };
-    assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "not_checked"));
-    assert_eq!(engine.infrastructure_item(&switch.id).unwrap().spec.trusted, Some(false));
+    let Err(Error::Refused(refusal)) = engine.check(&switch.id).await else { panic!("refused") };
+    assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "not_trusted"));
+    assert_eq!(refusal.message(), "\"hall-switch\" isn't trusted yet: trust it first, then check its settings.");
+    assert_eq!(engine.infrastructure_item(&switch.id).unwrap().status.check, Some(crate::resources::Check::Unchecked));
 
     let mut live = engine.subscribe();
-    let checked = engine.check(&switch.id).await.unwrap();
-
-    assert_eq!(checked.status.check, Some(crate::resources::Check::Passed));
-    assert_eq!(live.try_recv().unwrap(), Changed::Infrastructure(checked.clone()), "clients hear it");
+    let trust = infrastructure_patch(None, None, Some(true));
     let trusted = engine.update_infrastructure(&switch.id, &trust, None).await.unwrap();
     assert_eq!(trusted.spec.trusted, Some(true));
+    assert_eq!(trusted.status.check, Some(crate::resources::Check::Unchecked), "not checked yet");
     assert_eq!(engine.infrastructure_item(&switch.id).unwrap(), trusted);
     assert_eq!(live.try_recv().unwrap(), Changed::Infrastructure(trusted));
+
+    let checked = engine.check(&switch.id).await.unwrap();
+    assert_eq!(checked.status.check, Some(crate::resources::Check::Passed));
+    assert_eq!(live.try_recv().unwrap(), Changed::Infrastructure(checked.clone()), "clients hear it");
 }
 
 #[tokio::test]
@@ -108,23 +108,31 @@ pub(super) async fn a_check_fails_when_nothing_answers_at_its_address_or_somethi
         model: None,
     };
     // An access point that no longer answers at 192.0.2.30, and one whose address the switch took.
-    let gone = engine.store().record_infrastructure(
-        &elsewhere("02:00:00:00:00:30", [192, 0, 2, 30]),
-        state::InfrastructureKind::AccessPoint,
-        at,
-    );
-    let moved = engine.store().record_infrastructure(
-        &elsewhere("02:00:00:00:00:31", [192, 0, 2, 21]),
-        state::InfrastructureKind::AccessPoint,
-        at,
-    );
+    let gone = engine
+        .store()
+        .record_infrastructure(
+            &elsewhere("02:00:00:00:00:30", [192, 0, 2, 30]),
+            state::InfrastructureKind::AccessPoint,
+            at,
+        )
+        .unwrap();
+    let moved = engine
+        .store()
+        .record_infrastructure(
+            &elsewhere("02:00:00:00:00:31", [192, 0, 2, 21]),
+            state::InfrastructureKind::AccessPoint,
+            at,
+        )
+        .unwrap();
 
-    for item in [gone.unwrap(), moved.unwrap()] {
+    let trust = infrastructure_patch(None, None, Some(true));
+    for id in [&gone.id, &moved.id, &switch.id] {
+        engine.update_infrastructure(id, &trust, None).await.unwrap();
+    }
+    for item in [gone, moved] {
         let checked = engine.check(&item.id).await.unwrap();
         assert_eq!(checked.status.check, Some(crate::resources::Check::Failed), "{}", item.hardware_address);
-        let trust = infrastructure_patch(None, None, Some(true));
-        let refused = engine.update_infrastructure(&item.id, &trust, None).await;
-        assert!(matches!(refused, Err(Error::Refused(r)) if r.code() == "not_checked"));
+        assert_eq!(checked.spec.trusted, Some(true), "it stays trusted");
     }
     assert_eq!(engine.check(&switch.id).await.unwrap().status.check, Some(crate::resources::Check::Passed));
     let Err(Error::Refused(refusal)) = engine.check(&InfrastructureId("9".into())).await else { panic!() };
@@ -159,7 +167,6 @@ pub(super) async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_roll
     let (engine, _mock, switch) = with_a_switch().await;
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.activate(root()).await.unwrap();
-    engine.check(&switch.id).await.unwrap();
 
     let both = infrastructure_patch(Some("Hall switch"), None, Some(true));
     engine.update_infrastructure(&switch.id, &both, root()).await.unwrap();

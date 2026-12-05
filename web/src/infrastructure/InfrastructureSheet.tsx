@@ -1,21 +1,21 @@
 // One switch or access point in a bottom sheet, grown from `UnitSheet` on
 // prototype/first-boot-journey: its icon and its name as an inline field, then what to do with it.
-// Nothing is adoptable in this build, so each is set up by hand from its own settings page, every
-// step it needs listed first, VLANs and RADIUS included (HandSetupSteps, #158), checked by the router
-// (it reads it over SNMP), and then trusted, which makes it Reported; the sheet stays open, showing it
-// trusted.
+// Nothing is adoptable in this build, so each is set up by hand from its own settings page. Trust
+// comes first, then the hand setup, then the check that confirms it (#170, reversing #158's order):
+// Trust and Check settings sit side by side at the foot of the sheet and never move (TrustBar), and
+// until the check has passed the sheet lists every step it needs between them, VLANs and RADIUS
+// included (HandSetupSteps). Once it has, the steps are a row that opens a sheet of their own
+// (HandSetupSheet).
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
-// Under that, its anomalies (ItemAnomalies), a reported one's hand-setup steps, which open
-// a sheet of their own (HandSetupSheet), its links (ItemLinks), and what the router knows of it: its
-// address is where its own settings page is. Last in its action bar, Forget this switch (or access
+// Under that, its anomalies (ItemAnomalies), its links (ItemLinks), and what the router knows of it:
+// its address is where its own settings page is. Last in its action bar, Forget this switch (or access
 // point), which asks again in place before it forgets it (#163), with its links.
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by hand, so their sheet has only their name, their links, and for an
 // inferred switch what it may be and the anomaly on the port it is on; the router's has a row that shows the Settings tab (`onSettings`).
 //
-// State lives in the controls: while the check runs its button says so, and a check that failed says
-// so in the button's own label. The sheet reads the item live by id, so it follows the appliance.
+// State lives in the controls. The sheet reads the item live by id, so it follows the appliance.
 import { useState } from 'react'
 import { api, MAX_NAME, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
@@ -30,6 +30,8 @@ import { ICON, isSetUpByHand } from './InfrastructureRow'
 import { HandSetupSheet, HandSetupSteps } from './HandSetupSheet'
 import { ItemAnomalies } from './ItemAnomalies'
 import { ItemLinks } from './ItemLinks'
+import { waitsFor } from './trust'
+import { TrustBar } from './TrustBar'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
@@ -40,53 +42,22 @@ async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPat
 }
 
 export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProps & { id: string; onSettings?: () => void }) {
-  const item = useLive('infrastructure')?.find((i) => i.id === id)
-  const [checking, setChecking] = useState(false)
+  const infrastructure = useLive('infrastructure')
+  const links = useLive('links')
+  const item = infrastructure?.find((i) => i.id === id)
   const [forgetting, setForgetting] = useState(false)
   const openSheet = useOpenSheet()
   if (!item) return null
   if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} />
 
   const what = item.spec.kind === 'access_point' ? 'access point' : 'switch'
-  const check = async () => {
-    setChecking(true)
-    await write(api.POST('/api/v1/infrastructure/{id}/check', { params: { path: { id: item.id } } }))
-    setChecking(false)
-  }
-  const done: Action = { label: 'Done', primary: true, leaves: true }
-  const hole: Action = { label: 'Move to the Black hole', onClick: () => change(item, { group: 'black_hole' }) }
+  // Its hand setup is confirmed once a check has passed since it was trusted.
+  const confirmed = !!item.spec.trusted && item.status.check === 'passed'
+  const holed = item.spec.group === 'black_hole'
 
-  let body
-  let actions: Action[]
-  if (item.spec.group === 'black_hole') {
-    body = <p className="text-slate-600">In the Black hole. It seems online, but everything it sends is logged and dropped.</p>
-    actions = [done, { label: 'Take it out of the Black hole', onClick: () => change(item, { group: 'untrusted' }) }]
-  } else if (item.spec.trusted) {
-    body = <p className="text-slate-600">Trusted. The router shows it and reports its problems, but can't change its settings: change them by hand, from its own settings page.</p>
-    actions = [done, hole]
-  } else {
-    // Every step it needs, all set up by hand before it is trusted (#158), then the check and Trust.
-    const passed = item.status.check === 'passed'
-    body = (
-      <>
-        <p className="text-slate-600">The router can't manage this {what}. Set it up by hand from its own settings page:</p>
-        <HandSetupSteps item={item} className="mt-3" />
-        {passed && (
-          <>
-            <p className="mt-4 flex gap-3"><span className="text-emerald-600" aria-hidden="true">✓</span>The router can read it over SNMP</p>
-            <p className="mt-3 text-slate-600">Trust it to make it part of your network. The router shows it and reports its problems, but can't change its settings.</p>
-          </>
-        )}
-      </>
-    )
-    if (passed) {
-      // Trust stays: the sheet goes on to show it trusted.
-      actions = [{ label: 'Trust', primary: true, onClick: () => change(item, { trusted: true }) }, hole]
-    } else {
-      const label = checking ? 'Checking…' : item.status.check === 'failed' ? "Check again · it didn't answer" : 'Check its settings'
-      actions = [{ label, primary: true, disabled: checking, onClick: check }, hole]
-    }
-  }
+  let actions: Action[] = holed
+    ? [{ label: 'Done', primary: true, leaves: true }, { label: 'Take it out of the Black hole', onClick: () => change(item, { group: 'untrusted' }) }]
+    : [{ label: 'Move to the Black hole', onClick: () => change(item, { group: 'black_hole' }) }]
   const forget: Action = { label: `Forget this ${what}`, local: true, onClick: () => setForgetting(true) }
   actions = forgetting
     ? [
@@ -94,16 +65,28 @@ export function InfrastructureSheet({ id, open, onClose, onSettings }: SheetProp
         { label: `Forget ${item.spec.name}`, primary: true, leaves: true, onClick: () => write(api.DELETE('/api/v1/infrastructure/{id}', { params: { path: { id: item.id } } })) },
       ]
     : [...actions, forget]
+  // Out of the Black hole, Trust and Check settings, pinned above the rest; asking again whether to
+  // forget it, only Keep it and Forget.
+  const bar = holed || forgetting ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
 
   return (
-    <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions}>
+    <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions} bar={bar}>
       <div className="flex items-center gap-3">
         <span className="text-4xl" aria-hidden="true">{ICON[item.spec.kind]}</span>
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
-      <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">{body}</div>
+      <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
+        {holed ? (
+          <p className="text-slate-600">In the Black hole. It seems online, but everything it sends is logged and dropped.</p>
+        ) : (
+          <>
+            <p className="text-slate-600">The router can't change this {what}'s settings: set it up by hand, from its own settings page.</p>
+            {!confirmed && <HandSetupSteps item={item} className="mt-3" />}
+          </>
+        )}
+      </div>
       <ItemAnomalies item={item} />
-      {item.spec.trusted && item.status.hand_setup && (
+      {confirmed && !holed && item.status.hand_setup && (
         <button type="button" onClick={() => openSheet((sheet) => <HandSetupSheet id={item.id} {...sheet} />)} className={`mt-4 ${ROW}`}>
           <span className="min-w-0 flex-1 font-medium">Hand-setup steps</span>
           <span className="text-xl text-slate-300" aria-hidden="true">›</span>

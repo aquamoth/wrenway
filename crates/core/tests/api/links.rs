@@ -46,7 +46,6 @@ pub(crate) async fn the_household() -> (TestCore, Value) {
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let switch = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == "hall-switch").unwrap();
     let path = format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap());
-    core.post(&format!("{path}/check"), json!({})).await;
     let (status, _) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200, "trusting the hall switch");
     core.mock.report(running(2, 1000, 1000));
@@ -204,13 +203,12 @@ pub(crate) fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Optio
     }
 }
 
-/// Checks and trusts the switch or access point named `name`, and gives its id.
+/// Trusts the switch or access point named `name`, and gives its id.
 pub(crate) async fn reported(core: &TestCore, name: &str) -> String {
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
     let id = item["id"].as_str().unwrap().to_string();
     let path = format!("/api/v1/infrastructure/{id}");
-    core.post(&format!("{path}/check"), json!({})).await;
     let (status, _) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200, "trusting {name}");
     id

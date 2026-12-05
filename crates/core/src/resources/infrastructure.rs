@@ -31,9 +31,10 @@ pub struct Spec {
     /// for the appliance and an inferred switch, which are in none.
     #[schema(value_type = Option<String>, example = "untrusted")]
     pub group: Option<GroupId>,
-    /// Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and
-    /// Reported. The appliance shows it and reports what it can read from it, but never configures
-    /// it. Null for the appliance and an inferred switch.
+    /// Whether a switch or an access point is trusted, and so Reported: the household's, so the
+    /// appliance reads it and answers its RADIUS requests. It is trusted first, then set up by hand,
+    /// then checked. The appliance shows it and reports what it can read from it, but never
+    /// configures it. Null for the appliance and an inferred switch.
     pub trusted: Option<bool>,
 }
 
@@ -66,8 +67,8 @@ pub struct InfrastructureStatus {
     /// hand.
     pub adoptable: bool,
     /// The appliance's latest check of a switch or an access point since the appliance started
-    /// (`POST /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted
-    /// only once a check has passed. Null for the appliance and an inferred switch.
+    /// (`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at
+    /// its address, which confirms its hand setup. Null for the appliance and an inferred switch.
     pub check: Option<Check>,
     /// When a switch or an access point was first found.
     pub first_seen: Option<jiff::Timestamp>,

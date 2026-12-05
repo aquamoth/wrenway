@@ -31,16 +31,16 @@ const device = (page: Page, name: string) => scheme(page).getByRole('button', { 
 const path = (page: Page) => page.getByRole('navigation', { name: 'Path' })
 
 /**
- * Once the core has found each switch or access point named in `trust` (as it hears them), checks and
- * trusts each, as its sheet does, and moves each named in `blackHole` to the Black hole. Needs a
- * session.
+ * Once the core has found each switch or access point named in `trust` (as it hears them), trusts and
+ * checks each, as its sheet does, and trusts each named in `blackHole` and moves it to the Black
+ * hole. Needs a session.
  */
 async function trustFound(testbed: Testbed, trust: string[], blackHole: string[] = []) {
   for (const name of [...trust, ...blackHole]) {
     const found = await testbed.found(name)
-    expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
     const spec = trust.includes(name) ? { trusted: true } : { trusted: true, group: 'black_hole' }
     expect((await testbed.request('PATCH', `/api/v1/infrastructure/${found.id}`, { spec })).status).toBe(200)
+    if (trust.includes(name)) expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
   }
 }
 
@@ -338,15 +338,13 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await expect(found).toBeVisible()
   await expect(device(page, 'office-printer')).toContainText('Untrusted')
 
-  // A tap opens its sheet: the hand-setup steps, then Check its settings, then Trust.
+  // A tap opens its sheet: Trust, then the hand-setup steps, then Check settings.
   await found.getByRole('button', { name: 'hall-switch Untrusted', exact: true }).click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')).toHaveCount(7)
-  await expect(sheet.getByRole('button', { name: 'Trust', exact: true })).toHaveCount(0)
-  await sheet.getByRole('button', { name: 'Check its settings' }).click()
   await sheet.getByRole('button', { name: 'Trust', exact: true }).click()
-  await expect(sheet.getByText(/^Trusted\./)).toBeVisible()
-  await sheet.getByRole('button', { name: 'Done' }).click()
+  await expect(sheet.getByRole('button', { name: 'Trusted ✓' })).toBeVisible()
+  await page.keyboard.press('Escape')
 
   // Trusted, it is reported: on the router's port 3, where it was heard.
   await expect(item(page, 'hall-switch')).toBeVisible()
@@ -387,7 +385,7 @@ test('a switch moved to the Black hole stays on the scheme with its pill, the Bl
   // A tap opens its sheet, which takes it out of the Black hole: back in Untrusted.
   await holed.getByRole('button', { name: 'hall-switch Black hole', exact: true }).click()
   await sheet.getByRole('button', { name: 'Take it out of the Black hole' }).click()
-  await expect(sheet.getByRole('button', { name: 'Check its settings' })).toBeVisible()
+  await expect(sheet.getByRole('button', { name: 'Trust', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(untrusted).toBeVisible()
   await expect(holed).toHaveCount(0)

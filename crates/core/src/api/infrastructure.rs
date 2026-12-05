@@ -73,7 +73,7 @@ async fn get_infrastructure(
     responses(
         (status = 200, description = "The switch or access point, changed", body = Infrastructure),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, or trusting it before its check has passed (`not_checked`)", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name", body = ApiError)
     )
 )]
 async fn update_infrastructure(
@@ -115,8 +115,9 @@ async fn forget_infrastructure(
 /// community `public`) at its address (where it was last heard, or its latest lease since), and it
 /// passes when it answers as the same switch or access point. It takes a second or two at most, so
 /// it answers when it is done, with the item and how the check went in `status.check`; live
-/// subscribers hear it too. Once a check has passed, it can be trusted. Every reported switch and
-/// access point is read again at once too, so the wiring follows what changed on it.
+/// subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
+/// and then the check confirms it. Every reported switch and access point is read again at once
+/// too, so the wiring follows what changed on it.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/check",
@@ -124,7 +125,8 @@ async fn forget_infrastructure(
     params(("id" = String, Path, description = "The switch's or access point's id")),
     responses(
         (status = 200, description = "The switch or access point, with how the check went", body = Infrastructure),
-        (status = 404, body = ApiError)
+        (status = 404, body = ApiError),
+        (status = 422, description = "It isn't trusted yet (`not_trusted`)", body = ApiError)
     )
 )]
 async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<Json<Infrastructure>, Rejection> {

@@ -18,8 +18,8 @@ async function withWifi(testbed: Testbed): Promise<Page> {
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
   await testbed.activate()
   const ap = await testbed.found('attic-ap')
-  expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${ap.id}`, { spec: { trusted: true } })).status).toBe(200)
+  expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
   return testbed.phone({ signedIn: true })
 }
 

@@ -1054,7 +1054,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, or trusting it before its check has passed (`not_checked`)",
+            "description": "The change can't be made, such as an empty name",
             "content": {
               "application/json": {
                 "schema": {
@@ -1071,7 +1071,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Once a check has passed, it can be trusted. Every reported switch and\naccess point is read again at once too, so the wiring follows what changed on it.",
+        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,\nand then the check confirms it. Every reported switch and access point is read again at once\ntoo, so the wiring follows what changed on it.",
         "operationId": "check",
         "parameters": [
           {
@@ -1096,6 +1096,16 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It isn't trusted yet (`not_trusted`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4644,7 +4654,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and\nReported. The appliance shows it and reports what it can read from it, but never configures\nit. Null for the appliance and an inferred switch."
+            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance reads it and answers its RADIUS requests. It is trusted first, then set up by hand,\nthen checked. The appliance shows it and reports what it can read from it, but never\nconfigures it. Null for the appliance and an inferred switch."
           }
         }
       },
@@ -4672,7 +4682,7 @@
               "boolean",
               "null"
             ],
-            "description": "`true` trusts it, which makes it Reported; refused until the appliance's check of it has\npassed (`POST /infrastructure/{id}/check`). `false` stops trusting it."
+            "description": "`true` trusts it, which makes it Reported: it is the household's, so the appliance reads it\nover SNMP and answers its RADIUS requests. It needs no check first: the check\n(`POST /infrastructure/{id}/check`) comes after, and confirms the hand setup. `false` stops\ntrusting it."
           }
         },
         "additionalProperties": false
@@ -4694,7 +4704,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Check",
-                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted\nonly once a check has passed. Null for the appliance and an inferred switch."
+                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at\nits address, which confirms its hand setup. Null for the appliance and an inferred switch."
               },
               {
                 "type": "null"

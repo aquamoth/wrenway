@@ -5,16 +5,16 @@ use serde_json::{Value, json};
 
 use crate::support::{Kind, TestCore};
 
-/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, checks it and trusts it, and gives its
-/// path.
+/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, trusts it and checks it, and gives
+/// its path.
 async fn trusted_access_point(core: &mut TestCore) -> String {
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
     core.heard_answering().await;
     let item = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
-    assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
     let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200, "{trusted}");
+    assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
     path
 }
 
@@ -128,7 +128,6 @@ async fn the_wifi_and_the_wizards_new_step_arrive_on_the_live_updates() {
     core.heard_answering().await;
     let item = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
-    core.post(&format!("{path}/check"), json!({})).await;
     let mut live = core.live().await;
     live.subscribe("wifi").await;
     assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [] }));

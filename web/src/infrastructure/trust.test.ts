@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest'
+import type { Infrastructure, Schemas } from '../api/client'
+import { waitsFor } from './trust'
+
+const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean | null): Infrastructure => ({
+  id,
+  spec: { kind, name: `${id}-name`, group: trusted === null ? null : 'untrusted', trusted },
+  status: { adoptable: false, online: true, ports: [] },
+})
+/** A link from `near` (nearer the router) to `far`. */
+const link = (near: string, far: string): Schemas['Link'] => ({
+  id: `${near}:1`,
+  status: { ends: [{ item: near, port: 1 }, { item: far }], source: 'lldp' },
+})
+
+const router = item('appliance', 'appliance', null)
+
+describe('what an item’s Trust waits for', () => {
+  it('waits for nothing on the router, or behind trusted switches and an inferred switch', () => {
+    const office = item('office', 'switch', true)
+    const desk = item('desk', 'inferred_switch', null)
+    const ap = item('ap', 'access_point', false)
+    const all = [router, office, desk, ap]
+    expect(waitsFor(office, all, [link('appliance', 'office')])).toBeUndefined()
+    expect(waitsFor(ap, all, [link('appliance', 'office'), link('office', 'desk'), link('desk', 'ap')])).toBeUndefined()
+  })
+
+  it('waits for the untrusted switch nearest the router on its way up', () => {
+    const office = item('office', 'switch', false)
+    const hall = item('hall', 'switch', false)
+    const ap = item('ap', 'access_point', false)
+    const links = [link('appliance', 'office'), link('office', 'hall'), link('hall', 'ap')]
+    expect(waitsFor(ap, [router, office, hall, ap], links)?.id).toBe('office')
+    expect(waitsFor(hall, [router, office, hall, ap], links)?.id).toBe('office')
+    expect(waitsFor(ap, [router, { ...office, spec: { ...office.spec, trusted: true } }, hall, ap], links)?.id).toBe('hall')
+  })
+
+  it('waits for nothing where no link reaches it, and never loops', () => {
+    const ap = item('ap', 'access_point', false)
+    const hall = item('hall', 'switch', false)
+    expect(waitsFor(ap, [router, ap], [])).toBeUndefined()
+    expect(waitsFor(ap, [router, hall, ap], [link('hall', 'ap'), link('ap', 'hall')])?.id).toBe('hall')
+  })
+})

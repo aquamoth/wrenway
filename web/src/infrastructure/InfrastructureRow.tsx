@@ -1,5 +1,5 @@
 // One switch or access point, in a list (docs/design/interaction.md): its kind's icon, its name, a
-// status line with where it stands (set up by hand and trusted, checked, or in the Black hole), and a
+// status line with where it stands (trusted, needing setting up by hand, or in the Black hole), and a
 // chevron. A tap opens its bottom sheet.
 import type { Infrastructure } from '../api/client'
 import { cx } from '../ui/cx'
@@ -16,8 +16,7 @@ export const isSetUpByHand = (item: Infrastructure) => item.spec.kind === 'switc
 export function standing(item: Infrastructure): { text: string; settled: boolean } {
   if (item.spec.group === 'black_hole') return { text: 'Black hole', settled: false }
   if (item.spec.trusted) return { text: 'Reported', settled: true }
-  if (item.status.check === 'passed') return { text: 'Checked, not trusted yet', settled: false }
-  return { text: 'Needs setting up by hand', settled: false }
+  return { text: 'Not trusted yet', settled: false }
 }
 
 export function InfrastructureRow({ item, onOpen }: { item: Infrastructure; onOpen: () => void }) {

@@ -52,11 +52,11 @@ async function disconnected(testbed: Testbed) {
   return JSON.parse(await testbed.sim('show')).disconnected as { client: string; hardware_address: string }[]
 }
 
-/** Once the core has found the switch named `name`, checks and trusts it, as its sheet does. */
+/** Once the core has found the switch named `name`, trusts and checks it, as its sheet does. */
 async function trustFound(testbed: Testbed, name: string) {
   const item = await testbed.found(name)
-  expect((await testbed.request('POST', `/api/v1/infrastructure/${item.id}/check`)).status).toBe(200)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${item.id}`, { spec: { trusted: true } })).status).toBe(200)
+  expect((await testbed.request('POST', `/api/v1/infrastructure/${item.id}/check`)).status).toBe(200)
   return item.id
 }
 

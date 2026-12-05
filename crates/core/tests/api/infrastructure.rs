@@ -188,17 +188,13 @@ async fn found_switch(core: &mut TestCore) -> (Value, String) {
 }
 
 #[tokio::test]
-async fn trust_is_refused_until_the_appliance_has_read_the_switch_over_snmp_and_then_makes_it_reported() {
+async fn trust_needs_no_check_and_makes_it_reported_and_a_check_is_refused_until_then() {
     let mut core = TestCore::signed_in().await;
     let (switch, path) = found_switch(&mut core).await;
 
-    let (status, refusal) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
-    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_checked")));
+    let (status, refusal) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_trusted")));
     assert_eq!(core.get(&path).await.1, switch, "nothing changed");
-
-    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
-    assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));
-    assert_eq!(core.get(&path).await.1, checked);
 
     let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200);
@@ -206,6 +202,11 @@ async fn trust_is_refused_until_the_appliance_has_read_the_switch_over_snmp_and_
         trusted["spec"],
         json!({ "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": true })
     );
+    assert_eq!(trusted["status"]["check"], "unchecked");
+
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));
+    assert_eq!(core.get(&path).await.1, checked);
 }
 
 #[tokio::test]
@@ -230,14 +231,14 @@ async fn a_switch_is_reachable_while_the_hal_sees_it_on_the_network_and_clients_
 async fn the_check_of_a_switch_that_no_longer_answers_fails() {
     let mut core = TestCore::signed_in().await;
     let (_, path) = found_switch(&mut core).await;
+    assert_eq!(core.patch(&path, json!({ "spec": { "trusted": true } })).await.0, 200);
     assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
 
     core.stop_answering();
 
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")));
-    let (status, refusal) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
-    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_checked")), "the latest check counts");
+    assert_eq!(checked["spec"]["trusted"], true, "it stays trusted");
     let (status, refusal) = core.post("/api/v1/infrastructure/9/check", json!({})).await;
     assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_infrastructure")));
 }
@@ -278,7 +279,6 @@ async fn names_trust_and_the_black_hole_survive_a_restart_of_the_core() {
             format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap())
         };
         let (switch, access_point) = (path("hall-switch"), path("attic-ap"));
-        core.post(&format!("{access_point}/check"), json!({})).await;
         core.patch(&access_point, json!({ "spec": { "name": "Attic", "trusted": true } })).await;
         core.patch(&switch, json!({ "spec": { "group": "black_hole" } })).await;
         (core.get(&switch).await.1, core.get(&access_point).await.1)

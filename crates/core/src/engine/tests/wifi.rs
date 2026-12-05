@@ -3,7 +3,7 @@
 use super::*;
 
 /// An engine that heard the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
-/// `attic-ap` (`02:00:00:00:00:16`), both checked and neither trusted, with the admin password
+/// `attic-ap` (`02:00:00:00:00:16`), neither trusted, with the admin password
 /// saved, and the access point as clients see it.
 pub(super) async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
     let (engine, mock, _) =
@@ -11,9 +11,6 @@ pub(super) async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infras
     hear(&engine, 21).await;
     hear(&engine, 22).await;
     engine.save_password(PASSWORD, None, None).await.unwrap();
-    for item in found_items(&engine) {
-        engine.check(&item.id).await.unwrap();
-    }
     let access_point = found_items(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
     (engine, mock, access_point)
 }

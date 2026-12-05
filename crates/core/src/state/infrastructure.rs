@@ -89,8 +89,9 @@ pub struct InfrastructureSpec {
     /// in this build, so every switch and access point has one, and the Black hole (`black_hole`)
     /// works for it as for a device: everything it sends is logged and dropped.
     pub group: GroupId,
-    /// Whether it is trusted: set up by hand, checked by the appliance, and Reported. The appliance
-    /// shows it and reports what it can read from it, but never configures it.
+    /// Whether it is trusted, and so Reported: the household's, so the appliance reads it and answers
+    /// its RADIUS requests. The appliance shows it and reports what it can read from it, but never
+    /// configures it: the owner sets it up by hand.
     pub trusted: bool,
 }
 
@@ -152,22 +153,17 @@ pub struct InfrastructureSpecPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, example = "black_hole")]
     pub group: Option<GroupId>,
-    /// `true` trusts it, which makes it Reported; refused until the appliance's check of it has
-    /// passed (`POST /infrastructure/{id}/check`). `false` stops trusting it.
+    /// `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
+    /// over SNMP and answers its RADIUS requests. It needs no check first: the check
+    /// (`POST /infrastructure/{id}/check`) comes after, and confirms the hand setup. `false` stops
+    /// trusting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
 }
 
 impl InfrastructureSpecPatch {
-    /// `spec` with this change made, or why it can't be. `groups` are the access groups there are,
-    /// and `checked` says whether the appliance's latest check of it passed: it is trusted only
-    /// then (422 `not_checked`).
-    pub fn apply_to(
-        &self,
-        spec: &InfrastructureSpec,
-        groups: &[GroupId],
-        checked: bool,
-    ) -> Result<InfrastructureSpec, Refusal> {
+    /// `spec` with this change made, or why it can't be. `groups` are the access groups there are.
+    pub fn apply_to(&self, spec: &InfrastructureSpec, groups: &[GroupId]) -> Result<InfrastructureSpec, Refusal> {
         let mut changed = spec.clone();
         if let Some(name) = &self.name {
             let whose = match spec.kind {
@@ -183,16 +179,6 @@ impl InfrastructureSpecPatch {
             changed.group = group.clone();
         }
         if let Some(trusted) = self.trusted {
-            if trusted && !spec.trusted && !checked {
-                return Err(Refusal::invalid(
-                    "not_checked",
-                    format!(
-                        "The appliance hasn't read \"{}\" over SNMP yet: set it up by hand and check it first, then \
-                         trust it.",
-                        spec.name
-                    ),
-                ));
-            }
             changed.trusted = trusted;
         }
         Ok(changed)
@@ -219,50 +205,41 @@ mod tests {
 
     #[test]
     fn a_new_name_is_trimmed_and_an_empty_or_too_long_one_is_refused_in_words_for_its_kind() {
-        let renamed = patch(Some("  Hall switch "), None, None).apply_to(&switch(), &GroupId::built_in(), false);
+        let renamed = patch(Some("  Hall switch "), None, None).apply_to(&switch(), &GroupId::built_in());
         assert_eq!(renamed.unwrap().name, "Hall switch");
 
         for name in ["", "  ", &"x".repeat(MAX_NAME + 1)] {
-            let refusal = patch(Some(name), None, None).apply_to(&switch(), &GroupId::built_in(), false).unwrap_err();
+            let refusal = patch(Some(name), None, None).apply_to(&switch(), &GroupId::built_in()).unwrap_err();
             assert_eq!(refusal.code(), "invalid_name");
             assert_eq!(refusal.message(), "A switch's name needs 1 to 64 characters.");
         }
         let access_point = InfrastructureSpec { kind: InfrastructureKind::AccessPoint, ..switch() };
-        let refusal = patch(Some(""), None, None).apply_to(&access_point, &GroupId::built_in(), false).unwrap_err();
+        let refusal = patch(Some(""), None, None).apply_to(&access_point, &GroupId::built_in()).unwrap_err();
         assert_eq!(refusal.message(), "An access point's name needs 1 to 64 characters.");
     }
 
     #[test]
     fn it_goes_to_the_black_hole_and_comes_out_of_it_by_its_access_group() {
-        let holed = patch(None, Some(GroupId::black_hole()), None).apply_to(&switch(), &GroupId::built_in(), false);
+        let holed = patch(None, Some(GroupId::black_hole()), None).apply_to(&switch(), &GroupId::built_in());
         let holed = holed.unwrap();
         assert_eq!(holed, InfrastructureSpec { group: GroupId::black_hole(), ..switch() });
 
-        let out = patch(None, Some(GroupId::untrusted()), None).apply_to(&holed, &GroupId::built_in(), false);
+        let out = patch(None, Some(GroupId::untrusted()), None).apply_to(&holed, &GroupId::built_in());
         assert_eq!(out.unwrap(), switch());
 
-        let refusal = patch(None, Some(GroupId("garage".into())), None)
-            .apply_to(&switch(), &GroupId::built_in(), false)
-            .unwrap_err();
+        let refusal =
+            patch(None, Some(GroupId("garage".into())), None).apply_to(&switch(), &GroupId::built_in()).unwrap_err();
         assert_eq!(refusal.code(), "no_such_group");
     }
 
     #[test]
-    fn it_is_trusted_only_once_its_check_has_passed() {
+    fn it_is_trusted_with_no_check_first_and_stops_being_trusted_on_request() {
         let trust = patch(None, None, Some(true));
 
-        let refusal = trust.apply_to(&switch(), &GroupId::built_in(), false).unwrap_err();
-        assert_eq!(refusal.code(), "not_checked");
-        assert_eq!(
-            refusal.message(),
-            "The appliance hasn't read \"hall-switch\" over SNMP yet: set it up by hand and check it first, then \
-             trust it."
-        );
-
-        let trusted = trust.apply_to(&switch(), &GroupId::built_in(), true).unwrap();
+        let trusted = trust.apply_to(&switch(), &GroupId::built_in()).unwrap();
         assert_eq!(trusted, InfrastructureSpec { trusted: true, ..switch() });
-        assert_eq!(trust.apply_to(&trusted, &GroupId::built_in(), false), Ok(trusted.clone()), "trusted already");
-        assert_eq!(patch(None, None, Some(false)).apply_to(&trusted, &GroupId::built_in(), false), Ok(switch()));
+        assert_eq!(trust.apply_to(&trusted, &GroupId::built_in()), Ok(trusted.clone()), "trusted already");
+        assert_eq!(patch(None, None, Some(false)).apply_to(&trusted, &GroupId::built_in()), Ok(switch()));
     }
 
     #[test]

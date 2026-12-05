@@ -44,7 +44,7 @@ test('the step lists the switches and access points heard, live, and a printer h
   await testbed.answering('printer', '127.0.3.12', '02:00:00:00:00:31', 'office-printer', 'Example LP-1')
   const page = await onTheStep(testbed)
 
-  await expect(page.getByRole('button', { name: /hall-switch/ })).toContainText('Needs setting up by hand')
+  await expect(page.getByRole('button', { name: /hall-switch/ })).toContainText('Not trusted yet')
   const { body } = await testbed.get('/api/v1/infrastructure')
   // The router itself, and the inferred switch its port 1 has (every simulated device is heard there),
   // are infrastructure too, but no switch or access point heard on the network.
