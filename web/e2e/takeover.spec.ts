@@ -70,7 +70,7 @@ test('after the password, a second device signs in to take over; the first is si
   await onTheTablet.getByRole('button', { name: 'Continue without internet' }).click()
   await onTheTablet.getByLabel('Admin password').fill(PASSWORD)
   await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(heading(onTheTablet, 'Switches and access points')).toBeVisible()
+  await expect(heading(onTheTablet, 'Your network')).toBeVisible()
   await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(heading(onTheTablet, 'Your devices')).toBeVisible()
   await testbed.signIn()
@@ -98,7 +98,7 @@ test('after the password, a second device signs in to take over; the first is si
   // One step at a time: a second tap before the first has moved the wizard would be lost.
   await expect(heading(onTheLaptop, 'Admin password')).toBeVisible()
   await onTheLaptop.getByRole('button', { name: 'Forward' }).click()
-  await expect(heading(onTheLaptop, 'Switches and access points')).toBeVisible()
+  await expect(heading(onTheLaptop, 'Your network')).toBeVisible()
   await onTheLaptop.getByRole('button', { name: 'Forward' }).click()
   await expect(heading(onTheLaptop, 'Your devices')).toBeVisible()
   const laptop = onTheLaptop.getByRole('button', { name: /Work laptop/ })

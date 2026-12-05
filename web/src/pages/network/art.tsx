@@ -10,7 +10,9 @@
 // A label sits over the lines running under it on a halo of the page's grey. A device's name is
 // semibold, with its access group under it as a quiet mark (its icon and name, small and grey); a
 // hub's name is bold, with the dot before it that says whether it is reachable (`ReachDot`), and the
-// quiet mark of its group under it while it is apart (one nobody trusted yet, or in the Black hole).
+// quiet mark of its group under it while it is apart in the Black hole. One that waits for trust
+// (`dim`, #175) is greyed (`GREYED`), disc, interfaces and name, its line too, with no mark: the grey
+// says it. First boot puts a green tick on one the owner trusted (`TrustedTick`).
 import { BAR_COLOUR, bars, dbmText } from '../../devices/signal'
 import { DEVICE_ICON } from '../../devices/icon'
 import { discOf } from './models'
@@ -250,6 +252,17 @@ export function SpeedBadge({ mbps }: { mbps: number }) {
       <text x={20} y={12.5} textAnchor="middle" fontSize={9.5} fontWeight={700} fill="#9a3412">
         {speedText(mbps)}
       </text>
+    </g>
+  )
+}
+
+/** The green tick on a switch or an access point the owner trusted, at the top right of its disc, as first boot shows it (#175). */
+export function TrustedTick({ shape }: { shape: Shape }) {
+  const at = shape.round !== undefined ? shape.round * 0.72 : shape.w / 2
+  return (
+    <g transform={`translate(${at},${-at})`} role="img" aria-label="Trusted">
+      <circle r={8} fill="#059669" stroke="white" strokeWidth={1.5} />
+      <path d="M-3.5,0 L-1,2.8 L3.8,-2.6" fill="none" stroke="white" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
     </g>
   )
 }

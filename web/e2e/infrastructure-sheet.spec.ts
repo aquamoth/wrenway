@@ -1,5 +1,5 @@
-// A switch's or an access point's bottom sheet, at phone width, from the switches and access points
-// step of first boot. Trust comes first (#170): it needs no check, and makes it Reported. Then every
+// A switch's or an access point's bottom sheet, at phone width, from first boot's Your network step
+// (its map). Trust comes first (#170): it needs no check, and makes it Reported. Then every
 // hand-setup step it needs, VLANs and RADIUS included, and then the router's check (it reads the
 // switch over SNMP), which is ruled out until it is trusted. Trust and Check settings sit side by
 // side at the foot of the sheet and never move, each showing its own state. Its name is edited in
@@ -10,7 +10,7 @@ import { expect, test, type Testbed } from './testbed'
 
 const SWITCH = '02:00:00:00:00:21'
 
-/** A signed-in phone on the switches and access points step, once the hall switch was heard there. */
+/** A signed-in phone on the Your network step, once the hall switch was heard there. */
 async function heard(testbed: Testbed): Promise<Page> {
   await testbed.answering('switch', '127.0.3.10', SWITCH, 'hall-switch', 'Example GS-8')
   await testbed.savePassword()
@@ -22,7 +22,10 @@ async function heard(testbed: Testbed): Promise<Page> {
 }
 
 const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' })
-const row = (page: Page, name: RegExp) => page.getByRole('button', { name })
+/** A switch or an access point on the step's map. */
+const row = (page: Page, name: RegExp) => page.getByRole('list', { name: 'Network' }).getByRole('button', { name })
+/** The green tick the map puts on one trusted. */
+const ticked = (item: Locator) => item.getByRole('img', { name: 'Trusted' })
 
 /** Who the simulator was last handed in the setup group, and who is black-holed. */
 async function inSetup(testbed: Testbed) {
@@ -48,13 +51,13 @@ const place = async (control: Locator) => {
 test('a found switch is trusted with no check first, then its hand-setup steps, then Check settings confirms them, with both buttons in their places throughout', async ({ testbed }) => {
   await testbed.start()
   const page = await heard(testbed)
-  await expect(row(page, /hall-switch/)).toContainText('Not trusted yet')
+  await expect(row(page, /hall-switch/)).toHaveAccessibleName('hall-switch Untrusted')
 
   await row(page, /hall-switch/).click()
 
   const sheet = page.getByRole('dialog')
   const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
-  // Its ports aren't read before it is trusted, so the steps say the rule the router's plan follows.
+  // Its ports have no role before it is trusted, so the steps say the rule the router's plan follows.
   await expect(steps).toHaveText([
     'Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.',
     'Turn on SNMP v2c, read-only, with the community public.',
@@ -90,7 +93,7 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   await expect(trusted).toBeDisabled()
   // Trusted, its disc gets its colour back.
   await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
-  await expect(row(page, /hall-switch/)).toContainText('Reported')
+  await expect(ticked(row(page, /hall-switch/))).toBeVisible()
   expect((await hallSwitch(testbed)).spec.trusted).toBe(true)
   await expect(check).not.toHaveAttribute('title')
   expect([await place(trusted), await place(check)]).toEqual([trustAt, checkAt])
@@ -148,7 +151,7 @@ test('a switch is named in place, sent to the Black hole and taken out again, an
   expect(await inSetup(testbed)).toEqual({ setup: [SWITCH], black_hole: [] })
 
   await button(page, 'Take it out of the Black hole').click()
-  await expect(row(page, /Hall switch/)).toContainText('Not trusted yet')
+  await expect(row(page, /Hall switch/)).toHaveAccessibleName('Hall switch Untrusted')
   expect((await hallSwitch(testbed)).spec.group).toBe('untrusted')
   await button(page, 'Move to the Black hole').click()
   await expect(row(page, /Hall switch/)).toContainText('Black hole')
@@ -165,7 +168,7 @@ test('names, trust and the Black hole survive a restart of the core', async ({ t
   await button(page, 'Trust').click()
   await expect(button(page, 'Trusted ✓')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(row(page, /Attic/)).toContainText('Reported')
+  await expect(ticked(row(page, /Attic/))).toBeVisible()
   await row(page, /hall-switch/).click()
   await button(page, 'Move to the Black hole').click()
   await expect(row(page, /hall-switch/)).toContainText('Black hole')
@@ -173,10 +176,53 @@ test('names, trust and the Black hole survive a restart of the core', async ({ t
   await testbed.restartCore()
   await page.reload()
 
-  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
-  await expect(row(page, /Attic/)).toContainText('Reported')
+  await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
+  await expect(ticked(row(page, /Attic/))).toBeVisible()
   await expect(row(page, /hall-switch/)).toContainText('Black hole')
   // From Activate on it is black-holed at the HAL.
   await testbed.activate()
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reachability.black_hole).toEqual([SWITCH])
+})
+
+test('an access point behind a switch nobody trusted yet hangs behind it on the map, and its Trust waits for the switch (#175)', async ({ testbed }) => {
+  await testbed.start()
+  // The office switch on the router's port 4, the living room access point on its port 1.
+  await testbed.sim('snmp', 'switch', '127.0.3.10', SWITCH, '--name', 'office-switch', '--model', 'Example GS-8', '--port', '4')
+  await testbed.sim('snmp', 'access-point', '127.0.3.11', '02:00:00:00:00:22', '--name', 'living-room-ap', '--model', 'Example AP-2', '--on', SWITCH, '--port', '1')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  const office = await testbed.found('office-switch')
+  const ap = await testbed.found('living-room-ap')
+  // The router reads the switch nobody trusted yet too, to place what is behind it.
+  await expect
+    .poll(async () => ((await testbed.get('/api/v1/links')).body as { items: { status: { ends: { item: string; port: number | null }[] } }[] }).items.map((l) => l.status.ends.map((e) => e.item)))
+    .toEqual([
+      ['appliance', office.id],
+      [office.id, ap.id],
+    ])
+  await expect(row(page, /office-switch/)).toHaveAccessibleName('office-switch Untrusted')
+  await expect(row(page, /living-room-ap/)).toHaveAccessibleName('living-room-ap Untrusted')
+
+  // The access point's Trust waits for the switch, and the router refuses it too.
+  await row(page, /living-room-ap/).click()
+  const waits = button(page, 'Trust office-switch first')
+  await expect(waits).toBeDisabled()
+  const refused = await testbed.request('PATCH', `/api/v1/infrastructure/${ap.id}`, { spec: { trusted: true } })
+  expect([refused.status, (refused.body as { code: string; message: string }).code]).toEqual([422, 'behind_untrusted'])
+  expect((refused.body as { message: string }).message).toBe('"living-room-ap" is behind "office-switch", which isn\'t trusted yet: trust "office-switch" first.')
+  await page.keyboard.press('Escape')
+
+  // Trusted, the switch gets its colour back and its tick, and the access point's Trust opens up.
+  await row(page, /office-switch/).click()
+  await button(page, 'Trust').click()
+  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(ticked(row(page, /office-switch/))).toBeVisible()
+  await row(page, /living-room-ap/).click()
+  await button(page, 'Trust').click()
+  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(ticked(row(page, /living-room-ap/))).toBeVisible()
 })

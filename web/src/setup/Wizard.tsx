@@ -15,6 +15,8 @@
 // its buttons in the action bar with `<StepActions>` (step.tsx); its Next calls `next()` once the
 // step's work is saved. It opens a bottom sheet with `useOpenSheet()` (ui/sheets.tsx), as the daily
 // view does: each step holds its own, so its sheets go with it.
+// A step whose page draws something that fills the screen (the Your network step's map, #175) says
+// `fills`: its page then takes all the height the heading and the action bar leave, and no more.
 //
 // **Which steps the wizard has** is the appliance's to say (`setup.status.steps`): the Wi-Fi step
 // only once there is Wi-Fi to configure, which trusting an access point on the step before brings. The
@@ -38,13 +40,14 @@ import { ActionSlot, type StepProps } from './step'
 import { WelcomeStep } from './welcome/WelcomeStep'
 import { WifiStep } from './wifi/WifiStep'
 
-type StepPage = { id: Step; title: string; Page: ComponentType<StepProps> }
+/** `fills`: the page fills the screen between the heading and the action bar, and doesn't scroll, as the network map does. */
+type StepPage = { id: Step; title: string; Page: ComponentType<StepProps>; fills?: boolean }
 
 const STEPS = [
   { id: 'welcome', title: 'Welcome to Wrenway', Page: WelcomeStep },
   { id: 'check', title: 'Checking your router', Page: CheckStep },
   { id: 'password', title: 'Admin password', Page: PasswordStep },
-  { id: 'scan', title: 'Switches and access points', Page: ScanStep },
+  { id: 'scan', title: 'Your network', Page: ScanStep, fills: true },
   { id: 'wifi', title: 'Your Wi-Fi', Page: WifiStep },
   { id: 'devices', title: 'Your devices', Page: DevicesStep },
   { id: 'ready', title: 'Ready', Page: ReadyStep },
@@ -63,6 +66,7 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
   const [direction, setDirection] = useState<'next' | 'back'>('next')
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
   const { title, Page } = steps[at]
+  const fills = 'fills' in steps[at] && steps[at].fills
 
   const refresh = async () => {
     const { data } = await api.GET('/api/v1/setup')
@@ -84,7 +88,7 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
 
   return (
     <div className="pt-safe">
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col overflow-x-clip px-5 pt-6">
+      <div className={cx('mx-auto flex w-full max-w-md flex-col overflow-x-clip px-5 pt-6', fills ? 'h-dvh' : 'min-h-dvh')}>
         <div className="flex h-9 items-center">
           <div className="w-24">{at > 0 && <NavButton label="Back" text="‹ Back" onClick={() => go(at - 1)} />}</div>
           <div className="flex flex-1 justify-center gap-1.5" aria-hidden="true">
@@ -93,9 +97,9 @@ export function Wizard({ setup, onChange }: { setup: Setup; onChange: (setup: Se
           <div className="w-24 text-right">{at < furthest && <NavButton label="Forward" text="Forward ›" onClick={() => go(at + 1)} />}</div>
         </div>
         {/* Keyed by step, so each page slides in from the side it comes from; the action bar stays put. */}
-        <div key={steps[at].id} className={cx('flex flex-1 flex-col', direction === 'next' ? 'animate-page-next' : 'animate-page-back')}>
+        <div key={steps[at].id} className={cx('flex min-h-0 flex-1 flex-col', direction === 'next' ? 'animate-page-next' : 'animate-page-back')}>
           <h1 className="mt-8 text-center text-3xl font-bold">{title}</h1>
-          <div className="mt-8 flex-1 pb-8">
+          <div className={cx('mt-8 flex-1', fills ? 'flex min-h-0 flex-col pb-2' : 'pb-8')}>
             <ActionSlot.Provider value={bar}>
               <SheetHost>
                 <Page setup={setup} next={() => go(Math.min(at + 1, steps.length - 1))} refresh={refresh} />

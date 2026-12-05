@@ -22,7 +22,7 @@
 //! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
 //! install's), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
-//! `readings` (reading the reported switches and access points over SNMP) and `hal` (the HAL
+//! `readings` (reading the switches and access points over SNMP) and `hal` (the HAL
 //! connecting, going away, and what it observes). This file keeps the engine's fields and locks,
 //! and what every part shares: the store, the clock, handing the HAL its areas, and telling
 //! clients.
@@ -45,7 +45,7 @@
 //! - `checks` (a plain lock) guards how the latest check of each switch and access point went, live
 //!   state kept in memory (see [`Checks`]). When `store` is needed too, it is taken first; it is never
 //!   held with `ports`, `online`, `clock` or `jobs`;
-//! - `readings` (a plain lock) guards the latest reading over SNMP of each reported switch and access
+//! - `readings` (a plain lock) guards the latest reading over SNMP of each switch and access
 //!   point, live state kept in memory (see [`Readings`]), held only to read or change it, never with
 //!   another;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
@@ -209,10 +209,10 @@ pub struct Engine {
     /// How the latest check of each switch and access point went, since the core started: live state,
     /// in memory only (see [`Checks`]).
     checks: Mutex<Checks>,
-    /// The latest reading over SNMP of each reported switch and access point, since the core started:
+    /// The latest reading over SNMP of each switch and access point found, since the core started:
     /// live state, in memory only (see [`Readings`]).
     readings: Mutex<Readings>,
-    /// Told when the reported switches and access points may have changed, so they are read again at
+    /// Told when the switches and access points may have changed, so they are read again at
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
     /// The core's files that a factory reset erases, once the core named them ([`Engine::erases`]);

@@ -117,7 +117,7 @@ pub struct Ports {
 /// the state document), and after a restart the item is simply not checked yet.
 pub type Checks = BTreeMap<InfrastructureId, bool>;
 
-/// The latest reading over SNMP of each reported switch and access point that answered, by its id:
+/// The latest reading over SNMP of each switch and access point that answered, reported or not trusted yet, by its id:
 /// its ports, LLDP neighbours and forwarding table ([`crate::readings`]), which the wiring is worked
 /// out from.
 ///

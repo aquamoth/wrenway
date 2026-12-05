@@ -210,6 +210,7 @@ mod tests {
             speeds: &BTreeMap::new(),
             devices,
             known: &known,
+            untrusted: &[],
             readings: &readings,
             asked_radius: &Default::default(),
         })

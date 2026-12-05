@@ -25,7 +25,7 @@ test('the Vite dev server serves the web UI over HTTPS and forwards the API and 
     await page.getByRole('button', { name: 'Set up' }).click()
     await page.getByRole('button', { name: 'Continue without internet' }).click()
     await page.getByRole('button', { name: 'Next', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
     await page.getByRole('button', { name: 'Next', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
     expect((await testbed.get('/api/v1/devices')).status).toBe(401)

@@ -347,11 +347,24 @@ fn shared_port(facts: &Facts) -> Vec<Found> {
 /// A cable that runs slower than both its ends can, where both tell what they can (the box's NIC of
 /// itself and its link partner, a reported switch over MAU-MIB): a link, on its port nearer the box,
 /// and a device's cable alone on a port of the box or of a reported switch, on that port. Where
-/// either end doesn't tell, there is none.
+/// either end doesn't tell, there is none, nor on a port of a switch or an access point nobody trusted
+/// yet, whose reading only places it.
 fn slow_cable(facts: &Facts) -> Vec<Found> {
-    let links = facts.wiring.links.iter().filter_map(|l| Some((l.ends[0].clone(), l.speed_mbps?, l.both_can_mbps?)));
+    let ours =
+        |item: &InfrastructureId| *item == crate::wiring::appliance() || facts.reported.iter().any(|r| r.id == *item);
+    let links = facts
+        .wiring
+        .links
+        .iter()
+        .filter(|l| ours(&l.ends[0].item))
+        .filter_map(|l| Some((l.ends[0].clone(), l.speed_mbps?, l.both_can_mbps?)));
     let box_ports = facts.wiring.ports.iter().map(|p| (crate::wiring::appliance(), p));
-    let item_ports = facts.wiring.items.iter().flat_map(|(id, ports)| ports.iter().map(move |p| (id.clone(), p)));
+    let item_ports = facts
+        .wiring
+        .items
+        .iter()
+        .filter(|(id, _)| ours(id))
+        .flat_map(|(id, ports)| ports.iter().map(move |p| (id.clone(), p)));
     let devices = box_ports
         .chain(item_ports)
         .filter(|(_, p)| p.device.is_some() && p.link.is_none())
@@ -466,6 +479,7 @@ mod tests {
                 (device("6"), attached(at(&inferred_box, None), Separation::Weak)),
                 (device("7"), attached(at(&inferred_box, None), Separation::Weak)),
             ]),
+            trunks: vec![3],
         }
     }
 
@@ -753,6 +767,24 @@ mod tests {
 
             assert!(slow(&plan).is_empty(), "{speed:?} of {both_can:?}");
         }
+    }
+
+    #[test]
+    fn what_a_switch_nobody_trusted_yet_tells_of_its_cables_is_no_anomaly() {
+        // The hall switch isn't trusted: its slow link to the desk switch, and the laptop's slow cable
+        // on its port 5, are only what it tells, which places it and nothing else (#175).
+        let mut wiring = household();
+        let link = wiring.links.iter_mut().find(|l| l.ends[1].item == desk()).unwrap();
+        (link.speed_mbps, link.both_can_mbps) = (Some(1000), Some(2500));
+        let laptop = wiring.items.get_mut(&hall()).unwrap().iter_mut().find(|p| p.port == 5).unwrap();
+        (laptop.device, laptop.speed_mbps, laptop.both_can_mbps) = (Some(DeviceId("2".into())), Some(100), Some(1000));
+        let trusted = |reported: Vec<Reported>| reported.into_iter().filter(|r| r.id != hall()).collect::<Vec<_>>();
+
+        assert_eq!(slow(&planned(&wiring, &none_asked(), &[])).len(), 2, "both, once it is trusted");
+        let plan = planned(&wiring, &trusted(none_asked()), &[]);
+
+        assert!(slow(&plan).is_empty(), "{:?}", slow(&plan));
+        assert!(!plan.items.contains_key(&hall()), "no steps by port either");
     }
 
     #[test]

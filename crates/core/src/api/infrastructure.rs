@@ -73,7 +73,7 @@ async fn get_infrastructure(
     responses(
         (status = 200, description = "The switch or access point, changed", body = Infrastructure),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time", body = ApiError)
     )
 )]
 async fn update_infrastructure(
@@ -116,7 +116,7 @@ async fn forget_infrastructure(
 /// passes when it answers as the same switch or access point. It takes a second or two at most, so
 /// it answers when it is done, with the item and how the check went in `status.check`; live
 /// subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
-/// and then the check confirms it. Every reported switch and access point is read again at once
+/// and then the check confirms it. Every switch and access point is read again at once
 /// too, so the wiring follows what changed on it.
 #[utoipa::path(
     post,

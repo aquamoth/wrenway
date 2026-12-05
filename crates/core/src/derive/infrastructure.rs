@@ -221,9 +221,10 @@ fn inferred(
 
 /// The wiring: how the network is cabled, from what the HAL heard on the box's ports and what they
 /// run at (`ports`; nothing while no HAL is connected), the devices, the switches and access points
-/// the owner trusted (reported), but those in the Black hole, which are off the network, what each
-/// of those told of its wiring over SNMP lately (`readings`), and which of them have asked the
-/// appliance's RADIUS server, so put devices on their group's VLAN.
+/// found, but those in the Black hole, which are off the network: those the owner trusted (reported),
+/// and those nobody trusted yet, which are placed and relied on for nothing (#175); what each told of
+/// its wiring over SNMP lately (`readings`), and which reported ones have asked the appliance's RADIUS
+/// server, so put devices on their group's VLAN.
 pub fn wiring(
     state: &State,
     devices: &[SeenDevice],
@@ -235,14 +236,14 @@ pub fn wiring(
         (super::known_devices(state, devices), super::known_infrastructure(state, infrastructure));
     let (devices, infrastructure) = (devices.as_ref(), infrastructure.as_ref());
     let Some(ports) = ports else { return Wiring::default() };
-    let known: Vec<(InfrastructureId, String)> = infrastructure
+    // Those in the Black hole are off the network: neither reported nor placed.
+    let (known, untrusted): (Vec<_>, Vec<_>) = infrastructure
         .iter()
-        .filter(|seen| {
-            let spec = spec(state, seen);
-            spec.trusted && spec.group != GroupId::black_hole()
-        })
-        .map(|seen| (seen.id.clone(), seen.hardware_address.clone()))
-        .collect();
+        .filter(|seen| spec(state, seen).group != GroupId::black_hole())
+        .map(|seen| (spec(state, seen).trusted, (seen.id.clone(), seen.hardware_address.clone())))
+        .partition(|(trusted, _)| *trusted);
+    let known: Vec<(InfrastructureId, String)> = known.into_iter().map(|(_, item)| item).collect();
+    let untrusted: Vec<(InfrastructureId, String)> = untrusted.into_iter().map(|(_, item)| item).collect();
     let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
     let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
     wiring::wire(Facts {
@@ -252,9 +253,38 @@ pub fn wiring(
         speeds: &ports.speeds,
         devices,
         known: &known,
+        untrusted: &untrusted,
         readings,
         asked_radius: &asked_radius,
     })
+}
+
+/// The switch or access point nobody trusted yet that the found `id` waits behind (#175): the one
+/// nearest the box on its way up, as `wiring`'s links lead there from the box, which the owner trusts
+/// first, since trust goes outward one hop at a time; `None` when there is none, or the wiring doesn't
+/// know its way up. An inferred switch on the way is passed over: nobody trusts one.
+pub fn waits_behind<'a>(
+    state: &State,
+    infrastructure: &'a [SeenInfrastructure],
+    wiring: &Wiring,
+    id: &InfrastructureId,
+) -> Option<&'a SeenInfrastructure> {
+    let mut blocker = None;
+    let mut passed = vec![id.clone()];
+    let mut at = id.clone();
+    while let Some(up) = wiring.links.iter().find(|l| l.ends[1].item == at).map(|l| l.ends[0].item.clone()) {
+        if passed.contains(&up) {
+            break;
+        }
+        if let Some(seen) = infrastructure.iter().find(|seen| seen.id == up)
+            && !spec(state, seen).trusted
+        {
+            blocker = Some(seen);
+        }
+        passed.push(up.clone());
+        at = up;
+    }
+    blocker
 }
 
 /// Every link, as clients see it.

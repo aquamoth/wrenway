@@ -1,5 +1,5 @@
 // The Wi-Fi step of first boot, at phone width. It is there only once there is Wi-Fi to configure:
-// in this build, once an access point is trusted on the switches and access points step, which
+// in this build, once an access point is trusted on the Your network step, which
 // brings in the household's Wi-Fi with a name and a password the appliance suggested and saved. Both
 // are edited in place, and the page asks the owner to set the same on each trusted access point by
 // hand. Once the step has appeared it stays, going back and forth and after a restart of the core.
@@ -8,7 +8,8 @@ import { expect, test, type Testbed } from './testbed'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const heading = (page: Page, name: string) => page.getByRole('heading', { name })
-const row = (page: Page, name: RegExp) => page.getByRole('button', { name })
+/** A switch or an access point on the Your network step's map. */
+const row = (page: Page, name: RegExp) => page.getByRole('list', { name: 'Network' }).getByRole('button', { name })
 const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true })
 
 type Wifi = { spec: { name: string; password: string }; status: { access_points: string[] } }
@@ -25,7 +26,7 @@ async function bars(page: Page): Promise<number> {
   return page.locator('[aria-hidden="true"] > span.rounded-full').count()
 }
 
-/** A signed-in phone on the switches and access points step, once the attic access point (not trusted yet) was heard. */
+/** A signed-in phone on the Your network step, once the attic access point (not trusted yet) was heard. */
 async function heard(testbed: Testbed): Promise<Page> {
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
   await testbed.savePassword()
@@ -36,16 +37,16 @@ async function heard(testbed: Testbed): Promise<Page> {
   return page
 }
 
-/** Trusts the access point from its sheet on the switches and access points step. */
+/** Trusts the access point from its sheet on the Your network step. */
 async function trust(page: Page) {
   await row(page, /attic-ap/).click()
   await button(page, 'Trust').click()
   await expect(button(page, 'Trusted ✓')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(row(page, /attic-ap/)).toContainText('Reported')
+  await expect(row(page, /attic-ap/).getByRole('img', { name: 'Trusted' })).toBeVisible()
 }
 
-test('with no trusted access point the wizard has no Wi-Fi step: Next goes from the switches and access points to the devices', async ({ testbed }) => {
+test('with no trusted access point the wizard has no Wi-Fi step: Next goes from Your network to the devices', async ({ testbed }) => {
   await testbed.start()
   const page = await heard(testbed)
   expect(await bars(page)).toBe(6)
@@ -134,7 +135,7 @@ test('once it has appeared the Wi-Fi step stays, going back, with its access poi
   const saved = (await wifi(testbed)).spec
 
   await button(page, 'Back').click()
-  await expect(heading(page, 'Switches and access points')).toBeVisible()
+  await expect(heading(page, 'Your network')).toBeVisible()
   await row(page, /attic-ap/).click()
   await button(page, 'Move to the Black hole').click()
   await expect(row(page, /attic-ap/)).toContainText('Black hole')
@@ -149,7 +150,7 @@ test('once it has appeared the Wi-Fi step stays, going back, with its access poi
   await page.reload()
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
   await button(page, 'Back').click()
-  await expect(heading(page, 'Switches and access points')).toBeVisible()
+  await expect(heading(page, 'Your network')).toBeVisible()
   await button(page, 'Next').click()
   await expect(heading(page, 'Your Wi-Fi')).toBeVisible()
   expect(await bars(page)).toBe(7)

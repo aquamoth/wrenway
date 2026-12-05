@@ -51,7 +51,7 @@ Every action has two separate properties, and each decides one thing:
 
 | Screen | Top | Bottom | Why |
 | --- | --- | --- | --- |
-| Switches and access points, Devices | | **Next** (leaves, primary) | Nothing to start: what the router hears shows up by itself (#168) |
+| Your network, Devices | | **Next** (leaves, primary) | Nothing to start: what the router hears shows up by itself (#168) |
 | Firmware available | **Update to 0.9.1** (stays, primary) | Not now (leaves) | The update runs on this page |
 | Wi-Fi | **Next** (leaves, primary) | Keep Wi-Fi disabled (leaves), only for the box's own radios | Both leave; primary first |
 | Switch or access point, set up by hand | **Trust** and Check settings side by side (stay), then Move to the Black hole (stays) | | Trust first, then the hand setup, then the check that confirms it (#170). The pair never moves, and each shows its state in itself: Trust is the primary until it turns into a greyed "Trusted ✓" (greyed "Trust Office switch first" behind a switch nobody trusted yet); Check settings is greyed until it is trusted, then the primary, spins while it runs, and says "Settings OK ✓" (outlined green) or "Check again · no answer" (outlined orange). The sheet stays open throughout, dismissed by its handle |

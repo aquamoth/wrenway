@@ -7,10 +7,11 @@ use crate::{observations::PortLeases, state::State, wiring::Wiring};
 /// LAN subnet the appliance picked, with its own address in it, the subnet's first; each access
 /// group's group subnet, with the appliance on its first address too, and its group VLAN, before
 /// Activate as well (no device is served from one until then, see [`super::dhcp`]); and, from
-/// Activate on, the trunks: the box's ports whose link is to a switch or an access point the
-/// appliance knows ([`Wiring::trunks`]), which carry every group VLAN tagged. Before Activate no
-/// port carries one, so a tagged device can't leave the setup group. The engine picks the subnets
-/// before it hands the HAL anything; until then the LAN fields are empty and there are no groups.
+/// Activate on, the trunks: the box's ports with a switch or an access point the appliance knows
+/// (reported) behind them ([`Wiring::trunks`]), which carry every group VLAN tagged. Before Activate
+/// no port carries one, so a tagged device can't leave the setup group. The engine picks the
+/// subnets before it hands the HAL anything; until then the LAN fields are empty and there are no
+/// groups.
 pub fn networks(state: &State, leases: &PortLeases, wiring: &Wiring) -> Networks {
     let (lan_address, lan_prefix) = state.lan.map(|lan| (lan.address().to_string(), lan.prefix)).unwrap_or_default();
     let groups = super::groups(state, None)
@@ -25,7 +26,7 @@ pub fn networks(state: &State, leases: &PortLeases, wiring: &Wiring) -> Networks
             })
         })
         .collect();
-    let trunks = if state.activated { wiring.trunks() } else { Vec::new() };
+    let trunks = if state.activated { wiring.trunks.clone() } else { Vec::new() };
     Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix, groups, trunks }
 }
 
@@ -122,6 +123,7 @@ mod tests {
         Wiring {
             ports: vec![port(2, "inferred-appliance-2"), port(3, "hall-switch")],
             inferred: vec![inferred],
+            trunks: vec![3],
             ..Wiring::default()
         }
     }

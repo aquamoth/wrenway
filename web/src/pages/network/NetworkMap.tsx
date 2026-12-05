@@ -12,11 +12,14 @@
 // trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide. Following
 // from a sheet (`focus`) moves the focus to what it names, a device too, as a tap on a hub would.
 //
+// A switch or an access point that waits for trust (`Node.dim`, #175) is greyed, its line too; first
+// boot's map (`tapOpens`, `ticks`) opens a hub's sheet at the first tap, and ticks each one trusted.
+//
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
 // `aria-current`. On a laptop the router's biggest spoke runs sideways, on a phone down.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { DeviceArt, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge, type Reach } from './art'
+import { DeviceArt, GREYED, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge, TrustedTick, type Reach } from './art'
 import { layout, type Placed, type Pt } from './layout'
 import { labelDrop, scene, type BadgeDrawn } from './scene'
 import { isHub } from './shapes'
@@ -31,6 +34,10 @@ export type NetworkMapProps = {
   mark: (node: Node) => string | undefined
   /** Opens an item's sheet. */
   onOpen: (node: Node) => void
+  /** A tap on any hub opens its sheet too, not only on the selected one: first boot's, where each is there to be trusted. */
+  tapOpens?: boolean
+  /** A green tick on each switch or access point the owner trusted, as first boot shows them. */
+  ticks?: boolean
   /** Moves the focus to the item with this key and slides it into the centre; a new object each time, to move it again. */
   focus?: { key: string }
 }
@@ -38,7 +45,7 @@ export type NetworkMapProps = {
 const ease = (k: number) => 1 - (1 - k) ** 3
 const clampZoom = (z: number) => Math.min(2.4, Math.max(0.5, z))
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus }: NetworkMapProps) {
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, tapOpens, ticks }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -188,7 +195,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     if (!dragged.current) fn()
   }
   const onHub = (p: Placed) => {
-    if (p.node.key === selected || p.node.apart) onOpen(p.node)
+    if (p.node.key === selected || p.node.apart || tapOpens) onOpen(p.node)
     go(p.node.key)
   }
 
@@ -208,7 +215,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
         <svg width={size.w} height={size.h} className="absolute inset-0">
           <g aria-hidden="true">
             {s.lines.map((l) => (
-              <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} />
+              <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} style={l.greyed ? GREYED : undefined} />
             ))}
           </g>
           <g role="list" aria-label="Network">
@@ -231,8 +238,12 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
                 <Badge badge={s.badges.get(p.node.key)} />
                 <Control label={name(p.node)} current={isSelected} onActivate={tap(() => onHub(p))} transform={`translate(${h.x},${h.y}) scale(${h.scale})`}>
                   <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + (labels ? 36 : 10)} fill="transparent" />
-                  <HubArt node={p.node} shape={shape} selected={isSelected} ifaces={ifaces} />
-                  {labels && <HubLabel node={p.node} shape={shape} reach={reach(p.node)} mark={p.node.apart ? mark(p.node) : undefined} />}
+                  {/* Waiting for trust: greyed, disc, interfaces and name, with no mark (#175). */}
+                  <g style={p.node.dim ? GREYED : undefined}>
+                    <HubArt node={p.node} shape={shape} selected={isSelected} ifaces={ifaces} />
+                    {labels && <HubLabel node={p.node} shape={shape} reach={reach(p.node)} mark={p.node.apart && !p.node.dim ? mark(p.node) : undefined} />}
+                  </g>
+                  {ticks && p.node.trusted && !p.node.dim && <TrustedTick shape={shape} />}
                 </Control>
               </g>
             ))}

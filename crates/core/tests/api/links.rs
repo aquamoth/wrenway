@@ -381,3 +381,51 @@ async fn nobody_sets_or_confirms_a_link() {
         .await;
     assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_request")), "nor in a changeset");
 }
+
+// ---- trust goes outward, one hop at a time (#175) ----
+
+#[tokio::test]
+async fn an_access_point_behind_a_switch_nobody_trusted_is_placed_behind_it_and_trusted_only_after_it() {
+    // The hall switch on the box's port 4 by its port 4, the attic access point on its port 2, each
+    // naming the other over LLDP; nobody trusted either. The router reads both all the same, to place
+    // them.
+    let mut core = TestCore::signed_in().await;
+    let hall_ports = [
+        switch_port(None, &[], None),
+        switch_port(Some(1000), &[ATTIC_AP], Some((ATTIC_AP, 1, "attic-ap"))),
+        switch_port(None, &[], None),
+        switch_port(Some(1000), &[THE_APPLIANCE], None),
+    ];
+    core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-4"), &hall_ports).await;
+    core.answering("127.0.5.3", Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
+    core.heard_answering().await;
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (ATTIC_AP, 4)]));
+    let (_, list) = core.get("/api/v1/infrastructure").await;
+    let id = |name: &str| {
+        let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
+        item["id"].as_str().unwrap().to_string()
+    };
+    let (hall, attic) = (id("hall-switch"), id("attic-ap"));
+
+    let links = core.get_until("/api/v1/links", |links| links["items"].as_array().unwrap().len() == 2).await;
+    let ends: Vec<&Value> = links["items"].as_array().unwrap().iter().map(|l| &l["status"]["ends"]).collect();
+    assert_eq!(
+        ends,
+        [
+            &json!([{ "item": "appliance", "port": 4 }, { "item": hall, "port": 4 }]),
+            &json!([{ "item": hall, "port": 2 }, { "item": attic, "port": 1 }]),
+        ],
+        "behind the switch, not off the router"
+    );
+
+    let (status, refusal) =
+        core.patch(&format!("/api/v1/infrastructure/{attic}"), json!({ "spec": { "trusted": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("behind_untrusted")));
+    assert_eq!(
+        refusal["message"],
+        "\"attic-ap\" is behind \"hall-switch\", which isn't trusted yet: trust \"hall-switch\" first."
+    );
+
+    reported(&core, "hall-switch").await;
+    reported(&core, "attic-ap").await;
+}

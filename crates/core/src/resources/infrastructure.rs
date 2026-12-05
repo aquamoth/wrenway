@@ -32,9 +32,11 @@ pub struct Spec {
     #[schema(value_type = Option<String>, example = "untrusted")]
     pub group: Option<GroupId>,
     /// Whether a switch or an access point is trusted, and so Reported: the household's, so the
-    /// appliance reads it and answers its RADIUS requests. It is trusted first, then set up by hand,
-    /// then checked. The appliance shows it and reports what it can read from it, but never
-    /// configures it. Null for the appliance and an inferred switch.
+    /// appliance relies on what it reads from it and answers its RADIUS requests. It is trusted first,
+    /// then set up by hand, then checked. The appliance shows it and reports what it can read from it,
+    /// but never configures it. One nobody trusted yet is read too, but only to place it. Trust goes
+    /// outward from the appliance, one hop at a time: one behind a switch or an access point nobody
+    /// trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
     pub trusted: Option<bool>,
 }
 
@@ -75,9 +77,9 @@ pub struct InfrastructureStatus {
     /// When a switch or an access point last answered.
     pub last_seen: Option<jiff::Timestamp>,
     /// Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
-    /// names (none while no HAL is connected); a reported switch's or access point's, as it last told
-    /// over SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's
-    /// can't be told.
+    /// names (none while no HAL is connected); a switch's or an access point's, reported or not
+    /// trusted yet, as it last told over SNMP (its bridge ports; none until it has answered). An
+    /// inferred switch's can't be told.
     pub ports: Vec<Port>,
     /// What a switch or an access point must be set to, by hand from its own settings page, for
     /// the appliance's plan: worked out from its links ([`crate::plan`]). A switch or an access point
