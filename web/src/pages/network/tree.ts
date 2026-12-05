@@ -15,9 +15,12 @@
 // well, to show its speed on the wire.
 //
 // The infrastructure drawn is the router, every inferred switch, and every switch and access point the
-// router found. One nobody trusted yet (#164), and one in the Black hole (#166), is `apart`: the router
-// reads neither, so it hangs off the router with no port, whatever link the router still knows to
-// it, and its sheet sets it up and trusts it, or takes it out of the Black hole.
+// router found. One nobody trusted yet (#164), and one in the Black hole (#166), is `apart`, in its
+// group. One nobody trusted yet hangs where the router placed it, from what it and its neighbours tell
+// (#175), and is greyed (`dim`), as is every switch or access point behind it, which waits for it:
+// trust goes outward from the router, one hop at a time. A device behind it keeps its own look: it is
+// on the network all the same. One in the Black hole is off the network, so it hangs off the router
+// with no port, whatever link the router still knows to it, and its sheet takes it out again.
 //
 // What the web UI hides (devices/shown.ts, #166) is left out: a device in Untrusted while it is
 // offline, and a switch or an access point nobody trusted while it is offline. The filter (`Filter`,
@@ -46,8 +49,12 @@ export type Node = {
   group?: string
   /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
   ports: { port: number; wan: boolean; wifi?: boolean; attention?: boolean }[]
-  /** A switch or an access point the router doesn't read, by the group whose pill follows its name: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). It hangs off the router with no port, and a tap opens its sheet. */
+  /** A switch or an access point the router doesn't rely on, by its group: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`), which hangs off the router with no port. A tap opens its sheet. */
   apart?: 'untrusted' | 'black_hole'
+  /** Greyed: a switch or an access point nobody trusted yet, or an item of infrastructure behind one, which waits for it (#175). */
+  dim?: boolean
+  /** A switch or an access point the owner trusted. */
+  trusted?: boolean
   /** Whether an anomaly the owner hasn't accepted is on it. */
   attention?: boolean
   /** What hangs off it: by port, in port order, then what is on no port. */
@@ -122,6 +129,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       model: item.status.model ?? undefined,
       online: item.status.online,
       apart: apartIn(item),
+      trusted: item.spec.trusted === true || undefined,
       ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: onPort(item.id, port) })),
       attention: onItem(item.id),
       children: [],
@@ -132,13 +140,15 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
 
   // Links come from the box outwards, so the item at a link's nearer end is placed before it. A link
   // the tree can't take (to something not drawn, to what already hangs somewhere, off what isn't
-  // placed, or to or from what is apart) is left out, and whatever no link placed hangs off the router.
+  // placed, or to or from what is in the Black hole) is left out, and whatever no link placed hangs off
+  // the router.
   const placed = new Set([ROUTER])
+  const holed = (node: Node) => node.apart === 'black_hole'
   for (const { status } of links) {
     const [near, far] = status.ends
     const parent = nodes.get(near?.item ?? '')
     const child = nodes.get(far?.item ?? '')
-    if (!parent || !child || parent.apart || child.apart || placed.has(child.id) || !placed.has(parent.id)) continue
+    if (!parent || !child || holed(parent) || holed(child) || placed.has(child.id) || !placed.has(parent.id)) continue
     parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
     placed.add(child.id)
   }
@@ -162,7 +172,17 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
   }
 
   for (const node of nodes.values()) node.children = ordered(node.children)
+  greyFrom(root, false)
   return root
+}
+
+/** Greys each switch or access point nobody trusted yet below `node`, and every item of infrastructure behind it (`behind`); never a device. */
+function greyFrom(node: Node, behind: boolean) {
+  for (const { item } of node.children) {
+    if (item.kind === 'device') continue
+    item.dim = behind || item.apart === 'untrusted' || undefined
+    greyFrom(item, !!item.dim)
+  }
 }
 
 /** Port order, then what is on no port: infrastructure first, each in the order it came. */

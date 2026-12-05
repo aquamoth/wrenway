@@ -1,14 +1,14 @@
 // What the router hears shows up by itself, at phone width (#168): there is no scan. The simulator's
 // switches, access points and printers answer SNMP from addresses of their own on the loopback
-// (`testbed.answering`), and are heard online there; the core asks each new one what it is. The
-// switches and access points step of first boot lists the switches and access points heard so far,
-// live; a printer, which has a fixed address and never asked for one, joins the devices, in Untrusted.
+// (`testbed.answering`), and are heard online there; the core asks each new one what it is. First
+// boot's Your network step draws the switches and access points heard so far on its map, live (#175);
+// a printer, which has a fixed address and never asked for one, joins the devices, in Untrusted.
 import type { Page } from '@playwright/test'
 import { PASSWORD, expect, test, type Testbed } from './testbed'
 
-const STEP = 'Switches and access points'
+const STEP = 'Your network'
 
-/** A signed-in phone on the switches and access points step, as the owner is once the password is saved. */
+/** A signed-in phone on the Your network step, as the owner is once the password is saved. */
 async function onTheStep(testbed: Testbed): Promise<Page> {
   await testbed.savePassword()
   await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
@@ -19,6 +19,8 @@ async function onTheStep(testbed: Testbed): Promise<Page> {
 }
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+/** An item on the step's map. */
+const item = (page: Page, name: RegExp) => page.getByRole('list', { name: 'Network' }).getByRole('button', { name })
 
 test('the step comes after the admin password, with nothing to scan, and Next goes on to the devices', async ({ testbed }) => {
   await testbed.start()
@@ -30,7 +32,8 @@ test('the step comes after the admin password, with nothing to scan, and Next go
   await page.getByRole('button', { name: 'Next', exact: true }).click()
 
   await expect(page.getByRole('heading', { name: STEP })).toBeVisible()
-  await expect(page.getByText('Switches and access points connected to your network appear here.')).toBeVisible()
+  // The map, with the router at its centre, and nothing else to press but Next.
+  await expect(item(page, /^Router/)).toHaveAttribute('aria-current', 'true')
   await expect(page.getByRole('button', { name: /^Scan/ })).toHaveCount(0)
   await expect(button(page, 'Skip')).toHaveCount(0)
   await button(page, 'Next').click()
@@ -38,13 +41,13 @@ test('the step comes after the admin password, with nothing to scan, and Next go
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 })
 
-test('the step lists the switches and access points heard, live, and a printer heard joins the devices in Untrusted', async ({ testbed }) => {
+test('the step draws the switches and access points heard, live, and a printer heard joins the devices in Untrusted', async ({ testbed }) => {
   await testbed.start()
   await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
   await testbed.answering('printer', '127.0.3.12', '02:00:00:00:00:31', 'office-printer', 'Example LP-1')
   const page = await onTheStep(testbed)
 
-  await expect(page.getByRole('button', { name: /hall-switch/ })).toContainText('Not trusted yet')
+  await expect(item(page, /hall-switch/)).toHaveAccessibleName('hall-switch Untrusted')
   const { body } = await testbed.get('/api/v1/infrastructure')
   // The router itself, and the inferred switch its port 1 has (every simulated device is heard there),
   // are infrastructure too, but no switch or access point heard on the network.
@@ -54,10 +57,10 @@ test('the step lists the switches and access points heard, live, and a printer h
 
   // One connected while the step is open appears by itself.
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await expect(page.getByRole('button', { name: /attic-ap/ })).toBeVisible()
-  await expect(page.getByRole('button', { name: /hall-switch/ })).toBeVisible()
-  // Only switches and access points are listed here.
-  await expect(page.getByText('office-printer')).toHaveCount(0)
+  await expect(item(page, /attic-ap/)).toBeVisible()
+  await expect(item(page, /hall-switch/)).toBeVisible()
+  // Only switches and access points are drawn here: no device.
+  await expect(item(page, /office-printer/)).toHaveCount(0)
 
   // The printer has a fixed address and never asked for one: it is among the devices, named as it
   // names itself, in Untrusted, and in the setup group by its hardware address, like every device.
@@ -86,12 +89,12 @@ test('what was heard survives a restart of the core', async ({ testbed }) => {
   await testbed.start()
   await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
   const page = await onTheStep(testbed)
-  await expect(page.getByText('hall-switch')).toBeVisible()
+  await expect(item(page, /hall-switch/)).toBeVisible()
 
   await testbed.restartCore()
   await page.reload()
 
   await expect(page.getByRole('heading', { name: STEP })).toBeVisible()
-  await expect(page.getByText('hall-switch')).toBeVisible()
+  await expect(item(page, /hall-switch/)).toBeVisible()
   await expect(button(page, 'Next')).toBeVisible()
 })

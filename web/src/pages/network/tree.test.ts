@@ -163,7 +163,24 @@ describe('the map’s tree', () => {
   })
 
 
-  it('draws a switch or an access point the router found and nobody trusted yet, or one in the Black hole, off the router with no port, with its group', () => {
+  it('draws a switch or an access point nobody trusted yet where its links put it, greyed, and what is behind it greyed too, but no device', () => {
+    // The spare switch, untrusted, on the router's port 5; the cellar AP, trusted before trust went
+    // outward, on its port 2, and a printer on its port 3; the hall switch trusted, with its colour.
+    const found = [...infrastructure, infra('9', 'access_point', 'Cellar AP')]
+    const placed = [...links, link(['appliance', 5], ['4', 8]), link(['4', 2], ['9', 1])]
+    const all = index(tree(found, placed, [...devices, device('6', 'scanner', 'home', true, ['4', 3])], EVERY_DEVICE)!)
+    expect(all.get('item:4')?.up?.parent.name).toBe('Router')
+    expect(all.get('item:4')?.up?.attach).toMatchObject({ port: 5, uplink: 8 })
+    expect(all.get('item:9')?.up?.parent.name, 'behind it, not off the router').toBe('Spare switch')
+    expect(all.get('item:4')?.node).toMatchObject({ apart: 'untrusted', dim: true })
+    expect(all.get('item:9')?.node).toMatchObject({ dim: true, trusted: true })
+    expect(all.get('device:6')?.up?.parent.name).toBe('Spare switch')
+    expect(all.get('device:6')?.node.dim, 'a device keeps its own look').toBeUndefined()
+    for (const id of ['1', '2', '3', 'appliance', 'inferred-appliance-4']) expect(all.get(`item:${id}`)?.node.dim, id).toBeUndefined()
+    expect(all.get('item:1')?.node.trusted).toBe(true)
+  })
+
+  it('draws a switch or an access point no link reaches, or one in the Black hole, off the router with no port, with its group', () => {
     const found = [
       ...infrastructure,
       infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }),

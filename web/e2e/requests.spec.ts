@@ -1,5 +1,5 @@
 // What a control that sends a request does when the router can't be reached, at phone width, on the
-// switches and access points step of first boot (docs/design/interaction.md: Requests). While the
+// Your network step of first boot (docs/design/interaction.md: Requests). While the
 // banner says the page can't reach the router, the control is grayed out and does nothing, so nothing
 // waits in the browser to act once the link is back. A request that isn't answered within the client's
 // time limit is abandoned: the refusal strip says so, and the page never acts on an answer that comes
@@ -13,9 +13,9 @@ import type { Setup } from '../src/api/client'
 import { expect, test, type Testbed } from './testbed'
 
 const LOST = "Can't reach the router · reconnecting…"
-const STEP = 'Switches and access points'
+const STEP = 'Your network'
 
-/** A signed-in phone on the switches and access points step, as the owner is once the password is saved. */
+/** A signed-in phone on the Your network step, as the owner is once the password is saved. */
 async function onTheStep(testbed: Testbed): Promise<Page> {
   await testbed.savePassword()
   await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
