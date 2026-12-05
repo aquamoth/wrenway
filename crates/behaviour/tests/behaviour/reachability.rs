@@ -44,6 +44,7 @@ pub(super) fn household(home: &[&str], iot: &[&str], visitors: &[&str], paused: 
         ],
         default_group: "iot".into(),
         black_hole: vec![],
+        black_hole_ports: vec![],
         paused: paused.iter().map(|p| p.to_string()).collect(),
     }
 }
@@ -302,7 +303,13 @@ fn recovering(untrusted: &[&str], recovery: &[&str]) -> Reachability {
     if !recovery.is_empty() {
         groups.push(group("recovery", recovery, &[], false, true));
     }
-    Reachability { groups, default_group: "untrusted".into(), black_hole: vec![], paused: vec![] }
+    Reachability {
+        groups,
+        default_group: "untrusted".into(),
+        black_hole: vec![],
+        black_hole_ports: vec![],
+        paused: vec![],
+    }
 }
 
 #[tokio::test]

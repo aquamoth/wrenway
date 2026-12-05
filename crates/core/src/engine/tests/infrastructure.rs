@@ -234,7 +234,7 @@ async fn an_access_point_behind_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infras
         learned: learned(&[("02:00:00:00:00:16", 2), ("02:00:00:00:ff:fe", 4)]),
         ..ItemReading::default()
     };
-    engine.readings().insert(switch.id.clone(), reading);
+    engine.readings().items.insert(switch.id.clone(), reading);
     engine.observed(super::wiring::heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:16", 3)])).await.unwrap();
     (engine, mock, switch, access_point)
 }
@@ -307,7 +307,7 @@ pub(super) async fn an_extender_on_the_wifi_of_an_access_point_nobody_trusted_wa
         stations: vec![Station { hardware_address: "02:00:00:00:00:17".into(), signal_dbm: -67 }],
         ..ItemReading::default()
     };
-    engine.readings().insert(attic.id.clone(), reading);
+    engine.readings().items.insert(attic.id.clone(), reading);
     engine.observed(super::wiring::heard(&[("02:00:00:00:00:16", 3), ("02:00:00:00:00:17", 3)])).await.unwrap();
 
     // Placed on the attic's Wi-Fi, though nobody trusted either.
@@ -348,4 +348,115 @@ pub(super) async fn a_changeset_may_trust_a_switch_and_then_what_is_behind_it() 
 
     engine.apply(&trusting(&switch.id, &access_point.id), None, None).await.unwrap();
     assert!(found_items(&engine).iter().all(|i| i.spec.trusted == Some(true)));
+}
+
+// ---- the Black hole cuts off a switch or an access point and everything through it (#180) ----
+
+/// The access point behind the trusted switch, the appliance activated, with a phone on the access
+/// point (`02:00:00:00:00:05`, in Home), which the switch learned on its port 2 too.
+async fn a_phone_behind_an_access_point_behind_a_trusted_switch()
+-> (Arc<Engine>, Arc<MockHal>, Infrastructure, Infrastructure) {
+    use crate::readings::Learned;
+    let (engine, mock, switch, access_point) = an_access_point_behind_a_switch().await;
+    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    engine.observed(lease("02:00:00:00:00:05", "phone")).await.unwrap();
+    let phone = engine.devices().unwrap().into_iter().find(|d| d.spec.name == "phone").unwrap();
+    engine.update_device(&phone.id, &super::devices::move_to(GroupId::home()), root(), None).await.unwrap();
+    engine
+        .readings()
+        .items
+        .get_mut(&switch.id)
+        .unwrap()
+        .learned
+        .push(Learned { hardware_address: "02:00:00:00:00:05".into(), port: 2 });
+    // The access point, as it read: the phone on its Wi-Fi.
+    let access_point_reading = crate::readings::ItemReading {
+        ports: vec![
+            crate::readings::ReadPort { port: 1, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+            crate::readings::ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true },
+        ],
+        learned: vec![
+            Learned { hardware_address: "02:00:00:00:ff:fe".into(), port: 1 },
+            Learned { hardware_address: "02:00:00:00:00:05".into(), port: 2 },
+        ],
+        ..Default::default()
+    };
+    engine.readings().items.insert(access_point.id.clone(), access_point_reading);
+    engine
+        .observed(super::wiring::heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:16", 3), ("02:00:00:00:00:05", 3)]))
+        .await
+        .unwrap();
+    (engine, mock, switch, access_point)
+}
+
+fn black_hole(mock: &MockHal) -> (Vec<String>, Vec<u32>) {
+    let reach = mock.reachability().expect("the reachability area");
+    (reach.black_hole, reach.black_hole_ports)
+}
+
+#[tokio::test]
+pub(super) async fn an_access_point_in_the_black_hole_behind_a_trusted_switch_cuts_off_what_is_behind_it() {
+    let (engine, mock, switch, access_point) = a_phone_behind_an_access_point_behind_a_trusted_switch().await;
+    assert_eq!(black_hole(&mock), (vec![], vec![]));
+
+    let holed = infrastructure_patch(None, Some(true), None);
+    engine.update_infrastructure(&access_point.id, &holed, root()).await.unwrap();
+
+    let cut = vec!["02:00:00:00:00:05".to_string(), "02:00:00:00:00:16".to_string()];
+    assert_eq!(black_hole(&mock), (cut, vec![]), "the phone and the access point; the box's port carries the switch");
+    let home = mock.reachability().unwrap().groups.into_iter().find(|g| g.id == "home").unwrap();
+    assert!(!home.devices.contains(&"02:00:00:00:00:05".to_string()));
+    let phone = engine.devices().unwrap().into_iter().find(|d| d.spec.name == "phone").unwrap();
+    assert_eq!(phone.spec.group, GroupId::home(), "it keeps its own group");
+    let anomaly = engine.anomalies().unwrap().into_iter().find(|a| a.id == format!("black_hole_link:{}:2", switch.id));
+    assert_eq!(anomaly.expect("on the switch's port 2").status.fix.as_deref(), Some("Disable port 2."));
+    let ports = engine.infrastructure_item(&switch.id).unwrap().status.ports;
+    assert_eq!(ports[1].role, Some(crate::resources::PortRole::Disabled));
+
+    // Out of the Black hole, it and the phone are back where they were.
+    let out = infrastructure_patch(None, Some(false), None);
+    engine.update_infrastructure(&access_point.id, &out, root()).await.unwrap();
+    assert_eq!(black_hole(&mock), (vec![], vec![]));
+    let home = mock.reachability().unwrap().groups.into_iter().find(|g| g.id == "home").unwrap();
+    assert!(home.devices.contains(&"02:00:00:00:00:05".to_string()));
+}
+
+#[tokio::test]
+pub(super) async fn once_the_port_to_it_is_disabled_the_anomaly_clears_and_the_branch_stays_where_it_was() {
+    let (engine, mock, switch, access_point) = a_phone_behind_an_access_point_behind_a_trusted_switch().await;
+    let holed = infrastructure_patch(None, Some(true), None);
+    engine.update_infrastructure(&access_point.id, &holed, root()).await.unwrap();
+
+    // The owner disables port 2: the switch tells it down, and forgets what it learned there.
+    {
+        let mut readings = engine.readings();
+        let reading = readings.items.get_mut(&switch.id).unwrap();
+        reading.ports[1].speed_mbps = None;
+        reading.learned.retain(|l| l.port != 2);
+    }
+    engine
+        .observed(super::wiring::heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:16", 3), ("02:00:00:00:00:05", 3)]))
+        .await
+        .unwrap();
+
+    let up = engine.links().unwrap().into_iter().find(|l| l.status.ends[1].item == access_point.id).expect("its link");
+    assert_eq!((up.status.ends[0].item.clone(), up.status.ends[0].port), (switch.id.clone(), Some(2)));
+    assert!(engine.anomalies().unwrap().iter().all(|a| !a.id.starts_with("black_hole_link")));
+    assert!(black_hole(&mock).0.contains(&"02:00:00:00:00:05".to_string()), "the phone is still cut off");
+}
+
+#[tokio::test]
+pub(super) async fn a_switch_in_the_black_hole_alone_on_a_box_port_has_the_port_carry_nothing() {
+    let (engine, mock, switch, _) = an_access_point_behind_a_switch().await;
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+
+    let holed = infrastructure_patch(None, Some(true), None);
+    engine.update_infrastructure(&switch.id, &holed, root()).await.unwrap();
+
+    let (addresses, ports) = black_hole(&mock);
+    assert_eq!(ports, [3]);
+    assert!(addresses.contains(&"02:00:00:00:00:16".to_string()), "the access point behind it too");
 }

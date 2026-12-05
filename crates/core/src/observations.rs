@@ -117,11 +117,38 @@ pub struct Ports {
 /// the state document), and after a restart the item is simply not checked yet.
 pub type Checks = BTreeMap<InfrastructureId, bool>;
 
-/// The latest reading over SNMP of each switch and access point that answered, reported or not trusted yet, by its id:
-/// its ports, LLDP neighbours and forwarding table ([`crate::readings`]), which the wiring is worked
-/// out from.
+/// What the appliance keeps in memory of the switches and access points' wiring: the latest reading
+/// over SNMP of each one that answered, reported or not trusted yet, by its id: its ports, LLDP
+/// neighbours and forwarding table ([`crate::readings`]), which the wiring is worked out from; and
+/// for each one in the Black hole, the link that last reached it (#180).
 ///
 /// This is live state, like [`Checks`]: what the appliance read lately, kept in memory, never in the
 /// store, and read afresh every few minutes. One that stops answering keeps its last reading for as
-/// long as it is reported, as the box keeps what it heard; one that is no longer reported has none.
-pub type Readings = BTreeMap<InfrastructureId, crate::readings::ItemReading>;
+/// long as it is known, as the box keeps what it heard; one forgotten has none. One in the Black hole
+/// isn't read: it keeps the reading it had when it went in, and the link the wiring last had to it,
+/// so that it and what is behind it stay where they were (#180) when the switch it hangs off stops
+/// telling of it, as when the owner disables the port to it. A core that starts again has neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Readings {
+    /// The latest reading of each, by its id.
+    pub items: BTreeMap<InfrastructureId, crate::readings::ItemReading>,
+    /// The link that last reached each one in the Black hole, by its id.
+    pub held: BTreeMap<InfrastructureId, crate::wiring::Link>,
+}
+
+impl Readings {
+    pub fn new() -> Readings {
+        Readings::default()
+    }
+
+    /// The latest reading of `id`.
+    pub fn get(&self, id: &InfrastructureId) -> Option<&crate::readings::ItemReading> {
+        self.items.get(id)
+    }
+}
+
+impl FromIterator<(InfrastructureId, crate::readings::ItemReading)> for Readings {
+    fn from_iter<T: IntoIterator<Item = (InfrastructureId, crate::readings::ItemReading)>>(iter: T) -> Readings {
+        Readings { items: iter.into_iter().collect(), held: BTreeMap::new() }
+    }
+}

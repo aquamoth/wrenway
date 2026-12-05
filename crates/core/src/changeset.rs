@@ -631,6 +631,7 @@ fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
         AnomalyKind::SharedPort => format!("several devices share {on}"),
         AnomalyKind::SlowCable => format!("the cable on {on} runs slower than both its ends can"),
         AnomalyKind::VlanSettings => format!("{on} isn't set up as the steps say"),
+        AnomalyKind::BlackHoleLink => format!("{on} still carries what is in the Black hole"),
     }
 }
 

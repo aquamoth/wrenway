@@ -93,7 +93,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
       <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
         {holed ? (
-          <p className="text-slate-600">In the Black hole. It seems online, but everything it sends is logged and dropped.</p>
+          <p className="text-slate-600">In the Black hole. It seems online, but everything it sends, and everything through it, is logged and dropped.</p>
         ) : (
           <>
             <p className="text-slate-600">The router can't change this {what}'s settings: set it up by hand, from its own settings page.</p>

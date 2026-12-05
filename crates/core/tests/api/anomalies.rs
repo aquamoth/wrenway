@@ -108,6 +108,7 @@ async fn a_reported_switch_has_hand_setup_steps_with_the_routers_address_and_the
             "infrastructure_subnet": infrastructure,
             "mab": [1, 3, 5],
             "untagged": [2],
+            "disabled": [],
             "radius_server": appliance,
             "radius_port": 1812,
             "radius_secret": steps["radius_secret"],

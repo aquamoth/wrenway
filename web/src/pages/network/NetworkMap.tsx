@@ -12,8 +12,9 @@
 // trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide. Following
 // from a sheet (`focus`) moves the focus to what it names, a device too, as a tap on a hub would.
 //
-// A switch or an access point that waits for trust (`Node.dim`, #175) is greyed, its line too; first
-// boot's map (`tapOpens`, `ticks`) opens a hub's sheet at the first tap, and ticks each one trusted.
+// A switch or an access point that waits for trust (`Node.dim`, #175) is greyed, its line too; one in
+// the Black hole is greyed with its group's mark, and so is everything it cuts off, devices too (#180),
+// each with its own mark; first boot's map (`tapOpens`, `ticks`) opens a hub's sheet at the first tap, and ticks each one trusted.
 //
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
@@ -228,7 +229,10 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
               <g key={p.node.key} role="listitem">
                 <Control label={name(p.node)} onActivate={tap(() => onOpen(p.node))} transform={`translate(${d.x},${d.y}) scale(${d.scale})`}>
                   <rect x={-40} y={-22} width={80} height={labels ? 78 : 44} fill="transparent" />
-                  <DeviceArt node={p.node} labels={labels} mark={mark(p.node)} />
+                  {/* Cut off by the Black hole: greyed, with its own group's mark (#180). */}
+                  <g style={p.node.dim ? GREYED : undefined}>
+                    <DeviceArt node={p.node} labels={labels} mark={mark(p.node)} />
+                  </g>
                 </Control>
                 <Badge badge={s.badges.get(p.node.key)} />
               </g>
@@ -238,10 +242,10 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
                 <Badge badge={s.badges.get(p.node.key)} />
                 <Control label={name(p.node)} current={isSelected} onActivate={tap(() => onHub(p))} transform={`translate(${h.x},${h.y}) scale(${h.scale})`}>
                   <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + (labels ? 36 : 10)} fill="transparent" />
-                  {/* Waiting for trust: greyed, disc, interfaces and name, with no mark (#175). */}
+                  {/* Waiting for trust: greyed, disc, interfaces and name, with no mark (#175); in the Black hole, greyed with its mark (#180). */}
                   <g style={p.node.dim ? GREYED : undefined}>
                     <HubArt node={p.node} shape={shape} selected={isSelected} ifaces={ifaces} />
-                    {labels && <HubLabel node={p.node} shape={shape} reach={reach(p.node)} mark={p.node.apart && !p.node.dim ? mark(p.node) : undefined} />}
+                    {labels && <HubLabel node={p.node} shape={shape} reach={reach(p.node)} mark={p.node.apart === 'black_hole' || (p.node.apart && !p.node.dim) ? mark(p.node) : undefined} />}
                   </g>
                   {ticks && p.node.trusted && !p.node.dim && <TrustedTick shape={shape} />}
                 </Control>

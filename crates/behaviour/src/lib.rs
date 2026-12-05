@@ -51,6 +51,7 @@ pub fn everyone_at_home() -> wrenway_hal::Reachability {
         }],
         default_group: "home".into(),
         black_hole: vec![],
+        black_hole_ports: vec![],
         paused: vec![],
     }
 }

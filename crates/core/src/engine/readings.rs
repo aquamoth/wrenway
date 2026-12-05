@@ -30,23 +30,27 @@ impl Engine {
 
     /// Reads every switch and access point found, trusted (reported) or not yet, but those in the
     /// Black hole, over SNMP at its address, all at once, and keeps what each told (see
-    /// [`Readings`]): one that doesn't answer keeps its last reading, and one in the Black hole, or
-    /// forgotten, has none. Clients hear every device, item and link the wiring changed with it.
-    /// Nothing of it is in the store or a revision.
+    /// [`Readings`]): one that doesn't answer keeps its last reading, one forgotten has none, and one
+    /// in the Black hole keeps the reading it had when it went in, with the link the wiring last had
+    /// to it, so that it and what is behind it stay where they were (#180). The HAL is handed what
+    /// follows, since what the Black hole cuts off goes by the wiring, and clients hear every device,
+    /// item and link the wiring changed with it. Nothing of it is in the store or a revision.
     pub async fn read_infrastructure(&self) -> Result<(), Error> {
         let Some(snmp) = &self.snmp else { return Ok(()) };
-        let found: Vec<(InfrastructureId, Option<std::net::Ipv4Addr>)> = {
+        let (known, found): (Vec<InfrastructureId>, Vec<(InfrastructureId, Option<std::net::Ipv4Addr>)>) = {
             let store = self.store();
             let state = store.state()?;
-            store
+            let known: Vec<SeenInfrastructure> = store
                 .seen_infrastructure()?
                 .into_iter()
-                .filter(|seen| {
-                    !derive::forgot_infrastructure(&state, seen)
-                        && !derive::infrastructure_spec(&state, seen).black_hole
-                })
-                .map(|seen| (seen.id, seen.ip_address.parse().ok()))
-                .collect()
+                .filter(|seen| !derive::forgot_infrastructure(&state, seen))
+                .collect();
+            let found = known
+                .iter()
+                .filter(|seen| !derive::black_holed(&state, seen))
+                .map(|seen| (seen.id.clone(), seen.ip_address.parse().ok()))
+                .collect();
+            (known.into_iter().map(|seen| seen.id).collect(), found)
         };
         let read = futures_util::future::join_all(found.iter().map(|(id, address)| async move {
             let reading = match address {
@@ -56,16 +60,42 @@ impl Engine {
             (id.clone(), reading)
         }))
         .await;
-        // Kept and told under the connection lock (not held for the reads themselves, which may take
-        // seconds), so that clients never hear the wiring as it was before a change made meanwhile.
-        let _conn = self.connection.lock().await;
+        // Kept, handed and told under the connection lock (not held for the reads themselves, which
+        // may take seconds), so that clients never hear the wiring as it was before a change made
+        // meanwhile.
+        let mut conn = self.connection.lock().await;
         let before = self.shown()?;
         {
             let mut readings = self.readings();
-            readings.retain(|id, _| found.iter().any(|(r, _)| r == id));
-            readings.extend(read.into_iter().filter_map(|(id, reading)| Some((id, reading?))));
+            readings.items.retain(|id, _| known.contains(id));
+            readings.items.extend(read.into_iter().filter_map(|(id, reading)| Some((id, reading?))));
         }
+        hand_over_saved(&mut conn, self.handing()?).await;
         self.announce_all(before.changes(self.shown()?));
+        Ok(())
+    }
+
+    /// Keeps, for each switch and access point in the Black hole, the link the wiring has to it now,
+    /// where it has one, and forgets the link of each that isn't in it (#180). One whose link the
+    /// wiring no longer works out, as when the port to it is disabled, keeps the last.
+    pub(super) fn hold_black_holed(&self) -> Result<(), Error> {
+        let (state, devices, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let holed: Vec<InfrastructureId> = derive::known_infrastructure(&state, &infrastructure)
+            .iter()
+            .filter(|seen| derive::black_holed(&state, seen))
+            .map(|seen| seen.id.clone())
+            .collect();
+        let wiring = self.wiring_in(&state, &devices, &infrastructure);
+        let mut readings = self.readings();
+        readings.held.retain(|id, _| holed.contains(id));
+        for id in holed {
+            if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
+                readings.held.insert(id, link.clone());
+            }
+        }
         Ok(())
     }
 

@@ -327,8 +327,10 @@ impl Engine {
     }
 
     /// What the HAL is handed now: every area's desired state, and where each device is, which says
-    /// what follows a move.
+    /// what follows a move. The link to each switch or access point in the Black hole is kept first
+    /// ([`Engine::hold_black_holed`]), so the wiring keeps it from then on.
     fn handing(&self) -> Result<Handing, Error> {
+        self.hold_black_holed()?;
         // Copied before the store is locked: the readings' lock is never held with another.
         let readings = self.readings().clone();
         let store = self.store();
@@ -340,6 +342,7 @@ impl Engine {
             &devices,
             &infrastructure,
             &ports.clone().unwrap_or_default(),
+            &readings,
             self.now().as_ref(),
             self.since_boot(),
             deadline,

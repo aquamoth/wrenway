@@ -777,6 +777,7 @@ pub(crate) mod tests {
             ],
             default_group: "iot".into(),
             black_hole: vec![],
+            black_hole_ports: vec![],
             paused: vec!["02:00:00:00:00:02".into()],
         }
     }
@@ -920,6 +921,7 @@ pub(crate) mod tests {
             groups: vec![group("home", &["02:00:00:00:00:01"], &["home"], true, true), setup],
             default_group: "setup".into(),
             black_hole: vec![],
+            black_hole_ports: vec![],
             paused: vec![],
         }
     }

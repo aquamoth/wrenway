@@ -9,7 +9,8 @@
 // nobody confirms or changes (#160). A Wi-Fi device's line, solid light blue, carries its signal, as
 // its access point tells (#155, #166). A switch nobody trusted yet hangs where it was heard, greyed
 // (#175), and trust goes outward from the router. A switch
-// in the Black hole stays on the map, with its group under its name, and its sheet takes it out again;
+// in the Black hole stays on the map where it was, greyed, with its group under its name, and its sheet
+// takes it out again (what it cuts off: black-hole.spec.ts);
 // a device in Untrusted, or a switch nobody trusted, is hidden while it is offline (#166). A hub's
 // sheet shows its ports, opening on its link toward the router, and a cable is followed from it, or
 // from a device's Connected to: the sheet switches and the map's focus moves (#172). The
@@ -526,12 +527,12 @@ test('a switch moved to the Black hole stays on the map with its group under its
   await expect(sheet.getByText(/^In the Black hole\./)).toBeVisible()
   await page.keyboard.press('Escape')
 
-  // It hangs off the router with no port, as an untrusted one does, with the Black hole under its name.
+  // It stays on port 3, where it was (#180), greyed, with the Black hole under its name.
   const holed = item(page, 'hall-switch Black hole')
   await expect(holed).toBeVisible()
   await expect(holed).toContainText('Black hole')
   await expect(untrusted).toHaveCount(0)
-  await expectInterfaces(item(page, 'Router'), ['1'])
+  await expectInterfaces(item(page, 'Router'), ['1', '3'])
 
   // The Black hole's switch in the filters hides it, and shows it again.
   const filters = await openFilters(page)

@@ -65,6 +65,7 @@ fn reachability(home: &[&str], visitors: &[&str], paused: &[&str]) -> Reachabili
         groups: vec![group("home", home, &["home", "visitors"]), group("visitors", visitors, &[])],
         default_group: "visitors".into(),
         black_hole: vec![],
+        black_hole_ports: vec![],
         paused: paused.iter().map(|p| p.to_string()).collect(),
     }
 }

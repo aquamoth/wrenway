@@ -206,7 +206,7 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
 /// Whether `device` reaches the appliance's management in `state`, as the HAL would be handed it: in
 /// an access group with management access, and neither it nor its group paused.
 fn reaches_management(state: &State, device: &SeenDevice) -> bool {
-    let reachability = derive::reachability(state, std::slice::from_ref(device), &[]);
+    let reachability = derive::reachability(state, std::slice::from_ref(device), &[], &Default::default());
     reachability.paused.is_empty()
         && reachability.groups.iter().any(|group| group.management && !group.devices.is_empty())
 }
