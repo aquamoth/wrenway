@@ -258,6 +258,8 @@ impl TestCore {
     /// Something at `ip_address` that answers as `answering` does, and tells of its `ports` too: what
     /// each runs at, the hardware addresses it learned there and its LLDP neighbour, as the hardware
     /// simulator's switches and access points do.
+    /// Gives the agent: [`Agent::replace`] changes what it tells from then on, as a switch's tables
+    /// change while it runs.
     pub async fn answering_wired(
         &mut self,
         ip_address: &str,
@@ -265,12 +267,13 @@ impl TestCore {
         mac: &str,
         (name, model): (&str, &str),
         ports: &[Port],
-    ) {
+    ) -> Agent {
         self.answering.push((ip_address.into(), kind, mac.into(), name.into()));
         let agent = Agent::wired(kind, bytes(mac), name, model, ports);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
-        self.agents.push(tokio::spawn(agent.serve(socket)));
+        self.agents.push(tokio::spawn(agent.clone().serve(socket)));
+        agent
     }
 
     /// Everything `answering` put on the network stops answering, as a switch does that was unplugged

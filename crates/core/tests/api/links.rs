@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 
 use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed, Presence};
 
+use wrenway_snmp::Agent;
+
 use crate::support::{Kind, Neighbour, Port, TestCore, bytes};
 
 const TABLET: &str = "02:00:00:00:00:01";
@@ -428,4 +430,99 @@ async fn an_access_point_behind_a_switch_nobody_trusted_is_placed_behind_it_and_
 
     reported(&core, "hall-switch").await;
     reported(&core, "attic-ap").await;
+}
+
+// ---- a device that turns up or moves behind a switch is placed within seconds (#182) ----
+
+const TV: &str = "02:00:00:00:00:31";
+const E_READER: &str = "02:00:00:00:00:32";
+
+/// The hall switch's four ports, trusted, on the box's port 4 by its port 4, with `on` learned on
+/// the ports given; the appliance and the tablet, on the box's port 2, on its uplink.
+fn hall_ports(on: &[(&str, u32)]) -> Vec<Port> {
+    (1..=4)
+        .map(|port| match port {
+            4 => switch_port(Some(1000), &[THE_APPLIANCE, TABLET], None),
+            _ => {
+                let here: Vec<&str> = on.iter().filter(|(_, p)| *p == port).map(|(a, _)| *a).collect();
+                switch_port(if here.is_empty() { None } else { Some(1000) }, &here, None)
+            }
+        })
+        .collect()
+}
+
+/// Lets the readings the setup started end: the router reads a local agent in milliseconds.
+async fn reads_settled() {
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+}
+
+/// The device's attachment point, once it is `point`, within a few seconds; it fails otherwise.
+async fn attached_within_seconds(core: &TestCore, id: &str, point: Value) {
+    let path = format!("/api/v1/devices/{id}");
+    for _ in 0..60 {
+        let (_, device) = core.get(&path).await;
+        if device["status"]["attachment_point"] == point {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let (_, device) = core.get(&path).await;
+    panic!("{id} is at {}, not at {point}, three seconds on", device["status"]["attachment_point"]);
+}
+
+#[tokio::test]
+async fn a_device_moved_to_another_port_of_a_trusted_switch_is_at_its_new_port_within_seconds() {
+    // The TV on the hall switch's port 1. Plugged into its port 3, it asks for its address again, as
+    // a device does whose link went down and up; the router hears nothing new on its own ports.
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    let tv = core.report_lease_at(TV, "tv", "192.0.2.31").await;
+    let tv = tv["id"].as_str().unwrap().to_string();
+    let hall = core
+        .answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-4"), &hall_ports(&[(TV, 1)]))
+        .await;
+    core.heard_answering().await;
+    let hall_id = reported(&core, "hall-switch").await;
+    core.mock.report(heard(&[(TABLET, 2), (HALL_SWITCH, 4), (TV, 4)]));
+    attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 1 })).await;
+
+    reads_settled().await;
+    hall.replace(&Agent::wired(Kind::Switch, bytes(HALL_SWITCH), "hall-switch", "Example GS-4", &hall_ports(&[(TV, 3)])));
+    // Its switch's table changed, and nothing else tells the router yet.
+    reads_settled().await;
+    attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 1 })).await;
+    core.report_lease_at(TV, "tv", "192.0.2.31").await;
+
+    attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 3 })).await;
+    let (_, switch) = core.get(&format!("/api/v1/infrastructure/{hall_id}")).await;
+    let devices: Vec<&Value> = switch["status"]["ports"].as_array().unwrap().iter().map(|p| &p["device"]).collect();
+    assert_eq!(devices, [&Value::Null, &Value::Null, &json!(tv), &Value::Null]);
+}
+
+#[tokio::test]
+async fn a_device_first_heard_behind_a_trusted_switch_is_at_its_port_within_seconds() {
+    // The e-reader joins the hall switch's port 2 after its last reading: the router hears it on its
+    // own port 4 for the first time.
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    let hall = core
+        .answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-4"), &hall_ports(&[]))
+        .await;
+    core.heard_answering().await;
+    let hall_id = reported(&core, "hall-switch").await;
+    core.mock.report(heard(&[(TABLET, 2), (HALL_SWITCH, 4)]));
+    core.get_until("/api/v1/links", |links| links["items"].as_array().unwrap().len() == 1).await;
+    reads_settled().await;
+
+    hall.replace(&Agent::wired(
+        Kind::Switch,
+        bytes(HALL_SWITCH),
+        "hall-switch",
+        "Example GS-4",
+        &hall_ports(&[(E_READER, 2)]),
+    ));
+    let e_reader = core.report_lease_at(E_READER, "e-reader", "192.0.2.32").await;
+    core.mock.report(heard(&[(TABLET, 2), (HALL_SWITCH, 4), (E_READER, 4)]));
+
+    attached_within_seconds(&core, e_reader["id"].as_str().unwrap(), json!({ "item": hall_id, "port": 2 })).await;
 }

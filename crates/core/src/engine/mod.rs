@@ -215,6 +215,9 @@ pub struct Engine {
     /// Told when the switches and access points may have changed, so they are read again at
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
+    /// Told when someone was heard where a switch or an access point may have just learned them, so
+    /// they are read again once a burst of such news has settled ([`Engine::keep_reading`], #182).
+    read_shortly: tokio::sync::Notify,
     /// The core's files that a factory reset erases, once the core named them ([`Engine::erases`]);
     /// a core that names none, as in a test, only stops to finish one.
     files: std::sync::OnceLock<factory_reset::Files>,
@@ -291,6 +294,7 @@ impl Engine {
             checks: Mutex::new(Checks::new()),
             readings: Mutex::new(Readings::new()),
             read_soon: tokio::sync::Notify::new(),
+            read_shortly: tokio::sync::Notify::new(),
             files: std::sync::OnceLock::new(),
             factory_reset: tokio::sync::watch::channel(false).0,
             restore: tokio::sync::watch::channel(false).0,

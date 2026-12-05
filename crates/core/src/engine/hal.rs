@@ -131,6 +131,8 @@ impl Engine {
                 self.device_connected(&address, now)?;
             }
             changed.extend(before.changes(self.shown()?));
+            // It may have just been plugged into another port of a switch (#182).
+            self.read_if_behind_a_switch(&address);
         }
         if let Some(presence) = observation.presence {
             // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
@@ -155,6 +157,9 @@ impl Engine {
                 self.device_connected(&address, hal.now().await?.now.0)?;
                 changed.extend(before.changes(self.shown()?));
             }
+            if came {
+                self.read_if_behind_a_switch(&address);
+            }
         }
         if let Some(speed) = observation.port_speed {
             changed.extend(self.change_ports(|known| {
@@ -169,9 +174,26 @@ impl Engine {
                 Some(since) => since,
                 None => hal.now().await?.since_boot(),
             };
+            // Who is heard for the first time, or on another port than before: they moved.
+            let before: std::collections::BTreeMap<String, u32> = self
+                .ports()
+                .as_ref()
+                .and_then(|p| p.hearing.as_ref())
+                .map(|h| h.addresses.iter().map(|a| (a.hardware_address.clone(), a.port)).collect())
+                .unwrap_or_default();
+            let news: Vec<String> = heard
+                .addresses
+                .iter()
+                .map(|a| (a.hardware_address.to_ascii_lowercase(), a.port))
+                .filter(|(address, port)| before.get(address) != Some(port))
+                .map(|(address, _)| address)
+                .collect();
             changed.extend(self.change_ports(|known| {
                 known.get_or_insert_with(Ports::default).hearing = Some(Hearing::new(since, heard.addresses));
             })?);
+            for address in news {
+                self.read_if_behind_a_switch(&address);
+            }
         }
         let mut settled = Ok(());
         if let Some(upstream) = observation.upstream {
