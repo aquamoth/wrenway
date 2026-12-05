@@ -4530,6 +4530,24 @@
             "type": "boolean",
             "description": "Whether it is an extender (#174): an access point that joins the network's Wi-Fi in extender\nmode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in\nplace of a trunk port."
           },
+          "infrastructure_subnet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Infrastructure network's subnet, which the appliance's DHCP server hands it an address\nfrom (recommended), or which a fixed address is in. Null until the appliance has picked it.",
+            "example": "192.168.61.0/24"
+          },
+          "infrastructure_vlan": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The Infrastructure network's VLAN, which its management address goes on: the network of the\nswitches and access points the owner trusted. Null until the appliance has picked it.",
+            "example": 99,
+            "minimum": 0
+          },
           "mab": {
             "type": "array",
             "items": {
@@ -4558,8 +4576,8 @@
               "string",
               "null"
             ],
-            "description": "The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its\nLAN subnet.",
-            "example": "192.168.77.1"
+            "description": "The appliance's RADIUS server: its address in the Infrastructure network, or on the LAN while\nthat isn't picked yet. Null until the appliance has picked its LAN subnet.",
+            "example": "192.168.61.1"
           },
           "trunks": {
             "type": "array",
@@ -4586,7 +4604,7 @@
               "format": "int32",
               "minimum": 0
             },
-            "description": "The group VLANs a trunk carries tagged, every access group's."
+            "description": "The VLANs a trunk carries tagged: every access group's group VLAN and the Infrastructure\nnetwork's (`infrastructure_vlan`)."
           }
         }
       },
@@ -4648,13 +4666,12 @@
           "name"
         ],
         "properties": {
-          "group": {
+          "black_hole": {
             "type": [
-              "string",
+              "boolean",
               "null"
             ],
-            "description": "A switch's or an access point's access group, by its id: `untrusted` until someone moves it.\nNothing is adopted in this build, so every switch and access point has one, and the Black hole\n(`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null\nfor the appliance and an inferred switch, which are in none.",
-            "example": "untrusted"
+            "description": "Whether a switch or an access point is in the Black hole: everything it sends is logged and\ndropped, whatever its trust, which it keeps for when it is taken out again. A switch or an\naccess point is in no access group: one trusted is in the Infrastructure network, one nobody\ntrusted yet has Untrusted's rules for its own traffic. Null for the appliance and an inferred\nswitch."
           },
           "kind": {
             "$ref": "#/components/schemas/InfrastructureKind",
@@ -4670,7 +4687,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it and answers its RADIUS requests. It is trusted first,\nthen set up by hand, then checked. The appliance shows it and reports what it can read from it,\nbut never configures it. One nobody trusted yet is read too, but only to place it. Trust goes\noutward from the appliance, one hop at a time: one behind a switch or an access point nobody\ntrusted yet can't be trusted until that one is. Null for the appliance and an inferred switch."
+            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it, answers its RADIUS requests and puts it in the\nInfrastructure network, with an address in its subnet. It is trusted first, then set up by\nhand, then checked. The appliance shows it and reports what it can read from it, but never\nconfigures it. One nobody trusted yet is read too, but only to place it. Trust goes\noutward from the appliance, one hop at a time: one behind a switch or an access point nobody\ntrusted yet can't be trusted until that one is. Null for the appliance and an inferred switch."
           }
         }
       },
@@ -4678,13 +4695,12 @@
         "type": "object",
         "description": "A change to a switch's or an access point's spec, as a client writes it. A field left out stays\nas it is.",
         "properties": {
-          "group": {
+          "black_hole": {
             "type": [
-              "string",
+              "boolean",
               "null"
             ],
-            "description": "The access group to move it to, by its id: `black_hole` sends it to the Black hole, and\n`untrusted` takes it out again.",
-            "example": "black_hole"
+            "description": "`true` sends it to the Black hole: everything it sends is logged and dropped. `false` takes it\nout again, trusted or not as it was. A switch or an access point is in no access group."
           },
           "name": {
             "type": [
@@ -4698,7 +4714,7 @@
               "boolean",
               "null"
             ],
-            "description": "`true` trusts it, which makes it Reported: it is the household's, so the appliance reads it\nover SNMP and answers its RADIUS requests. It needs no check first: the check\n(`POST /infrastructure/{id}/check`) comes after, and confirms the hand setup. `false` stops\ntrusting it."
+            "description": "`true` trusts it, which makes it Reported: it is the household's, so the appliance reads it\nover SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no\ncheck first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand\nsetup. `false` stops trusting it."
           }
         },
         "additionalProperties": false

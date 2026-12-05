@@ -23,7 +23,7 @@ async function drivenBy(testbed: Testbed) {
   return ((await testbed.get('/api/v1/setup')).body as { status: { driven_by: string | null } }).status.driven_by
 }
 
-const nobody = { home: [], visitors: [], untrusted: [] }
+const nobody = { home: [], visitors: [], untrusted: [], infrastructure: [] }
 
 test('the device that saves the password gets internet in Home, the other stays in the setup group, across a restart', async ({ testbed }) => {
   await testbed.start()

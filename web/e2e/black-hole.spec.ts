@@ -86,7 +86,7 @@ test('a switch in the Black hole alone on a box port has the port carry nothing,
   await expect(laptop).toBeVisible()
 
   // Out of the Black hole, the port carries again and the laptop is back in Home.
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { group: 'untrusted' } })).status).toBe(200)
+  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { black_hole: false } })).status).toBe(200)
   await expect.poll(async () => (await reachability(testbed)).black_hole_ports).toEqual([])
   expect(await inHome(testbed)).toContain(LAPTOP)
   expect((await reachability(testbed)).black_hole).toEqual([])
@@ -112,7 +112,7 @@ test('an access point in the Black hole behind a trusted switch has what the swi
   await expect.poll(way).toEqual({ item: hall.id, port: 4 })
   const page = await networkTab(testbed)
 
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { group: 'black_hole' } })).status).toBe(200)
+  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { black_hole: true } })).status).toBe(200)
 
   // Everything the hall switch learned on its port 4 is dropped; the box's port 3 carries the switch.
   await expect.poll(async () => (await reachability(testbed)).black_hole).toEqual(expect.arrayContaining([ATTIC_AP, PHONE]))
@@ -145,7 +145,7 @@ test('an access point in the Black hole behind a trusted switch has what the swi
   expect((await reachability(testbed)).black_hole).toEqual(expect.arrayContaining([ATTIC_AP, PHONE]))
 
   // Out of the Black hole, the phone is back in Home.
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { group: 'untrusted' } })).status).toBe(200)
+  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { black_hole: false } })).status).toBe(200)
   await expect.poll(() => inHome(testbed)).toContain(PHONE)
   expect((await reachability(testbed)).black_hole).toEqual([])
 })

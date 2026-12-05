@@ -113,7 +113,7 @@ pub(super) async fn a_switch_and_an_access_point_heard_online_are_infrastructure
         kinds,
         [("hall-switch", state::InfrastructureKind::Switch), ("attic-ap", state::InfrastructureKind::AccessPoint)]
     );
-    assert!(found.iter().all(|i| i.spec.group == Some(GroupId::untrusted()) && i.spec.trusted == Some(false)));
+    assert!(found.iter().all(|i| i.spec.black_hole == Some(false) && i.spec.trusted == Some(false)));
     assert!(found.iter().all(|i| i.status.first_seen == Some(heard_at) && i.status.online));
     assert_eq!(found[0].status.ip_address.as_deref(), Some("192.0.2.21"));
     assert_eq!(engine.devices().unwrap(), vec![], "a switch or an access point is no device");

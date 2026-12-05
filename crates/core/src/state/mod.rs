@@ -28,7 +28,7 @@ pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
 pub use infrastructure::{
     InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch, ItemPort,
 };
-pub use lan::LanSubnet;
+pub use lan::{InfrastructureNetwork, LanSubnet};
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
@@ -101,6 +101,11 @@ pub struct State {
     /// on every revision holds it, fixed.
     #[serde(default)]
     pub lan: Option<LanSubnet>,
+    /// The Infrastructure network's subnet and VLAN, once the appliance has picked them (see
+    /// [`crate::group_addressing`]): it picks them with the group subnets and VLANs, saves them as
+    /// the state, as it saves the LAN subnet, and keeps them. `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub infrastructure_network: Option<InfrastructureNetwork>,
     /// The appliance's time zone, by its IANA name, such as `America/New_York`: the browser's that
     /// saved the admin password, sent with it without asking. `None` until then, when the appliance
     /// tells the time in UTC (see [`State::time_zone`]). Changing it later waits for the owner's

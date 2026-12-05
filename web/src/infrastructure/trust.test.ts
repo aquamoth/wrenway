@@ -4,7 +4,7 @@ import { waitsFor } from './trust'
 
 const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean | null): Infrastructure => ({
   id,
-  spec: { kind, name: `${id}-name`, group: trusted === null ? null : 'untrusted', trusted },
+  spec: { kind, name: `${id}-name`, black_hole: trusted === null ? null : false, trusted },
   status: { adoptable: false, online: true, ports: [] },
 })
 /** A link from `near` (nearer the router) to `far`. */

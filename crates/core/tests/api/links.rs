@@ -65,7 +65,7 @@ async fn the_router_lists_its_ports_with_their_speeds_and_what_is_on_each() {
 
     assert_eq!(status, 200);
     let switch_id = item(&core.get("/api/v1/infrastructure").await.1, "1")["id"].clone();
-    assert_eq!(router["spec"], json!({ "kind": "appliance", "name": "Router", "group": null, "trusted": null }));
+    assert_eq!(router["spec"], json!({ "kind": "appliance", "name": "Router", "black_hole": null, "trusted": null }));
     assert_eq!(router["status"]["online"], true);
     assert_eq!(
         router["status"]["ports"],
@@ -96,7 +96,7 @@ async fn several_addresses_behind_a_port_are_an_inferred_switch_of_its_own_kind(
     assert_eq!(status, 200);
     assert_eq!(
         inferred["spec"],
-        json!({ "kind": "inferred_switch", "name": "Inferred switch on port 3", "group": null, "trusted": null })
+        json!({ "kind": "inferred_switch", "name": "Inferred switch on port 3", "black_hole": null, "trusted": null })
     );
     assert_eq!(inferred["status"]["ports"], json!([]), "nobody can tell its ports");
     let (status, refusal) =

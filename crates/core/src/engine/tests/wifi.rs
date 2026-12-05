@@ -73,7 +73,7 @@ pub(super) async fn once_the_wifi_is_in_it_stays_with_its_step_and_its_suggestio
     let spec = engine.wifi().unwrap().unwrap().spec;
     let mut live = engine.subscribe();
 
-    let holed = infrastructure_patch(None, Some(GroupId::black_hole()), None);
+    let holed = infrastructure_patch(None, Some(true), None);
     engine.update_infrastructure(&access_point.id, &holed, None).await.unwrap();
 
     let wifi = engine.wifi().unwrap().unwrap();
@@ -83,10 +83,7 @@ pub(super) async fn once_the_wifi_is_in_it_stays_with_its_step_and_its_suggestio
     assert!(heard.contains(&Changed::Wifi(Some(wifi))), "clients hear which access points serve it");
     assert!(!heard.iter().any(|changed| matches!(changed, Changed::Setup(_))), "the steps stay as they were");
 
-    engine
-        .update_infrastructure(&access_point.id, &infrastructure_patch(None, Some(GroupId::untrusted()), None), None)
-        .await
-        .unwrap();
+    engine.update_infrastructure(&access_point.id, &infrastructure_patch(None, Some(false), None), None).await.unwrap();
     assert_eq!(engine.wifi().unwrap().unwrap().spec, spec, "the suggestion is made once");
 }
 

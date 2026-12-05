@@ -14,7 +14,7 @@ export const isSetUpByHand = (item: Infrastructure) => item.spec.kind === 'switc
 
 /** Where a switch or an access point stands, as its status line says it, and whether that is settled (green). */
 export function standing(item: Infrastructure): { text: string; settled: boolean } {
-  if (item.spec.group === 'black_hole') return { text: 'Black hole', settled: false }
+  if (item.spec.black_hole) return { text: 'Black hole', settled: false }
   if (item.spec.trusted) return { text: 'Reported', settled: true }
   return { text: 'Not trusted yet', settled: false }
 }

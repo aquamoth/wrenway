@@ -21,6 +21,11 @@ use serde::{Deserialize, Serialize};
 /// that group's whatever its hardware address: its device gets its address from the group's subnet,
 /// and the group's rules. A tagged frame on any other port reaches nothing, so a device can't tag
 /// itself into another group.
+///
+/// **The Infrastructure network.** The core lists the network of the switches and access points the
+/// owner trusted as a group of its own, `infrastructure`, before Activate too, with its VLAN: it is
+/// no access group, but the HAL handles it as one, and its VLAN is carried on the trunks like a
+/// group VLAN. Before Activate the access groups have no VLAN, so the trunks carry it alone.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Networks {
     // The WAN port, by the number printed on the box (from 1): where the internet comes in, and

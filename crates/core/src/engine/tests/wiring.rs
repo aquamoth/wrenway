@@ -107,19 +107,24 @@ pub(super) async fn when_the_hal_goes_away_nobody_knows_the_wiring() {
 }
 
 #[tokio::test]
-pub(super) async fn from_activate_on_the_port_a_trusted_switch_is_heard_on_carries_the_group_vlans() {
+pub(super) async fn the_port_a_trusted_switch_is_heard_on_carries_the_infrastructure_vlan_and_from_activate_on_the_group_vlans()
+ {
     use super::infrastructure::{infrastructure_patch, with_a_switch};
     let (engine, mock, switch) = with_a_switch().await;
     let trunks = |mock: &MockHal| mock.networks().expect("the networks area").trunks;
+    let vlans =
+        |mock: &MockHal| -> Vec<Option<u16>> { mock.networks().unwrap().groups.iter().map(|g| g.vlan).collect() };
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
     engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
-    assert_eq!(trunks(&mock), Vec::<u32>::new(), "no port carries a group VLAN before Activate");
+    assert_eq!(trunks(&mock), [3]);
+    assert_eq!(vlans(&mock), [None, None, None, None, Some(99)], "the Infrastructure VLAN alone before Activate");
 
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.activate(root()).await.unwrap();
     assert_eq!(trunks(&mock), [3]);
+    assert_eq!(vlans(&mock), [Some(10), Some(20), Some(30), Some(40), Some(99)]);
 
-    let distrusted = infrastructure_patch(None, Some(GroupId::black_hole()), None);
+    let distrusted = infrastructure_patch(None, Some(true), None);
     engine.update_infrastructure(&switch.id, &distrusted, root()).await.unwrap();
     assert_eq!(trunks(&mock), Vec::<u32>::new(), "a switch in the Black hole is no switch the appliance knows");
 }

@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0008_no_owner_set_links.sql"),
     include_str!("migrations/0009_connected_unasked.sql"),
     include_str!("migrations/0010_heard_again_after_forget.sql"),
+    include_str!("migrations/0011_infrastructure_in_no_group.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a

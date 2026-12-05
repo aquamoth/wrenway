@@ -1,33 +1,41 @@
 use wrenway_hal::{GroupNetwork, Networks};
 
 use super::wan_port;
-use crate::{observations::PortLeases, state::State, wiring::Wiring};
+use crate::{
+    observations::PortLeases,
+    state::{GroupId, LanSubnet, State},
+    wiring::Wiring,
+};
 
 /// The networks area: the WAN port, the one set by hand or else the one the WAN pick chose; the
 /// LAN subnet the appliance picked, with its own address in it, the subnet's first; each access
-/// group's group subnet, with the appliance on its first address too, and its group VLAN, before
-/// Activate as well (no device is served from one until then, see [`super::dhcp`]); and, from
-/// Activate on, the trunks: the box's ports with a switch or an access point the appliance knows
-/// (reported) behind them ([`Wiring::trunks`]), which carry every group VLAN tagged. Before Activate
-/// no port carries one, so a tagged device can't leave the setup group. The engine picks the
-/// subnets before it hands the HAL anything; until then the LAN fields are empty and there are no
-/// groups.
+/// group's group subnet, with the appliance on its first address too, before Activate as well (no
+/// device is served from one until then, see [`super::dhcp`]), and its group VLAN from Activate on;
+/// then the Infrastructure network (#179, [`GroupId::infrastructure`]), its subnet with the appliance
+/// on its first address and its VLAN, before Activate too; and the trunks: the box's ports with a
+/// switch or an access point the appliance knows (reported) behind them ([`Wiring::trunks`]), which
+/// carry every VLAN the area names tagged. So before Activate they carry the Infrastructure VLAN
+/// alone, which keeps a trusted switch reachable once its management is on it, and a tagged device
+/// can't leave the setup group: a frame on the Infrastructure VLAN gets the Infrastructure network's
+/// rules, which reach nothing but the appliance. The engine picks the subnets before it hands the
+/// HAL anything; until then the LAN fields are empty and there are no groups.
 pub fn networks(state: &State, leases: &PortLeases, wiring: &Wiring) -> Networks {
     let (lan_address, lan_prefix) = state.lan.map(|lan| (lan.address().to_string(), lan.prefix)).unwrap_or_default();
+    let network = |id: GroupId, subnet: LanSubnet, vlan: Option<u16>| GroupNetwork {
+        id: id.0,
+        address: subnet.address().to_string(),
+        prefix: subnet.prefix,
+        vlan,
+    };
     let groups = super::groups(state, None)
         .into_iter()
         .filter_map(|group| {
-            let subnet = group.spec.subnet?;
-            Some(GroupNetwork {
-                id: group.id.0,
-                address: subnet.address().to_string(),
-                prefix: subnet.prefix,
-                vlan: group.spec.vlan,
-            })
+            let vlan = group.spec.vlan.filter(|_| state.activated);
+            Some(network(group.id, group.spec.subnet?, vlan))
         })
+        .chain(state.infrastructure_network.map(|i| network(GroupId::infrastructure(), i.subnet, Some(i.vlan))))
         .collect();
-    let trunks = if state.activated { wiring.trunks.clone() } else { Vec::new() };
-    Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix, groups, trunks }
+    Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix, groups, trunks: wiring.trunks.clone() }
 }
 
 #[cfg(test)]
@@ -85,8 +93,8 @@ mod tests {
     }
 
     #[test]
-    fn each_group_with_a_subnet_is_there_with_the_appliance_on_its_first_address_and_its_vlan_before_activate_too() {
-        let mut state = State { lan: Some(LanSubnet::slash_24(192, 168, 37)), ..State::default() };
+    fn each_group_with_a_subnet_is_there_with_the_appliance_on_its_first_address_and_its_vlan_from_activate_on() {
+        let mut state = State { lan: Some(LanSubnet::slash_24(192, 168, 37)), activated: true, ..State::default() };
         let home = GroupSpec {
             subnet: Some(LanSubnet::slash_24(192, 168, 42)),
             vlan: Some(10),
@@ -129,11 +137,52 @@ mod tests {
     }
 
     #[test]
-    fn from_activate_on_the_port_to_a_reported_switch_carries_the_group_vlans_and_none_before() {
+    fn the_port_to_a_reported_switch_is_a_trunk_before_activate_and_after() {
         let before = State::default();
         let after = State { activated: true, ..State::default() };
 
-        assert_eq!(networks(&before, &modem_on(2), &a_reported_switch_on_port_3()).trunks, Vec::<u32>::new());
+        assert_eq!(networks(&before, &modem_on(2), &a_reported_switch_on_port_3()).trunks, [3]);
         assert_eq!(networks(&after, &modem_on(2), &a_reported_switch_on_port_3()).trunks, [3]);
+    }
+
+    #[test]
+    fn before_activate_a_group_has_its_subnet_but_no_vlan_so_no_port_carries_one() {
+        let mut state = State { lan: Some(LanSubnet::slash_24(192, 168, 37)), ..State::default() };
+        let home = GroupSpec {
+            subnet: Some(LanSubnet::slash_24(192, 168, 42)),
+            vlan: Some(10),
+            ..GroupId::home().default_spec().unwrap()
+        };
+        state.groups.insert(GroupId::home(), home);
+
+        let area = networks(&state, &modem_on(2), &Wiring::default());
+
+        assert_eq!(
+            area.groups,
+            [GroupNetwork { id: "home".into(), address: "192.168.42.1".into(), prefix: 24, vlan: None }]
+        );
+    }
+
+    #[test]
+    fn the_infrastructure_network_is_there_with_its_vlan_before_activate_and_after() {
+        for activated in [false, true] {
+            let subnet = LanSubnet::slash_24(192, 168, 61);
+            let state = State {
+                lan: Some(LanSubnet::slash_24(192, 168, 37)),
+                infrastructure_network: Some(crate::state::InfrastructureNetwork { subnet, vlan: 99 }),
+                activated,
+                ..State::default()
+            };
+
+            let area = networks(&state, &modem_on(2), &Wiring::default());
+
+            let infrastructure = GroupNetwork {
+                id: "infrastructure".into(),
+                address: "192.168.61.1".into(),
+                prefix: 24,
+                vlan: Some(99),
+            };
+            assert_eq!(area.groups, [infrastructure], "{activated}");
+        }
     }
 }

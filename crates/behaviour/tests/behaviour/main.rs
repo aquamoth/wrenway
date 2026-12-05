@@ -14,6 +14,7 @@ mod first_boot;
 mod group_subnets;
 mod group_vlans;
 mod hearing;
+mod infrastructure_network;
 mod internet_off;
 mod live;
 mod moves;

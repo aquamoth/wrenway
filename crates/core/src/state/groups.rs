@@ -58,6 +58,14 @@ impl GroupId {
         GroupId("recovery".into())
     }
 
+    /// The Infrastructure network, as the HAL is handed it: the switches and access points the owner
+    /// trusted, with a subnet and a VLAN of their own ([`crate::state::State::infrastructure_network`]).
+    /// It is no access group: no group of [`GroupId::built_in`], and nobody can place a device in
+    /// it. Like the setup group it exists only in what the HAL is handed (see `derive::reachability`).
+    pub fn infrastructure() -> Self {
+        GroupId("infrastructure".into())
+    }
+
     /// The access groups every appliance has from the start, in the order they are offered. So
     /// far they are the only ones; groups that owners create join them later.
     pub fn built_in() -> [GroupId; 4] {

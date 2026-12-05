@@ -1,8 +1,8 @@
 // A switch's or access point's hand-setup steps for its ports as sentences (plain logic): what the
 // router's plan has it set to (`status.hand_setup`), port by role. Before its ports by role are known
 // (not trusted yet, so not read, #158), the plan has none, and the steps say the rule the roles follow
-// instead. The address, SNMP, the RADIUS server's step, with the secret to copy, and RADIUS
-// Disconnect's are drawn by HandSetupSteps.
+// instead; and the management address's step. SNMP, the RADIUS server's step, with the secret to
+// copy, and RADIUS Disconnect's are drawn by HandSetupSteps.
 import type { Infrastructure } from '../api/client'
 
 /** Numbers as people list them: "1", "1 and 3", "1, 3 and 5". */
@@ -50,4 +50,18 @@ export function portSteps(item: Infrastructure): string[] {
   if (setup.untagged.length) lines.push(`${ports(setup.untagged)}: the LAN untagged, no MAC authentication.`)
   if (setup.disabled.length) lines.push(`${ports(setup.disabled)}: disabled.`)
   return lines
+}
+
+/**
+ * The step for its management address: on the Infrastructure network's VLAN (#179), left on DHCP,
+ * which is recommended, so the router hands it an address in that network's subnet and keeps track of
+ * it. Set last, since it moves the switch or access point off the LAN. While the router hasn't picked
+ * the Infrastructure network yet, only DHCP.
+ */
+export function addressStep(item: Infrastructure): string {
+  const setup = item.status.hand_setup
+  if (setup?.infrastructure_vlan == null) return 'Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.'
+  const what = item.spec.kind === 'access_point' ? 'access point' : 'switch'
+  const subnet = setup.infrastructure_subnet ? ` (${setup.infrastructure_subnet})` : ''
+  return `Management VLAN: ${setup.infrastructure_vlan}, the Infrastructure network${subnet}. Leave the ${what}'s address on DHCP (recommended): the router hands it one there and keeps track of it. A fixed address in that subnet works too. Set this last: the ${what} moves off the LAN.`
 }

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Area: RADIUS. The appliance's RADIUS server, which answers the MAC authentication (MAB) of the
-/// switches and access points it knows, so that each device lands on its access group's VLAN
+/// switches and access points it knows (from the LAN untagged or the Infrastructure network's VLAN,
+/// whichever their management address is on), so that each device lands on its access group's VLAN
 /// wherever it is plugged in: the clients allowed to ask, the secret they share with the appliance,
 /// and the VLAN for each hardware address.
 ///

@@ -1,12 +1,14 @@
 // A switch's or access point's hand-setup steps (#151, #158): what the router's plan has it set to,
-// which the owner sets by hand on its own settings page. First its address, left on DHCP (the router
-// hands it one and follows it, since its lease moves it: `record_lease`) or fixed, and SNMP, which the
-// router's check reads it by; then its ports by role (`status.hand_setup`, worked out from its links:
-// ports with a link are trunks, the LAN untagged and every group VLAN tagged; ports with an inferred
-// switch behind stay on the LAN untagged; every other port gets MAC authentication (MAB) against the
-// router, and an access point's Wi-Fi a VLAN per client from RADIUS), or the rule they follow while
-// they aren't known, before it is trusted; then the router as the RADIUS server, with the secret to
-// copy (the copy icon, as the Wi-Fi password has), and RADIUS Disconnect turned on.
+// which the owner sets by hand on its own settings page. First SNMP, which the router's check reads it
+// by; then its ports by role (`status.hand_setup`, worked out from its links: ports with a link are
+// trunks, the LAN untagged and every group VLAN and the Infrastructure VLAN tagged; ports with an
+// inferred switch behind stay on the LAN untagged; every other port gets MAC
+// authentication (MAB) against the router, and an access point's Wi-Fi a VLAN per client from
+// RADIUS), or the rule they follow while they aren't known, before it is trusted; then the router as the RADIUS server, with the secret to
+// copy (the copy icon, as the Wi-Fi password has), and RADIUS Disconnect turned on; last its
+// management address, on the Infrastructure network's VLAN (#179), left on DHCP, recommended (the
+// router hands it one and follows it, since its lease moves it: `record_lease`), or fixed. Last, since
+// it moves it off the LAN once its way up carries that VLAN.
 //
 // Trust comes first, then these steps, then the check that confirms them (#170): until that check
 // has passed, the item's own sheet lists them (HandSetupSteps); after, a row opens them in a sheet
@@ -18,7 +20,7 @@ import { BottomSheet } from '../ui/BottomSheet'
 import { CopyButton } from '../ui/CopyButton'
 import { cx } from '../ui/cx'
 import type { SheetProps } from '../ui/sheets'
-import { portSteps } from './handSetup'
+import { addressStep, portSteps } from './handSetup'
 
 export function HandSetupSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
@@ -39,7 +41,6 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
   const setup = item.status.hand_setup
   return (
     <ol aria-label="Hand-setup steps" className={cx('list-decimal space-y-3 pl-5 marker:text-slate-400', className)}>
-      <li>Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.</li>
       <li>
         Turn on SNMP v2c, read-only, with the community <code className="font-mono">public</code>.
       </li>
@@ -55,6 +56,7 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
           <li>RADIUS Disconnect (dynamic authorization) on, from the router, port {setup.disconnect_port}.</li>
         </>
       )}
+      <li>{addressStep(item)}</li>
     </ol>
   )
 }

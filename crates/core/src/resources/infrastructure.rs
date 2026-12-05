@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::state::{self, DeviceId, GroupId, InfrastructureId, InfrastructureKind};
+use crate::state::{self, DeviceId, InfrastructureId, InfrastructureKind};
 
 /// An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
 /// switch or an access point found, or an inferred switch the appliance works out from what it
@@ -25,16 +25,17 @@ pub struct Spec {
     /// behind.
     #[schema(example = "Hall switch")]
     pub name: String,
-    /// A switch's or an access point's access group, by its id: `untrusted` until someone moves it.
-    /// Nothing is adopted in this build, so every switch and access point has one, and the Black hole
-    /// (`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null
-    /// for the appliance and an inferred switch, which are in none.
-    #[schema(value_type = Option<String>, example = "untrusted")]
-    pub group: Option<GroupId>,
+    /// Whether a switch or an access point is in the Black hole: everything it sends is logged and
+    /// dropped, whatever its trust, which it keeps for when it is taken out again. A switch or an
+    /// access point is in no access group: one trusted is in the Infrastructure network, one nobody
+    /// trusted yet has Untrusted's rules for its own traffic. Null for the appliance and an inferred
+    /// switch.
+    pub black_hole: Option<bool>,
     /// Whether a switch or an access point is trusted, and so Reported: the household's, so the
-    /// appliance relies on what it reads from it and answers its RADIUS requests. It is trusted first,
-    /// then set up by hand, then checked. The appliance shows it and reports what it can read from it,
-    /// but never configures it. One nobody trusted yet is read too, but only to place it. Trust goes
+    /// appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
+    /// Infrastructure network, with an address in its subnet. It is trusted first, then set up by
+    /// hand, then checked. The appliance shows it and reports what it can read from it, but never
+    /// configures it. One nobody trusted yet is read too, but only to place it. Trust goes
     /// outward from the appliance, one hop at a time: one behind a switch or an access point nobody
     /// trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
     pub trusted: Option<bool>,
@@ -42,7 +43,7 @@ pub struct Spec {
 
 impl From<state::InfrastructureSpec> for Spec {
     fn from(spec: state::InfrastructureSpec) -> Self {
-        Spec { kind: spec.kind, name: spec.name, group: Some(spec.group), trusted: Some(spec.trusted) }
+        Spec { kind: spec.kind, name: spec.name, black_hole: Some(spec.black_hole), trusted: Some(spec.trusted) }
     }
 }
 
@@ -120,7 +121,8 @@ pub struct Port {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PortRole {
-    /// A trunk: the LAN untagged, every group VLAN tagged, no MAC authentication. On a port with a link
+    /// A trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged, no MAC
+    /// authentication. On a port with a link
     /// to the appliance, another switch or an access point.
     Trunk,
     /// MAC authentication (MAB) against the appliance's RADIUS server, which puts the device on its
@@ -142,8 +144,17 @@ pub enum PortRole {
 pub struct HandSetup {
     /// The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged.
     pub trunks: Vec<u32>,
-    /// The group VLANs a trunk carries tagged, every access group's.
+    /// The VLANs a trunk carries tagged: every access group's group VLAN and the Infrastructure
+    /// network's (`infrastructure_vlan`).
     pub vlans: Vec<u16>,
+    /// The Infrastructure network's VLAN, which its management address goes on: the network of the
+    /// switches and access points the owner trusted. Null until the appliance has picked it.
+    #[schema(example = 99)]
+    pub infrastructure_vlan: Option<u16>,
+    /// The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
+    /// from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+    #[schema(example = "192.168.61.0/24")]
+    pub infrastructure_subnet: Option<String>,
     /// The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
     /// them takes a VLAN per client from RADIUS.
     pub mab: Vec<u32>,
@@ -151,9 +162,9 @@ pub struct HandSetup {
     pub untagged: Vec<u32>,
     /// The ports to disable: a switch or an access point in the Black hole is behind (#180).
     pub disabled: Vec<u32>,
-    /// The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its
-    /// LAN subnet.
-    #[schema(example = "192.168.77.1")]
+    /// The appliance's RADIUS server: its address in the Infrastructure network, or on the LAN while
+    /// that isn't picked yet. Null until the appliance has picked its LAN subnet.
+    #[schema(example = "192.168.61.1")]
     pub radius_server: Option<String>,
     /// The port the RADIUS server answers on (UDP).
     #[schema(example = 1812)]

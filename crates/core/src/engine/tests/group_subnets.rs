@@ -26,7 +26,11 @@ pub(super) async fn the_first_hal_is_handed_a_subnet_for_every_group_beside_the_
     let lan = lan(&mock);
     let networks = group_networks(&mock);
     let ids: Vec<&str> = networks.iter().map(|g| g.id.as_str()).collect();
-    assert_eq!(ids, ["home", "visitors", "untrusted", "black_hole"]);
+    assert_eq!(
+        ids,
+        ["home", "visitors", "untrusted", "black_hole", "infrastructure"],
+        "and the Infrastructure network"
+    );
     for group in &networks {
         let address: std::net::Ipv4Addr = group.address.parse().unwrap();
         assert!(!lan.contains(address), "{} is in the LAN subnet", group.address);
@@ -35,15 +39,18 @@ pub(super) async fn the_first_hal_is_handed_a_subnet_for_every_group_beside_the_
     let groups = engine.groups().unwrap();
     let vlans: Vec<Option<u16>> = groups.iter().map(|g| g.spec.vlan).collect();
     assert_eq!(vlans, [Some(10), Some(20), Some(30), Some(40)]);
+    assert!(networks[..4].iter().all(|g| g.vlan.is_none()), "no group VLAN at the HAL before Activate");
+    assert_eq!(networks[4].vlan, Some(99), "the Infrastructure network's VLAN is there already");
     let subnets: Vec<String> = groups.iter().map(|g| g.spec.subnet.unwrap().address().to_string()).collect();
-    assert_eq!(subnets, networks.iter().map(|g| g.address.clone()).collect::<Vec<_>>(), "in the store as handed");
+    assert_eq!(subnets, networks[..4].iter().map(|g| g.address.clone()).collect::<Vec<_>>(), "in the store as handed");
 }
 
 #[tokio::test]
 pub(super) async fn before_activate_every_device_stays_on_the_lan_subnet_and_from_activate_on_each_is_in_its_groups() {
     let (engine, mock) = engine_with_password().await;
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
-    assert_eq!(mock.dhcp().unwrap().groups, vec![], "nobody is served from a group subnet yet");
+    let infrastructure = vec![wrenway_hal::DhcpGroup { id: "infrastructure".into(), devices: vec![] }];
+    assert_eq!(mock.dhcp().unwrap().groups, infrastructure, "nobody is served from a group subnet yet");
 
     engine.activate(root_on_the_web()).await.unwrap();
 
@@ -100,7 +107,11 @@ pub(super) async fn a_store_from_before_group_subnets_gets_them_and_a_rollback_t
     engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
     engine.roll_back(RevisionId(2), root_on_the_web(), None).await.unwrap();
 
-    assert_eq!(picked.len(), 4, "every group has its subnet again, with no new revision");
+    assert_eq!(
+        picked.len(),
+        5,
+        "every group and the Infrastructure network has its subnet again, with no new revision"
+    );
     assert_eq!(summaries(&engine).len(), 4, "Activate, revision 2, the move and the rollback");
     assert_eq!(group_networks(&later), picked, "the rollback kept them");
     assert!(engine.groups().unwrap().iter().all(|g| g.spec.vlan.is_some()));

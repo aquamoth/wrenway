@@ -103,7 +103,7 @@ async fn the_wifi_and_its_step_stay_once_its_access_point_goes_to_the_black_hole
     let path = trusted_access_point(&mut core).await;
     let before = core.get("/api/v1/wifi").await.1;
 
-    core.patch(&path, json!({ "spec": { "group": "black_hole" } })).await;
+    core.patch(&path, json!({ "spec": { "black_hole": true } })).await;
 
     let (_, wifi) = core.get("/api/v1/wifi").await;
     assert_eq!((&wifi["spec"], &wifi["status"]["access_points"]), (&before["spec"], &json!([])));

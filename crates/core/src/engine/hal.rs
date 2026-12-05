@@ -369,8 +369,9 @@ impl Engine {
         Ok(shown(&before).changes(shown(&after)))
     }
 
-    /// Runs the LAN subnet pick ([`lan_pick::pick`]) and then the group addressing
-    /// ([`group_addressing::pick`]) on what the ports see upstream now, picks the RADIUS secret
+    /// Runs the LAN subnet pick ([`lan_pick::pick`]), then the group addressing
+    /// ([`group_addressing::pick`]) and the Infrastructure network's ([`group_addressing::infrastructure`])
+    /// on what the ports see upstream now, picks the RADIUS secret
     /// ([`radius::secret`]) once, and saves whatever is new: at first start, before Activate when
     /// an upstream lease landed in a subnet, and once for every access group that has no subnet or
     /// VLAN yet (every group of a store from before group subnets). It is saved as the state, not
@@ -383,7 +384,9 @@ impl Engine {
         let before = store.state()?;
         let mut state = before.clone();
         let leases = self.ports().as_ref().map(|p| p.leases.clone()).unwrap_or_default();
-        let groups: Vec<state::LanSubnet> = state.groups.values().filter_map(|g| g.subnet).collect();
+        let infrastructure = state.infrastructure_network.map(|i| i.subnet);
+        let groups: Vec<state::LanSubnet> =
+            state.groups.values().filter_map(|g| g.subnet).chain(infrastructure).collect();
         let lan = lan_pick::pick(state.lan, &leases, state.activated, &groups, random::below);
         match state.lan {
             Some(before) if before == lan => {}
@@ -395,6 +398,15 @@ impl Engine {
         state.lan = Some(lan);
         let picked = group_addressing::pick(&state, &leases, random::below);
         group_addressing::apply(&mut state, &picked);
+        let infrastructure = group_addressing::infrastructure(&state, &leases, random::below);
+        if let Some(network) = infrastructure.filter(|n| Some(*n) != before.infrastructure_network) {
+            tracing::info!(
+                "the Infrastructure network has the subnet {} and the VLAN {}",
+                network.subnet,
+                network.vlan
+            );
+        }
+        state.infrastructure_network = infrastructure.or(state.infrastructure_network);
         if state.radius_secret.is_none() {
             tracing::info!("the RADIUS secret is picked");
             state.radius_secret = Some(radius::secret(random::below));

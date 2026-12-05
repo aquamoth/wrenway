@@ -51,7 +51,7 @@ fn routed(core: &TestCore) -> Vec<(String, Vec<String>)> {
 }
 
 fn in_group(group: &str) -> Vec<(String, Vec<String>)> {
-    ["home", "visitors", "untrusted"]
+    ["home", "visitors", "untrusted", "infrastructure"]
         .iter()
         .map(|id| (id.to_string(), if *id == group { vec![TABLET.to_string()] } else { vec![] }))
         .collect()

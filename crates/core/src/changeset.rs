@@ -264,7 +264,7 @@ impl Operation {
                 }
                 let seen = known_infrastructure(state, context, id)?;
                 let current = derive::infrastructure_spec(state, seen);
-                let spec = patch.apply_to(&current, &state.group_ids())?;
+                let spec = patch.apply_to(&current)?;
                 // A name given to one still on its default spec is saved, as a device's is, so that it
                 // stays when it names itself otherwise.
                 let named = patch.name.is_some() && !state.infrastructure.contains_key(id);
@@ -279,7 +279,7 @@ impl Operation {
                         return Err(behind_untrusted(&spec, &derive::infrastructure_spec(state, blocker)));
                     }
                 }
-                let summary = spec.summary_since(&current, &group_name(state, &spec.group));
+                let summary = spec.summary_since(&current, &group_name(state, &GroupId::black_hole()));
                 after.infrastructure.insert(id.clone(), spec.intent());
                 // The first access point trusted, out of the Black hole, gives the appliance Wi-Fi to
                 // configure: it comes in with a suggestion, saved once, so every client shows the same.

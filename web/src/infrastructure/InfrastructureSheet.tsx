@@ -75,11 +75,11 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   const what = item.spec.kind === 'access_point' ? 'access point' : 'switch'
   // Its hand setup is confirmed once a check has passed since it was trusted.
   const confirmed = !!item.spec.trusted && item.status.check === 'passed'
-  const holed = item.spec.group === 'black_hole'
+  const holed = item.spec.black_hole === true
 
   let actions: Action[] = holed
-    ? [{ label: 'Done', primary: true, leaves: true }, { label: 'Take it out of the Black hole', onClick: () => change(item, { group: 'untrusted' }) }]
-    : [{ label: 'Move to the Black hole', onClick: () => change(item, { group: 'black_hole' }) }]
+    ? [{ label: 'Done', primary: true, leaves: true }, { label: 'Take it out of the Black hole', onClick: () => change(item, { black_hole: false }) }]
+    : [{ label: 'Move to the Black hole', onClick: () => change(item, { black_hole: true }) }]
   actions = [...actions, { label: `Forget this ${what}`, local: true, onClick: () => setForgetting(true) }]
   // Out of the Black hole, Trust and Check settings, pinned above the rest.
   const bar = holed ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />

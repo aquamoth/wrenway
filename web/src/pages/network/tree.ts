@@ -109,7 +109,7 @@ export function shows(filter: Filter, device: Device): boolean {
 
 /** Why a switch or an access point is apart (`Node.apart`): in the Black hole, or nobody trusted it yet. */
 export function apartIn(item: Infrastructure): Node['apart'] {
-  if (item.spec.group === 'black_hole') return 'black_hole'
+  if (item.spec.black_hole) return 'black_hole'
   return item.spec.trusted === false ? 'untrusted' : undefined
 }
 

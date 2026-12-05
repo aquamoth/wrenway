@@ -83,7 +83,7 @@ async function middle(locator: ReturnType<Page['locator']>) {
 async function trustFound(testbed: Testbed, trust: string[], blackHole: string[] = []) {
   for (const name of [...trust, ...blackHole]) {
     const found = await testbed.found(name)
-    const spec = trust.includes(name) ? { trusted: true } : { trusted: true, group: 'black_hole' }
+    const spec = trust.includes(name) ? { trusted: true } : { trusted: true, black_hole: true }
     expect((await testbed.request('PATCH', `/api/v1/infrastructure/${found.id}`, { spec })).status).toBe(200)
     if (trust.includes(name)) expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
   }
@@ -691,7 +691,7 @@ test('a Wi-Fi extender hangs off the access point whose Wi-Fi it joined, on a Wi
   await sheet.getByRole('button', { name: 'Hand-setup steps' }).click()
   const steps = page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem')
   await expect(steps.filter({ hasText: 'Extender mode' })).toHaveText(
-    "Extender mode: join the network's Wi-Fi as its uplink, with the LAN untagged (VLAN 1) and VLANs 10, 20, 30 and 40 tagged carried over it.",
+    "Extender mode: join the network's Wi-Fi as its uplink, with the LAN untagged (VLAN 1) and VLANs 10, 20, 30, 40 and 99 tagged carried over it.",
   )
   await expect(steps.filter({ hasText: 'trunk' })).toHaveCount(0)
   await page.keyboard.press('Escape')
