@@ -2378,8 +2378,9 @@ export interface components {
             /**
              * @description Why it is risky, one warning per reason: it may cut the caller's own management access
              *     (`cuts_your_management_access`), it moves the caller's own device to another access group
-             *     (`moves_your_device`), it changes the WAN (`wan`), or it changes an access group's management
-             *     access (`management_access`). Empty when it is not risky.
+             *     (`moves_your_device`), it changes the WAN (`wan`), it changes an access group's management
+             *     access (`management_access`) or the VLAN ID of one with it (`group_vlan`), or it moves a switch or
+             *     an access point into the Black hole (`black_hole_infrastructure`). Empty when it is not risky.
              */
             warnings: components["schemas"]["Warning"][];
         };

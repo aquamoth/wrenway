@@ -356,10 +356,15 @@ async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_changeset_previ
     assert_eq!(diff.as_array().unwrap().len(), 1);
     assert_eq!((&diff[0]["resource"], &diff[0]["id"]), (&json!("infrastructure"), &json!(id)));
     assert_eq!(diff[0]["after"]["spec"]["black_hole"], true);
+    // It cuts off everything behind it, perhaps the caller too: a risky change (#181).
+    assert_eq!(preview["status"]["risky"], true);
+    assert_eq!(preview["status"]["warnings"][0]["code"], "black_hole_infrastructure");
     assert_eq!(core.get(&path).await.1, switch, "a preview changes nothing");
 
     let (status, applied) = core.post("/api/v1/changesets", json!({ "spec": preview["spec"] })).await;
     assert_eq!(status, 201, "{applied}");
+    let window = applied["status"]["pending"]["id"].clone();
+    assert_eq!(core.get("/api/v1/changesets/pending").await.1["id"], window, "pending in the confirm window");
     assert_eq!(core.get(&path).await.1["spec"]["black_hole"], true);
     assert_eq!(core.mock.reachability().unwrap().black_hole, ["02:00:00:00:00:21"]);
 
@@ -375,6 +380,24 @@ async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_changeset_previ
             "Activated"
         ]
     );
+}
+
+#[tokio::test]
+async fn moving_a_switch_into_the_black_hole_opens_the_confirm_window_and_taking_it_out_does_not() {
+    let mut core = TestCore::activated().await;
+    let (_, path) = found_switch(&mut core).await;
+
+    let (status, _) = core.patch(&path, json!({ "spec": { "black_hole": true } })).await;
+    assert_eq!(status, 200);
+    let (status, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(status, 200, "{window}");
+    assert_eq!(core.mock.reachability().unwrap().black_hole, ["02:00:00:00:00:21"], "applied at once");
+    let (status, _) = core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+    assert_eq!(status, 204);
+
+    let (status, _) = core.patch(&path, json!({ "spec": { "black_hole": false } })).await;
+    assert_eq!(status, 200);
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404, "nothing pending");
 }
 
 #[tokio::test]

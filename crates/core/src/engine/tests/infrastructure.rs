@@ -448,6 +448,50 @@ pub(super) async fn once_the_port_to_it_is_disabled_the_anomaly_clears_and_the_b
 }
 
 #[tokio::test]
+pub(super) async fn moving_a_switch_into_the_black_hole_opens_the_confirm_window_and_it_reverts_by_itself_unless_confirmed()
+ {
+    let (engine, mock, switch, _) = an_access_point_behind_a_switch().await;
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-07T12:00:00Z").await;
+
+    let holed = infrastructure_patch(None, Some(true), None);
+    engine.update_infrastructure(&switch.id, &holed, root()).await.unwrap();
+
+    // Applied at once, and pending.
+    let window = engine.confirm_window().unwrap().expect("the confirm window is open");
+    assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:01:30Z"));
+    assert_eq!(black_hole(&mock).1, [3], "it cuts off its port at once");
+    assert!(engine.readings().held.contains_key(&switch.id), "held where it was");
+
+    // Nobody confirms it: it reverts, and what the router held for it goes.
+    clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
+    assert_eq!(engine.confirm_window().unwrap(), None);
+    assert_eq!(engine.infrastructure_item(&switch.id).unwrap().spec.black_hole, Some(false));
+    assert_eq!(black_hole(&mock), (vec![], vec![]));
+    assert!(engine.readings().held.is_empty());
+    assert!(summaries(&engine).last().unwrap().ends_with("nobody confirmed it"));
+}
+
+#[tokio::test]
+pub(super) async fn confirmed_a_switch_stays_in_the_black_hole_and_taking_it_out_needs_no_confirm() {
+    let (engine, mock, switch, _) = an_access_point_behind_a_switch().await;
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-07T12:00:00Z").await;
+    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, Some(true), None), root()).await.unwrap();
+    let window = engine.confirm_window().unwrap().unwrap();
+
+    engine.confirm(window.id, root()).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-07T12:05:00Z").await;
+    assert_eq!(black_hole(&mock).1, [3], "it stays");
+
+    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, Some(false), None), root()).await.unwrap();
+    assert_eq!(engine.confirm_window().unwrap(), None, "out of the Black hole cuts nobody off");
+    assert_eq!(black_hole(&mock), (vec![], vec![]));
+}
+
+#[tokio::test]
 pub(super) async fn a_switch_in_the_black_hole_alone_on_a_box_port_has_the_port_carry_nothing() {
     let (engine, mock, switch, _) = an_access_point_behind_a_switch().await;
     engine.save_password(PASSWORD, None, None).await.unwrap();

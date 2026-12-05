@@ -7,7 +7,7 @@
 //! [`Engine::make`] says.
 //!
 //! **The confirm window.** A risky change (the rules decide which: a rollback, the WAN, a group's
-//! management access) is applied at once and stays pending for [`CONFIRM_WITHIN`], by the HAL's
+//! management access, a switch or an access point moved into the Black hole) is applied at once and stays pending for [`CONFIRM_WITHIN`], by the HAL's
 //! clock. The client that made it confirms it ([`Engine::confirm`]) once it reaches the appliance
 //! under the new state; otherwise it reverts, and the revert is a revision of its own. Every change
 //! made while the window is open joins it, risky or not, and restarts the 90 seconds: the changes
