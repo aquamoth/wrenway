@@ -26,7 +26,7 @@ const outlined = (page: Page) => item(page, 'hall-switch').locator(`circle[strok
 /** The lines drawn orange: those leaving a port with an open anomaly. */
 const orangeCables = (page: Page) => page.locator(`svg line[stroke="${ORANGE}"]`)
 
-type Switch = { id: string; spec: { name: string }; status: { hand_setup: { radius_server: string; radius_secret: string; vlans: number[] } } }
+type Switch = { id: string; spec: { name: string }; status: { hand_setup: { radius_server: string; radius_secret: string; vlans: number[]; infrastructure_subnet: string } } }
 
 /** Checks the hall switch again, which has the router read every reported switch again at once. */
 async function readAgain(testbed: Testbed, hall: Switch) {
@@ -69,22 +69,24 @@ async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise
 
 test('a reported switch’s sheet holds its hand-setup steps, with the router’s address and the RADIUS secret', async ({ testbed }) => {
   const { page, hall } = await household(testbed)
-  const { radius_server, radius_secret, vlans } = hall.status.hand_setup
+  const { radius_server, radius_secret, vlans, infrastructure_subnet } = hall.status.hand_setup
 
   await tap(page, 'hall-switch')
   await page.getByRole('dialog', { name: 'hall-switch' }).getByRole('button', { name: 'Hand-setup steps' }).click()
 
   const steps = page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem')
   await expect(steps).toHaveText([
-    'Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.',
     'Turn on SNMP v2c, read-only, with the community public.',
     `Port 8: trunk. The LAN untagged (VLAN 1), VLANs ${vlans.slice(0, -1).join(', ')} and ${vlans.at(-1)} tagged.`,
     'Ports 1, 3, 4, 5, 6 and 7: MAC authentication (MAB) against the router.',
     'Port 2: the LAN untagged, no MAC authentication.',
     new RegExp(`^RADIUS server: ${radius_server.replaceAll('.', '\\.')}, port 1812, with this secret:${radius_secret}`),
     'RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
+    `Management VLAN: 99, the Infrastructure network (${infrastructure_subnet}). Leave the switch's address on DHCP (recommended): the router hands it one there and keeps track of it. A fixed address in that subnet works too. Set this last: the switch moves off the LAN.`,
   ])
   expect(radius_secret).toMatch(/^[a-z0-9]{24}$/)
+  // The router answers RADIUS at its address in the Infrastructure network, whose VLAN the trunk carries.
+  expect([radius_server.replace(/\.1$/, '.0/24'), vlans.at(-1)]).toEqual([infrastructure_subnet, 99])
 })
 
 /** The desktop leaves the network and comes back where it was, on the hall switch's port 1: it connects again. */

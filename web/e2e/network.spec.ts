@@ -82,7 +82,7 @@ async function middle(locator: ReturnType<Page['locator']>) {
 async function trustFound(testbed: Testbed, trust: string[], blackHole: string[] = []) {
   for (const name of [...trust, ...blackHole]) {
     const found = await testbed.found(name)
-    const spec = trust.includes(name) ? { trusted: true } : { trusted: true, group: 'black_hole' }
+    const spec = trust.includes(name) ? { trusted: true } : { trusted: true, black_hole: true }
     expect((await testbed.request('PATCH', `/api/v1/infrastructure/${found.id}`, { spec })).status).toBe(200)
     if (trust.includes(name)) expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
   }

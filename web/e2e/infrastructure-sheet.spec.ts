@@ -35,10 +35,21 @@ async function inSetup(testbed: Testbed) {
   return { setup: reachability.groups.find((g) => g.id === 'setup')?.devices, black_hole: reachability.black_hole }
 }
 
+/** Whether the simulator was last handed the switch in the setup group, who in the Infrastructure network, and who its
+ *  DHCP server serves from the Infrastructure network's subnet. */
+async function inNetwork(testbed: Testbed) {
+  const { reachability, dhcp } = JSON.parse(await testbed.sim('show')) as {
+    reachability: { groups: { id: string; devices: string[] }[] }
+    dhcp: { groups: { id: string; devices: string[] }[] }
+  }
+  const of = (groups: { id: string; devices: string[] }[], id: string) => groups.find((g) => g.id === id)?.devices
+  return { inSetup: !!of(reachability.groups, 'setup')?.includes(SWITCH), infrastructure: of(reachability.groups, 'infrastructure'), served: of(dhcp.groups, 'infrastructure') }
+}
+
 /** The switch as the appliance has it. */
 async function hallSwitch(testbed: Testbed) {
   const { body } = await testbed.get('/api/v1/infrastructure')
-  return (body as { items: { id: string; spec: { name: string; group: string; trusted: boolean } }[] }).items[0]
+  return (body as { items: { id: string; spec: { name: string; black_hole: boolean; trusted: boolean } }[] }).items[0]
 }
 
 /** Where `control` sits on the page, once nothing slides any more. */
@@ -59,13 +70,13 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
   // Its ports have no role before it is trusted, so the steps say the rule the router's plan follows.
   await expect(steps).toHaveText([
-    'Leave it on DHCP: the router hands it an address and keeps track of it. A fixed address works too.',
     'Turn on SNMP v2c, read-only, with the community public.',
     /^The port toward the router, and every port to another switch or an access point: trunk\. The LAN untagged \(VLAN 1\), VLANs [\d, ]+ and \d+ tagged\.$/,
     'A port with an unmanaged switch behind it: the LAN untagged, no MAC authentication.',
     'Every other port: MAC authentication (MAB) against the router.',
     /^RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/,
     'RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
+    /^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/,
   ])
   // The secret has the copy icon, as the Wi-Fi password has.
   await expect(sheet.getByRole('button', { name: 'Copy secret' })).toBeVisible()
@@ -98,7 +109,10 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   await expect(check).not.toHaveAttribute('title')
   expect([await place(trusted), await place(check)]).toEqual([trustAt, checkAt])
   // The steps stay, between the two, by role once the router has read its ports.
-  await expect(steps.last()).toHaveText('RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.')
+  await expect(steps.last()).toHaveText(/^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/)
+  // It has no access group to offer: trusted, it is in the Infrastructure network, served from its subnet.
+  await expect(sheet.getByRole('radio')).toHaveCount(0)
+  await expect.poll(() => inNetwork(testbed)).toEqual({ inSetup: false, infrastructure: [SWITCH], served: [SWITCH] })
 
   await check.click()
 
@@ -108,7 +122,7 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   // Confirmed, its steps fold into a row of their own.
   await expect(steps).toHaveCount(0)
   await sheet.getByRole('button', { name: 'Hand-setup steps' }).click()
-  await expect(page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem').last()).toHaveText('RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.')
+  await expect(page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem').last()).toHaveText(/^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/)
 })
 
 test('a check that gets no answer says so in its own button, and passes once the switch answers again', async ({ testbed }) => {
@@ -140,19 +154,19 @@ test('a switch is named in place, sent to the Black hole and taken out again, an
   await name.fill('Hall switch')
   await name.press('Enter')
   await expect(row(page, /Hall switch/)).toBeVisible()
-  // Before Activate it is in the setup group at the HAL, whatever its own group: the router reads it all the same.
+  // Before Activate one nobody trusted is in the setup group at the HAL: the router reads it all the same.
   expect(await inSetup(testbed)).toEqual({ setup: [SWITCH], black_hole: [] })
 
   await button(page, 'Move to the Black hole').click()
 
   await expect(sheet.getByText('In the Black hole.')).toBeVisible()
   await expect(row(page, /Hall switch/)).toContainText('Black hole')
-  expect((await hallSwitch(testbed)).spec.group).toBe('black_hole')
+  expect((await hallSwitch(testbed)).spec.black_hole).toBe(true)
   expect(await inSetup(testbed)).toEqual({ setup: [SWITCH], black_hole: [] })
 
   await button(page, 'Take it out of the Black hole').click()
   await expect(row(page, /Hall switch/)).toHaveAccessibleName('Hall switch Untrusted')
-  expect((await hallSwitch(testbed)).spec.group).toBe('untrusted')
+  expect((await hallSwitch(testbed)).spec.black_hole).toBe(false)
   await button(page, 'Move to the Black hole').click()
   await expect(row(page, /Hall switch/)).toContainText('Black hole')
 })

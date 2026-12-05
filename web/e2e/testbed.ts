@@ -561,26 +561,29 @@ const GROUPS = ['home', 'visitors', 'untrusted', 'black_hole'] as const
 
 /**
  * The networks area as the core hands it to the simulator: the WAN port (`null` for none), the
- * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address, and
- * each access group's subnet, picked the same way, with its group VLAN (10, 20, 30 and 40, in the
- * groups' order). No port carries the group VLANs (`trunks`): no switch here is one the core knows on
- * a port of the box.
+ * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address,
+ * each access group's subnet, picked the same way, with its group VLAN from Activate on (10, 20, 30
+ * and 40, in the groups' order; none before), and the Infrastructure network's subnet, picked the
+ * same way, with its VLAN, 99, before Activate too. No port is a trunk (`trunks`): no switch here is
+ * one the core knows on a port of the box.
  */
-export function networksArea(wan: number | null) {
+export function networksArea(wan: number | null, activated = false) {
   const appliance = () => expect.stringMatching(/^192\.168\.\d{1,3}\.1$/)
-  const groups = GROUPS.map((id, i) => ({ id, address: appliance(), prefix: 24, vlan: 10 * (i + 1) }))
-  return { wan, lan_address: appliance(), lan_prefix: 24, groups, trunks: [] }
+  const groups = GROUPS.map((id, i) => ({ id, address: appliance(), prefix: 24, vlan: activated ? 10 * (i + 1) : null }))
+  const infrastructure = { id: 'infrastructure', address: appliance(), prefix: 24, vlan: 99 }
+  return { wan, lan_address: appliance(), lan_prefix: 24, groups: [...groups, infrastructure], trunks: [] }
 }
 
 /**
  * The DHCP area as the core hands it to the simulator: the ports it serves, and from Activate on
  * (`served` given) the devices it serves from each access group's subnet, by hardware address,
  * and how long its leases last: 2 minutes on the LAN subnet, 10 on a group subnet. Before Activate
- * it serves every device from the LAN subnet.
+ * it serves every device from the LAN subnet. The trusted switches and access points (`trusted`,
+ * none unless given) it serves from the Infrastructure network's subnet, before Activate too.
  */
-export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>) {
+export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = []) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
-  return { ports, groups, lan_lease_seconds: 120, group_lease_seconds: 600 }
+  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 600 }
 }
 
 /**
