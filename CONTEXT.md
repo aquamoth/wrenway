@@ -35,8 +35,8 @@ A named set of devices that share the same network rules: which other groups the
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
-The access group a device lands in when the appliance doesn't recognise it. A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it. The web UI shows a device there only while it is online: offline, it is hidden, not forgotten, and shows again as it was once it is back.
-_Avoid_: guest, quarantine, blocked
+The access group a device lands in when the appliance doesn't recognise it. A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it. The web UI shows a device there only while it is online: offline, it is hidden, not forgotten, and shows again as it was once it is back. A switch or an access point nobody trusted yet is in no access group, but its own traffic gets Untrusted's rules (isolated, throttled, logged), while the traffic of the devices behind it passes as through an unmanaged switch, each device in its own group.
+_Avoid_: guest, quarantine, blocked, "untrusted switch" for a switch in this group (a switch is never in an access group: say a switch not trusted yet)
 
 **Forget**:
 What the owner does to a device, a switch or an access point the household no longer has: everything set for it goes, and the appliance lists it nowhere. Should it be heard again, it is a new one, in Untrusted. It is a change like any other, so a rollback to before it brings it back as it was, whether or not it was heard again since.
@@ -55,7 +55,7 @@ The access group for devices that must stay off the network for good, such as a 
 _Avoid_: blacklist, ban, blocked
 
 **Setup group**:
-The access group every device is in before the owner activates the appliance, switches and access points included, whatever group the owner has placed it in. The one exception is the device driving setup: once the admin password is saved it is in Home, with the internet. The setup group is captive, has management access, reaches no other device and has no internet, and its dropped traffic is logged. It is built in, nobody can move a device into it, and it exists only until Activate.
+The access group every device is in before the owner activates the appliance, whatever group the owner has placed it in, and every switch and access point but one the owner trusted, which is in the Infrastructure network from the start. The one exception among devices is the device driving setup: once the admin password is saved it is in Home, with the internet. The setup group is captive, has management access, reaches no other device and has no internet, and its dropped traffic is logged. It is built in, nobody can move a device into it, and it exists only until Activate.
 _Avoid_: setup network, onboarding group
 
 **Recovery group**:
@@ -95,7 +95,7 @@ _Avoid_: parent page, kids' page
 ## Network
 
 **Infrastructure**:
-The appliance and the household's switches and access points, which devices connect through.
+The appliance and the household's switches and access points, which devices connect through. A switch or an access point is in no access group. It is not trusted yet (its own traffic gets Untrusted's rules), trusted (Reported, in the Infrastructure network), or in the Black hole, which wins over trust.
 _Avoid_: network gear, equipment, unit, node (one item is simply a switch or an access point)
 
 **Adopted**:
@@ -103,12 +103,16 @@ A switch or access point whose model is on the supported list, so the appliance 
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
-A switch or access point the appliance doesn't configure, which the owner trusted: "this is mine", so from then on the appliance reads it and answers its RADIUS requests. Trust comes first; then the owner sets it up by hand, and the appliance's **check** of its settings confirms that setup by reading it, which it does only for one that is trusted. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
+A switch or access point the appliance doesn't configure, which the owner trusted: "this is mine", so from then on the appliance reads it and answers its RADIUS requests. Trust comes first; then the owner sets it up by hand, and the appliance's **check** of its settings confirms that setup by reading it, which it does only for one that is trusted. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. Its own traffic is in the Infrastructure network. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 Trust goes outward from the box, one hop at a time: one behind a switch or access point nobody trusted yet can be trusted only once that one is.
 _Avoid_: unmanaged, unsupported
 
+**Infrastructure network**:
+The network of the switches and access points the owner trusted, built in, with a subnet and a VLAN of its own, which the appliance picks as it picks a group subnet and a group VLAN (a VLAN no group has and no multiple of 10, 99 unless taken), and which nobody changes. A trusted switch or access point gets its address there by DHCP, by its hardware address, once its management address is on that VLAN, the last of its hand-setup steps. It reaches the appliance (DHCP, DNS, RADIUS, and the appliance reads it over SNMP) and the internet at full speed, from Activate on, and no device of the household's; only an access group with management access, such as Home, reaches it. Every trunk carries its VLAN, before Activate too, when it is the only one. It is not an access group: nobody places a device in it, and it has no schedule or pause.
+_Avoid_: management VLAN (as its name), infrastructure group, untrusted switch (a switch not trusted yet is not in this network)
+
 **LAN subnet**:
-The appliance's own network on its LAN side, untagged, which its DHCP server hands out addresses from to the infrastructure, to every device before Activate, and to the recovery group; the appliance takes its first address. From Activate on every other access group has a group subnet instead. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one; from Activate on it stays.
+The appliance's own network on its LAN side, untagged, which its DHCP server hands out addresses from to a switch or an access point not trusted yet, to every device before Activate, and to the recovery group; the appliance takes its first address. From Activate on every other access group has a group subnet instead. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one; from Activate on it stays.
 _Avoid_: LAN range, local network (as a name for it)
 
 **Group subnet**:
@@ -116,7 +120,7 @@ The subnet of one access group, which the DHCP server hands its devices addresse
 _Avoid_: group network, zone
 
 **Group VLAN**:
-The VLAN that carries one access group's devices behind a reported or adopted switch or access point, with an ID the appliance picks and shows, which the owner may change to fit a switch set up by hand. The box's port to such a switch or access point carries every group VLAN tagged; no other port carries any, since devices plugged in elsewhere never tag their traffic.
+The VLAN that carries one access group's devices behind a reported or adopted switch or access point, with an ID the appliance picks and shows, which the owner may change to fit a switch set up by hand. The box's port to such a switch or access point carries every group VLAN tagged, and the Infrastructure network's VLAN; no other port carries any, since devices plugged in elsewhere never tag their traffic. Before Activate it carries the Infrastructure network's VLAN alone.
 _Avoid_: group network, VLAN 1 (that is the LAN subnet, untagged)
 
 **LAN bridge**:
