@@ -427,6 +427,37 @@ test('the owner walks from the router to a reported switch, the access point on 
   await expect(item(page, 'phone Untrusted').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
 })
 
+test('a device moved to another port of a trusted switch, or onto it from an access point’s Wi-Fi, is at its new port within seconds (#182)', async ({ testbed }) => {
+  // The hall switch on the box's port 4, the hall access point on its port 1, the TV on its port 2,
+  // the console on its port 3, and the e-reader on the access point's Wi-Fi. The router hears nothing
+  // new on its own port 4 when either moves: they ask for their addresses again.
+  const [HALL_AP, TV, CONSOLE, E_READER] = ['02:00:00:00:00:22', '02:00:00:00:00:03', '02:00:00:00:00:04', '02:00:00:00:00:0a']
+  await testbed.start()
+  await testbed.sim('upstream', '2', '--internet')
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 4)
+  await testbed.sim('snmp', 'access-point', '127.0.3.11', HALL_AP, '--name', 'hall-ap', '--model', 'Example AP', '--on', HALL_SWITCH, '--port', '1')
+  await testbed.activate()
+  await testbed.sim('lease', TV, '--hostname', 'tv', '--on', HALL_SWITCH, '--port', '2')
+  await testbed.sim('lease', CONSOLE, '--hostname', 'console', '--on', HALL_SWITCH, '--port', '3')
+  await testbed.sim('lease', E_READER, '--hostname', 'e-reader', '--on', HALL_AP)
+  await trustFound(testbed, ['hall-switch', 'hall-ap'])
+  const page = await networkTab(testbed)
+  await select(page, 'hall-switch')
+  await expectInterfaces(item(page, 'hall-switch'), ['1', '2', '3', '8'])
+
+  await testbed.sim('lease', TV, '--on', HALL_SWITCH, '--port', '7')
+  await testbed.sim('lease', E_READER, '--on', HALL_SWITCH, '--port', '2')
+
+  // Well before the next reading, two minutes on.
+  await expectInterfaces(item(page, 'hall-switch'), ['1', '2', '3', '7', '8'])
+  await hub(page, 'hall-switch').click()
+  const ports = page.getByRole('dialog', { name: 'hall-switch' }).getByRole('region', { name: 'Ports' })
+  await ports.getByRole('button', { name: 'Port 7' }).click()
+  await expect(ports).toContainText('Port 7 · tv')
+  await ports.getByRole('button', { name: 'Port 2' }).click()
+  await expect(ports).toContainText('Port 2 · e-reader')
+})
+
 test('a cable is followed from a device’s Connected to and from a hub’s port panel: the sheet switches to what is at its other end and the map’s focus moves there', async ({ testbed }) => {
   const page = await household(testbed)
   const centre = await middle(page.locator('svg').filter({ has: map(page) }))

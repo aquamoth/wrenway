@@ -128,3 +128,59 @@ pub(super) async fn the_port_a_trusted_switch_is_heard_on_carries_the_infrastruc
     engine.update_infrastructure(&switch.id, &distrusted, root()).await.unwrap();
     assert_eq!(trunks(&mock), Vec::<u32>::new(), "a switch in the Black hole is no switch the appliance knows");
 }
+
+/// Reads the hall switch, `02:00:00:00:00:15` at `192.0.2.21`, and counts each reading of its wiring.
+struct HallSwitch(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl crate::snmp::Reader for HallSwitch {
+    async fn read(&self, address: std::net::Ipv4Addr) -> Option<crate::snmp::Reading> {
+        let (at, reading) = super::heard::answering(21, 2, false, "hall-switch");
+        (address == at).then_some(reading)
+    }
+
+    async fn read_wiring(&self, _address: std::net::Ipv4Addr) -> Option<crate::readings::ItemReading> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        None
+    }
+}
+
+#[tokio::test(start_paused = true)]
+pub(super) async fn someone_turning_up_or_asking_for_an_address_behind_a_switch_has_it_read_once_the_burst_settled() {
+    use crate::engine::readings::SETTLE;
+    use std::sync::atomic::Ordering;
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), SnmpReader {
+        reader: Arc::new(HallSwitch(reads.clone())),
+    });
+    let mock = MockHal::new();
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    super::heard::hear(&engine, 21).await;
+    tokio::spawn(engine.clone().keep_reading(std::time::Duration::from_secs(3600)));
+    const HALL: &str = "02:00:00:00:00:15";
+    const TV: &str = "02:00:00:00:00:31";
+    const DESKTOP: &str = "02:00:00:00:00:32";
+    engine.observed(heard(&[(HALL, 4)])).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+    let before = reads.load(Ordering::Relaxed);
+
+    // The TV turns up behind the switch and asks for an address, twice: one reading, a second on.
+    engine.observed(lease(TV, "tv")).await.unwrap();
+    engine.observed(heard(&[(HALL, 4), (TV, 4)])).await.unwrap();
+    engine.observed(lease(TV, "tv")).await.unwrap();
+    tokio::time::sleep(SETTLE / 2).await;
+    assert_eq!(reads.load(Ordering::Relaxed), before, "not before the burst settled");
+    tokio::time::sleep(SETTLE * 3).await;
+    assert_eq!(reads.load(Ordering::Relaxed), before + 1, "one reading for the burst");
+
+    // Moved to another of its ports, it asks again: another reading.
+    engine.observed(lease(TV, "tv")).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+    assert_eq!(reads.load(Ordering::Relaxed), before + 2);
+
+    // The desktop alone on the box's port 2 needs none.
+    engine.observed(lease(DESKTOP, "desktop")).await.unwrap();
+    engine.observed(heard(&[(HALL, 4), (TV, 4), (DESKTOP, 2)])).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+    assert_eq!(reads.load(Ordering::Relaxed), before + 2);
+}
