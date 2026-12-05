@@ -84,6 +84,9 @@ export const EVERY_DEVICE: Filter = { show: 'all', hidden: new Set() }
 /** Whether the filter differs from what the map draws at first: the dot on the funnel. */
 export const filtersOn = (filter: Filter): boolean => filter.show !== ONLINE_ONLY.show || filter.hidden.size > 0
 
+/** The key of a device's or an item of infrastructure's node (`Node.key`), by its id. */
+export const keyOf = (kind: 'device' | 'item', id: string) => `${kind}:${id}`
+
 /** The router's id as an item of infrastructure (`APPLIANCE` in crates/core/src/wiring.rs). */
 export const ROUTER = 'appliance'
 
@@ -115,7 +118,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
   const nodes = new Map<string, Node>()
   for (const item of infrastructure.filter((i) => isDrawn(filter, i))) {
     nodes.set(item.id, {
-      key: `item:${item.id}`,
+      key: keyOf('item', item.id),
       id: item.id,
       kind: item.spec.kind,
       name: item.spec.name,
@@ -157,7 +160,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
       attention: onPort(parent.id, port),
-      item: { key: `device:${device.id}`, id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, ports: [], children: [] },
+      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, ports: [], children: [] },
     })
   }
 

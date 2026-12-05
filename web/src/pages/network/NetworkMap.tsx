@@ -9,7 +9,8 @@
 // nobody trusted yet, or in the Black hole) has nothing on it to look at, so a tap selects it and
 // opens its sheet at once. Pinching, or Ctrl and the wheel (a trackpad's pinch too), zooms in fine
 // steps scaled by the wheel's own movement; the wheel pans, up and down, and sideways with Shift or a
-// trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide.
+// trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide. Following
+// from a sheet (`focus`) moves the focus to what it names, a device too, as a tap on a hub would.
 //
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
@@ -30,12 +31,14 @@ export type NetworkMapProps = {
   mark: (node: Node) => string | undefined
   /** Opens an item's sheet. */
   onOpen: (node: Node) => void
+  /** Moves the focus to the item with this key and slides it into the centre; a new object each time, to move it again. */
+  focus?: { key: string }
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
 const clampZoom = (z: number) => Math.min(2.4, Math.max(0.5, z))
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen }: NetworkMapProps) {
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -71,7 +74,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen 
     }
     glide.current = requestAnimationFrame(tick)
   }
-  /** Selects a hub and slides it into the centre, from wherever the view is now. */
+  /** Selects a hub (or a device followed to) and slides it into the centre, from wherever the view is now. */
   const go = (key: string) => {
     const p = live.current.pos.get(key)
     if (!p) return
@@ -95,9 +98,14 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen 
     go(best)
   }
   const snapRef = useRef(snap)
+  const goRef = useRef(go)
   useEffect(() => {
     snapRef.current = snap
+    goRef.current = go
   })
+  useEffect(() => {
+    if (focus) goRef.current(focus.key)
+  }, [focus])
 
   // Dragging and pinching. The pointer is captured only once it drags, so a tap stays a tap on what it is on.
   const pointers = useRef(new Map<number, Pt>())

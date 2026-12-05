@@ -525,3 +525,58 @@ test('a switch heard before Activate is on the Network tab after it, untrusted, 
 
   await expect(item(page, 'hall-switch Untrusted')).toBeVisible()
 })
+
+test('an access point’s sheet reads like a device’s, with its cable followed back, and lists its online Wi-Fi clients, each followed to on the map', async ({ testbed }) => {
+  // The hall access point on port 1 of the hall switch, which is on the box's port 4. On its Wi-Fi the
+  // phone close by, the tablet far off, and the laptop, which has left.
+  const [HALL_AP, PHONE, TABLET, LAPTOP_ON_WIFI] = ['02:00:00:00:00:22', '02:00:00:00:00:05', '02:00:00:00:00:06', '02:00:00:00:00:07']
+  await testbed.start()
+  await testbed.sim('upstream', '2', '--internet')
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 4)
+  await testbed.sim('snmp', 'access-point', '127.0.3.11', HALL_AP, '--name', 'hall-ap', '--model', 'Example AP', '--on', HALL_SWITCH, '--port', '1')
+  await testbed.activate()
+  await testbed.device(PHONE, 'phone', 'home')
+  await testbed.sim('lease', PHONE, '--on', HALL_AP, '--signal', '-48')
+  await testbed.sim('lease', TABLET, '--hostname', 'tablet', '--on', HALL_AP, '--signal', '-71')
+  await testbed.sim('lease', LAPTOP_ON_WIFI, '--hostname', 'laptop', '--on', HALL_AP)
+  await trustFound(testbed, ['hall-ap', 'hall-switch'])
+  const page = await networkTab(testbed)
+  await select(page, 'hall-ap')
+  await expect(device(page, 'laptop')).toBeVisible()
+  await testbed.sim('leave', LAPTOP_ON_WIFI)
+
+  // Its one port has no panel and no links: its sheet says where its cable leads, as a device's does.
+  await hub(page, 'hall-ap').click()
+  const sheet = page.getByRole('dialog', { name: 'hall-ap' })
+  const details = sheet.getByRole('region', { name: 'Details' })
+  await expect(details).toContainText('Connected tohall-switch, port 1')
+  await expect(details).toContainText('StateOnline')
+  await expect(details).toContainText('ModelExample AP')
+  await expect(sheet.getByRole('region', { name: 'Links' })).toHaveCount(0)
+
+  // Its Wi-Fi clients, online ones only, by name, each with its group and its signal.
+  const clients = sheet.getByRole('region', { name: 'Wi-Fi clients' }).getByRole('button')
+  await expect(clients).toHaveCount(2)
+  await expect(clients.nth(0)).toContainText('phone')
+  await expect(clients.nth(0)).toContainText('Home')
+  await expect(clients.nth(0).getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
+  await expect(clients.nth(1)).toContainText('tablet')
+  await expect(clients.nth(1)).toContainText('Untrusted')
+  await expect(clients.nth(1).getByRole('img', { name: 'Signal −71 dBm' })).toBeVisible()
+
+  // A tap on a client follows it: the map moves to the tablet, and the sheet is the tablet's.
+  await clients.nth(1).click()
+  await expect(page.getByRole('dialog', { name: 'tablet' })).toBeVisible()
+  await expect(sheet).toHaveCount(0)
+  const centre = await middle(page.locator('svg').filter({ has: map(page) }))
+  const tablet = device(page, 'tablet').locator('circle').first()
+  await expect.poll(async () => Math.hypot((await middle(tablet)).x - centre.x, (await middle(tablet)).y - centre.y)).toBeLessThan(15)
+  await page.keyboard.press('Escape')
+
+  // The switch's name follows the cable back: the switch is selected, and the sheet is its.
+  await select(page, 'hall-ap')
+  await hub(page, 'hall-ap').click()
+  await sheet.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'hall-switch' }).click()
+  await expect(page.getByRole('dialog', { name: 'hall-switch' })).toBeVisible()
+  await expect(selected(page)).toHaveAttribute('aria-label', 'hall-switch')
+})
