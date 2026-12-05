@@ -1292,8 +1292,16 @@ mod tests {
         assert_eq!(world.plug_check(LAPTOP, &(HALL.into(), None)), Err(PlugError::NoSuchPort), "a switch's port");
         assert_eq!(world.plug_check(LAPTOP, &(TABLET.into(), Some(1))), Err(PlugError::NoSuchItem));
         assert_eq!(world.plug_check(HALL, &(HALL.into(), Some(1))), Err(PlugError::BehindItself));
-        assert_eq!(world.plug_check(HALL, &(DESK.into(), Some(1))), Err(PlugError::BehindItself), "behind what is behind it");
-        assert_eq!(world.plug_check(TABLET, &(HALL.into(), Some(2))), Ok(()), "moved to another port of the same switch");
+        assert_eq!(
+            world.plug_check(HALL, &(DESK.into(), Some(1))),
+            Err(PlugError::BehindItself),
+            "behind what is behind it"
+        );
+        assert_eq!(
+            world.plug_check(TABLET, &(HALL.into(), Some(2))),
+            Ok(()),
+            "moved to another port of the same switch"
+        );
         assert_eq!(world.plug_check(TABLET, &(DESK.into(), Some(1))), Ok(()), "moved behind a switch further out");
     }
 }
