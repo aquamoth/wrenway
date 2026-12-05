@@ -157,6 +157,7 @@ test('the router is selected, with the Internet on its WAN port’s interface, a
   // The router's own sheet shows its ports, opening on the Internet's, and the Settings tab.
   await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
   const router = page.getByRole('dialog', { name: 'Router' })
+  await expect(router.getByRole('img', { name: 'Router', exact: true }), 'the logotype, as on the map').toBeVisible()
   const ports = router.getByRole('region', { name: 'Ports' })
   await expect(ports.getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
   await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
@@ -488,8 +489,11 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await hub(page, 'hall-switch Untrusted').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')).toHaveCount(7)
+  // Beside its name, the map's disc, greyed until it is trusted (#176).
+  await expect(sheet.getByRole('img', { name: 'Switch, not trusted yet' })).toHaveCSS('filter', 'grayscale(1)')
   await sheet.getByRole('button', { name: 'Trust', exact: true }).click()
   await expect(sheet.getByRole('button', { name: 'Trusted ✓' })).toBeVisible()
+  await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
   await page.keyboard.press('Escape')
 
   // Trusted, it is reported: on the router's port 3, where it was heard.

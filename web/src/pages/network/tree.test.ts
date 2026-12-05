@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Anomaly, Device, Infrastructure } from '../../api/client'
-import { EVERY_DEVICE, filtersOn, ONLINE_ONLY, tree, type Attach, type Link, type Node } from './tree'
+import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type Link, type Node } from './tree'
 
 // A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
 // (reported) on port 3, an inferred switch on port 4 with a laptop behind it, the attic access point
@@ -211,6 +211,18 @@ describe('the map’s tree', () => {
     const back = index(tree(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true } } : d)), EVERY_DEVICE)!)
     expect(back.get('device:6')?.up?.parent.name).toBe('Hall switch')
     expect(back.get('item:7')?.node.apart).toBe('untrusted')
+  })
+
+  it('draws an item alone, as its sheet’s disc does, as the map has it before anything hangs off it', () => {
+    const anomalies: Anomaly[] = [
+      { id: 'no_group_vlan:1', spec: { accepted: false }, status: { kind: 'no_group_vlan', on: { item: '1', port: null }, why: 'Why.', fix: null } },
+      { id: 'shared_port:1:5', spec: { accepted: false }, status: { kind: 'shared_port', on: { item: '1', port: 5 }, why: 'Why.', fix: null } },
+      { id: 'shared_port:2:1', spec: { accepted: false }, status: { kind: 'shared_port', on: { item: '2', port: 1 }, why: 'Why.', fix: null } },
+    ]
+    const all = index(tree(infrastructure, links, devices, EVERY_DEVICE, anomalies)!)
+    for (const item of infrastructure) expect(itemNode(item, anomalies)).toEqual({ ...all.get(`item:${item.id}`)?.node, children: [] })
+    expect(itemNode(infrastructure[0], anomalies)).toMatchObject({ kind: 'switch', attention: true, apart: undefined })
+    expect(itemNode(infrastructure[3]).apart).toBe('untrusted')
   })
 
   it('has no tree until the appliance lists itself', () => {
