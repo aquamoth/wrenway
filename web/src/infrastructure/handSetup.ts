@@ -16,11 +16,16 @@ const ports = (numbers: number[]) => `${numbers.length === 1 ? 'Port' : 'Ports'}
 
 const WIFI = 'Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.'
 
+/** An extender's way up (#174): the network's Wi-Fi, in place of a trunk port. */
+const extenderMode = (vlans: number[]) =>
+  `Extender mode: join the network's Wi-Fi as its uplink, with the LAN untagged (VLAN 1)${vlans.length ? ` and ${vlans.length === 1 ? 'VLAN' : 'VLANs'} ${listed(vlans)} tagged` : ''} carried over it.`
+
 /**
  * The steps for its ports, in order: trunks, MAC authentication, an access point's Wi-Fi, the LAN
  * untagged. Before its ports by role are known, the rule: the port toward the router and those to
  * other switches and access points trunks, the LAN untagged behind an unmanaged switch, MAC
- * authentication on the rest; an access point's port toward the router a trunk, and its Wi-Fi.
+ * authentication on the rest; an access point's port toward the router a trunk, and its Wi-Fi. An
+ * extender joins the network's Wi-Fi in extender mode first, with no trunk.
  */
 export function portSteps(item: Infrastructure): string[] {
   const setup = item.status.hand_setup
@@ -28,6 +33,7 @@ export function portSteps(item: Infrastructure): string[] {
   const vlans = setup.vlans.length ? `, ${setup.vlans.length === 1 ? 'VLAN' : 'VLANs'} ${listed(setup.vlans)} tagged` : ''
   const trunk = `trunk. The LAN untagged (VLAN 1)${vlans}.`
   if (!setup.trunks.length && !setup.mab.length && !setup.untagged.length) {
+    if (setup.extender) return [extenderMode(setup.vlans), WIFI]
     if (item.spec.kind === 'access_point') return [`The port toward the router: ${trunk}`, WIFI]
     return [
       `The port toward the router, and every port to another switch or an access point: ${trunk}`,
@@ -37,7 +43,7 @@ export function portSteps(item: Infrastructure): string[] {
   }
   const wifi = new Set(item.status.ports.filter((p) => p.wifi).map((p) => p.port))
   const mab = setup.mab.filter((p) => !wifi.has(p))
-  const lines: string[] = []
+  const lines: string[] = setup.extender ? [extenderMode(setup.vlans)] : []
   if (setup.trunks.length) lines.push(`${ports(setup.trunks)}: ${trunk}`)
   if (mab.length) lines.push(`${ports(mab)}: MAC authentication (MAB) against the router.`)
   if (setup.mab.some((p) => wifi.has(p))) lines.push(WIFI)

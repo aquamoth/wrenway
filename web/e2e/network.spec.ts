@@ -580,3 +580,63 @@ test('an access point’s sheet reads like a device’s, with its cable followed
   await expect(page.getByRole('dialog', { name: 'hall-switch' })).toBeVisible()
   await expect(selected(page)).toHaveAttribute('aria-label', 'hall-switch')
 })
+
+test('a Wi-Fi extender hangs off the access point whose Wi-Fi it joined, on a Wi-Fi line with its signal; its sheet says so and its steps say extender mode, and the access point lists it as an extender', async ({ testbed }) => {
+  // The living room access point on the box's port 3, with the phone on its Wi-Fi; the hallway
+  // extender on its Wi-Fi at −67 dBm, with no cable, and the e-reader on the extender's own Wi-Fi.
+  const [LIVING_ROOM_AP, EXTENDER, PHONE, E_READER] = ['02:00:00:00:00:22', '02:00:00:00:00:24', '02:00:00:00:00:05', '02:00:00:00:00:06']
+  await testbed.start()
+  await testbed.sim('upstream', '2', '--internet')
+  await plugged(testbed, 'access-point', '127.0.3.11', LIVING_ROOM_AP, 'living-room-ap', 'Example AP', 3)
+  await testbed.sim('snmp', 'access-point', '127.0.3.12', EXTENDER, '--name', 'hallway-extender', '--model', 'Example AP-2', '--on', LIVING_ROOM_AP, '--signal', '-67')
+  await testbed.activate()
+  await testbed.sim('lease', PHONE, '--hostname', 'phone', '--on', LIVING_ROOM_AP, '--signal', '-48')
+  await testbed.sim('lease', E_READER, '--hostname', 'e-reader', '--on', EXTENDER, '--signal', '-58')
+  await trustFound(testbed, ['living-room-ap', 'hallway-extender'])
+  const page = await networkTab(testbed)
+
+  // On the map: an access point hub on the living room AP's Wi-Fi, a solid light-blue line with its
+  // signal, as are the phone's and the e-reader's.
+  await select(page, 'living-room-ap')
+  await expect(item(page, 'hallway-extender').getByRole('img', { name: 'Signal −67 dBm' })).toBeVisible()
+  await expect(page.locator(`svg line[stroke="${WIFI}"]`)).toHaveCount(3)
+  await expect(page.locator('svg line[stroke-dasharray]')).toHaveCount(0)
+  await select(page, 'hallway-extender')
+  await expect(item(page, 'e-reader Untrusted').getByRole('img', { name: 'Signal −58 dBm' })).toBeVisible()
+
+  // Its sheet: connected over the living room AP's Wi-Fi, with its signal, and its own Wi-Fi clients.
+  await hub(page, 'hallway-extender').click()
+  const sheet = page.getByRole('dialog', { name: 'hallway-extender' })
+  const details = sheet.getByRole('region', { name: 'Details' })
+  await expect(details).toContainText('Connected toliving-room-ap, over Wi-Fi')
+  await expect(details.getByRole('img', { name: 'Signal −67 dBm' })).toBeVisible()
+  await expect(details).toContainText('StateOnline')
+  await expect(details).toContainText('ModelExample AP-2')
+  const clients = sheet.getByRole('region', { name: 'Wi-Fi clients' }).getByRole('button')
+  await expect(clients).toHaveCount(1)
+  await expect(clients.first()).toContainText('e-reader')
+  // Its steps join the network's Wi-Fi in extender mode, with no trunk port.
+  await sheet.getByRole('button', { name: 'Hand-setup steps' }).click()
+  const steps = page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem')
+  await expect(steps.filter({ hasText: 'Extender mode' })).toHaveText(
+    "Extender mode: join the network's Wi-Fi as its uplink, with the LAN untagged (VLAN 1) and VLANs 10, 20, 30 and 40 tagged carried over it.",
+  )
+  await expect(steps.filter({ hasText: 'trunk' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Hand-setup steps' })).toHaveCount(0)
+
+  // The access point's name follows back; its Wi-Fi clients list the extender first, as an extender.
+  await details.getByRole('button', { name: 'living-room-ap' }).click()
+  const ap = page.getByRole('dialog', { name: 'living-room-ap' })
+  await expect(selected(page)).toHaveAttribute('aria-label', 'living-room-ap')
+  const apClients = ap.getByRole('region', { name: 'Wi-Fi clients' }).getByRole('button')
+  await expect(apClients).toHaveCount(2)
+  await expect(apClients.nth(0)).toContainText('hallway-extender')
+  await expect(apClients.nth(0)).toContainText('Extender')
+  await expect(apClients.nth(0).getByRole('img', { name: 'Signal −67 dBm' })).toBeVisible()
+  await expect(apClients.nth(1)).toContainText('phone')
+  // A tap on it follows to the extender.
+  await apClients.nth(0).click()
+  await expect(page.getByRole('dialog', { name: 'hallway-extender' })).toBeVisible()
+  await expect(selected(page)).toHaveAttribute('aria-label', 'hallway-extender')
+})

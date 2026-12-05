@@ -85,6 +85,20 @@ describe('interfaces', () => {
     expect(Math.hypot(wifi.from.x - drawnAp.at.x, wifi.from.y - drawnAp.at.y)).toBeCloseTo(shapeOf(ap, false).round! * drawnAp.at.scale)
     expect(wifi.stroke).toBe('#38bdf8')
   })
+
+  it('draws an extender’s Wi-Fi line from rim to rim, light blue with its signal, and no interface at either end', () => {
+    const extender = hub('item:9', 'access_point', 'Hallway extender', [{ wifi: true, signal: -58, item: device('reader', 'e-reader') }], 2)
+    const ap = hub('item:2', 'access_point', 'Living room AP', [{ wifi: true, signal: -67, item: extender }], 1)
+    const s = drawn(household([on(4, ap, { uplink: 1 })]), 'item:2')
+    const [drawnAp, drawnExtender] = ['item:2', 'item:9'].map((key) => s.hubs.find((h) => h.placed.node.key === key)!)
+    expect(drawnAp.ifaces.map((f) => f.port), 'only its cable to the router').toEqual([1])
+    expect(drawnExtender.ifaces).toEqual([])
+    const line = s.lines.find((l) => l.key === 'item:9')!
+    expect(line.stroke).toBe('#38bdf8')
+    expect(Math.hypot(line.from.x - drawnAp.at.x, line.from.y - drawnAp.at.y)).toBeCloseTo(drawnAp.shape.round! * drawnAp.at.scale)
+    expect(Math.hypot(line.to.x - drawnExtender.at.x, line.to.y - drawnExtender.at.y)).toBeCloseTo(drawnExtender.shape.round! * drawnExtender.at.scale)
+    expect(s.badges.get('item:9')?.signal).toBe(-67)
+  })
 })
 
 describe('badges', () => {
