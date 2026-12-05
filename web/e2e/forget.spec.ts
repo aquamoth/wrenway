@@ -103,11 +103,7 @@ test('Forget in a switch’s sheet takes it off the scheme with its links', asyn
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
   await testbed.activate()
-  const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
-  const jobPath = `/api/v1/jobs/${(job as { id: string }).id}`
-  await expect.poll(async () => ((await testbed.get(jobPath)).body as { status: { state: string } }).status.state).not.toBe('running')
-  const items = ((await testbed.get('/api/v1/infrastructure')).body as { items: { id: string; spec: { name: string } }[] }).items
-  const hall = items.find((i) => i.spec.name === 'hall-switch')!
+  const hall = await testbed.found('hall-switch')
   expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
   // Unplugged for good, so it isn't heard again.

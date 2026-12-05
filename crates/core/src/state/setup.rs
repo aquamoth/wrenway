@@ -20,7 +20,7 @@ pub enum Step {
     Check,
     /// The admin password: the root account.
     Password,
-    /// The scan for switches and access points, or skipping it.
+    /// The switches and access points heard so far (#168: there is no scan; the id stays `scan`).
     Scan,
     /// The household's Wi-Fi: its name and password. The wizard has it only once there is Wi-Fi to
     /// configure (see [`steps`]), and from then on for good.

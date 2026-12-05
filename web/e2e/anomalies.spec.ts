@@ -28,18 +28,16 @@ const orangeCables = (page: Page) => page.locator(`svg polyline[stroke="${ORANGE
 
 type Switch = { id: string; spec: { name: string }; status: { hand_setup: { radius_server: string; radius_secret: string; vlans: number[] } } }
 
-/** Scans again, which has the router read every reported switch again at once. */
-async function scan(testbed: Testbed) {
-  const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
-  const jobPath = `/api/v1/jobs/${(job as { id: string }).id}`
-  await expect.poll(async () => ((await testbed.get(jobPath)).body as { status: { state: string } }).status.state).not.toBe('running')
+/** Checks the hall switch again, which has the router read every reported switch again at once. */
+async function readAgain(testbed: Testbed, hall: Switch) {
+  expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
 }
 
 /**
  * An activated appliance with the hall switch, reported, on the box's port 3 by its port 8: the
  * desktop alone on its port 1, the laptop and the printer behind an unmanaged switch on its port 2.
- * The switch hasn't asked the router's RADIUS server yet; `setUp` runs before it is scanned, checked
- * and trusted. Gives the phone on the Network tab, moved to the hall switch, and the switch as the API
+ * The switch hasn't asked the router's RADIUS server yet; `setUp` runs before it is checked and
+ * trusted. Gives the phone on the Network tab, moved to the hall switch, and the switch as the API
  * has it.
  */
 async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise<{ page: Page; hall: Switch }> {
@@ -51,8 +49,12 @@ async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise
   await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--on', HALL_SWITCH, '--port', '2')
   await testbed.sim('lease', PRINTER, '--hostname', 'printer', '--on', HALL_SWITCH, '--port', '2')
   await setUp?.()
-  await scan(testbed)
-  const listed = ((await testbed.get('/api/v1/infrastructure')).body as { items: Switch[] }).items.find((i) => i.spec.name === 'hall-switch')!
+  // The core has heard each of them come online before the switch is trusted, so none of them
+  // connected on it since.
+  type Device = { status: { online: boolean; hardware_addresses: string[] } }
+  const online = async () => ((await testbed.get('/api/v1/devices')).body as { items: Device[] }).items.filter((d) => d.status.online).flatMap((d) => d.status.hardware_addresses)
+  await expect.poll(online).toEqual(expect.arrayContaining([DESKTOP, LAPTOP, PRINTER]))
+  const listed = await testbed.found('hall-switch')
   expect((await testbed.request('POST', `/api/v1/infrastructure/${listed.id}/check`)).status).toBe(200)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${listed.id}`, { spec: { trusted: true } })).status).toBe(200)
   const path = `/api/v1/infrastructure/${listed.id}`
@@ -195,7 +197,7 @@ test('a switch set up as its steps say has no anomaly for its VLAN settings, and
 
   // Someone puts the desktop's port on VLAN 99 by hand; the router reads the switch again.
   await testbed.sim('vlan', '1', '--on', HALL_SWITCH, '--pvid', '99')
-  await scan(testbed)
+  await readAgain(testbed, hall)
 
   await expect.poll(settings).toEqual([`vlan_settings:${hall.id}:1`])
   await expect(orangeCables(page)).toHaveCount(2)

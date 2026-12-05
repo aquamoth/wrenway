@@ -1,6 +1,7 @@
 //! Presence: which hardware addresses are on the LAN, as the box sees them. A client that talks to
-//! the box is online, and a core that connects again hears so first; one that leaves is offline
-//! within a minute; and a silent one that still answers the box stays online.
+//! the box is online, at the address it answered at, and a core that connects again hears so first;
+//! one that leaves is offline within a minute; and a silent one that still answers the box stays
+//! online.
 
 use std::time::Duration;
 
@@ -26,10 +27,14 @@ async fn the_box() -> (Testbed, Core, Client) {
 }
 
 fn presence(observation: &Observation, online: bool) -> bool {
-    observation.presence == Some(Presence { hardware_address: TABLET.into(), online })
+    let tablet = match online {
+        true => Presence::online(TABLET, Some("192.168.37.10".into())),
+        false => Presence::offline(TABLET),
+    };
+    observation.presence == Some(tablet)
 }
 
-/// The tablet talks to the box, and the core hears it is online.
+/// The tablet talks to the box, and the core hears it is online, at its fixed address.
 async fn talks(bed: &Testbed, core: &Core, tablet: &Client) {
     let since = core.heard_so_far();
     assert!(bed.ping(tablet, LAN).await, "the box answers the tablet");
@@ -39,7 +44,7 @@ async fn talks(bed: &Testbed, core: &Core, tablet: &Client) {
 }
 
 #[tokio::test]
-async fn a_client_that_talks_to_the_box_is_online_and_a_core_that_connects_again_hears_so_first() {
+async fn a_client_that_talks_to_the_box_is_online_at_its_address_and_a_core_that_connects_again_hears_so_first() {
     let (bed, core, tablet) = the_box().await;
     let before = core.heard(0, Duration::from_secs(3), |o| o.presence.is_some()).await;
 

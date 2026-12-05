@@ -8,7 +8,8 @@
 // stays, History names it and Roll back reaches it, and it shows again, as it was, once it is online.
 // Every list of devices or of switches and access points goes through it: the Network tab's scheme,
 // the Devices tab, Home's cards, the Family tab's counts, a group's sheet, and first boot's Devices
-// and Scan steps. A sheet reads its item by id, from everything the appliance lists.
+// step and its switches and access points step. A sheet reads its item by id, from everything the
+// appliance lists.
 import { useMemo } from 'react'
 import type { Device, Infrastructure } from '../api/client'
 import { useLive } from '../api/live'

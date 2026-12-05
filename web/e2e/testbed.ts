@@ -80,7 +80,7 @@ export class Testbed {
 
   /**
    * The core's ports, picked free once, so a restarted core is at the same address; and the port the
-   * simulator's switches, access points and printers answer SNMP on, and the core's scan reads, so
+   * simulator's switches, access points and printers answer SNMP on, and the core reads them on, so
    * that testbeds of several checkouts at once never meet on the loopback.
    */
   private constructor(
@@ -325,13 +325,24 @@ export class Testbed {
   /**
    * Something with a fixed address that answers SNMP from `ipAddress` on the computer's loopback, as
    * a `kind` of `model` named `name`, with the hardware address `hardwareAddress`, does
-   * (`wrenway-sim snmp`). It never asks for an address, so only a scan finds it, but the core hears it
-   * online until `testbed.sim('leave', hardwareAddress)` unplugs it. The testbed's core scans
-   * `127.0.3.0/24` (`--scan-range`) instead of the LAN subnet: `await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21',
-   * 'hall-switch', 'Example GS-8')`.
+   * (`wrenway-sim snmp`). It never asks for an address, but the core hears it online at `ipAddress`,
+   * and asks it there what it is, until `testbed.sim('leave', hardwareAddress)` unplugs it: a switch
+   * or an access point shows up by itself, untrusted. `await testbed.answering('switch', '127.0.3.10',
+   * '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')`.
    */
   async answering(kind: 'switch' | 'access-point' | 'printer', ipAddress: string, hardwareAddress: string, name: string, model: string) {
     await this.sim('snmp', kind, ipAddress, hardwareAddress, '--name', name, '--model', model)
+  }
+
+  /**
+   * The switch or access point named `name`, as the REST API lists it, once the core has heard it and
+   * asked it what it is. Needs a session once the password is saved.
+   */
+  async found(name: string): Promise<{ id: string; spec: { name: string } }> {
+    type Item = { id: string; spec: { name: string } }
+    const named = async () => ((await this.get('/api/v1/infrastructure')).body as { items?: Item[] }).items?.find((i) => i.spec.name === name)
+    await expect.poll(named, { message: `${name} is found` }).toBeTruthy()
+    return (await named())!
   }
 
   /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
@@ -464,9 +475,9 @@ export class Testbed {
   private spawnCore() {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
-    // The simulator's switches answer on the loopback, not in the LAN subnet the core picked.
-    const scan = ['--snmp-port', String(this.snmpPort), '--scan-range', '127.0.3.0/24']
-    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
+    // The simulator's switches answer SNMP on a port of the testbed's own.
+    const snmp = ['--snmp-port', String(this.snmpPort)]
+    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp], log)
     core.once('exit', (code) => {
       if (code !== 4 || this.core !== core) return
       const start = () => void (this.core = this.spawnCore())

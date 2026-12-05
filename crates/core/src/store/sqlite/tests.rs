@@ -1,4 +1,4 @@
-//! The SQLite store's tests: the state, devices and what a scan found, the wizard's place,
+//! The SQLite store's tests: the state, devices and what answered over SNMP, the wizard's place,
 //! revisions and the confirm window, and sessions, each on a database in memory or in a file.
 
 use super::*;
@@ -193,7 +193,7 @@ fn found(mac: &str, ip: &str, name: Option<&str>, model: Option<&str>) -> Found 
 }
 
 #[test]
-fn a_device_a_scan_found_is_a_new_device_at_the_address_it_was_found_at() {
+fn a_device_that_answered_over_snmp_is_a_new_device_at_the_address_it_answered_at() {
     let mut store = SqliteStore::open_in_memory().unwrap();
 
     let (seen, new) = store
@@ -220,7 +220,7 @@ fn a_device_a_scan_found_is_a_new_device_at_the_address_it_was_found_at() {
 }
 
 #[test]
-fn a_device_a_scan_finds_that_had_a_lease_is_left_as_it_is() {
+fn a_device_that_answers_over_snmp_and_had_a_lease_is_left_as_it_is() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let leased = store
         .record_lease(&lease("02:00:00:00:00:31", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"))
@@ -236,7 +236,47 @@ fn a_device_a_scan_finds_that_had_a_lease_is_left_as_it_is() {
 }
 
 #[test]
-fn a_switch_a_scan_found_is_kept_and_found_again_with_what_it_answered_now() {
+fn a_hardware_address_heard_online_is_a_new_device_unless_a_device_or_a_switch_has_it() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z")).unwrap();
+    let switch =
+        Found { kind: Some(InfrastructureKind::Switch), ..found("02:00:00:00:00:21", "192.0.2.21", None, None) };
+    store.record_infrastructure(&switch, InfrastructureKind::Switch, at("2030-01-01T10:00:00Z")).unwrap();
+
+    let heard = store.record_heard_device("02:00:00:00:00:31", Some("192.0.2.31"), at("2030-01-02T10:00:00Z")).unwrap();
+    let silent = store.record_heard_device("02:00:00:00:00:32", None, at("2030-01-02T10:00:00Z")).unwrap();
+    let leased =
+        store.record_heard_device("02:00:00:00:00:01", Some("192.0.2.99"), at("2030-01-02T10:00:00Z")).unwrap();
+    let a_switch =
+        store.record_heard_device("02:00:00:00:00:21", Some("192.0.2.21"), at("2030-01-02T10:00:00Z")).unwrap();
+
+    let heard = heard.expect("a new device");
+    assert_eq!((heard.ip_address.as_deref(), heard.hostname.as_deref()), (Some("192.0.2.31"), None));
+    assert_eq!(heard.first_seen, at("2030-01-02T10:00:00Z"));
+    assert_eq!(silent.map(|s| s.ip_address), Some(None), "one heard at no address is a device too");
+    assert_eq!((leased, a_switch), (None, None));
+    let devices: Vec<_> = store.seen_devices().unwrap().into_iter().map(|d| d.ip_address).collect();
+    assert_eq!(devices, [Some("192.0.2.10".into()), Some("192.0.2.31".into()), None], "the tablet keeps its lease");
+}
+
+#[test]
+fn a_device_heard_with_no_name_takes_the_one_it_answers_with_over_snmp() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.record_heard_device("02:00:00:00:00:31", Some("192.0.2.31"), at("2030-01-01T10:00:00Z")).unwrap();
+
+    let (seen, new) = store
+        .record_found_device(
+            &found("02:00:00:00:00:31", "192.0.2.31", Some("printer"), None),
+            at("2030-01-02T10:00:00Z"),
+        )
+        .unwrap();
+
+    assert!(!new);
+    assert_eq!(seen.hostname.as_deref(), Some("printer"));
+}
+
+#[test]
+fn a_switch_found_is_kept_and_found_again_with_what_it_answered_now() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.seen_infrastructure().unwrap(), vec![]);
 
@@ -397,11 +437,11 @@ fn when_a_device_first_connected_on_a_switch_that_never_asked_radius_is_kept() {
     assert_eq!(kept.connected_unasked, Some(at("2030-01-01T11:00:00Z")), "the first time");
     store.record_infrastructure(&found, InfrastructureKind::Switch, at("2030-01-02T10:00:00Z")).unwrap();
     let found_again = store.seen_infrastructure_item(&switch.id).unwrap().unwrap();
-    assert_eq!(found_again.connected_unasked, kept.connected_unasked, "a scan leaves it");
+    assert_eq!(found_again.connected_unasked, kept.connected_unasked, "answering again leaves it");
 }
 
 #[test]
-fn an_access_point_that_asked_for_an_address_is_no_device_once_a_scan_found_it_as_one() {
+fn an_access_point_that_asked_for_an_address_is_no_device_once_it_answered_as_one() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let tablet = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", None), at("2030-01-01T10:00:00Z"));
     let tablet = tablet.unwrap();

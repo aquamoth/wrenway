@@ -27,7 +27,7 @@
 //!   the nearest one where several did (the port that learned the fewest addresses), from that port
 //!   to the item's uplink (source `forwarding_table`);
 //! - the **root**, linked to the box's port at its uplink, is the item no other learned that way,
-//!   whose uplink no LLDP link ends at; the first a scan found where that doesn't tell. An item no
+//!   whose uplink no LLDP link ends at; the first found where that doesn't tell. An item no
 //!   link reaches from the root has no link until a reading tells where it is.
 //!
 //! **Behind a reported switch**, each device is at the port of the switch nearest it (furthest from
@@ -91,7 +91,7 @@ pub struct Facts<'a> {
     /// Every device.
     pub devices: &'a [SeenDevice],
     /// The switches and access points the appliance knows (reported), by id and hardware address,
-    /// in the order a scan first found them.
+    /// in the order they were first found.
     pub known: &'a [(InfrastructureId, String)],
     /// The latest reading of each reported switch or access point that answered over SNMP.
     pub readings: &'a Readings,
@@ -258,7 +258,7 @@ pub fn wire(facts: Facts) -> Wiring {
         };
         let heard_here: BTreeSet<String> =
             facts.heard.iter().filter(|h| h.port == port).map(|h| h.hardware_address.to_ascii_lowercase()).collect();
-        // The switches and access points known here, in the order a scan found them.
+        // The switches and access points known here, in the order they were found.
         let members: Vec<&(InfrastructureId, String)> =
             facts.known.iter().filter(|(id, _)| everyone.contains(&Someone::Known(id.clone()))).collect();
         if !members.is_empty() {
@@ -362,8 +362,8 @@ struct Tree {
 }
 
 impl Tree {
-    /// The tree of `members`, the reported items heard on one box port (in the order a scan found
-    /// them), where the box heard `heard_here`.
+    /// The tree of `members`, the reported items heard on one box port (in the order they were
+    /// found them), where the box heard `heard_here`.
     fn grow(facts: &Facts, members: &[&(InfrastructureId, String)], heard_here: &BTreeSet<String>) -> Tree {
         let reading = |id: &InfrastructureId| facts.readings.get(id);
         let address = |id: &InfrastructureId| {
@@ -1015,10 +1015,10 @@ mod tests {
 
     #[test]
     fn a_chain_of_two_reported_switches_is_linked_port_to_port_by_lldp() {
-        // The hall switch on the box's port 3 by its port 8; the desk switch on the hall switch's port 2
-        // by its port 1, each naming the other over LLDP; the tablet on the desk switch's port 3. The
-        // switches have aged each other out of their forwarding tables. The scan found the desk switch
-        // first.
+        // The hall switch on the box's port 3 by its port 8; the desk switch on the hall switch's
+        // port 2 by its port 1, each naming the other over LLDP; the tablet on the desk switch's
+        // port 3. The switches have aged each other out of their forwarding tables. The desk switch
+        // was found first.
         let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (TABLET, 2), (LAPTOP, 5)], &[(2, DESK_SWITCH, 1)]);
         let desk_reading = reading(4, &[(THE_APPLIANCE, 1), (LAPTOP, 1), (TABLET, 3)], &[(1, HALL_SWITCH, 2)]);
         let wiring = behind_port_3(

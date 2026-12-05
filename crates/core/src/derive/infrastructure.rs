@@ -9,7 +9,7 @@ use crate::{
     wiring::{self, Facts, InferredSwitch, WiredPort, Wiring},
 };
 
-/// A switch or an access point a scan found, as clients see it: what the scan found, what people set
+/// A switch or an access point found, as clients see it: what it answered, what people set
 /// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), whether it is
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
 /// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
@@ -81,7 +81,7 @@ fn port(p: &WiredPort) -> Port {
     }
 }
 
-/// Every item of infrastructure: every switch and access point, in the order a scan first found them;
+/// Every item of infrastructure: every switch and access point, in the order they were first found;
 /// then the appliance, with its ports as `wiring` has them (`hal` says whether a HAL is connected,
 /// which it reaches its hardware through); then every inferred switch, in the order of the links to
 /// them.
@@ -179,7 +179,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
     }
 }
 
-/// The name people know the switch or access point `id` a scan found by.
+/// The name people know the found switch or access point `id` by.
 fn name_of(state: &State, seen: &[SeenInfrastructure], id: &InfrastructureId) -> Option<String> {
     seen.iter().find(|s| s.id == *id).map(|s| spec(state, s).name)
 }
@@ -273,9 +273,9 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
         .collect()
 }
 
-/// A switch's or an access point's spec: its kind, as the scan told it, and what someone set for it,
-/// or else the default: the name it gave for itself (or one after its kind and the end of its
-/// hardware address when it gave none), in Untrusted, not trusted.
+/// A switch's or an access point's spec: its kind, as it answered over SNMP, and what someone set
+/// for it, or else the default: the name it gave for itself (or one after its kind and the end of
+/// its hardware address when it gave none), in Untrusted, not trusted.
 pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
     InfrastructureSpec::of(seen.kind, intent)
@@ -365,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn one_someone_set_something_for_has_that_with_the_kind_the_scan_tells() {
+    fn one_someone_set_something_for_has_that_with_the_kind_it_tells() {
         let mut state = State::default();
         let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::black_hole(), trusted: true };
         state.infrastructure.insert(InfrastructureId("1".into()), intent.clone());
@@ -562,9 +562,9 @@ mod tests {
         assert!(wiring.links.is_empty());
     }
 
-    /// The household of #160: the hall switch on the box's port 4 by its port 8, the hall access point
-    /// on its port 1 by its own port 1, the TV on its port 2, and the phone on the access point's
-    /// Wi-Fi. A scan found the access point first. Each reads as the simulator's answer.
+    /// The household of #160: the hall switch on the box's port 4 by its port 8, the hall access
+    /// point on its port 1 by its own port 1, the TV on its port 2, and the phone on the access
+    /// point's Wi-Fi. The access point was found first. Each reads as the simulator's answer.
     fn hall(state: &State) -> Wiring {
         let item = |id: &str, kind, address: &str| SeenInfrastructure {
             id: InfrastructureId(id.into()),

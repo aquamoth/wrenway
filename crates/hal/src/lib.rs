@@ -22,7 +22,7 @@
 //! a HAL that breaks one breaks the contract all the same.
 //!
 //! - **The box's own traffic, and the replies to it, always pass**, whatever the reachability area
-//!   says. The replies of switches and access points to the core's SNMP scan fall under this.
+//!   says. The replies of switches and access points to the core's SNMP reads fall under this.
 //! - **Management means the core's served ports, 80 and 443**, a fixed fact: the reachability area
 //!   says who on the LAN reaches them. The WAN side reaches none of them.
 //! - **NAT, forwarding and the one default route go out the WAN port** the networks area names.
@@ -42,13 +42,14 @@
 //!   addresses a device asked, so the resolver answers it as its group's.
 //! - **Traffic between the LAN's subnets is routed** through the appliance, never redirected: the
 //!   appliance sends no ICMP redirect that would have a device bypass it.
-//! - **Presence counts only confirmed neighbours** ([`Presence`]): a hardware address the box only
-//!   asked for, as a sweep of the subnet does, is never online.
-//! - **Every port is listened on, from the HAL's start** ([`Heard`]): every hardware address a frame
-//!   comes in from is reported, with the port it last came in on, before anything else on the box
-//!   can drop it.
-//! - **Each port says what it runs at** ([`PortSpeed`]): its speed, and the speeds it and the far end
-//!   advertise where the NIC tells.
+//! - **Presence counts only confirmed neighbours** ([`Presence`]), each with the IPv4 address it
+//!   answered at: a hardware address the box only asked for, as a sweep of the subnet does, is
+//!   never online.
+//! - **Every port is listened on, from the HAL's start** ([`Heard`]): every hardware address a
+//!   frame comes in from is reported, with the port it last came in on, before anything else on the
+//!   box can drop it.
+//! - **Each port says what it runs at** ([`PortSpeed`]): its speed, and the speeds it and the far
+//!   end advertise where the NIC tells.
 //! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves.
 //! - **Each hardware model has a port table**, which numbers its ports as printed on its case; the
 //!   handshake names every port in it, plugged in or not. A USB NIC unplugged stays its port.
@@ -84,7 +85,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 22;
+pub const CONTRACT_VERSION: u32 = 23;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

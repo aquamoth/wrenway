@@ -114,7 +114,7 @@ pub struct Context<'a> {
     pub ports: Option<&'a Ports>,
     /// The HAL's clock, in the appliance's time zone; `None` while nobody can tell the time.
     pub now: Option<&'a Zoned>,
-    /// Every switch and access point a scan found: one that nobody changed has its default spec.
+    /// Every switch and access point found: one that nobody changed has its default spec.
     pub infrastructure: &'a [SeenInfrastructure],
     /// How the appliance's latest check of each switch and access point went: one is trusted only
     /// once its check has passed.
@@ -545,7 +545,7 @@ fn known_device<'a>(state: &State, context: &Context<'a>, id: &DeviceId) -> Resu
     seen.ok_or_else(|| no_device(id))
 }
 
-/// Switch or access point `id` as a scan found it, unless someone forgot it in `state`.
+/// Switch or access point `id` as it was found, unless someone forgot it in `state`.
 fn known_infrastructure<'a>(
     state: &State,
     context: &Context<'a>,
@@ -568,7 +568,7 @@ pub(crate) fn no_schedule(id: &ScheduleId) -> Refusal {
 }
 
 /// Refused, with 422 `not_set_up_by_hand`, for the appliance and an inferred switch, which the
-/// appliance works out by itself: only a switch or an access point a scan found is set up by hand,
+/// appliance works out by itself: only a switch or an access point found is set up by hand,
 /// so only one can be changed, checked or forgotten.
 pub(crate) fn not_set_up_by_hand(id: &InfrastructureId) -> Option<Refusal> {
     (id.0 == crate::wiring::APPLIANCE || id.0.starts_with("inferred-")).then(|| {

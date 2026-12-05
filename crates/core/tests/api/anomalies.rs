@@ -45,7 +45,7 @@ async fn household(vlans: Option<[Vlans; 5]>) -> (TestCore, String) {
         }
     }
     core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &ports).await;
-    core.scanned().await;
+    core.heard_answering().await;
     let hall = reported(&core, "hall-switch").await;
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
     core.get_until("/api/v1/anomalies", |list| !list["items"].as_array().unwrap().is_empty()).await;
@@ -58,7 +58,7 @@ fn ids(list: &Value) -> Vec<String> {
 
 /// The device with hardware address `mac` comes online, as the HAL sees it.
 fn came_online(mac: &str) -> Observation {
-    Observation::presence(Presence { hardware_address: mac.into(), online: true })
+    Observation::presence(Presence::online(mac, None))
 }
 
 /// The household, where the desktop has come online since the hall switch was trusted, which never

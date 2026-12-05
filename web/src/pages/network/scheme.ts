@@ -14,8 +14,8 @@
 // port of one, and the cable that leaves that port (to a device too). A slow cable's is marked so as
 // well, to show its speed on the wire.
 //
-// The infrastructure drawn is the router, every inferred switch, and every switch and access point a
-// scan found. One nobody trusted yet (#164), and one in the Black hole (#166), is `apart`: the router
+// The infrastructure drawn is the router, every inferred switch, and every switch and access point the
+// router found. One nobody trusted yet (#164), and one in the Black hole (#166), is `apart`: the router
 // reads neither, so it hangs off the router with no port, whatever link the router still knows to
 // it, and its sheet sets it up and trusts it, or takes it out of the Black hole.
 //
@@ -45,7 +45,7 @@ export type Node = {
   group?: string
   /** A panel's ports by number, as the appliance lists them, which is the WAN's, and which has an open anomaly. */
   ports: { port: number; wan: boolean; attention?: boolean }[]
-  /** A switch or an access point the router doesn't read, by the group whose pill follows its name: one a scan found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). It hangs off the router with no port, and a tap opens its sheet. */
+  /** A switch or an access point the router doesn't read, by the group whose pill follows its name: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). It hangs off the router with no port, and a tap opens its sheet. */
   apart?: 'untrusted' | 'black_hole'
   /** Whether an anomaly the owner hasn't accepted is on it. */
   attention?: boolean

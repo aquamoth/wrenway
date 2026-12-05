@@ -7,7 +7,7 @@ use super::{Store, StoreError, Window, WindowAfter};
 use crate::{
     observations::{SeenDevice, SeenInfrastructure},
     resources::{Author, Revision, RevisionId, RevisionStatus, Via},
-    scan::Found,
+    snmp::Found,
     state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, State, WizardPlace},
 };
 
@@ -88,7 +88,7 @@ impl SqliteStore {
     }
 
     /// The seen devices whose rows match `filter` (an SQL condition), in the order they were first
-    /// seen: devices only, so none of them has a hardware address a scan found as a switch's or an
+    /// seen: devices only, so none of them has a hardware address found as a switch's or an
     /// access point's (see [`Store::seen_devices`]).
     fn select_seen_devices(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
         let sql = format!(
@@ -259,7 +259,7 @@ fn device_with(db: &Connection, address: &str) -> Result<Option<i64>, StoreError
 fn insert_device(
     db: &Connection,
     address: &str,
-    ip_address: &str,
+    ip_address: Option<&str>,
     hostname: Option<&str>,
     at: &str,
 ) -> Result<i64, StoreError> {
@@ -465,7 +465,7 @@ impl Store for SqliteStore {
                 )?;
                 id
             }
-            None => insert_device(&tx, &address, &lease.ip_address, lease.hostname.as_deref(), &at)?,
+            None => insert_device(&tx, &address, Some(&lease.ip_address), lease.hostname.as_deref(), &at)?,
         };
         // A switch or an access point that asks for an address is where its lease is now.
         tx.execute(
@@ -476,14 +476,41 @@ impl Store for SqliteStore {
         self.recorded_device(id)
     }
 
+    fn record_heard_device(
+        &mut self,
+        hardware_address: &str,
+        ip_address: Option<&str>,
+        at: jiff::Timestamp,
+    ) -> Result<Option<SeenDevice>, StoreError> {
+        let address = hardware_address.to_ascii_lowercase();
+        let tx = self.db.transaction()?;
+        let infrastructure: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM seen_infrastructure WHERE hardware_address = ?1)",
+            [&address],
+            |r| r.get(0),
+        )?;
+        if infrastructure || device_with(&tx, &address)?.is_some() {
+            return Ok(None);
+        }
+        let id = insert_device(&tx, &address, ip_address, None, &at.to_string())?;
+        tx.commit()?;
+        self.recorded_device(id).map(Some)
+    }
+
     fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError> {
         let address = found.hardware_address.to_ascii_lowercase();
         let tx = self.db.transaction()?;
         let (id, new) = match device_with(&tx, &address)? {
-            Some(id) => (id, false),
+            Some(id) => {
+                tx.execute(
+                    "UPDATE seen_devices SET hostname = coalesce(hostname, ?2) WHERE id = ?1",
+                    params![id, found.name],
+                )?;
+                (id, false)
+            }
             None => {
                 let ip_address = found.ip_address.to_string();
-                (insert_device(&tx, &address, &ip_address, found.name.as_deref(), &at.to_string())?, true)
+                (insert_device(&tx, &address, Some(&ip_address), found.name.as_deref(), &at.to_string())?, true)
             }
         };
         tx.commit()?;

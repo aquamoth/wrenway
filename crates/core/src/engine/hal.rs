@@ -143,9 +143,12 @@ impl Engine {
                     online.remove(&address);
                 }
             })?);
-            // A forgotten one that comes online is a new one.
+            // A forgotten one that comes online is a new one, and one never heard before is a new
+            // device; either is asked what it is when it is heard at a new address.
             if presence.online {
                 changed.extend(self.come_back_as_new(&conn, |heard| heard == address).await?);
+                let at = presence.ip_address.as_deref().and_then(|a| a.parse().ok());
+                changed.extend(self.heard_online(&hal, &address, at).await?);
             }
             if came && self.on_a_switch_unasked(&address)?.is_some() {
                 let before = self.shown()?;
@@ -201,9 +204,9 @@ impl Engine {
     /// what clients must hear of it. A rollback to before it was forgotten still brings back what was
     /// set for it then, onto the one id: never two items for one hardware address.
     ///
-    /// Called with what the HAL sees on the network once a change is made (a device online when it is
-    /// forgotten comes back at once), and with each hardware address the HAL reports or a scan finds,
-    /// before it is recorded. Under the connection lock.
+    /// Called with what the HAL sees on the network once a change is made (a device online when it
+    /// is forgotten comes back at once), and with each hardware address the HAL reports or SNMP
+    /// finds, before it is recorded. Under the connection lock.
     pub(super) async fn come_back_as_new(
         &self,
         conn: &HalConnection,
@@ -253,9 +256,9 @@ impl Engine {
         Ok(before.changes(self.shown()?))
     }
 
-    /// Keeps that the switch or access point `request` came from does RADIUS: the store records when it
-    /// asked. A store that can't take it, or a client no scan found, is only logged; the next request
-    /// tries again.
+    /// Keeps that the switch or access point `request` came from does RADIUS: the store records
+    /// when it asked. A store that can't take it, or a client never found, is only logged; the next
+    /// request tries again.
     fn record_radius(&self, request: &RadiusRequest) {
         match self.store().record_radius_request(&request.client, request.seen.0) {
             Ok(found) if found.is_empty() => {
@@ -364,14 +367,13 @@ impl Engine {
 
     /// Runs the LAN subnet pick ([`lan_pick::pick`]) and then the group addressing
     /// ([`group_addressing::pick`]) on what the ports see upstream now, picks the RADIUS secret
-    /// ([`radius::secret`]) once, and saves whatever is new:
-    /// at first start, before Activate when an upstream lease landed in a subnet, and once for every
-    /// access group that has no subnet or VLAN yet (every group of a store from before group
-    /// subnets). It is saved as the state, not as a revision: the appliance sets it for itself, and
-    /// from Activate on it only stays (a rollback to a revision from before keeps it,
-    /// [`group_addressing::kept_from`]). The HAL gets the subnets with the networks area, and the
-    /// scan reads the LAN subnet. Gives what clients must hear: each group whose subnet or VLAN is
-    /// new.
+    /// ([`radius::secret`]) once, and saves whatever is new: at first start, before Activate when
+    /// an upstream lease landed in a subnet, and once for every access group that has no subnet or
+    /// VLAN yet (every group of a store from before group subnets). It is saved as the state, not
+    /// as a revision: the appliance sets it for itself, and from Activate on it only stays (a
+    /// rollback to a revision from before keeps it, [`group_addressing::kept_from`]). The HAL gets
+    /// the subnets with the networks area. Gives what clients must hear: each group whose subnet or
+    /// VLAN is new.
     pub(super) fn pick_for_itself(&self) -> Result<Vec<Changed>, Error> {
         let mut store = self.store();
         let before = store.state()?;

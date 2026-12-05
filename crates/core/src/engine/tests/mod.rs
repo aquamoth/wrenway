@@ -10,6 +10,7 @@ mod devices;
 mod forget;
 mod group_subnets;
 mod groups;
+mod heard;
 mod infrastructure;
 mod lan;
 mod moves;
@@ -17,7 +18,6 @@ mod pauses;
 mod promote;
 mod radius;
 mod recovery;
-mod scan;
 mod schedules;
 mod wan;
 mod wifi;
@@ -27,8 +27,8 @@ mod wiring;
 // Each part's helpers, for every other part. `summaries` is the History's, not the confirm window's.
 use activate::summaries;
 use {
-    activate::*, changesets::*, devices::*, groups::*, infrastructure::*, lan::*, moves::*, pauses::*, promote::*,
-    radius::*, scan::*, schedules::*, wan::*, window::*, wiring::*,
+    activate::*, changesets::*, devices::*, groups::*, heard::*, infrastructure::*, lan::*, moves::*, pauses::*,
+    promote::*, radius::*, schedules::*, wan::*, window::*, wiring::*,
 };
 
 use wrenway_hal::{
@@ -47,9 +47,9 @@ use crate::{
 /// The box's ports, as a HAL names them when it connects.
 pub(super) const BOX: &[u32] = &[1, 2, 3, 4];
 
-/// Every switch and access point a scan found, as clients see them: the infrastructure, but the
-/// appliance and the inferred switches.
-pub(super) fn scanned(engine: &Engine) -> Vec<Infrastructure> {
+/// Every switch and access point found, as clients see them: the infrastructure, but the appliance
+/// and the inferred switches.
+pub(super) fn found_items(engine: &Engine) -> Vec<Infrastructure> {
     engine.infrastructure().unwrap().into_iter().filter(|i| i.status.check.is_some()).collect()
 }
 

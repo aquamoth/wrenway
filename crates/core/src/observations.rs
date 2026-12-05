@@ -11,14 +11,14 @@ use crate::{
     state::{DeviceId, InfrastructureId, InfrastructureKind},
 };
 
-/// A device the HAL has reported, by the leases it got, or that a scan found at a fixed address.
+/// A device the HAL has reported, by the leases it got, or heard at a fixed address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenDevice {
     pub id: DeviceId,
     /// Every hardware address it has used, oldest first.
     pub hardware_addresses: Vec<String>,
-    /// Its latest leased address, or for a device that never asked for one, the address a scan found
-    /// it at.
+    /// Its latest leased address, or for a device that never asked for one, the address it was
+    /// heard it at.
     pub ip_address: Option<String>,
     /// The latest name it gave for itself.
     pub hostname: Option<String>,
@@ -32,24 +32,24 @@ pub struct SeenDevice {
     pub generation: u32,
 }
 
-/// A switch or an access point a scan found, by its hardware address.
+/// A switch or an access point found, by its hardware address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenInfrastructure {
     pub id: InfrastructureId,
-    /// What the scan told it is.
+    /// What it answered it is, over SNMP.
     pub kind: InfrastructureKind,
     /// Its hardware address, lowercase.
     pub hardware_address: String,
-    /// Where it was last found: by a scan, or by its latest lease since, for one that asks for an
-    /// address.
+    /// Where it was last found: where it answered over SNMP, or by its latest lease since, for one
+    /// that asks for an address.
     pub ip_address: String,
     /// The latest name it gave for itself (`sysName`).
     pub name: Option<String>,
     /// Its make and model, as it last described itself (`sysDescr`).
     pub model: Option<String>,
-    /// When a scan first found it, by the HAL's clock.
+    /// When it was first found, by the HAL's clock.
     pub first_seen: jiff::Timestamp,
-    /// When a scan last found it, by the HAL's clock.
+    /// When it last answered, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
     /// When it last asked the appliance's RADIUS server, by the HAL's clock: one that has does
     /// RADIUS. `None` while it never has.

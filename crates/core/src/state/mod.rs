@@ -84,9 +84,9 @@ pub struct State {
     /// device the appliance can tell, and from Activate on, when first boot is over.
     #[serde(default)]
     pub driving_setup: Option<DeviceId>,
-    /// The switches and access points someone set something for: a name, an access group, trust. One
-    /// that a scan found and nobody touched has no entry here, and has the default spec: the name it
-    /// gave for itself, in Untrusted, not trusted (see [`crate::derive::infrastructure_spec`]).
+    /// The switches and access points someone set something for: a name, an access group, trust.
+    /// One that was found and nobody touched has no entry here, and has the default spec: the name
+    /// it gave for itself, in Untrusted, not trusted (see [`crate::derive::infrastructure_spec`]).
     #[serde(default)]
     pub infrastructure: BTreeMap<InfrastructureId, InfrastructureIntent>,
     /// The household's Wi-Fi: its name and password. `None` until the appliance has Wi-Fi to
@@ -125,8 +125,8 @@ pub struct State {
     /// still brings back what was set for it then. Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forgotten_devices: BTreeMap<DeviceId, u32>,
-    /// The switches and access points someone forgot, as [`State::forgotten_devices`] are: one heard
-    /// again, or found again by a scan, is a new one.
+    /// The switches and access points someone forgot, as [`State::forgotten_devices`] are: one
+    /// heard again, or found again, is a new one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forgotten_infrastructure: BTreeMap<InfrastructureId, u32>,
 }

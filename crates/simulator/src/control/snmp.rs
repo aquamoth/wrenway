@@ -1,5 +1,5 @@
 //! `org.wrenway.simulator.Snmp`: switches, access points and printers on the simulated network,
-//! which a scan finds because they answer SNMP.
+//! which the core reads over SNMP at the address it hears them at.
 // `Answer` takes each of its parameters by name, as Varlink calls do, and its proxy hands them on.
 #![allow(clippy::too_many_arguments)]
 
@@ -69,13 +69,13 @@ const SWITCH_PORTS: u32 = 8;
 impl SnmpInterface {
     /// Something with a fixed address on the network, at `ip_address` on the computer's loopback,
     /// starts answering SNMP there, as a `kind` (`switch`, `access_point` or `printer`) of `model`
-    /// named `name`, with the hardware address `hardware_address`, does. It never asks the appliance
-    /// for an address, so only a scan finds it; it is on the network, so the simulator reports it
-    /// online. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the simulator
-    /// stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard there; with
-    /// `on`, into port `on_port` of the switch with that hardware address (none: onto an access
-    /// point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was heard
-    /// before, or on port 1.
+    /// named `name`, with the hardware address `hardware_address`, does. It never asks the
+    /// appliance for an address, but it is on the network, so the simulator reports it online at
+    /// `ip_address`. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the
+    /// simulator stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard
+    /// there; with `on`, into port `on_port` of the switch with that hardware address (none: onto
+    /// an access point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was
+    /// heard before, or on port 1.
     ///
     /// A switch has `ports` Ethernet ports (8 when left out) and its `uplink` towards the box (its
     /// last port when left out); an access point has one, its uplink, and its radio. Both speak LLDP

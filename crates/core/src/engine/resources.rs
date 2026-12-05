@@ -181,7 +181,7 @@ impl Engine {
         self.write(operation, by, None, |engine, _, state| engine.schedule_in(state, id)).await
     }
 
-    /// Every item of infrastructure: the appliance, every switch and access point a scan has found,
+    /// Every item of infrastructure: the appliance, every switch and access point found,
     /// in the order first found, and every inferred switch.
     pub fn infrastructure(&self) -> Result<Vec<Infrastructure>, Error> {
         Ok(self.shown()?.infrastructure)
@@ -281,11 +281,12 @@ impl Engine {
     }
 
     /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
-    /// address (where a scan found it, or its latest lease since), as the scan reads each address,
-    /// waiting as briefly for each answer. It passes when it answers with the hardware address the scan
-    /// found it by, so that it is that item and not something else that took its address. How it went is kept in memory (see
-    /// [`Checks`]), and clients hear the item with it. It needs no HAL and changes no state, so it is
-    /// a short request rather than a job: one address, read in a second or two at most.
+    /// address (where it last answered, or its latest lease since), as it was asked what it is,
+    /// waiting as briefly for each answer. It passes when it answers with the hardware address it
+    /// was found by, so that it is that item and not something else that took its address. How it
+    /// went is kept in memory (see [`Checks`]), and clients hear the item with it. It needs no HAL
+    /// and changes no state, so it is a short request rather than a job: one address, read in a
+    /// second or two at most.
     pub async fn check(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
         if let Some(refusal) = changeset::not_set_up_by_hand(id) {
             return Err(refusal.into());
@@ -296,10 +297,11 @@ impl Engine {
             store.seen_infrastructure_item(id)?.filter(|seen| !derive::forgot_infrastructure(&state, seen))
         };
         let seen = seen.ok_or_else(|| no_infrastructure(id))?;
-        let passed = match (&self.scanner, seen.ip_address.parse()) {
-            (Some(scanner), Ok(address)) => {
-                scanner.read(address).await.is_some_and(|found| found.hardware_address == seen.hardware_address)
-            }
+        let passed = match (&self.snmp, seen.ip_address.parse()) {
+            (Some(snmp), Ok(address)) => snmp
+                .read(address, Some(&seen.hardware_address))
+                .await
+                .is_some_and(|found| found.hardware_address == seen.hardware_address),
             _ => false,
         };
         // Kept and told under the connection lock (not held for the read itself, which may take a
@@ -311,6 +313,8 @@ impl Engine {
         let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
         let item = item.ok_or_else(|| no_infrastructure(id))?;
         self.announce(Changed::Infrastructure(item.clone()));
+        // A reported one is read again at once: what it tells of its wiring may have changed too.
+        self.read_soon();
         Ok(item)
     }
 }

@@ -5,11 +5,11 @@ use serde_json::{Value, json};
 
 use crate::support::{Kind, TestCore};
 
-/// Has the scan find the access point `attic-ap` at `127.0.5.3`, checks it and trusts it, and gives its
+/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, checks it and trusts it, and gives its
 /// path.
 async fn trusted_access_point(core: &mut TestCore) -> String {
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
-    core.scanned().await;
+    core.heard_answering().await;
     let item = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
     assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
@@ -31,7 +31,7 @@ fn taken(spec: &Value) -> bool {
 async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wifi_step() {
     let mut core = TestCore::signed_in().await;
     core.answering("127.0.5.2", Kind::Switch, "02:00:00:00:00:21", "hall-switch", "Example GS-8").await;
-    core.scanned().await;
+    core.heard_answering().await;
 
     let expected = json!({
         "code": "no_wifi",
@@ -46,7 +46,7 @@ async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wif
 }
 
 #[tokio::test]
-async fn a_trusted_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wizard_its_step_after_the_scan() {
+async fn a_trusted_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wizard_its_step_after_the_network() {
     let mut core = TestCore::signed_in().await;
 
     let path = trusted_access_point(&mut core).await;
@@ -125,7 +125,7 @@ async fn once_the_password_exists_reading_the_wifi_needs_a_session() {
 async fn the_wifi_and_the_wizards_new_step_arrive_on_the_live_updates() {
     let mut core = TestCore::signed_in().await;
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
-    core.scanned().await;
+    core.heard_answering().await;
     let item = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
     core.post(&format!("{path}/check"), json!({})).await;

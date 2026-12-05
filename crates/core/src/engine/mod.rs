@@ -16,19 +16,21 @@
 //! before the HAL is handed anything. Its deadline joins the alarm (below): the core keeps no timer
 //! of its own for it either.
 //!
-//! **Its parts**, each an `impl Engine` of its own: `write` (the one way every change people make is
-//! written, which every other part goes through), `resources` (the single writes and reads, one
-//! resource at a time), `changesets`, `window` (rollback, the confirm window and the revert notice),
-//! `setup` (first boot and Activate), `accounts` (sessions and passwords), `system` (restart, the
-//! factory reset, the recovery, install, and the configuration file), `jobs` (the scan), `readings`
-//! (reading the reported switches and access points over SNMP) and `hal`
-//! (the HAL connecting, going away, and what it observes). This file keeps the engine's fields and
-//! locks, and what every part shares: the store, the clock, handing the HAL its areas, and telling
+//! **Its parts**, each an `impl Engine` of its own: `write` (the one way every change people make
+//! is written, which every other part goes through), `resources` (the single writes and reads, one
+//! resource at a time), `changesets`, `window` (rollback, the confirm window and the revert
+//! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
+//! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
+//! install's), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
+//! `readings` (reading the reported switches and access points over SNMP) and `hal` (the HAL
+//! connecting, going away, and what it observes). This file keeps the engine's fields and locks,
+//! and what every part shares: the store, the clock, handing the HAL its areas, and telling
 //! clients.
 //!
-//! **The scan** ([`Engine::scan`]) is a job: it runs on by itself, and clients follow it on the
-//! `jobs` topic. What it finds is observed, not set: the switches and access points, and the devices
-//! with a fixed address, go in the store as observations, like a lease.
+//! **What is heard shows up by itself** ([`Engine::observed`]): a hardware address the HAL reports
+//! online is a device, and is asked over SNMP what it is. What answers is observed, not set: the
+//! switches and access points, and the devices with a fixed address, go in the store as
+//! observations, like a lease.
 //!
 //! Its locks, each for its own purpose:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
@@ -72,6 +74,7 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observa
 mod accounts;
 mod changesets;
 mod hal;
+mod heard;
 mod jobs;
 mod readings;
 mod resources;
@@ -103,12 +106,12 @@ use crate::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow,
         Device, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Link,
         Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId,
-        RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId, Wifi,
+        RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
-    scan::{Found, Range, Scanner},
     snapshot::{self, Snapshot},
+    snmp::{Found, SnmpReader},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
@@ -131,7 +134,7 @@ pub enum Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed {
     Device(Device),
-    /// Every device, as they are now: after one is gone, so that clients drop it (a scan found it as a
+    /// Every device, as they are now: after one is gone, so that clients drop it (it answered as a
     /// switch or an access point, which is no device).
     Devices(Vec<Device>),
     Group(Group),
@@ -146,8 +149,8 @@ pub enum Changed {
     /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
     /// appliance was activated.
     Setup(Setup),
-    /// An item of infrastructure as it is now: a scan found a switch or an access point, people changed
-    /// it, the appliance checked it, or the appliance heard something new on its ports.
+    /// An item of infrastructure as it is now: a switch or an access point was found, people
+    /// changed it, the appliance checked it, or the appliance heard something new on its ports.
     Infrastructure(Infrastructure),
     /// Every item of infrastructure, as they are now: after one is gone (an inferred switch), so that
     /// clients drop it.
@@ -191,8 +194,15 @@ pub struct Engine {
     live: broadcast::Sender<Changed>,
     /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
     hashing: tokio::sync::Semaphore,
-    /// How a scan reads the network; `None` for a core that scans no address.
-    scanner: Option<Scanner>,
+    /// How the core reads an address over SNMP; `None` for a core that reads none.
+    snmp: Option<SnmpReader>,
+    /// The address each hardware address was last asked what it is at, since the core started (see
+    /// [`Engine::to_ask`]).
+    asked: Mutex<std::collections::HashMap<String, std::net::Ipv4Addr>>,
+    /// How many asks run now: tests wait for them.
+    asking: tokio::sync::watch::Sender<usize>,
+    /// The engine itself, so a task it starts holds it.
+    me: std::sync::Weak<Engine>,
     /// The jobs since the core started: kept in memory only, since what a job did is kept where it
     /// belongs (see [`MOST_JOBS`]).
     jobs: Mutex<Jobs>,
@@ -250,18 +260,21 @@ struct HalConnection {
 }
 
 impl Engine {
-    /// An engine on `store` whose scan reads no address: for tests that don't scan.
+    /// An engine on `store` that reads no address over SNMP: for tests that need none.
     pub fn new(store: impl Store + 'static) -> Arc<Self> {
         Self::build(store, None)
     }
 
-    /// An engine on `store` whose scan reads the network with `scanner`.
-    pub fn with_scanner(store: impl Store + 'static, scanner: Scanner) -> Arc<Self> {
-        Self::build(store, Some(scanner))
+    /// An engine on `store` that reads addresses over SNMP with `snmp`.
+    pub fn with_snmp(store: impl Store + 'static, snmp: SnmpReader) -> Arc<Self> {
+        Self::build(store, Some(snmp))
     }
 
-    fn build(store: impl Store + 'static, scanner: Option<Scanner>) -> Arc<Self> {
-        Arc::new(Engine {
+    fn build(store: impl Store + 'static, snmp: Option<SnmpReader>) -> Arc<Self> {
+        Arc::new_cyclic(|me| Engine {
+            me: me.clone(),
+            asked: Mutex::new(std::collections::HashMap::new()),
+            asking: tokio::sync::watch::channel(0).0,
             store: Mutex::new(Box::new(store)),
             connection: tokio::sync::Mutex::new(HalConnection {
                 hal: None,
@@ -273,7 +286,7 @@ impl Engine {
             clock: Mutex::new(None),
             live: broadcast::channel(256).0,
             hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
-            scanner,
+            snmp,
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
             readings: Mutex::new(Readings::new()),

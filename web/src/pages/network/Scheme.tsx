@@ -4,9 +4,9 @@
 //
 // - the Internet, above the router, and every switch and access point, each with the dot that says
 //   whether it is reachable before its name (ReachDot), the name on the page's own grey, so a
-//   cable running down to the item passes behind it; one apart, which a scan found and nobody trusted
-//   yet (#164) or which is in the Black hole (#166), has its group's pill after its name, and a tap
-//   on it opens its sheet, to set it up or take it out of the Black hole;
+//   cable running down to the item passes behind it; one apart, which the router found and nobody
+//   trusted yet (#164) or which is in the Black hole (#166), has its group's pill after its name, and
+//   a tap on it opens its sheet, to set it up or take it out of the Black hole;
 // - the item in focus, drawn large, which opens its sheet; what it hangs off, above it, and each
 //   neighbour of infrastructure below it, which the scheme moves to;
 // - a neighbour's fold, right of it: +N while its own neighbours are folded away, − while they show;

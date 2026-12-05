@@ -131,12 +131,12 @@ What the HAL has heard on the box's ports since it started: every hardware addre
 _Avoid_: seen (a device is seen once, for good), sniffed, discovered
 
 **Presence**:
-Whether a hardware address is on the LAN now: online once it has answered the box, offline when it no longer answers. The box asks again by itself, so a silent device that still answers stays online, and one that left is offline within a minute. A lease says nothing about it.
+Whether a hardware address is on the LAN now: online once it has answered the box, offline when it no longer answers. The box asks again by itself, so a silent device that still answers stays online, and one that left is offline within a minute. Online, it is at the IPv4 address it answered at, when it answered over IPv4. A lease says nothing about it.
 _Avoid_: connected, active, seen (a device is seen once, for good)
 
-**Scan**:
-Looking over the network for switches, access points and devices with a fixed address that never ask for one, by reading over SNMP whatever answers in the LAN subnet. It is a job: it runs on by itself, and what it finds is kept. Switches and access points become infrastructure, even one that asked for an address, which is then no device; anything else becomes a device in Untrusted.
-_Avoid_: search, network discovery (as a feature name)
+**Asking what it is**:
+What the appliance does with each hardware address it hears online that is new, or heard at a new IPv4 address: it reads it once over SNMP at that address. A switch or an access point becomes infrastructure, untrusted until someone trusts it, even one that asked for an address, which is then no device; anything else stays a device. One that doesn't answer is asked again only when it is heard at a new address, never on a timer. There is no scan: whatever sends a packet shows up by itself, as a device in Untrusted, and a device that never sends one isn't found.
+_Avoid_: scan, search, network discovery (as a feature name)
 
 **Link**:
 A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours and forwarding tables it reads over SNMP. A link is only what the appliance worked out: nobody confirms one or sets one by hand, and where it can't tell a link's port, that end is the item alone. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
@@ -283,7 +283,7 @@ A stand-in for the HAL inside the core's unit tests, which answers each hook cal
 _Avoid_: fake HAL, stub HAL
 
 **Hardware simulator**:
-A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. Its switches, access points and printers answer the core's scan over SNMP from addresses of their own on the computer's loopback. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
+A stand-in for the HAL, in a program of its own, that answers the core's hook calls and reports simulated devices, leases and events, so the real core, REST API and web UI run with no hardware and no VM. Its switches, access points and printers answer the core over SNMP from addresses of their own, where they are heard online, on the computer's loopback. An agent drives it through its interface and a person through its command line. It only knows what some test has needed so far.
 _Avoid_: simulated HAL, fake router, emulator, CLI HAL
 
 **Agent-driven HAL**:

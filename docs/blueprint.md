@@ -118,7 +118,7 @@ Cuts for this build:
 Open on this map:
 
 - the store's implementation, and how the core's crates are laid out;
-- where the scan's switch and access point readings come from when the hardware simulator stands in;
+- where the switch and access point readings come from when the hardware simulator stands in;
 - the laptop layout of first boot, which must not change the agreed phone view;
 - keeping the web UI's mock core true to the real REST API;
 - checking on real devices whether Safari (iOS, macOS) and Chrome on Android keep the certificate click-through and the session cookie;

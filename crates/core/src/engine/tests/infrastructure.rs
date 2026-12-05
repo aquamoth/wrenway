@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// An engine whose scan found the switch `hall-switch` at `192.0.2.21` (`02:00:00:00:00:15`),
-/// which answers its check, and the switch itself as clients see it.
+/// An engine that heard the switch `hall-switch` at `192.0.2.21` (`02:00:00:00:00:15`), which
+/// answers its check, before it left the network again, and the switch itself as clients see it.
 pub(super) async fn with_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
-    let (engine, mock) = scanning(vec![answering(21, 2, false, "hall-switch")]).await;
-    let job = engine.scan(root()).await.unwrap();
-    ended(&engine, &job.id).await;
-    let switch = scanned(&engine).pop().unwrap();
+    let (engine, mock, _) = hearing(vec![answering(21, 2, false, "hall-switch")]).await;
+    hear(&engine, 21).await;
+    engine.observed(presence("02:00:00:00:00:15", false)).await.unwrap();
+    let switch = found_items(&engine).pop().unwrap();
     (engine, mock, switch)
 }
 
@@ -21,7 +21,7 @@ pub(super) fn infrastructure_patch(
 }
 
 #[tokio::test]
-pub(super) async fn a_switch_the_scan_found_is_in_untrusted_and_in_the_setup_group_at_the_hal_until_activate() {
+pub(super) async fn a_switch_heard_is_in_untrusted_and_in_the_setup_group_at_the_hal_until_activate() {
     let (engine, mock, switch) = with_a_switch().await;
 
     assert_eq!(switch.spec.group, Some(GroupId::untrusted()));
@@ -40,31 +40,20 @@ pub(super) async fn a_switch_the_scan_found_is_in_untrusted_and_in_the_setup_gro
 #[tokio::test]
 pub(super) async fn a_switch_is_reachable_while_the_hal_sees_its_hardware_address_and_each_change_is_announced() {
     let (engine, mock, switch) = with_a_switch().await;
-    assert!(!switch.status.online, "a scan alone says nothing about it now");
+    assert!(!switch.status.online, "it left");
     mock.clear_calls();
     let mut live = engine.subscribe();
 
     engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
     let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("the switch was announced") };
     assert!(item.status.online);
-    assert_eq!(scanned(&engine), [item]);
+    assert_eq!(found_items(&engine), [item]);
 
     engine.observed(presence("02:00:00:00:00:15", false)).await.unwrap();
     let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("the switch was announced") };
     assert!(!item.status.online);
     assert!(live.try_recv().is_err(), "and nothing else");
     assert_eq!(mock.calls(), vec![], "nothing the HAL is handed depends on it");
-}
-
-#[tokio::test]
-pub(super) async fn a_switch_the_hal_saw_before_the_scan_found_it_is_reachable_once_found() {
-    let (engine, _mock) = scanning(vec![answering(21, 2, false, "hall-switch")]).await;
-    engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
-
-    let job = engine.scan(root()).await.unwrap();
-    ended(&engine, &job.id).await;
-
-    assert!(scanned(&engine)[0].status.online);
 }
 
 #[tokio::test]
@@ -82,7 +71,7 @@ pub(super) async fn when_the_hal_goes_away_a_switch_is_unreachable_until_a_hal_s
     assert!(!items[0].status.online, "nobody sees it now");
 
     engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
-    assert!(!scanned(&engine)[0].status.online, "what the last HAL saw is forgotten");
+    assert!(!found_items(&engine)[0].status.online, "what the last HAL saw is forgotten");
 }
 
 #[tokio::test]
@@ -111,7 +100,7 @@ pub(super) async fn trust_is_refused_until_the_check_has_passed_and_then_makes_i
 pub(super) async fn a_check_fails_when_nothing_answers_at_its_address_or_something_else_does() {
     let (engine, _mock, switch) = with_a_switch().await;
     let at = "2030-01-01T00:00:00Z".parse().unwrap();
-    let elsewhere = |mac: &str, ip: [u8; 4]| crate::scan::Found {
+    let elsewhere = |mac: &str, ip: [u8; 4]| crate::snmp::Found {
         ip_address: ip.into(),
         hardware_address: mac.into(),
         kind: Some(state::InfrastructureKind::AccessPoint),
@@ -188,17 +177,16 @@ pub(super) async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_roll
 }
 
 #[tokio::test]
-pub(super) async fn an_access_point_that_asked_for_an_address_is_no_device_once_the_scan_finds_it_as_one() {
-    let (engine, mock) = scanning(vec![answering(22, 78, true, "attic-ap")]).await;
+pub(super) async fn an_access_point_that_asked_for_an_address_is_no_device_once_it_answers_as_one() {
+    let (engine, mock, _) = hearing(vec![answering(22, 78, true, "attic-ap")]).await;
     engine.observed(lease("02:00:00:00:00:16", "attic-ap")).await.unwrap();
     assert_eq!(engine.devices().unwrap().len(), 1);
     let mut live = engine.subscribe();
 
-    let job = engine.scan(root()).await.unwrap();
-    ended(&engine, &job.id).await;
+    hear(&engine, 22).await;
 
     assert_eq!(engine.devices().unwrap(), vec![]);
-    assert_eq!(scanned(&engine).len(), 1);
+    assert_eq!(found_items(&engine).len(), 1);
     let mut heard = Vec::new();
     while let Ok(changed) = live.try_recv() {
         heard.push(changed);

@@ -92,7 +92,7 @@ async fn a_rollback_brings_a_forgotten_device_back_with_its_name_and_group() {
 #[tokio::test]
 async fn a_device_online_when_it_is_forgotten_comes_back_as_a_new_device_at_once_and_a_rollback_brings_back_the_old() {
     let (core, tablet, path) = with_a_kitchen_tablet().await;
-    core.mock.report(Observation::presence(Presence { hardware_address: TABLET.into(), online: true }));
+    core.mock.report(Observation::presence(Presence::online(TABLET, None)));
     core.get_until(&path, |device| device["status"]["online"] == true).await;
 
     assert_eq!(core.delete(&path).await.0, 204);
@@ -169,6 +169,9 @@ async fn a_forgotten_switch_is_gone_with_its_links() {
     };
     assert!(ends(&core.get("/api/v1/links").await.1), "the switch has a link");
     assert_eq!(core.mock.radius().unwrap().clients.len(), 1);
+    // Gone from the network, so it isn't heard again at once.
+    core.mock.report(Observation::presence(Presence::offline(HALL_SWITCH)));
+    core.get_until(&path, |item| item["status"]["online"] == false).await;
 
     let (status, _) = core.delete(&path).await;
 
@@ -185,10 +188,13 @@ async fn a_forgotten_switch_is_gone_with_its_links() {
 }
 
 #[tokio::test]
-async fn a_forgotten_switch_a_scan_finds_again_is_a_new_one_and_a_rollback_before_brings_back_the_old() {
+async fn a_forgotten_switch_heard_again_is_a_new_one_and_a_rollback_before_brings_back_the_old() {
     let mut core = TestCore::activated().await;
     core.answering("127.0.5.2", Kind::Switch, HALL_SWITCH, "hall-switch", "Example GS-8").await;
-    core.scanned().await;
+    core.heard_answering().await;
+    // It leaves the network, so it isn't heard again until it comes back.
+    core.mock.report(Observation::presence(Presence::offline(HALL_SWITCH)));
+    core.get_until("/api/v1/infrastructure", |list| items(list).iter().any(|i| i["status"]["online"] == false)).await;
     let switch = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
     let path = format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap());
     assert_eq!(core.patch(&path, json!({ "spec": { "name": "Hall" } })).await.0, 200);
@@ -202,7 +208,7 @@ async fn a_forgotten_switch_a_scan_finds_again_is_a_new_one_and_a_rollback_befor
     let (status, _) = core.post("/api/v1/revisions/3/rollback", json!({})).await;
     assert_eq!(status, 201);
     assert_eq!(core.get(&path).await.0, 404, "forgotten again");
-    core.scanned().await;
+    core.heard_answering().await;
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let found = items(&list).iter().filter(|i| i["spec"]["kind"] == "switch").collect::<Vec<_>>();
     let [found] = found.as_slice() else { panic!("one switch: {list}") };
@@ -223,8 +229,8 @@ async fn a_forgotten_switch_a_scan_finds_again_is_a_new_one_and_a_rollback_befor
 async fn an_access_point_online_when_it_is_forgotten_comes_back_as_a_new_one_at_once() {
     let mut core = TestCore::activated().await;
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
-    core.scanned().await;
-    core.mock.report(Observation::presence(Presence { hardware_address: "02:00:00:00:00:22".into(), online: true }));
+    core.heard_answering().await;
+    core.mock.report(Observation::presence(Presence::online("02:00:00:00:00:22", Some("127.0.5.3".into()))));
     let item = core.get_until("/api/v1/infrastructure", |list| list["items"][0]["status"]["online"] == true).await;
     let path = format!("/api/v1/infrastructure/{}", item["items"][0]["id"].as_str().unwrap());
 
