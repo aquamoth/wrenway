@@ -1,5 +1,6 @@
 // One switch or access point in a bottom sheet, grown from `UnitSheet` on
-// prototype/first-boot-journey: its icon and its name as an inline field, then what to do with it.
+// prototype/first-boot-journey: its disc as the map draws it, greyed while nobody trusted it (#176),
+// and its name as an inline field, then what to do with it.
 // Nothing is adoptable in this build, so each is set up by hand from its own settings page. Trust
 // comes first, then the hand setup, then the check that confirms it (#170, reversing #158's order):
 // Trust and Check settings sit side by side at the foot of the sheet and never move (TrustBar), and
@@ -36,7 +37,9 @@ import { useOpenSheet } from '../ui/sheets'
 import { InlineField } from '../ui/InlineField'
 import { Section } from '../ui/Section'
 import type { Follow } from './follow'
-import { ICON, isSetUpByHand } from './InfrastructureRow'
+import { isSetUpByHand } from './InfrastructureRow'
+import { HubDisc } from '../pages/network/art'
+import { itemNode } from '../pages/network/tree'
 import { HandSetupSheet, HandSetupSteps } from './HandSetupSheet'
 import { ItemAnomalies } from './ItemAnomalies'
 import { FollowLink } from './FollowLink'
@@ -87,7 +90,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   return (
     <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions} bar={bar}>
       <div className="flex items-center gap-3">
-        <span className="text-4xl" aria-hidden="true">{ICON[item.spec.kind]}</span>
+        <Disc item={item} />
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
@@ -123,7 +126,7 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
   return (
     <BottomSheet open={open} onClose={onClose} label={item.spec.name}>
       <div className="flex items-center gap-3">
-        <span className="text-4xl" aria-hidden="true">{ICON[item.spec.kind]}</span>
+        <Disc item={item} />
         <h2 className="min-w-0 flex-1 truncate text-xl font-bold">{item.spec.name}</h2>
       </div>
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
@@ -177,3 +180,13 @@ function Details({ item, follow }: { item: Infrastructure; follow?: Follow }) {
 
 /** A row that opens a sheet of its own. */
 const ROW = 'flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50'
+
+/** What each item is, as its disc says it. */
+const KIND = { appliance: 'Router', switch: 'Switch', access_point: 'Access point', inferred_switch: 'Inferred switch' } satisfies Record<Infrastructure['spec']['kind'], string>
+
+/** The map's disc for it, beside its name (#176), greyed while nobody trusted it, as on the map. */
+function Disc({ item }: { item: Infrastructure }) {
+  const anomalies = useLive('anomalies') ?? []
+  const untrusted = item.spec.trusted === false
+  return <HubDisc node={itemNode(item, anomalies)} label={untrusted ? `${KIND[item.spec.kind]}, not trusted yet` : KIND[item.spec.kind]} greyed={untrusted} />
+}

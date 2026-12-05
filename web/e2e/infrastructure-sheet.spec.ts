@@ -68,6 +68,10 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   await expect(sheet.getByRole('button', { name: 'Copy secret' })).toBeVisible()
   await expect(sheet.getByText('127.0.3.10')).toBeVisible()
   await expect(sheet.getByText('Example GS-8')).toBeVisible()
+  // Beside its name, the map's disc: the known model's picture, greyed until it is trusted (#176).
+  const disc = sheet.getByRole('img', { name: 'Switch, not trusted yet' })
+  await expect(disc).toHaveCSS('filter', 'grayscale(1)')
+  await expect(disc).toHaveCSS('opacity', '0.4')
   const trust = button(page, 'Trust')
   const check = button(page, 'Check settings')
   // Check settings is ruled out until it is trusted, in the appliance's words, which refuses it too.
@@ -84,6 +88,8 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   // Trust turns into a greyed Trusted ✓ in place, and Check settings opens up beside it.
   const trusted = button(page, 'Trusted ✓')
   await expect(trusted).toBeDisabled()
+  // Trusted, its disc gets its colour back.
+  await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
   await expect(row(page, /hall-switch/)).toContainText('Reported')
   expect((await hallSwitch(testbed)).spec.trusted).toBe(true)
   await expect(check).not.toHaveAttribute('title')
