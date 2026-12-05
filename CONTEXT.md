@@ -104,6 +104,7 @@ _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
 A switch or access point the appliance doesn't configure, which the owner trusted: "this is mine", so from then on the appliance reads it and answers its RADIUS requests. Trust comes first; then the owner sets it up by hand, and the appliance's **check** of its settings confirms that setup by reading it, which it does only for one that is trusted. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
+Trust goes outward from the box, one hop at a time: one behind a switch or access point nobody trusted yet can be trusted only once that one is.
 _Avoid_: unmanaged, unsupported
 
 **LAN subnet**:
@@ -139,7 +140,7 @@ What the appliance does with each hardware address it hears online that is new, 
 _Avoid_: scan, search, network discovery (as a feature name)
 
 **Link**:
-A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours and forwarding tables it reads over SNMP. A link is only what the appliance worked out: nobody confirms one or sets one by hand, and where it can't tell a link's port, that end is the item alone. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
+A cable between two ports, each on an item of infrastructure, the box included: a switch's link to the box, or to another switch or access point. The appliance works links out by itself, from which of the box's ports heard a switch and from the LLDP neighbours and forwarding tables it reads over SNMP. It reads every switch and access point it found, trusted or not, outside the Black hole, but what one nobody trusted yet tells only places things: its links, and where it and what is behind it hang. Only trust lets the appliance rely on what one tells: answering its RADIUS requests, strong separation on its ports, the box's port to it carrying the group VLANs, its hand-setup steps and its anomalies. A link is only what the appliance worked out: nobody confirms one or sets one by hand, and where it can't tell a link's port, that end is the item alone. On a reported switch the appliance works out from each port's links what the switch must be set to, and gives it as hand-setup steps.
 _Avoid_: uplink, downlink (a link has no direction), connection
 
 **Anomaly**:
@@ -147,7 +148,7 @@ Where the network doesn't carry out the appliance's plan, such as a reported swi
 _Avoid_: warning, alert (alerts reach the owner outside the UI), error, drift (the HAL's word for a hand change on the box)
 
 **Inferred switch**:
-Something that joins several devices behind one port without saying what it is: an unmanaged switch, a computer running virtual machines, or a switch or access point that isn't reported. The appliance infers it when it hears several hardware addresses behind a port that has no LLDP neighbour; nobody adds one by hand. Its devices have weak separation.
+Something that joins several devices behind one port without saying what it is: an unmanaged switch, a computer running virtual machines, or a switch or access point the appliance hasn't found over SNMP. The appliance infers it when it hears several hardware addresses behind a port that has no LLDP neighbour; nobody adds one by hand. Its devices have weak separation.
 _Avoid_: unknown switch, hub
 
 **Attachment point**:

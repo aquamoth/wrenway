@@ -7,7 +7,8 @@
 // (#171). The Internet, the router and each switch and access point keep the dot that says whether
 // they are reachable. The owner walks the network along the links the router worked out, which
 // nobody confirms or changes (#160). A Wi-Fi device's line, solid light blue, carries its signal, as
-// its access point tells (#155, #166). A switch
+// its access point tells (#155, #166). A switch nobody trusted yet hangs where it was heard, greyed
+// (#175), and trust goes outward from the router. A switch
 // in the Black hole stays on the map, with its group under its name, and its sheet takes it out again;
 // a device in Untrusted, or a switch nobody trusted, is hidden while it is offline (#166). A hub's
 // sheet shows its ports, opening on its link toward the router, and a cable is followed from it, or
@@ -282,8 +283,9 @@ test('each trusted switch and access point shows whether it is reachable, live, 
   await plugged(testbed, 'switch', '127.0.3.12', '02:00:00:00:00:23', 'desk-switch', 'Example GS-5', 4)
   await testbed.answering('switch', '127.0.3.13', '02:00:00:00:00:24', 'old-switch', 'Example GS-4')
   await testbed.activate()
-  // The desk switch is found but never trusted; the old one is trusted but in the Black hole: both
-  // hang off the router with their group's pill.
+  // The desk switch is found but never trusted: it hangs on port 4, where it was heard, greyed, with
+  // nothing under its name (#175). The old one is trusted but in the Black hole: it hangs off the
+  // router with its group's mark.
   await trustFound(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
   const page = await networkTab(testbed)
 
@@ -301,7 +303,7 @@ test('each trusted switch and access point shows whether it is reachable, live, 
     await expect(selected(page)).toHaveAttribute('aria-label', name)
     await expect(reachable(item(page, name))).toBeVisible()
   }
-  await expect(item(page, 'desk-switch Untrusted')).toContainText('Untrusted')
+  await expect(item(page, 'desk-switch Untrusted')).not.toContainText('Untrusted')
   await expect(item(page, 'old-switch Black hole')).toContainText('Black hole')
 
   await select(page, 'hall-switch')
@@ -384,8 +386,8 @@ test('the router is reachable while the page reaches the appliance, and nothing 
 
 test('the owner walks from the router to a reported switch, the access point on its port and their devices: the links the router worked out, nothing to confirm', async ({ testbed }) => {
   // The household of #160: the hall switch on the box's port 4, the hall access point on its port 1,
-  // the TV on its port 2, and the phone on the access point's Wi-Fi. The owner trusts the access
-  // point first.
+  // the TV on its port 2, and the phone on the access point's Wi-Fi. The owner trusts the switch
+  // first, then the access point behind it, as trust goes outward (#175).
   const [HALL_AP, TV, PHONE] = ['02:00:00:00:00:22', '02:00:00:00:00:03', '02:00:00:00:00:05']
   await testbed.start()
   await testbed.sim('upstream', '2', '--internet')
@@ -394,7 +396,7 @@ test('the owner walks from the router to a reported switch, the access point on 
   await testbed.activate()
   await testbed.sim('lease', TV, '--hostname', 'tv', '--on', HALL_SWITCH, '--port', '2')
   await testbed.sim('lease', PHONE, '--hostname', 'phone', '--on', HALL_AP, '--signal', '-48')
-  await trustFound(testbed, ['hall-ap', 'hall-switch'])
+  await trustFound(testbed, ['hall-switch', 'hall-ap'])
   const page = await networkTab(testbed)
 
   // On the router's port 4 the hall switch alone; the access point is behind it, on its port 1.
@@ -478,11 +480,12 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
   await testbed.answering('printer', '127.0.3.12', PRINTER, 'office-printer', 'Example LP-1')
 
-  // Untrusted, it hangs off the router with no port, Untrusted under its name, until it is trusted.
+  // Untrusted, it hangs on the router's port 3, where it was heard, greyed, with nothing under its
+  // name, until it is trusted (#175).
   const found = item(page, 'hall-switch Untrusted')
   await expect(found).toBeVisible()
-  await expect(found).toContainText('Untrusted')
-  await expectInterfaces(item(page, 'Router'), ['1'])
+  await expect(found).not.toContainText('Untrusted')
+  await expectInterfaces(item(page, 'Router'), ['1', '3'])
   await expect(device(page, 'office-printer')).toHaveAttribute('aria-label', 'office-printer Untrusted')
 
   // A tap opens its sheet: Trust, then the hand-setup steps, then Check settings.
@@ -496,7 +499,7 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
   await page.keyboard.press('Escape')
 
-  // Trusted, it is reported: on the router's port 3, where it was heard.
+  // Trusted, it is reported, with its colour back, on the router's port 3.
   await expect(item(page, 'hall-switch')).toBeVisible()
   await expect(found).toHaveCount(0)
   await expectInterfaces(item(page, 'Router'), ['1', '3'])
@@ -598,7 +601,7 @@ test('an access point’s sheet reads like a device’s, with its cable followed
   await testbed.sim('lease', PHONE, '--on', HALL_AP, '--signal', '-48')
   await testbed.sim('lease', TABLET, '--hostname', 'tablet', '--on', HALL_AP, '--signal', '-71')
   await testbed.sim('lease', LAPTOP_ON_WIFI, '--hostname', 'laptop', '--on', HALL_AP)
-  await trustFound(testbed, ['hall-ap', 'hall-switch'])
+  await trustFound(testbed, ['hall-switch', 'hall-ap'])
   const page = await networkTab(testbed)
   await select(page, 'hall-ap')
   await expect(device(page, 'laptop')).toBeVisible()

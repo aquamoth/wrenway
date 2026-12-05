@@ -15,6 +15,8 @@
 // its buttons in the action bar with `<StepActions>` (step.tsx); its Next calls `next()` once the
 // step's work is saved. It opens a bottom sheet with `useOpenSheet()` (ui/sheets.tsx), as the daily
 // view does: each step holds its own, so its sheets go with it.
+// A step whose page draws something that fills the screen (the Your network step's map, #175) says
+// `fills`: its page then takes all the height the heading and the action bar leave, and no more.
 //
 // **Which steps the wizard has** is the appliance's to say (`setup.status.steps`): the Wi-Fi step
 // only once there is Wi-Fi to configure, which trusting an access point on the step before brings. The
