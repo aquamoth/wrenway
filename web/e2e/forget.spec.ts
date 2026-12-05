@@ -1,5 +1,5 @@
 // Forgetting a device, a switch or an access point at phone width (#163): Forget in its sheet asks
-// again in place, and then it is gone from every list, the scheme included, with its links; History
+// again in place, and then it is gone from every list, the map included, with its links; History
 // lists it, and Roll back brings it back with its name and group. One online when it is forgotten
 // comes back at once as a new one, in Untrusted, and Roll back to before the Forget brings it back as
 // it was all the same (#165). Nobody forgets the device they are using.
@@ -98,7 +98,7 @@ test('a device online when it is forgotten comes back at once as a new one, in U
   await expect.poll(() => groupOf(testbed, LAPTOP)).toBe('home')
 })
 
-test('Forget in a switch’s sheet takes it off the scheme with its links', async ({ testbed }) => {
+test('Forget in a switch’s sheet takes it off the map with its links', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
@@ -110,13 +110,13 @@ test('Forget in a switch’s sheet takes it off the scheme with its links', asyn
   await testbed.sim('leave', HALL_SWITCH)
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/#network')
-  const scheme = page.getByRole('list', { name: 'Network' })
-  const hallSwitch = scheme.getByRole('button', { name: 'hall-switch', exact: true })
+  const map = page.getByRole('list', { name: 'Network' })
+  const hallSwitch = map.getByRole('button', { name: 'hall-switch', exact: true })
   await expect(hallSwitch).toBeVisible()
 
-  // A tap moves the scheme to it, and a tap on the item in focus opens its sheet.
+  // A tap selects it, and a tap on the selected hub opens its sheet.
   await hallSwitch.click()
-  await expect(page.getByRole('navigation', { name: 'Path' })).toHaveText('Router›hall-switch')
+  await expect(hallSwitch).toHaveAttribute('aria-current', 'true')
   await hallSwitch.click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await sheet.getByRole('button', { name: 'Forget this switch' }).click()

@@ -1,219 +1,167 @@
-// Where everything of the wiring scheme goes (plain logic, no drawing), as on variant B of
-// prototype/network-wiring (#140): one item drawn large, what it hangs off above it (or, for the
-// router, the Internet), and its neighbours below it, one under the other in port order, each cable
-// from its own port to the neighbour's uplink. A neighbour folded open shows its own neighbours in
-// place, one step in.
+// Where everything sits on the network map (plain logic, no drawing), a star of hubs as the #161
+// prototype settled. Each hub (the router, a switch, an access point, an inferred switch) has what
+// hangs off it fanned round it on straight lines, in port order, in an arc facing away from what it
+// hangs off: the router's all the way round, the Internet one spoke among them, on the port it is on;
+// any other hub's in 280°. A hub's devices sit on a ring as small as their names allow, and a hub
+// behind it as far out as its own fan needs, so the line between two hubs is as long as both need to
+// fit their devices.
 //
-// **No two cables cross.** Under each parent every cable drops from its port to a lane of its own,
-// runs right to a gutter of its own at the right edge, down to its neighbour, and left into the
-// neighbour's uplink. Port order runs left to right along the parent, and top to bottom down the
-// neighbours, so the first port's cable is the innermost: the lowest lane, the gutter nearest the
-// neighbours, the topmost neighbour; each later port's goes round it. Devices sit in rows, as many as
-// fit, left to right in port order, each elbow a step lower than the one before, so their cables
-// stay apart too. (The prototype ran its gutters on the left, where port order top to bottom can't
-// keep the lanes from crossing the gutters; on the right it can.)
-//
-// Everything is in CSS pixels of a scheme as wide as the screen gives it: a phone's width first.
-import { DEVICE, shapeOf, type Point, type Shape } from './shapes'
-import type { Attach, Node } from './scheme'
+// Then the focus (`lens`): a fisheye round the centre of the screen. Near the centre the map is drawn
+// at full size; further out, everything is drawn closer in and smaller, so the whole network fits on
+// one screen, much as a dock magnifies what is under the pointer.
+import { isHub, shapeOf, wanOf } from './shapes'
+import type { Attach, Node } from './tree'
 
-/** One item where it is drawn: its body's top-left corner, and how much it is scaled. */
-export type Placed = {
+export type Pt = { x: number; y: number }
+
+/** The Internet, as the map draws it: on the router's WAN port. */
+export const INTERNET: Node = { key: 'internet', id: 'internet', kind: 'internet', name: 'Internet', online: true, ports: [], children: [] }
+
+/** Half the room a device needs along its hub's ring: its name and its group's mark. */
+const DEVICE = 40
+/** How much further out a hub sets its devices when one of their lines carries a badge, so a short line has room for it. */
+export const BADGE_ROOM = 46
+const RAD = Math.PI / 180
+
+/** Whether a line carries a badge: a Wi-Fi device's signal, or a slow cable's speed. */
+export const badged = (a: Attach) => (a.wifi && a.signal !== undefined) || (!!a.slow && a.speed !== undefined)
+
+/** A round blot of the drawing, in a hub's own frame: the hub at 0,0, facing out along +x. */
+type Blot = { x: number; y: number; r: number }
+
+type Plan = {
   node: Node
-  shape: Shape
-  x: number
-  y: number
-  scale: number
-  /** The item drawn large, what it hangs off, or a neighbour below. */
-  role: 'focus' | 'up' | 'neighbour'
-  /** A neighbour with neighbours of its own: whether they are shown in place. */
-  fold?: 'folded' | 'unfolded'
-  /** How it hangs off its parent, where the scheme shows its parent. */
-  attach?: Attach
+  kids: { attach: Attach; angle: number; dist: number; plan?: Plan }[]
+  /** Everything it draws, in its own frame. */
+  blots: Blot[]
 }
 
-/** One cable, from its parent's port (`points[0]`) to the item's uplink (the last point), as straight runs. */
-export type Cable = {
-  /** The item at its far end, by key; `internet` for the router's WAN cable. */
-  to: string
-  /** The item at its near end, by key; `internet` for the router's WAN cable. */
-  from: string
-  points: Point[]
-  attach?: Attach
-  /** A slow cable's speed badge (SPEED), its centre: on the cable, where no other cable runs under it. */
-  badge?: Point
-}
-
-export type Layout = {
-  width: number
-  height: number
-  placed: Placed[]
-  cables: Cable[]
-  /** The Internet, above the router: its circle's top-left corner. */
-  internet?: Point
-}
-
-/** The room above an item of infrastructure for its name. */
-export const LABEL = 20
-/** The Internet's circle. */
-export const INTERNET = 36
-/** The fold button right of a neighbour that has neighbours of its own. */
-export const FOLD = { gap: 8, size: 26 }
-/**
- * A Wi-Fi device's signal badge, where it sits on the device: centred on its wire, just above its
- * icon, where the cable comes down to it. The elbows of the cables to the devices left of it in its
- * row run above it, so it covers no other cable.
- */
-export const SIGNAL = { w: 64, h: 18, left: (DEVICE.w - 64) / 2, top: DEVICE.iconTop - 1 - 18 }
-/**
- * A slow cable's speed badge: where a device's signal badge would be on a device's wire (a cable is no
- * Wi-Fi, so never both), and on a switch's or an access point's in the middle of its elbow, the run
- * across to its uplink, above the item's name, and kept left of its gutter, which later cables' run
- * right of.
- */
-export const SPEED = { w: 44, h: 18 }
-const MARGIN = 8
-/** From one device to the next in a row, and from one device's elbow to the next. */
-const DEVICE_PITCH = DEVICE.w + 6
-const ELBOW_STEP = 7
-/** How much bigger the item in focus is drawn, at most. */
-const FOCUS_SCALE = 1.5
-
-/**
- * Lays out the item in `focus`, what it hangs off (`up`; none for the router, which hangs off the
- * Internet), and its neighbours, with the neighbours in `open` (by key) unfolded, `width` pixels wide.
- */
-export function layout(focus: Node, up: { parent: Node; attach: Attach } | undefined, open: ReadonlySet<string>, width: number): Layout {
-  const placed: Placed[] = []
-  const cables: Cable[] = []
-  const right = width - 4
-
-  // Above: what the item hangs off, at its natural size at most; or the Internet.
-  let top: number
-  let upFrom: Point | undefined
-  if (up) {
-    const shape = shapeOf(up.parent)
-    const scale = Math.min(1, (width - 2 * MARGIN) / shape.w)
-    const x = (width - shape.w * scale) / 2
-    placed.push({ node: up.parent, shape, x, y: LABEL, scale, role: 'up' })
-    upFrom = at({ x, y: LABEL, scale }, shape.outlets(up.parent.children)[up.parent.children.indexOf(up.attach)])
-    top = LABEL + shape.h * scale
-  } else {
-    top = LABEL + INTERNET
+/** How wide an angle a hub's drawing takes, seen from its parent `d` away. */
+function wedge(sub: Plan, d: number): number {
+  let half = 0
+  for (const b of sub.blots) {
+    const x = d + b.x
+    const len = Math.hypot(x, b.y)
+    half = Math.max(half, Math.abs(Math.atan2(b.y, x)) + Math.asin(Math.min(1, b.r / Math.max(len, b.r))))
   }
+  return 2 * half
+}
 
-  // The item in focus, as large as fits left of its neighbours' gutters.
-  const shape = shapeOf(focus)
-  const region = { left: MARGIN, right }
-  const inner = innermost(focus.children.length, region)
-  const room = inner - 12 - MARGIN
-  const scale = Math.max(0.3, Math.min(FOCUS_SCALE, room / shape.w))
-  const box = { x: MARGIN + Math.max(0, (room - shape.w * scale) / 2), y: top + 34 + LABEL, scale }
-  placed.push({ node: focus, shape, ...box, role: 'focus', attach: up?.attach })
+/** What hangs off a hub, the router's Internet among it, in port order; what is on no port after, as it came. */
+export function spokes(node: Node, root: boolean): Attach[] {
+  const internet: Attach[] = root ? [{ port: wanOf(node), wifi: false, item: INTERNET }] : []
+  return [...node.children, ...internet].map((a, i) => ({ a, i })).sort((x, y) => (x.a.port ?? Infinity) - (y.a.port ?? Infinity) || x.i - y.i).map(({ a }) => a)
+}
 
-  if (up && upFrom) {
-    const to = at(box, shape.uplink(up.attach.uplink))
-    const mid = top + 14
-    const badge = up.attach.slow ? { x: (upFrom.x + to.x) / 2, y: mid } : undefined
-    cables.push({ from: up.parent.key, to: focus.key, points: [upFrom, { x: upFrom.x, y: mid }, { x: to.x, y: mid }, to], attach: up.attach, badge })
-  } else {
-    const wan = focus.ports.find((p) => p.wan)?.port
-    const to = at(box, shape.uplink(wan))
-    const internet = { x: to.x - INTERNET / 2, y: LABEL }
-    cables.push({ from: 'internet', to: focus.key, points: [{ x: to.x, y: LABEL + INTERNET }, to] })
-    return finish(placed, cables, width, lay(focus, box, region), internet)
+function plan(node: Node, root: boolean): Plan {
+  const shape = shapeOf(node, root)
+  const half = Math.hypot(shape.w, shape.h) / 2
+  const kids = spokes(node, root)
+  const span = (root ? 360 : 280) * RAD
+  const subs = kids.map((a) => (isHub(a.item) ? plan(a.item, false) : undefined))
+  // How far a hub's drawing reaches back towards its parent.
+  const back = (sub: Plan) => Math.max(0, ...sub.blots.map((b) => b.r - b.x))
+  // The devices' ring: as small as their names allow, with room left for the hubs. A hub behind it
+  // sits as far out as its own drawing needs to clear this one, and further until every wedge fits
+  // the arc: the line to it is as long as both need.
+  const devices = subs.filter((s) => !s).length
+  // A round hub's name sits closer under it, so its devices keep a little further off.
+  let r = shape.round !== undefined ? Math.max(half + 72, 108) : Math.max(half + 56, 92)
+  const hubRoom = (subs.length - devices) * 40 * RAD
+  while (devices * 2 * Math.atan(DEVICE / r) > span - hubRoom) r *= 1.05
+  // A badge on a device's line needs a stretch of line of its own, clear of the hub and of the
+  // device's icon and name.
+  if (kids.some((a) => !isHub(a.item) && badged(a))) r += BADGE_ROOM
+  // Each hub's share of what the devices leave, by what it needs close in; out until it fits it.
+  const base = (sub: Plan) => Math.max(r * 1.1, half + back(sub) + 24)
+  const deviceNeed = 2 * Math.atan(DEVICE / r)
+  const close = subs.map((s) => (s ? wedge(s, base(s)) + 6 * RAD : 0))
+  const left = span - devices * deviceNeed
+  const total = close.reduce((a, b) => a + b, 0)
+  const dists = subs.map((s, i) => {
+    if (!s) return r
+    let d = base(s)
+    const share = total > left ? (left * close[i]) / total : Infinity
+    for (let k = 0; k < 200 && wedge(s, d) + 6 * RAD > share; k++) d += 10
+    return d
+  })
+  const needs = subs.map((s, i) => (s ? wedge(s, dists[i]) + 6 * RAD : deviceNeed))
+  // Some air between the wedges, and the fan turned so its biggest child points straight out, as far
+  // as the arc allows: the chain of hubs runs on outward.
+  const slack = Math.max(0, span - needs.reduce((a, b) => a + b, 0))
+  const wedges = needs.map((n) => n + Math.min(slack / Math.max(1, needs.length), 24 * RAD))
+  const free = span - wedges.reduce((a, b) => a + b, 0)
+  const centres: number[] = []
+  let at = span / 2 - free / 2
+  for (const w of wedges) {
+    centres.push(at - w / 2)
+    at -= w
   }
-  return finish(placed, cables, width, lay(focus, box, region))
+  const big = close.reduce((best, n, i) => (subs[i] && n > (subs[best] ? close[best] : 0) ? i : best), 0)
+  // All round the router, any turn will do.
+  const turn = !subs[big] ? 0 : root ? -centres[big] : Math.max(-free / 2, Math.min(free / 2, -centres[big]))
+  const placed = kids.map((attach, i) => ({ attach, angle: kids.length === 1 ? 0 : centres[i] + turn, dist: dists[i], plan: subs[i] }))
+  const blots: Blot[] = [{ x: 0, y: 0, r: half + 16 }]
+  for (const k of placed) {
+    const cos = Math.cos(k.angle)
+    const sin = Math.sin(k.angle)
+    const at = { x: cos * k.dist, y: sin * k.dist }
+    if (!k.plan) blots.push({ ...at, r: DEVICE })
+    else for (const b of k.plan.blots) blots.push({ x: at.x + b.x * cos - b.y * sin, y: at.y + b.x * sin + b.y * cos, r: b.r })
+  }
+  return { node, kids: placed, blots }
+}
 
-  /**
-   * Lays out `parent`'s neighbours under it (its body at `box`) in `region`, and their cables;
-   * answers how far down they reach.
-   */
-  function lay(parent: Node, box: { x: number; y: number; scale: number }, region: { left: number; right: number }): number {
-    const pshape = shapeOf(parent)
-    const outs = pshape.outlets(parent.children).map((p) => at(box, p))
-    // Left to right along the parent: port order, and whatever is on no port after.
-    const kids = parent.children.map((attach, i) => ({ attach, out: outs[i] })).sort((a, b) => a.out.x - b.out.x)
-    const bottom = box.y + pshape.h * box.scale
-    const n = kids.length
-    if (!n) return bottom
-    const step = stepFor(n, region)
-    const gutter = (i: number) => region.right - (n - 1 - i) * step
-    const inner = gutter(0)
-    const lane = (i: number) => bottom + 14 + (n - 1 - i) * step
-    let y = bottom + 14 + (n - 1) * step + 22
+/** One item where it sits on the map, before the focus: its centre, and what it hangs off and how. */
+export type Placed = { node: Node; x: number; y: number; parent?: Node; attach?: Attach }
 
-    const cable = (i: number, to: Point, elbow: number) => {
-      const { attach, out } = kids[i]
-      let badge: Point | undefined
-      if (attach.slow && attach.item.kind === 'device') badge = { x: to.x, y: to.y - DEVICE.iconTop + SIGNAL.top + SIGNAL.h / 2 }
-      else if (attach.slow) badge = { x: Math.min((to.x + gutter(i)) / 2, gutter(i) - SPEED.w / 2 - 2), y: elbow }
-      cables.push({
-        from: parent.key,
-        to: attach.item.key,
-        attach,
-        badge,
-        points: [out, { x: out.x, y: lane(i) }, { x: gutter(i), y: lane(i) }, { x: gutter(i), y: elbow }, { x: to.x, y: elbow }, to],
-      })
+/**
+ * Which way a hub's fan runs, so its lines read as the ports on its front, left to right: from left
+ * to right when the fan faces down or up, from top to bottom when it faces sideways. The router's runs
+ * clockwise. A plan's wedges are the same either way.
+ */
+function mirror(outward: number, root: boolean): 1 | -1 {
+  if (root) return -1
+  const sin = Math.sin(outward)
+  const cos = Math.cos(outward)
+  if (Math.abs(sin) > 0.38) return sin > 0 ? 1 : -1
+  return cos > 0 ? -1 : 1
+}
+
+/** Every item by key, where it sits: the router at 0,0 with its biggest spoke facing `down` (an angle: down on a phone, sideways on a laptop). */
+export function layout(root: Node, down: number): Map<string, Placed> {
+  const out = new Map<string, Placed>()
+  const place = (p: Plan, x: number, y: number, outward: number, parent?: Node, attach?: Attach) => {
+    out.set(p.node.key, { node: p.node, x, y, parent, attach })
+    const m = mirror(outward, !parent)
+    for (const k of p.kids) {
+      const a = outward + m * k.angle
+      const cx = x + Math.cos(a) * k.dist
+      const cy = y + Math.sin(a) * k.dist
+      if (k.plan) place(k.plan, cx, cy, a, p.node, k.attach)
+      else out.set(k.attach.item.key, { node: k.attach.item, x: cx, y: cy, parent: p.node, attach: k.attach })
     }
-
-    for (let i = 0; i < n; ) {
-      const { attach } = kids[i]
-      if (attach.item.kind === 'device') {
-        // A row of devices, as many as fit left of the gutters, the first port's leftmost and its
-        // elbow highest.
-        const fit = Math.max(1, Math.floor((inner - 8 - region.left + 6) / DEVICE_PITCH))
-        let m = 0
-        while (m < fit && i + m < n && kids[i + m].attach.item.kind === 'device') m++
-        const rowTop = y + (m - 1) * ELBOW_STEP + 12
-        for (let k = 0; k < m; k++) {
-          const item = kids[i + k].attach.item
-          const dshape = shapeOf(item)
-          const dbox = { x: region.left + k * DEVICE_PITCH, y: rowTop, scale: 1 }
-          placed.push({ node: item, shape: dshape, ...dbox, role: 'neighbour', attach: kids[i + k].attach })
-          cable(i + k, at(dbox, dshape.uplink()), y + k * ELBOW_STEP)
-        }
-        y = rowTop + DEVICE.h + 18
-        i += m
-        continue
-      }
-
-      // A switch or an access point, its name above it, and the fold right of it. Unfolded, its own
-      // neighbours sit under it, one step in, with their gutters inside this parent's.
-      const item = attach.item
-      const ishape = shapeOf(item)
-      const unfolded = open.has(item.key) && item.children.length > 0
-      const nested = { left: region.left + 14, right: inner - 10 }
-      const limit = Math.min(inner - FOLD.gap - FOLD.size - 8, unfolded ? innermost(item.children.length, nested) - 12 : Infinity)
-      const iscale = Math.max(0.3, Math.min(1, (limit - region.left) / ishape.w))
-      const ibox = { x: region.left, y: y + 6 + LABEL, scale: iscale }
-      placed.push({ node: item, shape: ishape, ...ibox, role: 'neighbour', attach, fold: item.children.length ? (unfolded ? 'unfolded' : 'folded') : undefined })
-      cable(i, at(ibox, ishape.uplink(attach.uplink)), y)
-      y = ibox.y + ishape.h * iscale
-      if (unfolded) y = lay(item, ibox, nested)
-      y += 22
-      i++
-    }
-    return y
   }
+  place(plan(root, true), 0, 0, down)
+  return out
 }
 
-function finish(placed: Placed[], cables: Cable[], width: number, bottom: number, internet?: Point): Layout {
-  return { width, height: Math.ceil(bottom + 16), placed, cables, internet }
-}
+/** The view: the screen's size, the map point at its centre, and the zoom. */
+export type Lens = { w: number; h: number; centre: Pt; zoom: number }
 
-/** A point of a shape, where its body sits on the page. */
-function at(box: { x: number; y: number; scale: number }, p: Point): Point {
-  return { x: box.x + p.x * box.scale, y: box.y + p.y * box.scale }
-}
+/** Where a map point is drawn on screen, and at what size, under the focus. */
+export type Drawn = { x: number; y: number; scale: number }
 
-/** How far apart lanes and gutters are for `n` cables: 6 pixels, closer where there are many. */
-function stepFor(n: number, region: { left: number; right: number }): number {
-  if (n <= 1) return 6
-  return Math.max(3, Math.min(6, Math.min(72, (region.right - region.left) / 4) / (n - 1)))
-}
-
-/** The innermost gutter of `n` cables in `region`, so what hangs there stays left of it. */
-function innermost(n: number, region: { left: number; right: number }): number {
-  return n ? region.right - (n - 1) * stepFor(n, region) : region.right
+/** Where a map point is drawn, and at what size, under the focus effect. */
+export function lens(l: Lens, p: Pt): Drawn {
+  const lx = Math.max(120, l.w / 2 - 20)
+  const ly = Math.max(120, l.h / 2 - 30)
+  const vx = (p.x - l.centre.x) * l.zoom
+  const vy = (p.y - l.centre.y) * l.zoom
+  const s = Math.hypot(vx / lx, vy / ly)
+  // Nearly flat round the centre, then closer in and smaller further out, never past the edge: a point
+  // s out (1 at the edge) is drawn at s / (1 + s⁴)^¼, at the size of how much it is squeezed.
+  const g = (1 + s ** 4) ** -0.25
+  const squeeze = g ** 5
+  return { x: l.w / 2 + vx * g, y: l.h / 2 + vy * g, scale: l.zoom * Math.max(0.2, squeeze ** 0.8) }
 }

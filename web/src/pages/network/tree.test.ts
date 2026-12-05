@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Anomaly, Device, Infrastructure } from '../../api/client'
-import { EVERY_DEVICE, index, pathTo, scheme, type Link, type Node } from './scheme'
+import { EVERY_DEVICE, tree, type Attach, type Link, type Node } from './tree'
 
 // A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
 // (reported) on port 3, an inferred switch on port 4 with a laptop behind it, the attic access point
@@ -56,9 +56,29 @@ const shape = (node: Node): Record<string, string[]> => {
   return out
 }
 
-describe('the scheme’s tree', () => {
+/** Every item of the tree by key, with what it hangs off: its parent and how. */
+function index(root: Node): Map<string, { node: Node; up?: { parent: Node; attach: Attach } }> {
+  const all = new Map<string, { node: Node; up?: { parent: Node; attach: Attach } }>([[root.key, { node: root }]])
+  const walk = (parent: Node) => {
+    for (const attach of parent.children) {
+      all.set(attach.item.key, { node: attach.item, up: { parent, attach } })
+      walk(attach.item)
+    }
+  }
+  walk(root)
+  return all
+}
+
+/** The way from the router down to an item, both included. */
+function pathTo(all: ReturnType<typeof index>, key: string): Node[] {
+  const path: Node[] = []
+  for (let at = all.get(key); at; at = at.up && all.get(at.up.parent.key)) path.unshift(at.node)
+  return path
+}
+
+describe('the map’s tree', () => {
   it('hangs each item off its link’s nearer end and each device off its attachment point, in port order', () => {
-    const root = scheme(infrastructure, links, devices, EVERY_DEVICE)!
+    const root = tree(infrastructure, links, devices, EVERY_DEVICE)!
     expect(shape(root)).toEqual({
       Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch', 'tablet'],
       'Hall switch': ['printer@2', 'Attic AP@5'],
@@ -77,9 +97,9 @@ describe('the scheme’s tree', () => {
   })
 
   it('draws only online or only offline devices, and hides an access group’s, but keeps every switch and access point', () => {
-    const online = scheme(infrastructure, links, devices, { show: 'online', hidden: new Set() })!
+    const online = tree(infrastructure, links, devices, { show: 'online', hidden: new Set() })!
     expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
-    const offline = scheme(infrastructure, links, devices, { show: 'offline', hidden: new Set(['home']) })!
+    const offline = tree(infrastructure, links, devices, { show: 'offline', hidden: new Set(['home']) })!
     expect(shape(offline)).toEqual({ Router: ['Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['Attic AP@5'] })
   })
 
@@ -87,7 +107,7 @@ describe('the scheme’s tree', () => {
     // The hall switch hasn't answered over SNMP yet, so its uplink isn't known; the attic access point
     // is on it, on a port the router can't tell either.
     const unknown = [link(['appliance', 3], ['1', null]), link(['1', null], ['2', null])]
-    const all = index(scheme(infrastructure, unknown, [], EVERY_DEVICE)!)
+    const all = index(tree(infrastructure, unknown, [], EVERY_DEVICE)!)
     expect(all.get('item:1')?.up?.attach).toMatchObject({ port: 3, uplink: undefined })
     expect(all.get('item:2')?.up?.attach).toMatchObject({ port: undefined, uplink: undefined })
     expect(pathTo(all, 'item:2').map((n) => n.name)).toEqual(['Router', 'Hall switch', 'Attic AP'])
@@ -100,7 +120,7 @@ describe('the scheme’s tree', () => {
       status: { kind: on[1] === null ? 'no_group_vlan' : 'shared_port', on: { item: on[0], port: on[1] }, why: 'Why.', fix: null },
     })
     const anomalies = [anomaly('no_group_vlan:2', ['2', null]), anomaly('shared_port:1:5', ['1', 5]), anomaly('no_group_vlan:1', ['1', null], true)]
-    const all = index(scheme(infrastructure, links, devices, EVERY_DEVICE, anomalies)!)
+    const all = index(tree(infrastructure, links, devices, EVERY_DEVICE, anomalies)!)
     expect(all.get('item:2')?.node.attention).toBe(true)
     expect(all.get('item:1')?.node.attention, 'accepted, so closed').toBe(false)
     expect(all.get('item:1')?.node.ports.filter((p) => p.attention).map((p) => p.port)).toEqual([5])
@@ -114,7 +134,7 @@ describe('the scheme’s tree', () => {
       spec: { accepted },
       status: { kind: 'slow_cable', on: { item: on[0], port: on[1] }, why: 'Why.', fix: 'Fix.' },
     })
-    const all = index(scheme(infrastructure, links, devices, EVERY_DEVICE, [slow(['appliance', 2]), slow(['appliance', 4]), slow(['1', 2], true)])!)
+    const all = index(tree(infrastructure, links, devices, EVERY_DEVICE, [slow(['appliance', 2]), slow(['appliance', 4]), slow(['1', 2], true)])!)
     expect(all.get('device:1')?.up?.attach).toMatchObject({ slow: true, attention: true, speed: 1000 })
     expect(all.get('item:inferred-appliance-4')?.up?.attach).toMatchObject({ slow: true, attention: true, speed: 100 })
     expect(all.get('device:4')?.up?.attach, 'accepted, so closed').toMatchObject({ slow: false, attention: false })
@@ -128,7 +148,7 @@ describe('the scheme’s tree', () => {
       spec: { accepted: false },
       status: { kind: 'vlan_settings', on: { item: '1', port: 2 }, why: 'Why.', fix: null },
     }
-    const all = index(scheme(infrastructure, links, devices, EVERY_DEVICE, [settings])!)
+    const all = index(tree(infrastructure, links, devices, EVERY_DEVICE, [settings])!)
     expect(all.get('item:1')?.node.ports.filter((p) => p.attention).map((p) => p.port)).toEqual([2])
     expect(all.get('device:4')?.up?.attach.attention, 'the printer’s cable, from the hall switch’s port 2').toBe(true)
     expect(all.get('device:1')?.up?.attach.attention).toBe(false)
@@ -142,7 +162,7 @@ describe('the scheme’s tree', () => {
       infra('6', 'switch', 'Gone switch', { trusted: true, group: 'black_hole' }, [1, 2]),
     ]
     // A link the router still knows reaches the Black-holed switch: it hangs off the router all the same.
-    const all = index(scheme(found, [...links, link(['appliance', 5], ['6', 1])], devices, EVERY_DEVICE)!)
+    const all = index(tree(found, [...links, link(['appliance', 5], ['6', 1])], devices, EVERY_DEVICE)!)
     for (const id of ['4', '5', '6']) {
       expect(all.get(`item:${id}`)?.up?.parent.name).toBe('Router')
       expect(all.get(`item:${id}`)?.up?.attach.port).toBeUndefined()
@@ -159,10 +179,10 @@ describe('the scheme’s tree', () => {
       ...infrastructure.map((i) => (i.spec.kind === 'switch' || i.spec.kind === 'access_point' ? { ...i, spec: { ...i.spec, group: 'untrusted' } } : i)),
       infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }),
     ]
-    const noHole = index(scheme(found, links, devices, { show: 'all', hidden: new Set(['black_hole']) })!)
+    const noHole = index(tree(found, links, devices, { show: 'all', hidden: new Set(['black_hole']) })!)
     expect(noHole.get('item:5')).toBeUndefined()
     expect(noHole.get('item:4')).toBeDefined()
-    const noUntrusted = index(scheme(found, links, devices, { show: 'all', hidden: new Set(['untrusted']) })!)
+    const noUntrusted = index(tree(found, links, devices, { show: 'all', hidden: new Set(['untrusted']) })!)
     expect(noUntrusted.get('item:4')).toBeUndefined()
     expect(noUntrusted.get('item:5')).toBeDefined()
     for (const id of ['1', '2', '3']) expect(noUntrusted.get(`item:${id}`), 'trusted').toBeDefined()
@@ -174,7 +194,7 @@ describe('the scheme’s tree', () => {
     const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false } } : i)
     const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4]), device('7', 'old phone', 'black_hole', false)]
     for (const show of ['all', 'offline'] as const) {
-      const all = index(scheme(found.map(offline), links, heard, { show, hidden: new Set() })!)
+      const all = index(tree(found.map(offline), links, heard, { show, hidden: new Set() })!)
       expect(all.get('device:6'), show).toBeUndefined()
       expect(all.get('item:7'), show).toBeUndefined()
       expect(all.get('device:7'), `${show}: in the Black hole`).toBeDefined()
@@ -182,12 +202,12 @@ describe('the scheme’s tree', () => {
       expect(all.get('item:3'), `${show}: trusted`).toBeDefined()
     }
     // Online again, each shows as it was.
-    const back = index(scheme(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true } } : d)), EVERY_DEVICE)!)
+    const back = index(tree(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true } } : d)), EVERY_DEVICE)!)
     expect(back.get('device:6')?.up?.parent.name).toBe('Hall switch')
     expect(back.get('item:7')?.node.apart).toBe('untrusted')
   })
 
   it('has no tree until the appliance lists itself', () => {
-    expect(scheme(infrastructure.filter((i) => i.id !== 'appliance'), links, devices, EVERY_DEVICE)).toBeUndefined()
+    expect(tree(infrastructure.filter((i) => i.id !== 'appliance'), links, devices, EVERY_DEVICE)).toBeUndefined()
   })
 })

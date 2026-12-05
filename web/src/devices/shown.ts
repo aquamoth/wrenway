@@ -6,7 +6,7 @@
 //
 // Hidden, not dropped: the appliance still lists it, with everything about it, so a sheet open on it
 // stays, History names it and Roll back reaches it, and it shows again, as it was, once it is online.
-// Every list of devices or of switches and access points goes through it: the Network tab's scheme,
+// Every list of devices or of switches and access points goes through it: the Network tab's map,
 // the Devices tab, Home's cards, the Family tab's counts, a group's sheet, and first boot's Devices
 // step and its switches and access points step. A sheet reads its item by id, from everything the
 // appliance lists.

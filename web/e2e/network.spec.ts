@@ -1,15 +1,17 @@
-// The Network tab of the daily view at phone width: the wiring scheme of the box's ports, live. The
-// router drawn large with the Internet on its WAN port and what is plugged into its LAN ports under
-// it (a device alone, a reported switch, an inferred switch); a tap on a neighbour moves the scheme
-// to it, and the path on top back; a neighbour's own neighbours unfold in place; filters pick which
-// devices it draws. The Internet, the router and each switch and access point keep the dot that says
-// whether they are reachable. The owner walks the network along the links the router worked out,
-// which nobody confirms or changes (#160). A Wi-Fi device's wire, solid blue, carries its signal, as
-// its access point tells (#155, #166). A switch in the Black hole stays on the scheme, with its pill,
-// and its sheet takes it out again; a device in Untrusted, or a switch nobody trusted, is hidden while
-// it is offline (#166). The household's Wi-Fi is on the Home tab (home-wifi.spec.ts). That
-// no two cables cross, and each runs from its port to its neighbour's uplink, is the layout's unit
-// tests' (src/pages/network/layout.test.ts).
+// The Network tab of the daily view at phone width: the network map, live (#169), a star of hubs with
+// a fisheye focus. The router selected in the centre, with an interface circle on its rim for each
+// port in use, the Internet on its WAN port's, and what is plugged into the others round it (a device
+// alone, a reported switch, an inferred switch), everything behind them too; a tap on a hub selects it
+// and slides it into the centre, a tap on the selected hub opens its sheet, and a drag settles on the
+// hub nearest the centre; filters pick which devices it draws. The Internet, the router and each
+// switch and access point keep the dot that says whether they are reachable. The owner walks the
+// network along the links the router worked out, which nobody confirms or changes (#160). A Wi-Fi
+// device's line, solid light blue, carries its signal, as its access point tells (#155, #166). A switch
+// in the Black hole stays on the map, with its group under its name, and its sheet takes it out again;
+// a device in Untrusted, or a switch nobody trusted, is hidden while it is offline (#166). The
+// household's Wi-Fi is on the Home tab (home-wifi.spec.ts). Where each item sits, where its
+// interfaces go and where a badge fits are the unit tests' (src/pages/network/layout.test.ts,
+// scene.test.ts).
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -18,17 +20,36 @@ const LAPTOP = '02:00:00:00:00:02'
 const A_VIRTUAL_MACHINE = '02:00:00:00:00:03'
 const PRINTER = '02:00:00:00:00:04'
 const HALL_SWITCH = '02:00:00:00:00:21'
-/** Blue, as the Wi-Fi's wires are drawn (`BLUE` in src/pages/network/shapes.ts). */
-const BLUE = '#3b82f6'
+/** Light blue, as a Wi-Fi line is drawn (`WIFI` in src/pages/network/shapes.ts). */
+const WIFI = '#38bdf8'
 
-const scheme = (page: Page) => page.getByRole('list', { name: 'Network' })
-/** The item of the scheme named `name`: a switch, an access point or the router by its name, a device by its name and its group's. */
-const item = (page: Page, name: string | RegExp) => scheme(page).getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) })
-const internet = (page: Page) => scheme(page).getByRole('listitem').filter({ hasText: 'Internet' })
+const map = (page: Page) => page.getByRole('list', { name: 'Network' })
+/** The item of the map named `name`: a switch, an access point or the router by its name (and its group, while it is apart), a device by its name and its group's. */
+const item = (page: Page, name: string | RegExp) => map(page).getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) })
+/** The hub named `name` (and its group, while it is apart), as a control. */
+const hub = (page: Page, name: string) => map(page).getByRole('button', { name, exact: true })
+const internet = (page: Page) => map(page).getByRole('listitem').filter({ hasText: 'Internet' })
 const reachable = (place: ReturnType<typeof item>) => place.getByRole('img', { name: 'Reachable' })
 const unreachable = (place: ReturnType<typeof item>) => place.getByRole('img', { name: 'Not reachable' })
-const device = (page: Page, name: string) => scheme(page).getByRole('button', { name: new RegExp(`^${name} `) })
-const path = (page: Page) => page.getByRole('navigation', { name: 'Path' })
+const device = (page: Page, name: string) => map(page).getByRole('button', { name: new RegExp(`^${name} `) })
+/** The selected hub, in the centre. */
+const selected = (page: Page) => map(page).locator('[aria-current="true"]')
+/** The ports with an interface circle on a hub's rim, by number, once they are `ports`. */
+async function expectInterfaces(place: ReturnType<typeof item>, ports: string[]) {
+  await expect.poll(async () => (await place.locator('text').filter({ hasText: /^\d+$/ }).allTextContents()).sort()).toEqual(ports)
+}
+
+/** Selects the hub named `name` with a tap, which slides it into the centre; a tap on it once it is selected would open its sheet. */
+async function select(page: Page, name: string) {
+  if ((await hub(page, name).getAttribute('aria-current')) !== 'true') await hub(page, name).click()
+  await expect(selected(page)).toHaveAttribute('aria-label', name)
+}
+
+/** Where an element's middle is on the page. */
+async function middle(locator: ReturnType<Page['locator']>) {
+  const box = (await locator.boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
 
 /**
  * Once the core has found each switch or access point named in `trust` (as it hears them), trusts and
@@ -84,20 +105,25 @@ async function household(testbed: Testbed): Promise<Page> {
   return networkTab(testbed)
 }
 
-test('the router is drawn with the Internet on its WAN port, and a device, a reported switch and an inferred switch on its ports', async ({ testbed }) => {
+test('the router is selected, with the Internet on its WAN port’s interface, and a device, a reported switch and an inferred switch on its others, and what is behind them', async ({ testbed }) => {
   const page = await household(testbed)
 
-  await expect(path(page)).toHaveText('Router')
+  await expect(selected(page)).toHaveAttribute('aria-label', 'Router')
   await expect(reachable(internet(page))).toBeVisible()
   await expect(reachable(item(page, 'Router'))).toBeVisible()
-  await expect(reachable(item(page, 'hall-switch'))).toBeVisible()
+  // An interface circle for each port in use, none for the free one: the box has four, all in use here.
+  await expectInterfaces(item(page, 'Router'), ['1', '2', '3', '4'])
   await expect(item(page, 'Inferred switch on port 4')).toBeVisible()
-  await expect(device(page, 'desktop')).toHaveText(/desktop.*Home/)
-  // What is behind the hall switch and the inferred switch is folded away, counted.
-  await expect(item(page, 'hall-switch').getByRole('button', { name: "Show what's on hall-switch" })).toHaveText('+1')
-  await expect(item(page, 'Inferred switch on port 4').getByRole('button', { name: "Show what's on Inferred switch on port 4" })).toHaveText('+2')
-  await expect(device(page, 'printer')).toHaveCount(0)
-  await expect(device(page, 'laptop')).toHaveCount(0)
+  await expect(device(page, 'desktop')).toHaveAttribute('aria-label', 'desktop Home')
+  // Nothing folds away: what is behind the hall switch and the inferred switch is on the map, smaller.
+  await expect(device(page, 'printer')).toBeVisible()
+  await expect(device(page, 'laptop')).toBeVisible()
+  await expect(device(page, 'build-vm')).toBeVisible()
+  // The hall switch's interfaces: its uplink, port 8, and the printer's, port 2; of its eight ports, the rest are free.
+  await select(page, 'hall-switch')
+  await expect(reachable(item(page, 'hall-switch'))).toBeVisible()
+  await expectInterfaces(item(page, 'hall-switch'), ['2', '8'])
+  await select(page, 'Router')
 
   // A device's sheet says where it is and how strongly it is kept apart there.
   await device(page, 'desktop').click()
@@ -118,36 +144,55 @@ test('the router is drawn with the Internet on its WAN port, and a device, a rep
   await expect(page).toHaveURL(/#settings$/)
 })
 
-test('a tap on a neighbour moves the scheme to it, with the way back on top; a neighbour unfolds in place', async ({ testbed }) => {
+test('a tap on a hub selects it and slides it into the centre, a tap on the selected hub opens its sheet, and a drag settles on the hub nearest the centre', async ({ testbed }) => {
   const page = await household(testbed)
+  const centre = await middle(page.locator('svg').filter({ has: map(page) }))
+  const disc = (name: string) => item(page, name).locator('circle').first()
 
-  await item(page, 'hall-switch').getByRole('button', { name: 'hall-switch', exact: true }).click()
-  await expect(path(page)).toHaveText('Router›hall-switch')
-  // What it hangs off is above it, and what hangs off it below; the Internet is the router's.
-  await expect(item(page, 'Router')).toBeVisible()
-  await expect(device(page, 'printer')).toBeVisible()
-  await expect(internet(page)).toHaveCount(0)
-  await expect(device(page, 'desktop')).toHaveCount(0)
-
-  // The inferred switch is a neighbour of the router's: walk there through the router above.
-  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
-  await expect(path(page)).toHaveText('Router')
-  await item(page, 'Inferred switch on port 4').getByRole('button', { name: 'Inferred switch on port 4', exact: true }).click()
-  await expect(path(page)).toHaveText('Router›Inferred switch on port 4')
-  await expect(device(page, 'laptop')).toBeVisible()
-  await expect(device(page, 'build-vm')).toBeVisible()
-  await item(page, 'Inferred switch on port 4').getByRole('button', { name: 'Inferred switch on port 4', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: 'Inferred switch on port 4' })).toContainText('unmanaged switch')
+  await select(page, 'hall-switch')
+  await expect.poll(async () => Math.hypot((await middle(disc('hall-switch'))).x - centre.x, (await middle(disc('hall-switch'))).y - centre.y)).toBeLessThan(15)
+  // Selected, and so at full size; a tap again opens its sheet.
+  await hub(page, 'hall-switch').click()
+  await expect(page.getByRole('dialog', { name: 'hall-switch' })).toBeVisible()
   await page.keyboard.press('Escape')
 
-  // Back along the path, and the hall switch unfolded where it is.
-  await path(page).getByRole('button', { name: 'Router' }).click()
-  await expect(path(page)).toHaveText('Router')
-  await item(page, 'hall-switch').getByRole('button', { name: "Show what's on hall-switch" }).click()
-  await expect(device(page, 'printer')).toBeVisible()
-  await expect(item(page, 'hall-switch').getByRole('button', { name: "Hide what's on hall-switch" })).toHaveAttribute('aria-expanded', 'true')
-  await item(page, 'hall-switch').getByRole('button', { name: "Hide what's on hall-switch" }).click()
-  await expect(device(page, 'printer')).toHaveCount(0)
+  // The inferred switch is a hub too, named on the map by how many devices are behind it.
+  await select(page, 'Inferred switch on port 4')
+  await expect(item(page, 'Inferred switch on port 4')).toContainText('2 devices')
+  await hub(page, 'Inferred switch on port 4').click()
+  await expect(page.getByRole('dialog', { name: 'Inferred switch on port 4' })).toContainText('unmanaged switch')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // A drag that brings the router to the centre, the map moving with the finger: on letting go, the
+  // router, nearest the centre, is selected.
+  const finger = { ...centre }
+  await page.mouse.move(finger.x, finger.y)
+  await page.mouse.down()
+  for (let i = 0; i < 30; i++) {
+    const router = await middle(disc('Router'))
+    const [dx, dy] = [centre.x - router.x, centre.y - router.y]
+    if (Math.hypot(dx, dy) < 8) break
+    finger.x += dx / 2
+    finger.y += dy / 2
+    await page.mouse.move(finger.x, finger.y, { steps: 3 })
+  }
+  await page.mouse.up()
+  await expect(selected(page)).toHaveAttribute('aria-label', 'Router')
+  // A drag is no tap: no sheet opens.
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // Ctrl and the wheel zoom in, and the router stays selected.
+  // Once it has slid into the centre, at full size.
+  await expect.poll(async () => (await middle(disc('Router'))).x).toBeCloseTo(centre.x, 0)
+  await page.waitForTimeout(400)
+  const before = (await disc('Router').boundingBox())!.width
+  await page.mouse.move(centre.x, centre.y)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -400)
+  await page.keyboard.up('Control')
+  await expect.poll(async () => (await disc('Router').boundingBox())!.width).toBeGreaterThan(before * 1.15)
+  await expect(selected(page)).toHaveAttribute('aria-label', 'Router')
 })
 
 test('the filters draw online, offline or all known devices, and hide an access group’s, but never a trusted switch', async ({ testbed }) => {
@@ -155,7 +200,6 @@ test('the filters draw online, offline or all known devices, and hide an access 
   // The virtual machine is a visitor's: offline, it stays.
   await moveTo(testbed, A_VIRTUAL_MACHINE, 'visitors')
   await testbed.sim('leave', A_VIRTUAL_MACHINE)
-  await item(page, 'Inferred switch on port 4').getByRole('button', { name: "Show what's on Inferred switch on port 4" }).click()
   await expect(device(page, 'build-vm')).toBeVisible()
   const filters = page.getByRole('group', { name: 'Devices shown' })
   await expect(filters.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
@@ -205,14 +249,29 @@ test('each trusted switch and access point shows whether it is reachable, live, 
   await trustFound(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
   const page = await networkTab(testbed)
 
-  for (const name of ['Router', 'hall-switch', 'attic-ap']) await expect(reachable(item(page, name))).toBeVisible()
   await expect(reachable(internet(page))).toBeVisible()
-  await expect(reachable(item(page, 'desk-switch Untrusted'))).toBeVisible()
-  await expect(reachable(item(page, 'old-switch Black hole'))).toBeVisible()
+  // Each shows its name, and so its dot, while it is selected.
+  for (const name of ['Router', 'hall-switch', 'attic-ap']) {
+    await select(page, name)
+    await expect(reachable(item(page, name))).toBeVisible()
+  }
+  // One apart opens its sheet as it is selected: there is nothing on it to look at.
+  for (const name of ['desk-switch Untrusted', 'old-switch Black hole']) {
+    await hub(page, name).click()
+    await expect(page.getByRole('dialog', { name: name.split(' ')[0] })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(selected(page)).toHaveAttribute('aria-label', name)
+    await expect(reachable(item(page, name))).toBeVisible()
+  }
+  await expect(item(page, 'desk-switch Untrusted')).toContainText('Untrusted')
+  await expect(item(page, 'old-switch Black hole')).toContainText('Black hole')
 
+  await select(page, 'hall-switch')
   await testbed.sim('leave', HALL_SWITCH)
   await expect(unreachable(item(page, 'hall-switch'))).toBeVisible()
+  await select(page, 'attic-ap')
   await expect(reachable(item(page, 'attic-ap'))).toBeVisible()
+  await select(page, 'hall-switch')
 
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 2)
   await expect(reachable(item(page, 'hall-switch'))).toBeVisible()
@@ -233,13 +292,14 @@ test('a Wi-Fi device’s wire carries its signal as its access point tells it, a
   await trustFound(testbed, ['attic-ap'])
   const page = await networkTab(testbed)
 
-  await item(page, 'attic-ap').getByRole('button', { name: 'attic-ap', exact: true }).click()
-  await expect(path(page)).toHaveText('Router›attic-ap')
-  await expect(device(page, 'phone').getByRole('img', { name: 'Signal −71 dBm' })).toBeVisible()
-  await expect(device(page, 'tablet').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
-  // Their wires are solid blue, not dotted.
-  await expect(page.locator(`svg polyline[stroke="${BLUE}"]`)).toHaveCount(2)
-  await expect(page.locator('svg polyline[stroke-dasharray]')).toHaveCount(0)
+  await select(page, 'attic-ap')
+  // Each on its own line, on a stretch of it clear of every name.
+  await expect(item(page, 'phone Home').getByRole('img', { name: 'Signal −71 dBm' })).toBeVisible()
+  await expect(item(page, 'tablet Untrusted').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
+  // Their lines are solid light blue, not dotted; an access point's single port has no number.
+  await expect(page.locator(`svg line[stroke="${WIFI}"]`)).toHaveCount(2)
+  await expect(page.locator('svg line[stroke-dasharray]')).toHaveCount(0)
+  await expectInterfaces(item(page, 'attic-ap'), [])
 
   await device(page, 'phone').click()
   const sheet = page.getByRole('dialog', { name: 'phone' })
@@ -249,8 +309,8 @@ test('a Wi-Fi device’s wire carries its signal as its access point tells it, a
 
   // The phone leaves: offline, its wire carries no signal.
   await testbed.sim('leave', PHONE)
-  await expect(device(page, 'phone').getByRole('img', { name: /^Signal/ })).toHaveCount(0)
-  await expect(device(page, 'tablet').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
+  await expect(item(page, 'phone Home').getByRole('img', { name: /^Signal/ })).toHaveCount(0)
+  await expect(item(page, 'tablet Untrusted').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
 })
 
 test('the Internet follows the internet going down and coming back up', async ({ testbed }) => {
@@ -298,15 +358,16 @@ test('the owner walks from the router to a reported switch, the access point on 
   await trustFound(testbed, ['hall-ap', 'hall-switch'])
   const page = await networkTab(testbed)
 
-  // On the router's port 4 the hall switch alone; the access point is behind it.
-  await item(page, 'hall-switch').getByRole('button', { name: 'hall-switch', exact: true }).click()
-  await expect(path(page)).toHaveText('Router›hall-switch')
+  // On the router's port 4 the hall switch alone; the access point is behind it, on its port 1.
+  await expectInterfaces(item(page, 'Router'), ['2', '4'])
+  await select(page, 'hall-switch')
   await expect(device(page, 'tv')).toBeVisible()
   await expect(item(page, 'hall-ap')).toBeVisible()
-  await expect(page.locator('svg polyline[stroke-dasharray="6 4"]')).toHaveCount(0)
+  await expectInterfaces(item(page, 'hall-switch'), ['1', '2', '8'])
+  await expect(page.locator('svg line[stroke-dasharray]')).toHaveCount(0)
 
   // Its sheet: its uplink, port 8, on the router's port 4, and the access point on its port 1.
-  await item(page, 'hall-switch').getByRole('button', { name: 'hall-switch', exact: true }).click()
+  await hub(page, 'hall-switch').click()
   const links = page.getByRole('dialog', { name: 'hall-switch' }).getByRole('region', { name: 'Links' })
   const up = links.getByRole('listitem').filter({ hasText: 'Router, port 4' })
   await expect(up).toContainText('Port 8')
@@ -318,9 +379,8 @@ test('the owner walks from the router to a reported switch, the access point on 
   await expect(links.getByRole('button')).toHaveCount(0)
   await page.keyboard.press('Escape')
 
-  await item(page, 'hall-ap').getByRole('button', { name: 'hall-ap', exact: true }).click()
-  await expect(path(page)).toHaveText('Router›hall-switch›hall-ap')
-  await expect(device(page, 'phone').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
+  await select(page, 'hall-ap')
+  await expect(item(page, 'phone Untrusted').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
 })
 
 test('a switch plugged in after Activate shows up on the Network tab by itself, untrusted, and its sheet sets it up, checks it and trusts it; a printer joins the devices in Untrusted', async ({ testbed }) => {
@@ -333,13 +393,15 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
   await testbed.answering('printer', '127.0.3.12', PRINTER, 'office-printer', 'Example LP-1')
 
-  // Untrusted, it hangs off the router with the Untrusted pill, until it is trusted.
+  // Untrusted, it hangs off the router with no port, Untrusted under its name, until it is trusted.
   const found = item(page, 'hall-switch Untrusted')
   await expect(found).toBeVisible()
-  await expect(device(page, 'office-printer')).toContainText('Untrusted')
+  await expect(found).toContainText('Untrusted')
+  await expectInterfaces(item(page, 'Router'), ['1'])
+  await expect(device(page, 'office-printer')).toHaveAttribute('aria-label', 'office-printer Untrusted')
 
   // A tap opens its sheet: Trust, then the hand-setup steps, then Check settings.
-  await found.getByRole('button', { name: 'hall-switch Untrusted', exact: true }).click()
+  await hub(page, 'hall-switch Untrusted').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')).toHaveCount(7)
   await sheet.getByRole('button', { name: 'Trust', exact: true }).click()
@@ -349,12 +411,14 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   // Trusted, it is reported: on the router's port 3, where it was heard.
   await expect(item(page, 'hall-switch')).toBeVisible()
   await expect(found).toHaveCount(0)
-  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
+  await expectInterfaces(item(page, 'Router'), ['1', '3'])
+  await select(page, 'Router')
+  await hub(page, 'Router').click()
   const links = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Links' })
   await expect(links.getByRole('listitem').filter({ hasText: 'Port 3' })).toContainText('hall-switch')
 })
 
-test('a switch moved to the Black hole stays on the scheme with its pill, the Black hole’s chip hides it, and its sheet takes it out again', async ({ testbed }) => {
+test('a switch moved to the Black hole stays on the map with its group under its name, the Black hole’s chip hides it, and its sheet takes it out again', async ({ testbed }) => {
   // The owner's case: a switch heard again after a Forget is new, in Untrusted, and the owner moves it
   // to the Black hole.
   await testbed.start()
@@ -364,17 +428,18 @@ test('a switch moved to the Black hole stays on the scheme with its pill, the Bl
   await testbed.found('hall-switch')
   const page = await networkTab(testbed)
   const untrusted = item(page, 'hall-switch Untrusted')
-  await untrusted.getByRole('button', { name: 'hall-switch Untrusted', exact: true }).click()
+  await hub(page, 'hall-switch Untrusted').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await sheet.getByRole('button', { name: 'Move to the Black hole' }).click()
   await expect(sheet.getByText(/^In the Black hole\./)).toBeVisible()
   await page.keyboard.press('Escape')
 
-  // It hangs off the router with no port, as an untrusted one does, with the Black hole's pill.
+  // It hangs off the router with no port, as an untrusted one does, with the Black hole under its name.
   const holed = item(page, 'hall-switch Black hole')
   await expect(holed).toBeVisible()
+  await expect(holed).toContainText('Black hole')
   await expect(untrusted).toHaveCount(0)
-  await expect(path(page)).toHaveText('Router')
+  await expectInterfaces(item(page, 'Router'), ['1'])
 
   const filters = page.getByRole('group', { name: 'Devices shown' })
   await filters.getByRole('button', { name: 'Black hole' }).click()
@@ -383,7 +448,7 @@ test('a switch moved to the Black hole stays on the scheme with its pill, the Bl
   await expect(holed).toBeVisible()
 
   // A tap opens its sheet, which takes it out of the Black hole: back in Untrusted.
-  await holed.getByRole('button', { name: 'hall-switch Black hole', exact: true }).click()
+  await hub(page, 'hall-switch Black hole').click()
   await sheet.getByRole('button', { name: 'Take it out of the Black hole' }).click()
   await expect(sheet.getByRole('button', { name: 'Trust', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
@@ -401,7 +466,7 @@ test('a switch nobody trusted is hidden while it is offline, and shows again onc
   const page = await networkTab(testbed)
   const found = item(page, 'hall-switch Untrusted')
   await expect(found).toBeVisible()
-  await expect(device(page, 'desktop')).toContainText('Untrusted')
+  await expect(device(page, 'desktop')).toHaveAttribute('aria-label', 'desktop Untrusted')
 
   await testbed.sim('leave', HALL_SWITCH)
   await testbed.sim('leave', DESKTOP)
@@ -411,7 +476,7 @@ test('a switch nobody trusted is hidden while it is offline, and shows again onc
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
   await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--port', '2')
   await expect(found).toBeVisible()
-  await expect(device(page, 'desktop')).toContainText('Untrusted')
+  await expect(device(page, 'desktop')).toHaveAttribute('aria-label', 'desktop Untrusted')
 })
 
 test('a switch heard before Activate is on the Network tab after it, untrusted, with no scan', async ({ testbed }) => {

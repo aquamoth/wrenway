@@ -1,115 +1,61 @@
-// The shape of each item in the wiring scheme, at its natural size (plain logic, no drawing): how big
-// it is, where its ports sit, where a cable from above lands on it (its uplink), and where the
-// cables to what hangs off it leave (its outlets). The layout (layout.ts) places and scales shapes;
-// the drawing (Drawing.tsx) draws them.
-//
-// - **A panel** (the router, a switch whose ports the appliance knows) has its ports in a row, or two
-//   (odd above, even below, as on a switch's front), and its cables in and out leave from the edge of
-//   the port. The router's WAN port sits first, apart from the LAN ports: the Internet comes in on
-//   one side, the household leaves on the other. Whatever is on no port leaves from a short stretch
-//   of body after the last port.
-// - **Anything else** (an access point, a switch the appliance hasn't read, an inferred switch) is a
-//   plain body: cables land on its top's middle, and leave along its bottom.
-// - **A device** is its icon, with its name and access group under it; its cable lands on the icon.
-import { lookOf } from './models'
-import type { Attach, Node } from './scheme'
+// The size of each item on the network map, at full size, and how a line is drawn (plain logic, no
+// drawing), as the #161 prototype settled. The router and every switch and access point is a round
+// hub, wide enough that an interface circle for each port in use spaces out round its rim. An inferred
+// switch is a small ring, a device its icon, the Internet a globe.
+import type { Attach, Node } from './tree'
 
-export type Point = { x: number; y: number }
+/** An interface circle's radius: a port in use, on a hub's rim. */
+export const IFACE = 7.5
 
-/** A port's size, and from one port to the next. */
-export const PORT = 14
-const PITCH = 18
-const PAD = 8
-/** How far a top-row port's cable leaves left of the port's middle, and a bottom-row one's right, so ports above one another keep their cables apart. */
-const ROW_OFFSET = 3
-/** The room after a router's WAN port, in ports. */
-const WAN_GAP = 0.7
+/** A device's icon, and the Internet's, as a circle's radius. */
+export const ICON = 19
 
-/** A device: as wide as its name may be, and as tall as its icon, its name and its access group's pill. */
-export const DEVICE = { w: 84, h: 70, iconTop: 4 }
+/** Whether an item is a hub, with what hangs off it fanned round it: the router, a switch, an access point, an inferred switch. */
+export const isHub = (node: Pick<Node, 'kind'>) => node.kind !== 'device' && node.kind !== 'internet'
 
-export type PortBox = { port: number; x: number; y: number; wan: boolean }
+/** How many ports a hub has for a cable: all it lists but an access point's radio. */
+export const cablePorts = (node: Node) => node.ports.filter((p) => !p.wifi).length
 
-export type Shape = {
-  w: number
-  h: number
-  /** A panel's ports, each a square at its top-left corner. */
-  boxes: PortBox[]
-  /** Where a cable from above lands: the top of its uplink port, or the top's middle. */
-  uplink: (port?: number) => Point
-  /** Where the cable to each child leaves, in the children's order: the bottom of its port, or along the bottom. */
-  outlets: (children: readonly Attach[]) => Point[]
+/** The router's port the internet is on, where it has a WAN. */
+export const wanOf = (node: Node) => node.ports.find((p) => p.wan)?.port
+
+/** An item's size on the map: a hub is round (`round`, its radius), with its interfaces on its rim. */
+export type Shape = { w: number; h: number; round?: number }
+
+/** How many of a hub's ports have something on them: its children's, the router's internet, and anything else's uplink. */
+export function portsInUse(node: Node, root: boolean): number {
+  const own = root ? (wanOf(node) !== undefined ? 1 : 0) : 1
+  return node.children.filter((a) => a.port !== undefined).length + own
 }
 
-/** Whether an item is drawn as a panel of its ports. */
-export const isPanel = (node: Node) => (node.kind === 'appliance' || node.kind === 'switch') && node.ports.length > 0
-
-export function shapeOf(node: Node): Shape {
-  if (node.kind === 'device') {
-    return { w: DEVICE.w, h: DEVICE.h, boxes: [], uplink: () => ({ x: DEVICE.w / 2, y: DEVICE.iconTop }), outlets: () => [] }
-  }
-  if (isPanel(node)) return panel(node)
-  const [w, h] = node.kind === 'access_point' ? [44, 44] : node.kind === 'appliance' ? [96, 32] : [64, 30]
-  return {
-    w,
-    h,
-    boxes: [],
-    uplink: () => ({ x: w / 2, y: 0 }),
-    outlets: (children) => children.map((_, k) => ({ x: 6 + ((w - 12) * (k + 1)) / (children.length + 1), y: h })),
-  }
-}
-
-function panel(node: Node): Shape {
-  const wan = node.kind === 'appliance' ? node.ports.filter((p) => p.wan) : []
-  const lan = node.ports.filter((p) => !wan.includes(p)).sort((a, b) => a.port - b.port)
-  const rows = lookOf(node).rows ?? (lan.length > 8 ? 2 : 1)
-  // Each port's column and row; the WAN's first, then a gap.
-  const cells = [...wan.map((p) => ({ p, col: 0, row: 0 })), ...lan.map((p, i) => ({ p, col: (wan.length ? 1 + WAN_GAP : 0) + Math.floor(i / rows), row: i % rows }))]
-  const cols = Math.max(0, ...cells.map((c) => c.col)) + 1
-  const ports = cols * PITCH - (PITCH - PORT)
-  const tail = node.children.some((a) => !onPanel(a, cells.map((c) => c.p.port))) ? 14 : 0
-  const w = ports + 2 * PAD + tail
-  const h = rows * PITCH - (PITCH - PORT) + 2 * PAD
-  const boxes = cells.map(({ p, col, row }) => ({ port: p.port, wan: p.wan, x: PAD + col * PITCH, y: PAD + row * PITCH }))
-  const cell = new Map(cells.map((c, i) => [c.p.port, { box: boxes[i], row: c.row }]))
-  const middle = (b: PortBox) => b.x + PORT / 2
-  return {
-    w,
-    h,
-    boxes,
-    uplink: (port) => {
-      const at = port === undefined ? undefined : cell.get(port)
-      return at ? { x: middle(at.box), y: 0 } : { x: w / 2, y: 0 }
-    },
-    outlets: (children) => {
-      const loose = children.filter((a) => !cell.has(a.port ?? NaN))
-      const from = PAD + ports + 3
-      const span = w - 3 - from
-      return children.map((a) => {
-        const at = cell.get(a.port ?? NaN)
-        if (at) return { x: middle(at.box) + (rows === 2 ? (at.row === 0 ? -ROW_OFFSET : ROW_OFFSET) : 0), y: h }
-        return { x: from + (span * (loose.indexOf(a) + 1)) / (loose.length + 1), y: h }
-      })
-    },
-  }
-}
-
-const onPanel = (a: Attach, ports: number[]) => a.port !== undefined && ports.includes(a.port)
-
-/** How thick a cable is drawn, by the speed it runs at: 100 Mbit/s thin, 1 Gbit/s, 2.5 Gbit/s, 10 Gbit/s thickest; Wi-Fi and an unknown speed as plain. */
-export function cableWidth(speed: number | undefined, wifi = false): number {
-  if (wifi || !speed) return 2
-  return speed >= 10000 ? 6.5 : speed >= 2500 ? 5 : speed >= 1000 ? 3 : 1.5
+export function shapeOf(node: Node, root = node.kind === 'appliance'): Shape {
+  if (node.kind === 'inferred_switch') return { w: 28, h: 28 }
+  if (!isHub(node)) return { w: 2 * ICON + 2, h: 2 * ICON + 2 }
+  // Round, and wide enough that its interfaces space out round the rim.
+  const base = node.kind === 'access_point' ? 24 : 28
+  const r = Math.max(base, (portsInUse(node, root) * (2 * IFACE + 4) * 1.3) / (2 * Math.PI))
+  return { w: 2 * r, h: 2 * r, round: r }
 }
 
 /** Orange, needing attention (docs/design/interaction.md, Colour): what an open anomaly is on. */
 export const ATTENTION = '#f97316'
-
-/** Blue: the Internet's cable, and the Wi-Fi from an access point to its devices. */
+/** The Internet's line. */
 export const BLUE = '#3b82f6'
+/** A Wi-Fi line, from an access point to what is on its Wi-Fi: solid, light blue. */
+export const WIFI = '#38bdf8'
+/** A cable. */
+export const CABLE = '#94a3b8'
 
-/** A cable's colour: orange where an open anomaly is, blue for the Internet's or on Wi-Fi (solid, as every cable, #166), grey on a wire. */
-export function cableColour(attach: Attach | undefined, internet = false): string {
-  if (attach?.attention) return ATTENTION
-  return internet || attach?.wifi ? BLUE : '#94a3b8'
+/** A line's colour: orange where an open anomaly is (a slow cable too), blue for the Internet's, light blue on Wi-Fi, grey on a cable. */
+export function lineColour(attach: Attach): string {
+  if (attach.attention) return ATTENTION
+  if (attach.item.kind === 'internet') return BLUE
+  return attach.wifi ? WIFI : CABLE
+}
+
+/** How thick a line is drawn, by the speed its cable runs at: 100 Mbit/s thin, 1 Gbit/s, 2.5 Gbit/s, 10 Gbit/s thickest; Wi-Fi thin, an unknown speed plain. */
+export function lineWidth(attach: { wifi: boolean; speed?: number }): number {
+  if (attach.wifi) return 1.8
+  if (!attach.speed) return 2.5
+  return attach.speed >= 10000 ? 7 : attach.speed >= 2500 ? 5 : attach.speed >= 1000 ? 3 : 1.4
 }

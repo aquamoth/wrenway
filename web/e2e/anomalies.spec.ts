@@ -18,13 +18,13 @@ const HALL_SWITCH = '02:00:00:00:00:21'
 /** Orange, needing attention. */
 const ORANGE = '#f97316'
 
-const scheme = (page: Page) => page.getByRole('list', { name: 'Network' })
-const item = (page: Page, name: string) => scheme(page).getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) })
+const map = (page: Page) => page.getByRole('list', { name: 'Network' })
+const item = (page: Page, name: string) => map(page).getByRole('listitem').filter({ has: page.getByRole('button', { name, exact: true }) })
 const tap = (page: Page, name: string) => item(page, name).getByRole('button', { name, exact: true }).click()
-/** The hall switch's outline, drawn orange while an anomaly is open on it. */
-const outlined = (page: Page) => item(page, 'hall-switch').locator(`rect[stroke="${ORANGE}"]`)
-/** The cables drawn orange: those leaving a port with an open anomaly. */
-const orangeCables = (page: Page) => page.locator(`svg polyline[stroke="${ORANGE}"]`)
+/** The hall switch's disc, outlined orange while an anomaly is open on it. */
+const outlined = (page: Page) => item(page, 'hall-switch').locator(`circle[stroke="${ORANGE}"]`)
+/** The lines drawn orange: those leaving a port with an open anomaly. */
+const orangeCables = (page: Page) => page.locator(`svg line[stroke="${ORANGE}"]`)
 
 type Switch = { id: string; spec: { name: string }; status: { hand_setup: { radius_server: string; radius_secret: string; vlans: number[] } } }
 
@@ -63,7 +63,7 @@ async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/#network')
   await tap(page, 'hall-switch')
-  await expect(page.getByRole('navigation', { name: 'Path' })).toHaveText('Router›hall-switch')
+  await expect(item(page, 'hall-switch').locator('[aria-current="true"]')).toHaveCount(1)
   return { page, hall }
 }
 
@@ -132,7 +132,7 @@ test('once the switch asks the router’s RADIUS server, its devices are on thei
   await testbed.sim('radius', '127.0.3.10', DESKTOP, '--port', '1')
 
   await expect(outlined(page)).toHaveCount(0)
-  await scheme(page).getByRole('button', { name: /^desktop / }).click()
+  await map(page).getByRole('button', { name: /^desktop / }).click()
   await expect(page.getByRole('dialog', { name: 'desktop' }).getByText('Strong')).toBeVisible()
 })
 
@@ -150,7 +150,7 @@ test('a cable slower than both its ends can shows its speed on the wire, and the
 
   await expect(speedBadge(page, '100 Mbit/s')).toHaveText('100M')
   await expect(orangeCables(page)).toHaveCount(1)
-  await scheme(page).getByRole('button', { name: /^television / }).click()
+  await map(page).getByRole('button', { name: /^television / }).click()
   const sheet = page.getByRole('dialog', { name: 'television' })
   const slow = sheet.getByRole('listitem').filter({ hasText: 'Port 3 runs at' })
   await expect(slow).toHaveText('Port 3 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.Try another cable, or another port.')
@@ -177,7 +177,7 @@ test('a slow cable on a reported switch’s port, as the switch tells over MAU-M
   const why = 'Port 1 runs at 100 Mbit/s, although both ends can do 1 Gbit/s.'
   await expect(page.getByRole('dialog', { name: 'hall-switch' }).getByText(why)).toBeVisible()
   await page.keyboard.press('Escape')
-  await scheme(page).getByRole('button', { name: /^desktop / }).click()
+  await map(page).getByRole('button', { name: /^desktop / }).click()
   await expect(page.getByRole('dialog', { name: 'desktop' }).getByText(why)).toBeVisible()
 })
 

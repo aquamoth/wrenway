@@ -1,9 +1,9 @@
 // The anomalies of an item of infrastructure, in its sheet (#151): where the network doesn't carry out
 // the router's plan for it, each as a card outlined orange (needing attention, as its item, port or
-// cable is drawn in the scheme), saying why and, where the router can tell, what would fix it. A
+// cable is drawn on the map), saying why and, where the router can tell, what would fix it. A
 // limitation the household may live with has a button that names what accepting it keeps (#159,
 // `status.keep`: "Keep apart by address only", "Leave them on one port"), which accepts it: its card
-// goes, and the orange in the scheme with it. An accepted one isn't shown again; a rollback reopens
+// goes, and the orange on the map with it. An accepted one isn't shown again; a rollback reopens
 // it. A fault (a slow cable, VLAN settings that differ from the steps) has no button: it clears
 // itself once the router no longer sees it.
 //
