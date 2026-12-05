@@ -16,7 +16,8 @@
 // only the Network tab hands it), the speed it runs at and whether it is online; an extender's (#174), the
 // access point whose Wi-Fi it joined, "over Wi-Fi", and the signal that one hears it at. An access
 // point's sheet lists its Wi-Fi clients under that (WifiClients), extenders among them. Last in its action bar, Forget this switch (or access
-// point), which asks again in place before it forgets it (#163), with its links.
+// point), which asks in a confirmation dialog before it forgets it, with its links (#163, #178,
+// devices/ForgetDialog.tsx).
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by hand, so their sheet has only their name, the router's port panel or
@@ -52,6 +53,7 @@ import { TrustBar } from './TrustBar'
 import { onePort, connectedTo } from './connectedTo'
 import { WifiClients } from './WifiClients'
 import { Signal } from '../devices/Signal'
+import { ForgetDialog } from '../devices/ForgetDialog'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
@@ -78,16 +80,9 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   let actions: Action[] = holed
     ? [{ label: 'Done', primary: true, leaves: true }, { label: 'Take it out of the Black hole', onClick: () => change(item, { group: 'untrusted' }) }]
     : [{ label: 'Move to the Black hole', onClick: () => change(item, { group: 'black_hole' }) }]
-  const forget: Action = { label: `Forget this ${what}`, local: true, onClick: () => setForgetting(true) }
-  actions = forgetting
-    ? [
-        { label: 'Keep it', local: true, onClick: () => setForgetting(false) },
-        { label: `Forget ${item.spec.name}`, primary: true, leaves: true, onClick: () => write(api.DELETE('/api/v1/infrastructure/{id}', { params: { path: { id: item.id } } })) },
-      ]
-    : [...actions, forget]
-  // Out of the Black hole, Trust and Check settings, pinned above the rest; asking again whether to
-  // forget it, only Keep it and Forget.
-  const bar = holed || forgetting ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
+  actions = [...actions, { label: `Forget this ${what}`, local: true, onClick: () => setForgetting(true) }]
+  // Out of the Black hole, Trust and Check settings, pinned above the rest.
+  const bar = holed ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
 
   return (
     <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions} bar={bar}>
@@ -115,6 +110,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
       )}
       <Details item={item} follow={follow} />
       {item.spec.kind === 'access_point' && <WifiClients id={item.id} follow={follow} />}
+      <ForgetDialog kind={item.spec.kind === 'access_point' ? 'access_point' : 'switch'} id={item.id} name={item.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
 }
