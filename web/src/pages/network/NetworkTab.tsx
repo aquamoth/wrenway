@@ -1,18 +1,19 @@
 // The Network tab: the network map (#169), a star of hubs with a fisheye focus, live, filling the
-// screen under the filters, from edge to edge of the window. The household's Wi-Fi is on the Home tab
+// screen under the heading, from edge to edge of the window. The household's Wi-Fi is on the Home tab
 // (WifiTile). There is no scan (#168): a switch or an access point plugged in shows up by itself once
 // the router hears it.
 //
-// The map (NetworkMap.tsx) is drawn from the tree of what hangs off what (tree.ts). Filters above it
-// (Filters.tsx) pick which known devices it draws; what the web UI hides (devices/shown.ts) it never
-// draws. Where the network doesn't carry out the router's plan, an anomaly the owner hasn't accepted
-// draws what it is on orange: a hub's outline, an interface, the line leaving it.
+// The map (NetworkMap.tsx) is drawn from the tree of what hangs off what (tree.ts). The funnel right
+// of the heading opens the filters (Filters.tsx), which pick which known devices it draws, online ones
+// only at first; what the web UI hides (devices/shown.ts) it never draws. Where the network doesn't
+// carry out the router's plan, an anomaly the owner hasn't accepted draws what it is on orange: a
+// hub's outline, an interface, the line leaving it.
 //
 // The Internet, the router and each switch and access point have a dot before their names that says
 // whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
 // this page reaches it, the rest while the appliance sees them). While this page can't reach the
 // appliance nothing else can be known, so the other dots turn grey.
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { Wan } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
 import { DeviceSheet } from '../../devices/DeviceSheet'
@@ -22,9 +23,10 @@ import { lookOf } from '../../groups/look'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
 import { useOpenSheet } from '../../ui/sheets'
 import type { Reach } from './art'
-import { Filters } from './Filters'
+import { useFilter } from './filter'
+import { Funnel } from './Filters'
 import { NetworkMap } from './NetworkMap'
-import { EVERY_DEVICE, ROUTER, tree, type Filter, type Node } from './tree'
+import { ROUTER, tree, type Node } from './tree'
 
 export function NetworkTab({ go }: TabProps) {
   const wan = useLive('wans')?.[0]
@@ -35,7 +37,7 @@ export function NetworkTab({ go }: TabProps) {
   const groups = useGroups()
   const reached = useReachable()
   const openSheet = useOpenSheet()
-  const [filter, setFilter] = useState<Filter>(EVERY_DEVICE)
+  const filter = useFilter()
 
   const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies])
 
@@ -55,8 +57,8 @@ export function NetworkTab({ go }: TabProps) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="mt-6 mb-3 flex items-center justify-between gap-2">
         <h1 className="text-2xl font-bold">Network</h1>
+        <Funnel />
       </div>
-      <Filters filter={filter} onChange={setFilter} />
       {/* From edge to edge of the window, whatever the column's width. */}
       <div className="relative min-h-64 flex-1" style={{ marginInline: 'calc(50% - 50vw)' }}>
         {/* Nothing until the appliance has said. */}
