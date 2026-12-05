@@ -2,19 +2,19 @@
 
 use super::*;
 
-/// An engine whose scan found the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
+/// An engine that heard the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
 /// `attic-ap` (`02:00:00:00:00:16`), both checked and neither trusted, with the admin password
 /// saved, and the access point as clients see it.
 pub(super) async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
-    let (engine, mock) =
-        scanning(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
-    let job = engine.scan(root()).await.unwrap();
-    ended(&engine, &job.id).await;
+    let (engine, mock, _) =
+        hearing(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
+    hear(&engine, 21).await;
+    hear(&engine, 22).await;
     engine.save_password(PASSWORD, None, None).await.unwrap();
-    for item in scanned(&engine) {
+    for item in found_items(&engine) {
         engine.check(&item.id).await.unwrap();
     }
-    let access_point = scanned(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
+    let access_point = found_items(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
     (engine, mock, access_point)
 }
 
@@ -25,7 +25,7 @@ pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpec
 #[tokio::test]
 pub(super) async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wifi_step() {
     let (engine, _mock, _) = with_an_access_point().await;
-    let switch = scanned(&engine).into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
+    let switch = found_items(&engine).into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
 
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
 

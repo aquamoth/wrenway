@@ -36,7 +36,7 @@ fn nvme() -> Disk {
 }
 
 /// An activated router running live from its stick, its store in `dir`, with the stick and one disk.
-async fn live_and_activated(dir: &Path) -> TestCore {
+pub(crate) async fn live_and_activated(dir: &Path) -> TestCore {
     let mut core = TestCore::running_live_on(&dir.join("store.sqlite")).await;
     core.mock.set_disks(vec![stick(), nvme()]);
     core.client.save_password(PASSWORD).await;
@@ -45,7 +45,7 @@ async fn live_and_activated(dir: &Path) -> TestCore {
     core
 }
 
-async fn job_until(core: &TestCore, job: &Value, check: impl Fn(&Value) -> bool) -> Value {
+pub(crate) async fn job_until(core: &TestCore, job: &Value, check: impl Fn(&Value) -> bool) -> Value {
     core.get_until(&format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), check).await
 }
 

@@ -10,9 +10,9 @@ pub fn wifi(state: &State, infrastructure: &[SeenInfrastructure]) -> Option<Wifi
     Some(Wifi { spec, status: WifiStatus { access_points: access_points(state, infrastructure) } })
 }
 
-/// The access points that serve the Wi-Fi, in the order a scan first found them: every trusted one
-/// that isn't in the Black hole. Trust and the Black hole are set apart, so one may be both: then it
-/// serves nobody.
+/// The access points that serve the Wi-Fi, in the order they were first found: every trusted one
+/// that isn't in the Black hole. Trust and the Black hole are set apart, so one may be both: then
+/// it serves nobody.
 pub fn access_points(state: &State, infrastructure: &[SeenInfrastructure]) -> Vec<InfrastructureId> {
     super::known_infrastructure(state, infrastructure)
         .iter()

@@ -12,9 +12,9 @@ use super::*;
 pub const READ_EVERY: Duration = Duration::from_secs(120);
 
 impl Engine {
-    /// Reads every reported switch and access point now ([`Engine::read_reported`]), and again every
-    /// `every`, or at once when the reported ones may have changed (one was trusted, moved, or found
-    /// again by a scan), for as long as the core runs.
+    /// Reads every reported switch and access point now ([`Engine::read_reported`]), and again
+    /// every `every`, or at once when the reported ones may have changed (one was trusted, moved,
+    /// or found again at another address), for as long as the core runs.
     pub async fn keep_reading(self: Arc<Self>, every: Duration) {
         loop {
             if let Err(e) = self.read_reported().await {
@@ -32,7 +32,7 @@ impl Engine {
     /// doesn't answer keeps its last reading, and one no longer reported has none. Clients hear every
     /// device, item and link the wiring changed with it. Nothing of it is in the store or a revision.
     pub async fn read_reported(&self) -> Result<(), Error> {
-        let Some(scanner) = &self.scanner else { return Ok(()) };
+        let Some(snmp) = &self.snmp else { return Ok(()) };
         let reported: Vec<(InfrastructureId, Option<std::net::Ipv4Addr>)> = {
             let store = self.store();
             let state = store.state()?;
@@ -48,7 +48,7 @@ impl Engine {
         };
         let read = futures_util::future::join_all(reported.iter().map(|(id, address)| async move {
             let reading = match address {
-                Some(address) => scanner.read_wiring(*address).await,
+                Some(address) => snmp.read_wiring(*address).await,
                 None => None,
             };
             (id.clone(), reading)

@@ -1,11 +1,10 @@
-//! The scan: finds the switches and access points on the network, and the devices with a fixed
-//! address that never ask for one, by reading over SNMP whatever answers in a range of addresses.
+//! What answers at an address over SNMP, and what it is: the core asks each device once, as it is
+//! first heard, or heard at a new address, and reads it again for its check.
 //!
-//! Discovery is the core's, not the HAL's: switches and access points are not reached through the
-//! HAL. The scan sends each address of its [`Range`] an SNMP `GET` of the system group (`sysDescr`,
-//! `sysName`, `sysServices`) and walks the interface table (`ifType`, `ifPhysAddress`), many
-//! addresses at once, each with a short wait ([`Snmp`]). What answers is told apart by
-//! [`classify`]:
+//! Switches and access points are not reached through the HAL: the core reads them itself. It sends
+//! an address an SNMP `GET` of the system group (`sysDescr`, `sysName`, `sysServices`) and walks
+//! the interface table (`ifType`, `ifPhysAddress`), with a short wait ([`Snmp`]). What answers is
+//! told apart by [`classify`]:
 //!
 //! - one with a Wi-Fi radio among its interfaces (`ifType` 71, `ieee80211`) is an **access point**,
 //!   whatever its `sysServices` says: Linux access point firmware answers with net-snmp's default,
@@ -14,16 +13,12 @@
 //!   is a **switch**;
 //! - anything else that answers, such as a printer or a NAS, is neither: a device.
 //!
-//! Its hardware address is the first real one in its interface table. LLDP, which says outright
-//! whether a neighbour is a bridge or a Wi-Fi access point, is layer 2 and waits for real hardware.
-//!
-//! The range is the LAN subnet the appliance picked, so it follows the subnet when it moves. A
-//! scanner may be given a range of its own instead (the core's `--scan-range`), for development,
-//! where the hardware simulator's switches and access points answer on the computer's loopback.
+//! Its hardware address is the one it was heard by, when its interface table has it, and otherwise
+//! the first real one there. LLDP, which says outright whether a neighbour is a bridge or a Wi-Fi
+//! access point, is layer 2 and waits for real hardware.
 
-use std::{fmt, net::Ipv4Addr, str::FromStr, sync::Arc, time::Duration};
+use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
-use futures_util::{Stream, StreamExt, stream};
 use wrenway_snmp::{
     Answer, Client, Oid, Value,
     mib::{BRIDGES, IF_PHYS_ADDRESS, IF_TYPE, SYS_DESCR, SYS_NAME, SYS_SERVICES, WIFI},
@@ -31,77 +26,11 @@ use wrenway_snmp::{
 
 use crate::{
     readings::{self, ItemReading},
-    state::{InfrastructureKind, LanSubnet},
+    state::InfrastructureKind,
 };
-
-/// How many addresses are read at once.
-const AT_ONCE: usize = 64;
 
 /// The most rows of the interface table read from one address.
 const MOST_INTERFACES: usize = 64;
-
-/// A range of IPv4 addresses, written as a network: `192.0.2.0/24`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Range {
-    network: Ipv4Addr,
-    prefix: u8,
-}
-
-impl Range {
-    /// The widest range the scan sweeps: a `/16`, 65,534 addresses.
-    pub const WIDEST: u8 = 16;
-
-    /// The addresses of its hosts: every address in it but the network's own and its broadcast
-    /// address, except in a `/31` or a `/32`, which have neither.
-    pub fn hosts(&self) -> impl Iterator<Item = Ipv4Addr> + Send + use<> {
-        let first = u32::from(self.network);
-        let size = 1u64 << (32 - self.prefix);
-        let (from, to) =
-            if size > 2 { (first + 1, first + (size - 2) as u32) } else { (first, first + (size - 1) as u32) };
-        (from..=to).map(Ipv4Addr::from)
-    }
-
-    /// How many hosts it has.
-    pub fn len(&self) -> usize {
-        let size = 1usize << (32 - self.prefix);
-        if size > 2 { size - 2 } else { size }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        false
-    }
-}
-
-impl FromStr for Range {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (address, prefix) = text.split_once('/').ok_or("a network, such as 192.0.2.0/24")?;
-        let address: Ipv4Addr = address.parse().map_err(|_| format!("{address:?} isn't an IPv4 address"))?;
-        let prefix: u8 = prefix.parse().ok().filter(|p| *p <= 32).ok_or(format!("{prefix:?} isn't a prefix length"))?;
-        if prefix < Range::WIDEST {
-            return Err(format!("/{prefix} is too wide to sweep: /{} at the widest", Range::WIDEST));
-        }
-        let mask = u32::MAX << (32 - prefix);
-        if u32::from(address) & !mask != 0 {
-            return Err(format!("{text} isn't a network: its host part isn't zero"));
-        }
-        Ok(Range { network: address, prefix })
-    }
-}
-
-impl From<LanSubnet> for Range {
-    /// The LAN subnet as a range to sweep; one wider than [`Range::WIDEST`] only up to that.
-    fn from(lan: LanSubnet) -> Self {
-        Range { network: lan.network, prefix: lan.prefix.max(Range::WIDEST) }
-    }
-}
-
-impl fmt::Display for Range {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.network, self.prefix)
-    }
-}
 
 /// What something answered about itself over SNMP.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,7 +54,7 @@ pub struct Interface {
     pub hardware_address: Vec<u8>,
 }
 
-/// Something the scan found at an address.
+/// What answered at an address over SNMP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub ip_address: Ipv4Addr,
@@ -140,10 +69,18 @@ pub struct Found {
 }
 
 /// What a reading from `ip_address` is: an access point, a switch, or a device (see the module's
-/// documentation). `None` when it gave no hardware address, since nothing is known by anything else.
-pub fn classify(ip_address: Ipv4Addr, reading: &Reading) -> Option<Found> {
-    let hardware_address =
-        reading.interfaces.iter().map(|i| &i.hardware_address).find(|a| a.len() == 6 && a.iter().any(|b| *b != 0))?;
+/// documentation). Its hardware address is `heard_by` (the one the appliance heard it by) when its
+/// interface table has it, and otherwise the first real one there. `None` when it gave no hardware
+/// address, since nothing is known by anything else.
+pub fn classify(ip_address: Ipv4Addr, reading: &Reading, heard_by: Option<&str>) -> Option<Found> {
+    let written = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
+    let real =
+        reading.interfaces.iter().map(|i| &i.hardware_address).filter(|a| a.len() == 6 && a.iter().any(|b| *b != 0));
+    let heard = heard_by.map(str::to_ascii_lowercase);
+    let hardware_address = match real.clone().map(|a| written(a)).find(|a| Some(a) == heard.as_ref()) {
+        Some(heard) => heard,
+        None => written(real.clone().next()?),
+    };
     let bridges = reading.services.is_some_and(|s| s & BRIDGES != 0);
     let wifi = reading.interfaces.iter().any(|i| i.kind == Some(WIFI));
     let kind = match (wifi, bridges) {
@@ -155,7 +92,7 @@ pub fn classify(ip_address: Ipv4Addr, reading: &Reading) -> Option<Found> {
     let model = reading.description.as_deref().and_then(|d| d.lines().next()).map(|l| l.trim().to_string());
     Some(Found {
         ip_address,
-        hardware_address: hardware_address.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"),
+        hardware_address,
         kind,
         name: text(&reading.name),
         model: model.filter(|m| !m.is_empty()),
@@ -183,7 +120,7 @@ pub struct Snmp {
 }
 
 impl Snmp {
-    /// How long the scan waits for each answer: an agent on the LAN answers in milliseconds, and one
+    /// How long a read waits for each answer: an agent on the LAN answers in milliseconds, and one
     /// that doesn't within this isn't waited for.
     pub const WAIT: Duration = Duration::from_secs(1);
 }
@@ -243,19 +180,16 @@ async fn interfaces(client: &Client) -> Vec<Interface> {
     rows
 }
 
-/// How a scan reads each address, and the range it reads when it has one of its own.
+/// How the core reads an address over SNMP.
 #[derive(Clone)]
-pub struct Scanner {
-    /// The range it reads instead of the LAN subnet; `None` to read the LAN subnet, as on the
-    /// appliance.
-    pub range: Option<Range>,
+pub struct SnmpReader {
     pub reader: Arc<dyn Reader>,
 }
 
-impl Scanner {
-    /// The scan over SNMP on `port`, of `range` when given, and of the LAN subnet otherwise.
-    pub fn snmp(range: Option<Range>, port: u16) -> Scanner {
-        Scanner { range, reader: Arc::new(Snmp { port, wait: Snmp::WAIT }) }
+impl SnmpReader {
+    /// Reads over SNMP on `port`.
+    pub fn snmp(port: u16) -> SnmpReader {
+        SnmpReader { reader: Arc::new(Snmp { port, wait: Snmp::WAIT }) }
     }
 
     /// What the reported switch or access point at `address` tells of its wiring; `None` when nothing
@@ -264,22 +198,10 @@ impl Scanner {
         self.reader.read_wiring(address).await
     }
 
-    /// What answers at `address`, read as the sweep reads each address; `None` when nothing does, or
-    /// it gave no hardware address.
-    pub async fn read(&self, address: Ipv4Addr) -> Option<Found> {
-        self.reader.read(address).await.and_then(|reading| classify(address, &reading))
-    }
-
-    /// Every address of `range` read, [`AT_ONCE`] at a time, each as soon as it is done: what was
-    /// found there, or `None`. There are as many as the range has hosts.
-    pub fn sweep(&self, range: Range) -> impl Stream<Item = Option<Found>> + Send + use<> {
-        let reader = self.reader.clone();
-        stream::iter(range.hosts())
-            .map(move |address| {
-                let reader = reader.clone();
-                async move { reader.read(address).await.and_then(|reading| classify(address, &reading)) }
-            })
-            .buffer_unordered(AT_ONCE)
+    /// What answers at `address`, heard by the hardware address `heard_by` (see [`classify`]);
+    /// `None` when nothing does, or it gave no hardware address.
+    pub async fn read(&self, address: Ipv4Addr, heard_by: Option<&str>) -> Option<Found> {
+        self.reader.read(address).await.and_then(|reading| classify(address, &reading, heard_by))
     }
 }
 
@@ -289,36 +211,6 @@ mod tests {
     use wrenway_snmp::Agent;
 
     use super::*;
-
-    #[test]
-    fn a_range_is_a_network_and_its_hosts_leave_out_its_own_address_and_its_broadcast() {
-        let range: Range = "192.0.2.0/29".parse().unwrap();
-
-        let hosts: Vec<_> = range.hosts().map(|a| a.to_string()).collect();
-        assert_eq!(hosts, ["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.6"]);
-        assert_eq!(range.len(), 6);
-        assert_eq!(range.to_string(), "192.0.2.0/29");
-        assert_eq!("192.0.2.7/32".parse::<Range>().unwrap().hosts().count(), 1);
-        assert_eq!("127.0.3.0/24".parse::<Range>().unwrap().len(), 254);
-    }
-
-    #[test]
-    fn the_lan_subnet_is_a_range_of_its_own_hosts() {
-        let range = Range::from(LanSubnet::slash_24(192, 168, 37));
-
-        assert_eq!(range.to_string(), "192.168.37.0/24");
-        assert_eq!(range.hosts().next(), Some(Ipv4Addr::new(192, 168, 37, 1)));
-        assert_eq!(range.len(), 254);
-    }
-
-    #[test]
-    fn a_range_that_is_not_a_network_or_is_too_wide_is_refused() {
-        assert!("192.0.2.1/24".parse::<Range>().is_err(), "a host part");
-        assert!("192.0.2.0".parse::<Range>().is_err(), "no prefix");
-        assert!("192.0.2.0/33".parse::<Range>().is_err());
-        assert!("10.0.0.0/8".parse::<Range>().is_err(), "too wide");
-        assert!("example.com/24".parse::<Range>().is_err());
-    }
 
     fn ethernet(address: [u8; 6]) -> Interface {
         Interface { kind: Some(6), hardware_address: address.to_vec() }
@@ -341,7 +233,7 @@ mod tests {
         };
 
         assert_eq!(
-            classify(AT, &reading),
+            classify(AT, &reading, None),
             Some(Found {
                 ip_address: AT,
                 hardware_address: "02:00:00:00:00:21".into(),
@@ -361,7 +253,7 @@ mod tests {
             ..Reading::default()
         };
 
-        assert_eq!(classify(AT, &reading).unwrap().kind, Some(InfrastructureKind::AccessPoint));
+        assert_eq!(classify(AT, &reading, None).unwrap().kind, Some(InfrastructureKind::AccessPoint));
     }
 
     #[test]
@@ -370,8 +262,8 @@ mod tests {
         let printer = Reading { services: Some(72), interfaces: vec![ethernet(ADDRESS)], ..Reading::default() };
         let silent = Reading { services: None, interfaces: vec![ethernet(ADDRESS)], ..Reading::default() };
 
-        assert_eq!(classify(AT, &printer).unwrap().kind, None);
-        assert_eq!(classify(AT, &silent).unwrap().kind, None, "without sysServices nothing says it bridges");
+        assert_eq!(classify(AT, &printer, None).unwrap().kind, None);
+        assert_eq!(classify(AT, &silent, None).unwrap().kind, None, "without sysServices nothing says it bridges");
     }
 
     #[test]
@@ -381,8 +273,8 @@ mod tests {
             Reading { services: Some(72), interfaces: vec![ethernet(ADDRESS), wifi(ADDRESS)], ..Reading::default() };
         let silent = Reading { services: None, interfaces: vec![wifi(ADDRESS)], ..Reading::default() };
 
-        assert_eq!(classify(AT, &reading).unwrap().kind, Some(InfrastructureKind::AccessPoint));
-        assert_eq!(classify(AT, &silent).unwrap().kind, Some(InfrastructureKind::AccessPoint));
+        assert_eq!(classify(AT, &reading, None).unwrap().kind, Some(InfrastructureKind::AccessPoint));
+        assert_eq!(classify(AT, &silent, None).unwrap().kind, Some(InfrastructureKind::AccessPoint));
     }
 
     #[test]
@@ -396,11 +288,27 @@ mod tests {
             ..Reading::default()
         };
 
-        assert_eq!(classify(AT, &reading).unwrap().hardware_address, "02:00:00:00:00:21");
+        assert_eq!(classify(AT, &reading, None).unwrap().hardware_address, "02:00:00:00:00:21");
         assert_eq!(
-            classify(AT, &Reading { services: Some(2), interfaces: vec![empty, zero], ..Reading::default() }),
+            classify(AT, &Reading { services: Some(2), interfaces: vec![empty, zero], ..Reading::default() }, None),
             None
         );
+    }
+
+    #[test]
+    fn the_hardware_address_it_was_heard_by_is_its_own_when_its_interface_table_has_it() {
+        // A switch whose ports come first, and the address it talks from on a VLAN interface last.
+        let reading = Reading {
+            services: Some(2),
+            interfaces: vec![
+                ethernet(ADDRESS),
+                Interface { kind: Some(53), hardware_address: vec![2, 0, 0, 0, 0, 0x2f] },
+            ],
+            ..Reading::default()
+        };
+
+        assert_eq!(classify(AT, &reading, Some("02:00:00:00:00:2F")).unwrap().hardware_address, "02:00:00:00:00:2f");
+        assert_eq!(classify(AT, &reading, Some("02:00:00:00:00:99")).unwrap().hardware_address, "02:00:00:00:00:21");
     }
 
     #[test]
@@ -412,7 +320,7 @@ mod tests {
             ..Reading::default()
         };
 
-        let found = classify(AT, &reading).unwrap();
+        let found = classify(AT, &reading, None).unwrap();
         assert_eq!((found.name, found.model), (None, None));
     }
 
@@ -454,17 +362,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_sweep_reads_every_address_of_the_range_and_finds_what_answers() {
+    async fn the_reader_reads_an_address_and_tells_what_answers_there() {
         // Its own block of the loopback, so tests running at once don't meet.
         let port = switch_at(Ipv4Addr::new(127, 0, 4, 2)).await;
-        let scanner = Scanner::snmp(None, port);
+        let snmp = SnmpReader::snmp(port);
 
-        let swept: Vec<Option<Found>> = scanner.sweep("127.0.4.0/29".parse().unwrap()).collect().await;
+        let found = snmp.read(Ipv4Addr::new(127, 0, 4, 2), None).await;
+        let nothing = snmp.read(Ipv4Addr::new(127, 0, 4, 3), None).await;
 
-        assert_eq!(swept.len(), 6, "one for each host of the range");
-        let found: Vec<_> = swept.into_iter().flatten().collect();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].ip_address, Ipv4Addr::new(127, 0, 4, 2));
-        assert_eq!(found[0].kind, Some(InfrastructureKind::Switch));
+        assert_eq!(
+            found.as_ref().map(|f| (f.ip_address, f.kind)),
+            Some((Ipv4Addr::new(127, 0, 4, 2), Some(InfrastructureKind::Switch)))
+        );
+        assert_eq!(nothing, None);
     }
 }

@@ -59,10 +59,10 @@ pub(super) async fn a_trusted_switch_forgotten_online_comes_back_untrusted_and_a
 
     engine.forget_infrastructure(&switch.id, root_on_the_web()).await.unwrap();
 
-    let [again] = &scanned(&engine)[..] else { panic!("one switch") };
+    let [again] = &found_items(&engine)[..] else { panic!("one switch") };
     assert_eq!((&again.id, again.spec.trusted), (&switch.id, Some(false)), "new, under the id it had");
     engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
-    let [back] = &scanned(&engine)[..] else { panic!("one switch, no duplicate") };
+    let [back] = &found_items(&engine)[..] else { panic!("one switch, no duplicate") };
     assert_eq!((&back.id, back.spec.trusted), (&switch.id, Some(true)));
 }
 

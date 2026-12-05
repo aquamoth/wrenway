@@ -1,5 +1,5 @@
-//! `/api/v1/infrastructure`: the household's switches and access points, the scan that finds them,
-//! and the check, trust and access group of each one set up by hand.
+//! `/api/v1/infrastructure`: the household's switches and access points, which the appliance finds
+//! by itself as it hears them, and the check, trust and access group of each one set up by hand.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::error::{ApiError, Json, Path, Rejection};
 use crate::{
     engine::Engine,
-    resources::{Author, Infrastructure, Job},
+    resources::{Author, Infrastructure},
     state::{InfrastructureId, InfrastructureSpecPatch},
 };
 
@@ -19,10 +19,9 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(list_infrastructure))
         .routes(routes!(get_infrastructure, update_infrastructure, forget_infrastructure))
         .routes(routes!(check))
-        .routes(routes!(scan))
 }
 
-/// Every switch and access point a scan has found.
+/// Every switch and access point the appliance has found.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct InfrastructureList {
     pub items: Vec<Infrastructure>,
@@ -36,7 +35,7 @@ pub struct InfrastructureUpdate {
     pub spec: InfrastructureSpecPatch,
 }
 
-/// List the switches and access points, in the order a scan first found them.
+/// List the switches and access points, in the order the appliance first found them.
 #[utoipa::path(
     get,
     path = "/infrastructure",
@@ -60,30 +59,6 @@ async fn get_infrastructure(
     Path(id): Path<String>,
 ) -> Result<Json<Infrastructure>, Rejection> {
     Ok(Json(engine.infrastructure_item(&InfrastructureId(id))?))
-}
-
-/// Scan the network for switches and access points, and for devices with a fixed address that never
-/// ask for one. The appliance reads every address of its range over SNMP (v2c, community `public`).
-///
-/// A scan is a job: this answers it at once, and the scan runs on. Follow it on the `jobs` topic of
-/// the live updates, as it goes and until it is done; what it finds arrives on the `infrastructure`
-/// and `devices` topics as it is found. While a scan runs, this answers that one instead of starting
-/// another.
-#[utoipa::path(
-    post,
-    path = "/infrastructure/scan",
-    tag = "infrastructure",
-    responses(
-        (status = 202, description = "The scan, running", body = Job),
-        (status = 422, description = "The appliance can't reach its hardware, so it can't tell the time to stamp what it finds with (`no_hal`)", body = ApiError)
-    )
-)]
-async fn scan(
-    State(engine): State<Arc<Engine>>,
-    by: Option<Extension<Author>>,
-) -> Result<(StatusCode, Json<Job>), Rejection> {
-    let job = engine.scan(by.map(|Extension(author)| author)).await?;
-    Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
 /// Change what people set for a switch or an access point: its name, its access group (`black_hole`
@@ -137,10 +112,10 @@ async fn forget_infrastructure(
 }
 
 /// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-/// community `public`) at its address (where a scan found it, or its latest lease since), and it
-/// passes when it answers as the same switch or access point. It takes a second or two at most, so it
-/// answers when it is done, with the item and how the check went in `status.check`; live subscribers
-/// hear it too. Once a check has passed, it can be trusted.
+/// community `public`) at its address (where it was last heard, or its latest lease since), and it
+/// passes when it answers as the same switch or access point. It takes a second or two at most, so
+/// it answers when it is done, with the item and how the check went in `status.check`; live
+/// subscribers hear it too. Once a check has passed, it can be trusted.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/check",

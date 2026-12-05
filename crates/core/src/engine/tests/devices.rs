@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn presence(mac: &str, online: bool) -> Observation {
-    Observation::presence(Presence { hardware_address: mac.into(), online })
+    Observation::presence(if online { Presence::online(mac, None) } else { Presence::offline(mac) })
 }
 
 pub(super) fn online(engine: &Engine) -> Vec<bool> {

@@ -1,4 +1,4 @@
-//! `/api/v1/jobs`: the long actions the appliance runs, such as a scan.
+//! `/api/v1/jobs`: the long actions the appliance runs, such as an install.
 
 use std::sync::Arc;
 

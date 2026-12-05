@@ -132,12 +132,12 @@ enum Command {
         state: UpOrDown,
     },
     /// Something with a fixed address answers SNMP from its own address on the computer's loopback,
-    /// as a switch, an access point or a printer does: a scan finds it. It never asks for an
-    /// address, but it is on the network, so the core hears it online, until it leaves (`leave`). It
-    /// prints what answers as JSON.
+    /// as a switch, an access point or a printer does. It never asks for an address, but it is on
+    /// the network, so the core hears it online at that address, and reads it there, until it
+    /// leaves (`leave`). It prints what answers as JSON.
     Snmp {
         kind: SnmpKind,
-        /// Its address on the computer's loopback, in the core's --scan-range, such as 127.0.3.10.
+        /// Its address on the computer's loopback, such as 127.0.3.10.
         ip_address: String,
         /// Its hardware address, such as 02:00:00:00:00:21.
         hardware_address: String,

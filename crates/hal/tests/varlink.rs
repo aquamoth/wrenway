@@ -336,7 +336,12 @@ async fn what_a_port_sees_upstream_crosses_the_socket_whole() {
 
 #[tokio::test]
 async fn a_device_coming_and_going_crosses_the_socket() {
-    let presence = |online| Observation::presence(Presence { hardware_address: "02:00:00:00:00:01".into(), online });
+    let presence = |online| {
+        Observation::presence(match online {
+            true => Presence::online("02:00:00:00:00:01", Some("192.0.2.10".into())),
+            false => Presence::offline("02:00:00:00:00:01"),
+        })
+    };
     let mock = MockHal::new();
     mock.report(presence(true));
     mock.report(presence(false));

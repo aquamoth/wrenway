@@ -4,7 +4,7 @@
 //! the ports, what each port runs at, and each drift the HAL finds.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -38,8 +38,8 @@ struct Known {
     upstream: BTreeMap<u32, Upstream>,
     /// Each device's lease now, by its hardware address.
     leases: BTreeMap<String, Lease>,
-    /// The hardware addresses on the LAN now.
-    online: BTreeSet<String>,
+    /// The hardware addresses on the LAN now, each with the address it answered at.
+    online: BTreeMap<String, Option<String>>,
     /// Every hardware address heard on the ports, once the HAL listens.
     heard: Option<Heard>,
     /// What each port runs at, as last reported.
@@ -129,17 +129,23 @@ impl Observations {
         self.read_leases.send_replace(true);
     }
 
-    /// A hardware address came onto the LAN or left it: sent to every observing core when that
-    /// changes what the HAL told.
+    /// A hardware address came onto the LAN, was heard at another address, or left it: sent to
+    /// every observing core when that changes what the HAL told.
     pub fn presence(&self, presence: Presence) {
         let mut known = self.lock();
         let changed = match presence.online {
-            true => known.online.insert(presence.hardware_address.clone()),
-            false => known.online.remove(&presence.hardware_address),
+            true => {
+                let before = known.online.insert(presence.hardware_address.clone(), presence.ip_address.clone());
+                before.as_ref() != Some(&presence.ip_address)
+            }
+            false => known.online.remove(&presence.hardware_address).is_some(),
         };
         if changed {
-            let now = if presence.online { "online" } else { "offline" };
-            tracing::info!("{} is {now}", presence.hardware_address);
+            match (presence.online, &presence.ip_address) {
+                (true, Some(at)) => tracing::info!("{} is online, at {at}", presence.hardware_address),
+                (true, None) => tracing::info!("{} is online", presence.hardware_address),
+                (false, _) => tracing::info!("{} is offline", presence.hardware_address),
+            }
             let _ = self.live.send(Observation::presence(presence));
         }
     }
@@ -195,8 +201,7 @@ impl Observations {
         // Under the lock, so that a report sent meanwhile is heard exactly once.
         let known = self.lock();
         let leases = known.leases.values().cloned().map(Observation::lease);
-        let online =
-            known.online.iter().map(|a| Observation::presence(Presence { hardware_address: a.clone(), online: true }));
+        let online = known.online.iter().map(|(a, at)| Observation::presence(Presence::online(a.clone(), at.clone())));
         let upstream =
             known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
         let heard = known.heard.clone().map(Observation::heard);
@@ -232,7 +237,11 @@ mod tests {
     }
 
     fn presence(n: u8, online: bool) -> Presence {
-        Presence { hardware_address: format!("02:00:00:00:00:{n:02x}"), online }
+        let hardware_address = format!("02:00:00:00:00:{n:02x}");
+        match online {
+            true => Presence::online(hardware_address, Some(format!("192.168.37.{n}"))),
+            false => Presence::offline(hardware_address),
+        }
     }
 
     /// Observations that have looked at everything once, with nothing to tell.
@@ -401,5 +410,19 @@ mod tests {
 
         assert_eq!(stream.next().await, Some(Observation::presence(presence(1, true))));
         assert_eq!(stream.next().await, Some(Observation::presence(presence(1, false))), "told once");
+    }
+
+    #[tokio::test]
+    async fn a_device_heard_at_another_address_while_online_is_told_again() {
+        let observations = looked();
+        observations.presence(presence(1, true));
+        let mut stream = observations.observe(no_clock()).await;
+
+        let elsewhere = Presence::online("02:00:00:00:00:01", Some("192.168.37.99".into()));
+        observations.presence(elsewhere.clone());
+        observations.presence(elsewhere.clone());
+
+        assert_eq!(stream.next().await, Some(Observation::presence(presence(1, true))));
+        assert_eq!(stream.next().await, Some(Observation::presence(elsewhere)), "told once");
     }
 }

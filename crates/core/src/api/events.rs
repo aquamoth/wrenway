@@ -70,10 +70,10 @@ pub enum Topic {
     /// The device that drove setup hears a takeover here, while the admin password doesn't exist;
     /// once it does, it is signed out instead, and its socket closes.
     Setup,
-    /// Every item of infrastructure: the appliance with its ports, every switch and access point a scan
-    /// has found, each as people change it and as the appliance checks it, and every inferred switch.
-    /// Each again as what the appliance hears on its ports changes it; every item when an inferred
-    /// switch is gone.
+    /// Every item of infrastructure: the appliance with its ports, every switch and access point
+    /// found has found, each as people change it and as the appliance checks it, and every inferred
+    /// switch. Each again as what the appliance hears on its ports changes it; every item when an
+    /// inferred switch is gone.
     Infrastructure,
     /// Every link the appliance worked out. Links come and go as the appliance hears its ports, so the
     /// topic sends its `snapshot` again with every change.
@@ -81,7 +81,8 @@ pub enum Topic {
     /// Every anomaly the appliance worked out, accepted or not. Anomalies come and go as the wiring
     /// changes, so the topic sends its `snapshot` again with every change.
     Anomalies,
-    /// Every job since the appliance started, such as a scan: each as it starts, goes on and ends.
+    /// Every job since the appliance started, such as an install: each as it starts, goes on and
+    /// ends.
     Jobs,
     /// The household's Wi-Fi: a list of one item once the appliance has Wi-Fi to configure, and of
     /// none before. The item has no id, so the topic sends its `snapshot` again with every change (its

@@ -1,0 +1,140 @@
+//! What is heard shows up by itself (#168): a hardware address the HAL reports online becomes a
+//! device, and each is asked once over SNMP what it is, as it is first heard, or heard at a new
+//! address. A switch or an access point becomes infrastructure; anything else stays a device.
+
+use std::net::Ipv4Addr;
+
+use super::*;
+
+impl Engine {
+    /// `address` (lowercase) was heard online by `hal`, at `ip_address` when it said. One that no
+    /// device and no switch or access point has is a new device, at that address, with no name, in
+    /// Untrusted, first seen now by the HAL's clock, and placed at the HAL as any new device is once
+    /// the observation is handed over. Then it is asked what it is, when it is heard at an address it
+    /// wasn't asked at ([`Engine::to_ask`]). Gives what clients must hear. Under the
+    /// connection lock.
+    pub(super) async fn heard_online(
+        &self,
+        hal: &Arc<dyn Hal>,
+        address: &str,
+        ip_address: Option<Ipv4Addr>,
+    ) -> Result<Vec<Changed>, Error> {
+        let known = {
+            let store = self.store();
+            store.seen_devices()?.iter().any(|d| d.hardware_addresses.iter().any(|a| a == address))
+                || store.seen_infrastructure()?.iter().any(|i| i.hardware_address == address)
+        };
+        let ask = ip_address.filter(|ip| self.to_ask(address, *ip));
+        if known && ask.is_none() {
+            return Ok(vec![]);
+        }
+        let at = hal.now().await?.now.0;
+        if let Some(ip_address) = ask {
+            self.ask_soon(address, ip_address, at);
+        }
+        if known {
+            return Ok(vec![]);
+        }
+        let before = self.shown()?;
+        let ip = ip_address.map(|a| a.to_string());
+        let Some(device) = self.store().record_heard_device(address, ip.as_deref(), at)? else { return Ok(vec![]) };
+        tracing::info!("{address} was heard, at {}: it is device {}", ip.as_deref().unwrap_or("no address"), device.id);
+        Ok(before.changes(self.shown()?))
+    }
+
+    /// Whether `address`, heard at `ip_address`, is to be asked what it is there: when it was last
+    /// asked at another address, or never since the core started. One that doesn't answer is asked
+    /// again only when it is heard at a new address, never on a timer. A core that reads nothing over
+    /// SNMP asks nothing. Kept as asked from now on.
+    fn to_ask(&self, address: &str, ip_address: Ipv4Addr) -> bool {
+        if self.snmp.is_none() {
+            return false;
+        }
+        let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        asked.insert(address.into(), ip_address) != Some(ip_address)
+    }
+
+    /// Asks what answers at `ip_address` over SNMP, in a task of its own, and keeps it as
+    /// [`Engine::found`] says, stamped `at`.
+    fn ask_soon(&self, address: &str, ip_address: Ipv4Addr, at: jiff::Timestamp) {
+        let Some(engine) = self.me.upgrade() else { return };
+        let asking = Asking::start(&self.asking);
+        let address = address.to_string();
+        tokio::spawn(async move {
+            let _asking = asking;
+            engine.ask(&address, ip_address, at).await;
+        });
+    }
+
+    /// Reads what answers at `ip_address`, heard by `address`, and keeps it.
+    async fn ask(&self, address: &str, ip_address: Ipv4Addr, at: jiff::Timestamp) {
+        let Some(snmp) = &self.snmp else { return };
+        let Some(found) = snmp.read(ip_address, Some(address)).await else { return };
+        // Anything but a switch or an access point is the device it was heard as.
+        let found = match found.kind {
+            Some(_) => found,
+            None => Found { hardware_address: address.to_string(), ..found },
+        };
+        if let Err(e) = self.found(&found, at).await {
+            tracing::error!("what answered at {ip_address} wasn't kept: {e}");
+        }
+    }
+
+    /// Keeps what answered over SNMP, stamped `at`, and tells clients: a switch or an access point
+    /// as infrastructure, untrusted until someone trusts it, anything else as a device, named as it
+    /// named itself when nothing named it yet. Each is placed at the HAL at once, by its hardware
+    /// address: in the setup group until Activate, and from then on in its access group (Untrusted
+    /// until someone moves it). One heard or leased as a device is no device from then on, and
+    /// clients hear every device without it.
+    pub(super) async fn found(&self, found: &Found, at: jiff::Timestamp) -> Result<(), Error> {
+        let mut conn = self.connection.lock().await;
+        // A forgotten one found again is a new one.
+        let renewed = self.come_back_as_new(&conn, |address| address == found.hardware_address).await?;
+        self.announce_all(renewed);
+        let before = self.shown()?;
+        match found.kind {
+            Some(kind) => {
+                let item = self.store().record_infrastructure(found, kind, at)?;
+                tracing::info!(
+                    "{} answered at {} as a {}: item {}",
+                    found.hardware_address,
+                    found.ip_address,
+                    kind.as_str(),
+                    item.id
+                );
+            }
+            None => {
+                self.store().record_found_device(found, at)?;
+            }
+        }
+        hand_over_saved(&mut conn, self.handing()?).await;
+        self.announce_all(before.changes(self.shown()?));
+        // A reported switch or access point may be at another address now.
+        if found.kind.is_some() {
+            self.read_soon();
+        }
+        Ok(())
+    }
+
+    /// Waits until every ask started so far has ended.
+    #[cfg(test)]
+    pub(super) async fn asked_all(&self) {
+        let _ = self.asking.subscribe().wait_for(|running| *running == 0).await;
+    }
+}
+
+/// One ask running: counted while it lives, even when its task panics.
+struct Asking(tokio::sync::watch::Sender<usize>);
+
+impl Asking {
+    fn start(asking: &tokio::sync::watch::Sender<usize>) -> Asking {
+        asking.send_modify(|running| *running += 1);
+        Asking(asking.clone())
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.send_modify(|running| *running -= 1);
+    }
+}

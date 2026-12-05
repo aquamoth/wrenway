@@ -11,8 +11,9 @@
 //! computer's loopback, and a browser on it: its requests come from that address, so the core tells
 //! that it is that device, by the source address, as on a real appliance.
 //!
-//! Its scan reads [`SCAN_RANGE`] over SNMP, on a port of its own; `core.answering(…)` puts
-//! something there that answers as a switch, an access point or a printer does.
+//! It reads over SNMP on a port of its own; `core.answering(…)` puts something at an address of the
+//! computer's loopback (`127.0.5.x`) that answers as a switch, an access point or a printer does,
+//! and `core.heard_answering()` has the HAL hear each online there, so the core asks it what it is.
 
 use std::{
     net::{IpAddr, SocketAddr},
@@ -33,13 +34,12 @@ use wrenway_core::{
     api,
     engine::{Engine, READ_EVERY},
     factory_reset::Files,
-    hal_link,
-    scan::Scanner,
-    snapshot,
+    hal_link, snapshot,
+    snmp::SnmpReader,
     store::SqliteStore,
     web::certificate::Certificate,
 };
-use wrenway_hal::{Lease, Observation, Time, Upstream, UpstreamLease, mock::MockHal};
+use wrenway_hal::{Lease, Observation, Presence, Time, Upstream, UpstreamLease, mock::MockHal};
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::{Kind, Neighbour, Port};
 
@@ -49,9 +49,6 @@ pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
 /// The session cookie's name, as the core sets it.
 pub const SESSION_COOKIE: &str = "__Host-wrenway-session";
 
-/// The addresses a test core's scan reads: 14, on the computer's loopback.
-pub const SCAN_RANGE: &str = "127.0.5.0/28";
-
 pub struct TestCore {
     pub mock: Arc<MockHal>,
     /// This core's own browser. `core.get(…)` and the like call the API through it.
@@ -59,8 +56,10 @@ pub struct TestCore {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// What answers SNMP for it (`answering`), until it stops or `stop_answering`.
     agents: Vec<tokio::task::JoinHandle<()>>,
-    /// The port its scan reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs,
-    /// so that tests running at once, each answering in [`SCAN_RANGE`], never meet.
+    /// What each of them is: its address, kind, hardware address and name.
+    answering: Vec<(String, Kind, String, String)>,
+    /// The port it reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs, so that
+    /// tests running at once, each answering on `127.0.5.x`, never meet.
     snmp_port: std::net::UdpSocket,
     engine: Arc<Engine>,
 }
@@ -124,8 +123,8 @@ impl TestCore {
 
     async fn with_store(store: SqliteStore, files: Option<Files>, box_id: &str, live: bool) -> Self {
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let scanner = Scanner::snmp(Some(SCAN_RANGE.parse().unwrap()), snmp_port.local_addr().unwrap().port());
-        let engine = Engine::with_scanner(store, scanner);
+        let snmp = SnmpReader::snmp(snmp_port.local_addr().unwrap().port());
+        let engine = Engine::with_snmp(store, snmp);
         if let Some(files) = files {
             engine.erases(files);
         }
@@ -150,7 +149,15 @@ impl TestCore {
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client { base, http: reqwest::Client::new(), session: None, from: None };
-        let core = TestCore { mock, client, tasks: vec![link, reading, server], agents: vec![], snmp_port, engine };
+        let core = TestCore {
+            mock,
+            client,
+            tasks: vec![link, reading, server],
+            agents: vec![],
+            answering: vec![],
+            snmp_port,
+            engine,
+        };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
     }
@@ -238,9 +245,10 @@ impl TestCore {
         }
     }
 
-    /// Something at `ip_address` (in [`SCAN_RANGE`]) that answers SNMP as a `kind` of `model`, named
+    /// Something at `ip_address` (`127.0.5.x`) that answers SNMP as a `kind` of `model`, named
     /// `name`, with the hardware address `mac`, does, until the core stops.
     pub async fn answering(&mut self, ip_address: &str, kind: Kind, mac: &str, name: &str, model: &str) {
+        self.answering.push((ip_address.into(), kind, mac.into(), name.into()));
         let agent = Agent::answering_as(kind, bytes(mac), name, model);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
@@ -258,6 +266,7 @@ impl TestCore {
         (name, model): (&str, &str),
         ports: &[Port],
     ) {
+        self.answering.push((ip_address.into(), kind, mac.into(), name.into()));
         let agent = Agent::wired(kind, bytes(mac), name, model, ports);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
@@ -270,14 +279,38 @@ impl TestCore {
         for agent in self.agents.drain(..) {
             agent.abort();
         }
+        self.answering.clear();
     }
 
-    /// Starts a scan, and gives its job once it has ended.
-    pub async fn scanned(&self) -> Value {
-        let (status, job) = self.post("/api/v1/infrastructure/scan", json!({})).await;
-        assert_eq!(status, 202, "scanning: {job}");
-        let path = format!("/api/v1/jobs/{}", job["id"].as_str().unwrap());
-        self.get_until(&path, |job| job["status"]["state"] != "running").await
+    /// The HAL hears everything `answering` put on the network online, each at its address, and the
+    /// core asks each what it is: this answers once each switch and access point is listed among the
+    /// infrastructure, and each printer among the devices, named as it names itself.
+    pub async fn heard_answering(&self) {
+        for (ip_address, _, mac, _) in &self.answering {
+            self.mock.report(Observation::presence(Presence::online(mac.as_str(), Some(ip_address.clone()))));
+        }
+        for (_, kind, mac, name) in &self.answering {
+            match kind {
+                Kind::Printer => {
+                    self.get_until("/api/v1/devices", |list| {
+                        list["items"].as_array().unwrap().iter().any(|d| {
+                            d["spec"]["name"] == name.as_str() && d["status"]["hardware_addresses"][0] == mac.as_str()
+                        })
+                    })
+                    .await;
+                }
+                _ => {
+                    self.get_until("/api/v1/infrastructure", |list| {
+                        list["items"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|i| i["status"]["hardware_address"] == mac.as_str())
+                    })
+                    .await;
+                }
+            }
+        }
     }
 
     /// `GET path`, again and again until its answer passes `check`, and that answer.

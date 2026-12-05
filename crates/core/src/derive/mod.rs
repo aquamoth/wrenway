@@ -68,10 +68,10 @@ pub struct Desired {
 }
 
 /// What the HAL should have, from the state, what the HAL sees, the switches and access points a
-/// scan found (`infrastructure`), and `now`: the last reading of the HAL's clock, in the appliance's
-/// time zone (`None` while nobody can tell the time), which said the box booted `since_boot` before.
-/// `deadline` is the open confirm window's, which joins the alarm, as does the next moment the
-/// recovery may open or close ([`recovery::next_change`]).
+/// found (`infrastructure`), and `now`: the last reading of the HAL's clock, in the appliance's
+/// time zone (`None` while nobody can tell the time), which said the box booted `since_boot`
+/// before. `deadline` is the open confirm window's, which joins the alarm, as does the next moment
+/// the recovery may open or close ([`recovery::next_change`]).
 pub fn desired(
     state: &State,
     seen: &[SeenDevice],

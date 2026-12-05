@@ -42,7 +42,7 @@ pub(crate) async fn the_household() -> (TestCore, Value) {
     core.report_lease(LAPTOP, "laptop").await;
     core.report_lease(DESKTOP, "desktop").await;
     core.answering("127.0.5.2", Kind::Switch, HALL_SWITCH, "hall-switch", "Example GS-8").await;
-    core.scanned().await;
+    core.heard_answering().await;
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let switch = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == "hall-switch").unwrap();
     let path = format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap());
@@ -204,7 +204,7 @@ pub(crate) fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Optio
     }
 }
 
-/// Scans, checks and trusts the switch or access point named `name`, and gives its id.
+/// Checks and trusts the switch or access point named `name`, and gives its id.
 pub(crate) async fn reported(core: &TestCore, name: &str) -> String {
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
@@ -239,7 +239,7 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
     ];
     core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &hall_ports).await;
     core.answering_wired("127.0.5.3", Kind::Switch, DESK_SWITCH, ("desk-switch", "Example GS-2"), &desk_ports).await;
-    core.scanned().await;
+    core.heard_answering().await;
     let hall = reported(&core, "hall-switch").await;
     let desk = reported(&core, "desk-switch").await;
     core.mock.report(running(4, 1000, 1000));
@@ -336,11 +336,11 @@ async fn a_device_on_an_access_points_wifi_has_the_signal_the_access_point_lists
     };
     let attic_ports = [switch_port(Some(1000), &[THE_APPLIANCE], None), radio];
     core.answering_wired("127.0.5.2", Kind::AccessPoint, ATTIC_AP, ("attic-ap", "Example AP-2"), &attic_ports).await;
-    core.scanned().await;
+    core.heard_answering().await;
     let id = reported(&core, "attic-ap").await;
     core.mock.report(heard(&[(ATTIC_AP, 4), (PHONE, 4), (TABLET, 4)]));
     for address in [PHONE, TABLET] {
-        core.mock.report(Observation::presence(Presence { hardware_address: address.into(), online: true }));
+        core.mock.report(Observation::presence(Presence::online(address, None)));
     }
     let path = |device: &Value| format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
 
@@ -351,7 +351,7 @@ async fn a_device_on_an_access_points_wifi_has_the_signal_the_access_point_lists
     assert_eq!(core.get(&path(&tablet)).await.1["status"]["signal_dbm"], -41);
 
     // The phone leaves: offline, it has no signal, whatever the access point last told.
-    core.mock.report(Observation::presence(Presence { hardware_address: PHONE.into(), online: false }));
+    core.mock.report(Observation::presence(Presence::offline(PHONE)));
     core.get_until(&path(&phone), |phone| phone["status"]["online"] == false).await;
     assert_eq!(core.get(&path(&phone)).await.1["status"]["signal_dbm"], json!(null));
 }

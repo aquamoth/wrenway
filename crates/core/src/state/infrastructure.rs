@@ -30,8 +30,9 @@ pub struct ItemPort {
     pub port: Option<u32>,
 }
 
-/// What an item of infrastructure is. A scan tells a switch from an access point; the appliance is
-/// one too, and so is an inferred switch, which the appliance works out from what it hears.
+/// What an item of infrastructure is. What it answers over SNMP tells a switch from an access
+/// point; the appliance is one too, and so is an inferred switch, which the appliance works out
+/// from what it hears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InfrastructureKind {
@@ -76,11 +77,11 @@ impl InfrastructureKind {
     }
 }
 
-/// A switch or an access point as clients see what is set for it: what it is, as the scan told it,
-/// and what people set for it (see [`InfrastructureIntent`]).
+/// A switch or an access point as clients see what is set for it: what it is, as it answered over
+/// SNMP, and what people set for it (see [`InfrastructureIntent`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfrastructureSpec {
-    /// What it is, as the scan told it from what it answered. Nobody sets it.
+    /// What it is, as it told from what it answered over SNMP. Nobody sets it.
     pub kind: InfrastructureKind,
     /// The name people know it by: the name it gave for itself, until people name it.
     pub name: String,
@@ -94,7 +95,7 @@ pub struct InfrastructureSpec {
 }
 
 /// What people set for a switch or an access point, as the state document keeps it: everything in
-/// its spec but its kind, which the scan tells.
+/// its spec but its kind, which it tells over SNMP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfrastructureIntent {
     pub name: String,

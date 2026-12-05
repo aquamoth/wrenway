@@ -57,7 +57,11 @@ async fn a_device_coming_onto_the_network_and_leaving_it_arrives_on_an_open_subs
     assert_eq!(live.next().await["items"][0]["status"]["online"], json!(false));
 
     for online in [true, false] {
-        core.mock.report(Observation::presence(Presence { hardware_address: "02:00:00:00:00:01".into(), online }));
+        core.mock.report(Observation::presence(if online {
+            Presence::online("02:00:00:00:00:01", None)
+        } else {
+            Presence::offline("02:00:00:00:00:01")
+        }));
 
         let message = live.next().await;
         assert_eq!((&message["kind"], &message["item"]["id"]), (&json!("changed"), &device["id"]));

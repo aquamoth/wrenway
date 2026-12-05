@@ -344,34 +344,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List the switches and access points, in the order a scan first found them. */
+        /** List the switches and access points, in the order the appliance first found them. */
         get: operations["list_infrastructure"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/infrastructure/scan": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Scan the network for switches and access points, and for devices with a fixed address that never
-         *     ask for one. The appliance reads every address of its range over SNMP (v2c, community `public`).
-         * @description A scan is a job: this answers it at once, and the scan runs on. Follow it on the `jobs` topic of
-         *     the live updates, as it goes and until it is done; what it finds arrives on the `infrastructure`
-         *     and `devices` topics as it is found. While a scan runs, this answers that one instead of starting
-         *     another.
-         */
-        post: operations["scan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -418,10 +394,10 @@ export interface paths {
         put?: never;
         /**
          * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-         *     community `public`) at its address (where a scan found it, or its latest lease since), and it
-         *     passes when it answers as the same switch or access point. It takes a second or two at most, so it
-         *     answers when it is done, with the item and how the check went in `status.check`; live subscribers
-         *     hear it too. Once a check has passed, it can be trusted.
+         *     community `public`) at its address (where it was last heard, or its latest lease since), and it
+         *     passes when it answers as the same switch or access point. It takes a second or two at most, so
+         *     it answers when it is done, with the item and how the check went in `status.check`; live
+         *     subscribers hear it too. Once a check has passed, it can be trusted.
          */
         post: operations["check"];
         delete?: never;
@@ -1319,7 +1295,7 @@ export interface components {
         } | {
             /**
              * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
-             *     switch or an access point a scan found, or an inferred switch the appliance works out from what it
+             *     switch or an access point found, or an inferred switch the appliance works out from what it
              *     hears on its ports.
              */
             item: {
@@ -1340,8 +1316,8 @@ export interface components {
             kind: "snapshot";
         } | {
             /**
-             * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
-             *     with the job, and followed on the `jobs` topic until it is done.
+             * @description A long action the appliance runs, such as an install: started with one request that answers
+             *     `202` with the job, and followed on the `jobs` topic until it is done.
              *
              *     It has no `spec`: nobody sets a job, the appliance runs it.
              */
@@ -1875,7 +1851,7 @@ export interface components {
         };
         /**
          * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
-         *     switch or an access point a scan found, or an inferred switch the appliance works out from what it
+         *     switch or an access point found, or an inferred switch the appliance works out from what it
          *     hears on its ports.
          */
         Infrastructure: {
@@ -1889,18 +1865,19 @@ export interface components {
          */
         InfrastructureId: string;
         /**
-         * @description What an item of infrastructure is. A scan tells a switch from an access point; the appliance is
-         *     one too, and so is an inferred switch, which the appliance works out from what it hears.
+         * @description What an item of infrastructure is. What it answers over SNMP tells a switch from an access
+         *     point; the appliance is one too, and so is an inferred switch, which the appliance works out
+         *     from what it hears.
          * @enum {string}
          */
         InfrastructureKind: "switch" | "access_point" | "appliance" | "inferred_switch";
-        /** @description Every switch and access point a scan has found. */
+        /** @description Every switch and access point the appliance has found. */
         InfrastructureList: {
             items: components["schemas"]["Infrastructure"][];
         };
         /**
          * @description What is set for an item of infrastructure: what it is, its name, and for a switch or an access
-         *     point a scan found, what people set for it (see [`state::InfrastructureSpec`]).
+         *     point found, what people set for it (see [`state::InfrastructureSpec`]).
          */
         InfrastructureSpec: {
             /**
@@ -1912,12 +1889,12 @@ export interface components {
              */
             group?: string | null;
             /**
-             * @description What it is: the appliance, an inferred switch, or what a scan told from what it answered.
+             * @description What it is: the appliance, an inferred switch, or what it answered over SNMP.
              *     Nobody sets it.
              */
             kind: components["schemas"]["InfrastructureKind"];
             /**
-             * @description The name people know it by. A switch or an access point a scan found gives its own until people
+             * @description The name people know it by. A switch or an access point found gives its own until people
              *     name it; the appliance is the Router, and an inferred switch is named after the port it is
              *     behind.
              * @example Hall switch
@@ -1960,7 +1937,7 @@ export interface components {
             check?: components["schemas"]["Check"] | null;
             /**
              * Format: date-time
-             * @description When a scan first found a switch or an access point.
+             * @description When a switch or an access point was first found.
              */
             first_seen?: string | null;
             hand_setup?: components["schemas"]["HandSetup"] | null;
@@ -1970,14 +1947,14 @@ export interface components {
              */
             hardware_address?: string | null;
             /**
-             * @description Its IPv4 address: a switch's or an access point's where a scan last found it, or its latest
+             * @description Its IPv4 address: a switch's or an access point's where it last answered, or its latest
              *     lease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.
              * @example 192.0.2.21
              */
             ip_address?: string | null;
             /**
              * Format: date-time
-             * @description When a scan last found a switch or an access point.
+             * @description When a switch or an access point last answered.
              */
             last_seen?: string | null;
             /**
@@ -2078,8 +2055,8 @@ export interface components {
             port?: number | null;
         };
         /**
-         * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
-         *     with the job, and followed on the `jobs` topic until it is done.
+         * @description A long action the appliance runs, such as an install: started with one request that answers
+         *     `202` with the job, and followed on the `jobs` topic until it is done.
          *
          *     It has no `spec`: nobody sets a job, the appliance runs it.
          */
@@ -2089,8 +2066,7 @@ export interface components {
         };
         /**
          * @description A job's id: 1 for the first job since the appliance started, then one more for each. Jobs are
-         *     kept only while the appliance runs; what a job did is kept where it belongs (a scan's finds are
-         *     in `infrastructure` and `devices`).
+         *     kept only while the appliance runs; what a job did is kept where it belongs.
          * @example 1
          */
         JobId: string;
@@ -2098,7 +2074,7 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "scan" | "install";
+        JobKind: "install";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
@@ -2113,7 +2089,6 @@ export interface components {
             phase?: components["schemas"]["InstallPhase"] | null;
             /** @description How far it has come. */
             progress: components["schemas"]["Progress"];
-            result?: components["schemas"]["ScanResult"] | null;
             /**
              * Format: date-time
              * @description When it started, by the appliance's clock.
@@ -2365,10 +2340,7 @@ export interface components {
              */
             warnings: components["schemas"]["Warning"][];
         };
-        /**
-         * @description How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. An
-         *     install's are its phases.
-         */
+        /** @description How far a job has come: `done` of `total` steps. An install's are its phases. */
         Progress: {
             /** Format: int32 */
             done: number;
@@ -2502,14 +2474,6 @@ export interface components {
          * @enum {string}
          */
         Role: "owner";
-        /**
-         * @description What a scan found: every switch and access point that answered, and every device that answered,
-         *     whether it was known already or not.
-         */
-        ScanResult: {
-            devices: components["schemas"]["DeviceId"][];
-            infrastructure: components["schemas"]["InfrastructureId"][];
-        };
         /** @description A schedule: recurring blocks of time during which its access groups' internet is off. */
         Schedule: {
             id: components["schemas"]["ScheduleId"];
@@ -2904,9 +2868,9 @@ export interface components {
         /** @description What the appliance knows about the Wi-Fi. Only the appliance writes it. */
         WifiStatus: {
             /**
-             * @description The access points that serve it, by their ids, in the order a scan first found them: every
-             *     trusted access point that isn't in the Black hole. Each is set up by hand, so the router can't
-             *     change its Wi-Fi: the owner sets this name and password on each of them.
+             * @description The access points that serve it, by their ids, in the order they were first found: every
+             *     trusted access point that isn't in the Black hole. Each is set up by hand, so the router
+             *     can't change its Wi-Fi: the owner sets this name and password on each of them.
              */
             access_points: components["schemas"]["InfrastructureId"][];
         };
@@ -3693,35 +3657,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InfrastructureList"];
-                };
-            };
-        };
-    };
-    scan: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The scan, running */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Job"];
-                };
-            };
-            /** @description The appliance can't reach its hardware, so it can't tell the time to stamp what it finds with (`no_hal`) */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

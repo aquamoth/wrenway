@@ -3,7 +3,7 @@ use serde::Serialize;
 use crate::state::{self, DeviceId, GroupId, InfrastructureId, InfrastructureKind};
 
 /// An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
-/// switch or an access point a scan found, or an inferred switch the appliance works out from what it
+/// switch or an access point found, or an inferred switch the appliance works out from what it
 /// hears on its ports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Infrastructure {
@@ -13,14 +13,14 @@ pub struct Infrastructure {
 }
 
 /// What is set for an item of infrastructure: what it is, its name, and for a switch or an access
-/// point a scan found, what people set for it (see [`state::InfrastructureSpec`]).
+/// point found, what people set for it (see [`state::InfrastructureSpec`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[schema(as = InfrastructureSpec)]
 pub struct Spec {
-    /// What it is: the appliance, an inferred switch, or what a scan told from what it answered.
+    /// What it is: the appliance, an inferred switch, or what it answered over SNMP.
     /// Nobody sets it.
     pub kind: InfrastructureKind,
-    /// The name people know it by. A switch or an access point a scan found gives its own until people
+    /// The name people know it by. A switch or an access point found gives its own until people
     /// name it; the appliance is the Router, and an inferred switch is named after the port it is
     /// behind.
     #[schema(example = "Hall switch")]
@@ -52,7 +52,7 @@ pub struct InfrastructureStatus {
     /// A switch's or an access point's hardware (MAC) address.
     #[schema(example = "02:00:00:00:00:21")]
     pub hardware_address: Option<String>,
-    /// Its IPv4 address: a switch's or an access point's where a scan last found it, or its latest
+    /// Its IPv4 address: a switch's or an access point's where it last answered, or its latest
     /// lease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.
     #[schema(example = "192.0.2.21")]
     pub ip_address: Option<String>,
@@ -69,9 +69,9 @@ pub struct InfrastructureStatus {
     /// (`POST /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted
     /// only once a check has passed. Null for the appliance and an inferred switch.
     pub check: Option<Check>,
-    /// When a scan first found a switch or an access point.
+    /// When a switch or an access point was first found.
     pub first_seen: Option<jiff::Timestamp>,
-    /// When a scan last found a switch or an access point.
+    /// When a switch or an access point last answered.
     pub last_seen: Option<jiff::Timestamp>,
     /// Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
     /// names (none while no HAL is connected); a reported switch's or access point's, as it last told
