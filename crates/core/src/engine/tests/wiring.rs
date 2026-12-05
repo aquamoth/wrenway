@@ -150,9 +150,10 @@ pub(super) async fn someone_turning_up_or_asking_for_an_address_behind_a_switch_
     use crate::engine::readings::SETTLE;
     use std::sync::atomic::Ordering;
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), SnmpReader {
-        reader: Arc::new(HallSwitch(reads.clone())),
-    });
+    let engine = Engine::with_snmp(
+        SqliteStore::open_in_memory().unwrap(),
+        SnmpReader { reader: Arc::new(HallSwitch(reads.clone())) },
+    );
     let mock = MockHal::new();
     engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
     super::heard::hear(&engine, 21).await;
@@ -183,4 +184,12 @@ pub(super) async fn someone_turning_up_or_asking_for_an_address_behind_a_switch_
     engine.observed(heard(&[(HALL, 4), (TV, 4), (DESKTOP, 2)])).await.unwrap();
     tokio::time::sleep(SETTLE * 3).await;
     assert_eq!(reads.load(Ordering::Relaxed), before + 2);
+
+    // A reading asked for at once meanwhile, as a trust or a check asks, isn't held back.
+    engine.observed(lease(TV, "tv")).await.unwrap();
+    engine.read_soon();
+    tokio::time::sleep(SETTLE / 4).await;
+    assert_eq!(reads.load(Ordering::Relaxed), before + 3, "at once");
+    tokio::time::sleep(SETTLE * 3).await;
+    assert_eq!(reads.load(Ordering::Relaxed), before + 3, "and that was the burst's");
 }

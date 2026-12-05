@@ -14,7 +14,7 @@ use super::*;
 pub const READ_EVERY: Duration = Duration::from_secs(120);
 
 /// How long the news that someone turned up or moved behind a switch or an access point is left to
-/// settle before they are read ([`Engine::read_shortly`], #182): a burst of it, as when several devices
+/// settle before they are read ([`Engine::read_if_behind_a_switch`], #182): a burst of it, as when several devices
 /// join at once, is one reading, and a switch has learned the newcomer by then.
 pub const SETTLE: Duration = Duration::from_secs(1);
 
@@ -32,11 +32,15 @@ impl Engine {
                 () = tokio::time::sleep(every) => {}
                 () = self.read_soon.notified() => {}
                 () = self.read_shortly.notified() => {
-                    tokio::time::sleep(SETTLE).await;
-                    // What was heard meanwhile is in this reading too.
-                    let _ = futures_util::FutureExt::now_or_never(self.read_shortly.notified());
+                    // Unless something asks for a reading at once meanwhile, as a trust or a check.
+                    tokio::select! {
+                        () = tokio::time::sleep(SETTLE) => {}
+                        () = self.read_soon.notified() => {}
+                    }
                 }
             }
+            // Whatever was heard by now is in this reading too.
+            let _ = futures_util::FutureExt::now_or_never(self.read_shortly.notified());
         }
     }
 

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed, Presence};
 
+use wrenway_core::engine::SETTLE;
 use wrenway_snmp::Agent;
 
 use crate::support::{Kind, Neighbour, Port, TestCore, bytes};
@@ -451,9 +452,10 @@ fn hall_ports(on: &[(&str, u32)]) -> Vec<Port> {
         .collect()
 }
 
-/// Lets the readings the setup started end: the router reads a local agent in milliseconds.
+/// Lets the readings the setup started end: one a second after someone turned up behind the switch
+/// ([`SETTLE`]), and the router reads a local agent in milliseconds.
 async fn reads_settled() {
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(SETTLE * 2).await;
 }
 
 /// The device's attachment point, once it is `point`, within a few seconds; it fails otherwise.
@@ -479,7 +481,13 @@ async fn a_device_moved_to_another_port_of_a_trusted_switch_is_at_its_new_port_w
     let tv = core.report_lease_at(TV, "tv", "192.0.2.31").await;
     let tv = tv["id"].as_str().unwrap().to_string();
     let hall = core
-        .answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-4"), &hall_ports(&[(TV, 1)]))
+        .answering_wired(
+            "127.0.5.2",
+            Kind::Switch,
+            HALL_SWITCH,
+            ("hall-switch", "Example GS-4"),
+            &hall_ports(&[(TV, 1)]),
+        )
         .await;
     core.heard_answering().await;
     let hall_id = reported(&core, "hall-switch").await;
@@ -487,7 +495,13 @@ async fn a_device_moved_to_another_port_of_a_trusted_switch_is_at_its_new_port_w
     attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 1 })).await;
 
     reads_settled().await;
-    hall.replace(&Agent::wired(Kind::Switch, bytes(HALL_SWITCH), "hall-switch", "Example GS-4", &hall_ports(&[(TV, 3)])));
+    hall.replace(&Agent::wired(
+        Kind::Switch,
+        bytes(HALL_SWITCH),
+        "hall-switch",
+        "Example GS-4",
+        &hall_ports(&[(TV, 3)]),
+    ));
     // Its switch's table changed, and nothing else tells the router yet.
     reads_settled().await;
     attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 1 })).await;

@@ -85,7 +85,7 @@ mod tests;
 mod window;
 mod write;
 
-pub use readings::READ_EVERY;
+pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
