@@ -180,23 +180,40 @@ describe('the map’s tree', () => {
     expect(all.get('item:1')?.node.trusted).toBe(true)
   })
 
-  it('draws a switch or an access point no link reaches, or one in the Black hole, off the router with no port, with its group', () => {
+  it('draws a switch or an access point no link reaches, in the Black hole or not, off the router with no port, with its group', () => {
     const found = [
       ...infrastructure,
       infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }),
       infra('6', 'switch', 'Gone switch', { trusted: true, group: 'black_hole' }, [1, 2]),
     ]
-    // A link the router still knows reaches the Black-holed switch: it hangs off the router all the same.
-    const all = index(tree(found, [...links, link(['appliance', 5], ['6', 1])], devices, EVERY_DEVICE)!)
+    const all = index(tree(found, links, devices, EVERY_DEVICE)!)
     for (const id of ['4', '5', '6']) {
       expect(all.get(`item:${id}`)?.up?.parent.name).toBe('Router')
       expect(all.get(`item:${id}`)?.up?.attach.port).toBeUndefined()
     }
     expect(all.get('item:4')?.node.apart).toBe('untrusted')
-    expect(all.get('item:5')?.node.apart).toBe('black_hole')
-    expect(all.get('item:6')?.node.apart).toBe('black_hole')
+    expect(all.get('item:5')?.node).toMatchObject({ apart: 'black_hole', dim: true })
+    expect(all.get('item:6')?.node).toMatchObject({ apart: 'black_hole', dim: true })
     expect(all.get('item:1')?.node.apart).toBeUndefined()
     expect(all.get('item:appliance')?.node.apart).toBeUndefined()
+  })
+
+  it('draws one in the Black hole where its link puts it, greyed, and everything it cuts off greyed too, devices with their own groups', () => {
+    // The hall switch in the Black hole, on the router's port 3 still: the attic access point and the
+    // phone on its Wi-Fi behind it, the printer on its port 2.
+    const found = infrastructure.map((i) => (i.id === '1' ? { ...i, spec: { ...i.spec, group: 'black_hole' } } : i))
+    const all = index(tree(found, links, devices, EVERY_DEVICE)!)
+    expect(all.get('item:1')?.up?.attach).toMatchObject({ port: 3, uplink: 8 })
+    expect(all.get('item:1')?.node).toMatchObject({ apart: 'black_hole', dim: true })
+    expect(all.get('item:2')?.up?.parent.name, 'where it was').toBe('Hall switch')
+    expect(all.get('item:2')?.node.dim).toBe(true)
+    expect(all.get('device:3')?.node).toMatchObject({ dim: true, group: 'visitors' })
+    expect(all.get('device:4')?.node).toMatchObject({ dim: true, group: 'untrusted' })
+    for (const key of ['item:appliance', 'item:inferred-appliance-4', 'device:1', 'device:2']) expect(all.get(key)?.node.dim, key).toBeUndefined()
+    // Hiding the Black hole hides what it cuts off.
+    const hidden = index(tree(found, links, devices, { show: 'all', hidden: new Set(['black_hole']) })!)
+    for (const key of ['item:1', 'item:2', 'device:3', 'device:4']) expect(hidden.get(key), key).toBeUndefined()
+    expect(hidden.get('device:1')).toBeDefined()
   })
 
   it('hides a switch or an access point with its group: the Black hole’s, or Untrusted’s nobody trusted, but never a trusted one', () => {
