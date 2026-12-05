@@ -82,9 +82,10 @@ test('a found switch’s sheet lists every hand-setup step above Check and Trust
 test('a check that gets no answer says so in its own button, and passes once the switch answers again', async ({ testbed }) => {
   await testbed.start()
   const page = await heard(testbed)
-  // A fresh simulator answers for nothing: the switch is as good as unplugged.
-  await testbed.restartSimulator()
   await row(page, /hall-switch/).click()
+  // A fresh simulator answers for nothing: the switch is as good as unplugged. Offline and untrusted,
+  // it is gone from the list, but the sheet open on it stays.
+  await testbed.restartSimulator()
 
   await button(page, 'Check its settings').click()
 
