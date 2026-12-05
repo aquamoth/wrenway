@@ -23,9 +23,12 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, ExitCode, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 struct Suite {
@@ -145,43 +148,7 @@ fn test(args: &[String]) -> ExitCode {
         .partition(|s| !s.heavy);
     let mut outcomes: Vec<Outcome> = quick.iter().map(|suite| run_suite(&root, suite, &[], false)).collect();
     if outcomes.iter().all(|o| o.passed) {
-        // The heavy suites at once, each its own log, their lines on the terminal under their names.
-        // The e2e tests' browsers take inotify instances from the user's limit, which the behaviour
-        // suite shares out among its containers: it leaves them theirs while the marker is there,
-        // which goes once the e2e tests are done.
-        let together = heavy.len() > 1;
-        let marker = results.join("e2e.running");
-        let reserve = together && heavy.iter().any(|s| s.name == "e2e") && heavy.iter().any(|s| s.name == "behaviour");
-        if reserve {
-            File::create(&marker).expect("test-results/e2e.running can be made");
-        }
-        let marker_path = marker.to_string_lossy().into_owned();
-        let env: Vec<(&str, &str)> = match reserve {
-            true => vec![
-                ("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE", E2E_INOTIFY),
-                ("WRENWAY_BEHAVIOUR_RESERVE_WHILE", &marker_path),
-            ],
-            false => vec![],
-        };
-        let (root, env, marker) = (&root, &env, &marker);
-        outcomes.extend(thread::scope(|scope| {
-            let runs: Vec<_> = heavy
-                .iter()
-                .map(|suite| {
-                    scope.spawn(move || match suite.name {
-                        "behaviour" => run_suite(root, suite, env, together),
-                        "e2e" => {
-                            let outcome = run_suite(root, suite, &[], together);
-                            let _ = std::fs::remove_file(marker);
-                            outcome
-                        }
-                        _ => run_suite(root, suite, &[], together),
-                    })
-                })
-                .collect();
-            runs.into_iter().map(|run| run.join().expect("a suite's thread ran")).collect::<Vec<_>>()
-        }));
-        let _ = std::fs::remove_file(marker);
+        outcomes.extend(run_heavy(&root, &heavy));
     } else {
         for suite in heavy {
             println!("xtask: {} not run: a quick suite failed", suite.name);
@@ -209,6 +176,61 @@ fn test(args: &[String]) -> ExitCode {
     std::fs::write(results.join("summary.json"), &text).expect("test-results/summary.json can be written");
     println!("xtask: results in test-results/ (summary.json, <suite>.log, behaviour/, e2e/)");
     if all_passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Runs the heavy suites at once, each with its own log, their lines on the terminal under their
+/// names. The e2e tests' browsers take inotify instances from the user's limit, which the behaviour
+/// suite shares out among its containers: with both, the behaviour suite leaves them
+/// `E2E_INOTIFY` while the marker `e2e.running` is there, which goes once the e2e tests are done;
+/// and the e2e tests start once it has counted the instances in use (it makes `behaviour.counted`),
+/// so it doesn't count theirs as well as leave them.
+fn run_heavy(root: &Path, heavy: &[&Suite]) -> Vec<Outcome> {
+    let results = root.join("test-results");
+    let running = results.join("e2e.running");
+    let counted = results.join("behaviour.counted");
+    let _ = std::fs::remove_file(&counted);
+    let together = heavy.len() > 1;
+    let both = heavy.iter().any(|s| s.name == "e2e") && heavy.iter().any(|s| s.name == "behaviour");
+    if both {
+        File::create(&running).expect("test-results/e2e.running can be made");
+    }
+    let (running_path, counted_path) = (running.to_string_lossy(), counted.to_string_lossy());
+    let behaviour_env = [
+        ("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE", E2E_INOTIFY),
+        ("WRENWAY_BEHAVIOUR_RESERVE_WHILE", &running_path),
+        ("WRENWAY_BEHAVIOUR_COUNTED", &counted_path),
+    ];
+    let behaviour_done = AtomicBool::new(false);
+    let outcomes = thread::scope(|scope| {
+        let runs: Vec<_> = heavy
+            .iter()
+            .map(|suite| {
+                let (running, counted, behaviour_done, behaviour_env) =
+                    (&running, &counted, &behaviour_done, &behaviour_env);
+                scope.spawn(move || match (suite.name, both) {
+                    ("behaviour", true) => {
+                        let outcome = run_suite(root, suite, behaviour_env, together);
+                        behaviour_done.store(true, Ordering::Relaxed);
+                        outcome
+                    }
+                    ("e2e", true) => {
+                        // Until the behaviour suite has counted, or ended without.
+                        while !counted.exists() && !behaviour_done.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        let outcome = run_suite(root, suite, &[], together);
+                        let _ = std::fs::remove_file(running);
+                        outcome
+                    }
+                    _ => run_suite(root, suite, &[], together),
+                })
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().expect("a suite's thread ran")).collect()
+    });
+    let _ = std::fs::remove_file(&running);
+    let _ = std::fs::remove_file(&counted);
+    outcomes
 }
 
 /// How a suite went.

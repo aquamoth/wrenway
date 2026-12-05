@@ -75,6 +75,12 @@ fn prepare() -> Result<Prepared, String> {
     let root = root();
     prerequisites()?;
     remove_left_behind();
+    // Before the builds, which take a while: what runs meanwhile, such as the e2e tests, waits for
+    // the count (`WRENWAY_BEHAVIOUR_COUNTED`), so its own instances aren't counted as well as left to it.
+    let (containers, reserve) = containers();
+    if let Some(counted) = std::env::var_os("WRENWAY_BEHAVIOUR_COUNTED") {
+        std::fs::write(&counted, "").map_err(|e| format!("{}: {e}", Path::new(&counted).display()))?;
+    }
     let hal = build_hal(&root)?;
     let recipe = Recipe::read(&root)?;
     let image = recipe.tag();
@@ -84,7 +90,6 @@ fn prepare() -> Result<Prepared, String> {
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    let (containers, reserve) = containers();
     Ok(Prepared { image, hal, results, containers, reserve })
 }
 
