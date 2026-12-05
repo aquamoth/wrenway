@@ -1,8 +1,8 @@
-// Forgetting a device, a switch or an access point at phone width (#163): Forget in its sheet asks
-// again in place, and then it is gone from every list, the map included, with its links; History
-// lists it, and Roll back brings it back with its name and group. One online when it is forgotten
-// comes back at once as a new one, in Untrusted, and Roll back to before the Forget brings it back as
-// it was all the same (#165). Nobody forgets the device they are using.
+// Forgetting a device, a switch or an access point at phone width (#163): Forget in its sheet asks in
+// a confirmation dialog over the sheet (#178), and then it is gone from every list, the map included,
+// with its links; History lists it, and Roll back brings it back with its name and group. One online
+// when it is forgotten comes back at once as a new one, in Untrusted, and Roll back to before the
+// Forget brings it back as it was all the same (#165). Nobody forgets the device they are using.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -23,7 +23,7 @@ async function groupOf(testbed: Testbed, mac: string) {
   return reachability?.groups.find((g) => g.devices.includes(mac))?.id
 }
 
-test('Forget in a device’s sheet asks again, then the device is gone everywhere, and Roll back brings it back with its name and group', async ({ testbed }) => {
+test('Forget in a device’s sheet asks in a dialog that Cancel and Esc leave as it was, then the device is gone everywhere, and Roll back brings it back with its name and group', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
@@ -35,10 +35,23 @@ test('Forget in a device’s sheet asks again, then the device is gone everywher
   await row(page, /tablet/).click()
   const sheet = page.getByRole('dialog', { name: 'tablet' })
   await sheet.getByRole('button', { name: 'Forget this device' }).click()
-  await sheet.getByRole('button', { name: 'Keep it' }).click()
+  const ask = page.getByRole('alertdialog', { name: 'Forget tablet?' })
+  await expect(ask).toHaveAccessibleDescription(
+    'The router forgets its name, its access group and everything else set for it. If it is still connected, or connects again, it comes back as a new device in Untrusted. You can undo this in History.',
+  )
+  // Cancel leaves everything as it was, and so does Esc: the sheet stays open, its buttons where they were.
+  await ask.getByRole('button', { name: 'Cancel' }).click()
+  await expect(ask).toBeHidden()
   await sheet.getByRole('button', { name: 'Forget this device' }).click()
-  await sheet.getByRole('button', { name: 'Forget tablet' }).click()
+  await page.keyboard.press('Escape')
+  await expect(ask).toBeHidden()
+  await expect(sheet).toBeVisible()
+  await expect(row(page, /tablet/)).toBeVisible()
 
+  await sheet.getByRole('button', { name: 'Forget this device' }).click()
+  await ask.getByRole('button', { name: 'Forget', exact: true }).click()
+
+  await expect(ask).toBeHidden()
   await expect(sheet).toBeHidden()
   await expect(page.getByText('No devices yet.')).toBeVisible()
   await expect.poll(() => groupOf(testbed, TABLET)).toBeUndefined()
@@ -77,7 +90,7 @@ test('a device online when it is forgotten comes back at once as a new one, in U
   await row(page, /laptop/).click()
   const sheet = page.getByRole('dialog', { name: 'laptop' })
   await sheet.getByRole('button', { name: 'Forget this device' }).click()
-  await sheet.getByRole('button', { name: 'Forget laptop' }).click()
+  await page.getByRole('alertdialog', { name: 'Forget laptop?' }).getByRole('button', { name: 'Forget', exact: true }).click()
 
   await expect(sheet).toBeHidden()
   await expect(row(page, /laptop/)).toContainText('Untrusted')
@@ -98,7 +111,7 @@ test('a device online when it is forgotten comes back at once as a new one, in U
   await expect.poll(() => groupOf(testbed, LAPTOP)).toBe('home')
 })
 
-test('Forget in a switch’s sheet takes it off the map with its links', async ({ testbed }) => {
+test('Forget in a switch’s sheet asks in a dialog over its Trust and Check settings, then takes it off the map with its links', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
@@ -120,8 +133,20 @@ test('Forget in a switch’s sheet takes it off the map with its links', async (
   await hallSwitch.click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await sheet.getByRole('button', { name: 'Forget this switch' }).click()
-  await sheet.getByRole('button', { name: 'Forget hall-switch' }).click()
+  const ask = page.getByRole('alertdialog', { name: 'Forget hall-switch?' })
+  await expect(ask).toHaveAccessibleDescription(
+    'The router forgets its name, its trust and everything else set for it. If it is still connected, or connects again, it comes back as a new, untrusted switch. You can undo this in History.',
+  )
+  // The dialog is over the sheet, which keeps its buttons: Trust and Check settings stay where they were.
+  await expect(sheet.getByRole('button', { name: /^Trusted/ })).toBeVisible()
+  await ask.getByRole('button', { name: 'Cancel' }).click()
+  await expect(ask).toBeHidden()
+  await expect(hallSwitch).toBeVisible()
 
+  await sheet.getByRole('button', { name: 'Forget this switch' }).click()
+  await ask.getByRole('button', { name: 'Forget', exact: true }).click()
+
+  await expect(ask).toBeHidden()
   await expect(sheet).toBeHidden()
   await expect(hallSwitch).toHaveCount(0)
   const links = (await testbed.get('/api/v1/links')).body as { items: { status: { ends: { item: string }[] } }[] }

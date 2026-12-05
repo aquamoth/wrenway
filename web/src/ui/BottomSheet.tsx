@@ -8,7 +8,8 @@
 // slide. Controls of its own that must never move, such as a switch's Trust and Check settings side
 // by side (`bar`), are pinned there too, above the action bar.
 //
-// Sheets can stack, such as a device opened from its group's sheet: Esc dismisses only the top one.
+// Sheets can stack, such as a device opened from its group's sheet: Esc dismisses only the top one, and
+// none while a confirmation dialog is open over it (ConfirmDialog), whose Esc is Cancel.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActionBar, type Action } from './ActionBar'
 import { cx } from './cx'
@@ -40,19 +41,15 @@ export function BottomSheet({ open, onClose, label, actions, bar, children }: { 
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      // Only the top sheet: the last open one in the page.
-      const top = [...document.querySelectorAll('[role="dialog"][data-open]')].at(-1)
+      // Only the top sheet: the last open one in the page, unless a confirmation dialog is over it.
+      const top = [...document.querySelectorAll('[aria-modal="true"][data-open]')].at(-1)
       if (e.key === 'Escape' && top === dialog.current) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  const leave = (action: Action) => {
-    onClose()
-    const act = action.onClick
-    if (act) setTimeout(() => void act(), SLIDE_AWAY)
-  }
+  const leave = (action: Action) => dismissThen(onClose, action.onClick)
 
   if (!mounted) return null
   return (
@@ -73,4 +70,10 @@ export function BottomSheet({ open, onClose, label, actions, bar, children }: { 
       </div>
     </div>
   )
+}
+
+/** Dismisses a sheet with `onClose`, then does `act` once it has slid away, so nothing changes under the slide. */
+export function dismissThen(onClose: () => void, act?: () => unknown) {
+  onClose()
+  if (act) setTimeout(() => void act(), SLIDE_AWAY)
 }

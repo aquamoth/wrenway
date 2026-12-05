@@ -4,9 +4,9 @@
 // group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), and
 // what the appliance knows about it. Each part is a component of its own, in the order the sheet
 // shows them; a control for the device goes in under the head. In its action bar, Forget this device,
-// which asks again in place before it forgets the device (#163): the sheet goes, and so does the
-// device, from every list; History's Roll back brings it back. On the device this page is on, the
-// lockout rules rule it out (./lockout.ts).
+// which asks in a confirmation dialog before it forgets the device (#163, #178, ./ForgetDialog.tsx):
+// the sheet goes, and so does the device, from every list; History's Roll back brings it back. On the
+// device this page is on, the lockout rules rule it out (./lockout.ts).
 //
 // On first boot's Devices step (`firstBoot`, grown from the device sheet on
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
@@ -26,6 +26,7 @@ import { Section } from '../ui/Section'
 import { DevicePause } from './DevicePause'
 import { DEVICE_ICON } from './icon'
 import { GroupChooser } from './GroupChooser'
+import { ForgetDialog } from './ForgetDialog'
 import { forgetRuledOut } from './lockout'
 import { dbmText } from './signal'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
@@ -48,12 +49,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
   // A device in the Black hole reaches nothing, for good: a pause would change nothing, so it shows
   // no pause button.
   const offNetwork = device.spec.group === 'black_hole'
-  const actions: Action[] = forgetting
-    ? [
-        { label: 'Keep it', local: true, onClick: () => setForgetting(false) },
-        { label: `Forget ${device.spec.name}`, primary: true, leaves: true, onClick: () => write(api.DELETE('/api/v1/devices/{id}', { params: { path: { id } } })) },
-      ]
-    : [{ label: 'Forget this device', local: true, ruledOut: forgetRuledOut(device, untrusted), onClick: () => setForgetting(true) }]
+  const actions: Action[] = [{ label: 'Forget this device', local: true, ruledOut: forgetRuledOut(device, untrusted), onClick: () => setForgetting(true) }]
   return (
     <BottomSheet open={open} onClose={onClose} label={device.spec.name} actions={actions}>
       <DeviceHead device={device} />
@@ -66,6 +62,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <DeviceNotice group={device.spec.group} />
       <DeviceAnomalies device={device} />
       <DeviceDetails device={device} follow={follow} />
+      <ForgetDialog kind="device" id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
 }

@@ -34,6 +34,8 @@ Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.
 
 **Danger zone**: a card outlined red that holds an action which can't be undone and loses the owner's data, such as the factory reset, with a warning that says what is lost, shown before anything is tapped.
 
+**Confirmation dialog**: a card in the middle of the screen, over a dimmed backdrop, that asks once more before an action takes away what the owner set up, such as Forget (#178). Its title is the question, naming the item ("Forget hall-switch?"); under it, a short text on what happens next; then the action, filled red, and Cancel under it. It opens over the page or sheet the action is on, which keeps its buttons where they are. _Avoid_: popup, alert, modal.
+
 ## Principles
 
 1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on, unless its state is what the list is for (the Network tab, which says what is reachable).
@@ -58,7 +60,7 @@ Every action has two separate properties, and each decides one thing:
 | Switch or access point, in the Black hole | Take it out of the Black hole (stays) | **Done** (leaves, primary) | Nothing more to do |
 | Wi-Fi's sheet, with a change typed | **Change Wi-Fi** (stays, primary), Cancel (stays) | | Confirmed in place: one line above the bar says every Wi-Fi device disconnects until it joins again with the new details (#162) |
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
-| Device, switch or access point: Forget (#163) | Forget this device, Forget this switch or Forget this access point (stays), last of the staying actions | | Asks again in place: the bar turns into Keep it (stays) and **Forget <name>** (leaves, primary). On the device in use it is ruled out |
+| Device, switch or access point: Forget (#163) | Forget this device, Forget this switch or Forget this access point (stays), last of the staying actions | | Asks in a confirmation dialog over the sheet (#178): "Forget hall-switch?", what happens next, a red **Forget** (dismisses the sheet, then forgets it) and Cancel. The sheet's buttons stay as they are. On the device in use it is ruled out |
 | Settings, Restart's sheet | **Restart now** (stays, primary) | Cancel (leaves) | Once the router answered, the sheet says "Restarting…" with a spinner and can't be dismissed; the banner covers the gap, and once the router answers again the page loads the Home tab afresh |
 | Settings, Factory reset's sheet | **Erase and shut down** (stays, primary, red) | Cancel (leaves) | It waits for the password to be checked; once accepted the page shows only the factory reset |
 | Settings, Download configuration's sheet | **Download** (stays, primary) | Cancel (leaves) | It asks for the admin password, which the file is locked with; once saved the sheet closes |
@@ -69,7 +71,7 @@ Every action has two separate properties, and each decides one thing:
 
 **A disabled primary button says what it needs** in its own label ("Activate · needs a password").
 
-**Confirm in place.** An action that overwrites something outside the router (adopting replaces a unit's settings), or cuts off every device of a kind (a new Wi-Fi name or password, #162), turns into an explicit second step in the same action bar ("Replace its settings" with Cancel). No dialog boxes. The Settings tab is the exception: each of its actions opens a bottom sheet with the action and Cancel, since a step in its page could scroll out of sight (#128).
+**Confirm in place.** An action that overwrites something outside the router (adopting replaces a unit's settings), or cuts off every device of a kind (a new Wi-Fi name or password, #162), turns into an explicit second step in the same action bar ("Replace its settings" with Cancel). No dialog boxes, but one: an action that takes away what the owner set up for an item, such as Forget, asks in a **confirmation dialog** (#178), since a second step in the same bar didn't read as a question. Cancel, a tap on its backdrop and Esc leave everything as it was. The Settings tab is the exception: each of its actions opens a bottom sheet with the action and Cancel, since a step in its page could scroll out of sight (#128).
 
 ## Wizard navigation
 
@@ -84,7 +86,7 @@ Every action has two separate properties, and each decides one thing:
 - Edits apply as they are made, so dismissing never loses anything and there is no Save.
 - A sheet for an item that doesn't exist yet, such as a new schedule, has nothing to save to: it keeps its fields until its primary action makes the item ("Create", which says what it still needs while it can't be used), and closes once the item is made. Dismissing it drops the item.
 - The head is the item's icon and its name as an inline field, or plain text when the name can't be changed (a built-in group whose name is fixed).
-- A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc dismisses only the top one.
+- A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc dismisses only the top one, and while a confirmation dialog is over it, Esc is the dialog's Cancel.
 - The action bar follows the rules above. A leaving action takes effect once the sheet has slid away, so its content never changes during the slide.
 
 ## Banner
@@ -147,7 +149,7 @@ The wizard follows the same rules: every move (Next, Back, Forward) is saved wit
 ## Colour
 
 - Green: fine, current, done. Orange: needs attention. Red: severe, act soon. Severity is carried by the colour of the existing value, such as the installed firmware version, never by an extra badge.
-- Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate. Filled red only for the last step of what erases the router: the factory reset's "Erase and shut down" and an install's "Erase and install". A restore's "Restore" is blue: it is a change in History like any other, which reverts unless confirmed (#126). Red text only for the buttons in the danger zone (Install on this box, Restore a configuration, Factory reset) and the recovery's Factory reset.
+- Blue: actions. Filled blue for the primary button, blue text for text buttons. Filled green only for the final Activate. Filled red only for the last step of what erases the router: the factory reset's "Erase and shut down" and an install's "Erase and install"; and a confirmation dialog's action, such as Forget. A restore's "Restore" is blue: it is a change in History like any other, which reverts unless confirmed (#126). Red text only for the buttons in the danger zone (Install on this box, Restore a configuration, Factory reset) and the recovery's Factory reset.
 - A **refusal** is tinted red: pale, with dark red words, since it says no.
 - The **revert notice** is solid red, with white words and a white OK: an alert that stays until dismissed, never a button that erases.
 - The page's own **expected revert** ("Not confirmed within 90 seconds. …") is orange (Tailwind's amber, as the confirm window's banner): it needs attention, but it is what the page expects, not what the router said, so it is never red.
@@ -160,7 +162,7 @@ The wizard follows the same rules: every move (Next, Back, Forward) is saved wit
 
 ## Motion and focus
 
-- Bottom sheets slide up in about 0.3 s and down in 0.2 s; only the backdrop fades. Pages slide about 48 px with a fade, in about 0.3 s. Overlay pages fade in.
+- Bottom sheets slide up in about 0.3 s and down in 0.2 s; only the backdrop fades. Pages slide about 48 px with a fade, in about 0.3 s. Overlay pages fade in, and so does a confirmation dialog, in about 0.15 s; it takes the focus as it opens.
 - When the device asks for reduced motion, every transition is cut to an instant.
 - Focus rings show only for keyboard focus (`:focus-visible`), as a blue ring. A button blurs after a tap, so no ring lingers on a button that stays on screen.
 
