@@ -13,6 +13,9 @@ export const ICON = 19
 /** Whether an item is a hub, with what hangs off it fanned round it: the router, a switch, an access point, an inferred switch. */
 export const isHub = (node: Pick<Node, 'kind'>) => node.kind !== 'device' && node.kind !== 'internet'
 
+/** How many ports a hub has for a cable: all it lists but an access point's radio. */
+export const cablePorts = (node: Node) => node.ports.filter((p) => !p.wifi).length
+
 /** The router's port the internet is on, where it has a WAN. */
 export const wanOf = (node: Node) => node.ports.find((p) => p.wan)?.port
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ATTENTION, BLUE, CABLE, IFACE, lineColour, lineWidth, portsInUse, shapeOf, WIFI } from './shapes'
+import { ATTENTION, BLUE, CABLE, cablePorts, IFACE, lineColour, lineWidth, portsInUse, shapeOf, WIFI } from './shapes'
 import { INTERNET } from './layout'
 import type { Attach, Node } from './tree'
 
@@ -37,6 +37,11 @@ describe('a hub', () => {
     const r = shapeOf(big, false).round!
     expect(shapeOf(small, false).round).toBeLessThan(r)
     expect((2 * Math.PI * r) / 16).toBeGreaterThan(2 * IFACE)
+  })
+
+  it('counts an access point’s cable ports, not its radio: one only, its interface has no number', () => {
+    const ap: Node = { key: 'item:2', id: '2', kind: 'access_point', name: 'Attic AP', online: true, ports: [{ port: 1, wan: false }, { port: 2, wan: false, wifi: true }], children: [] }
+    expect(cablePorts(ap)).toBe(1)
   })
 
   it('counts the router’s WAN as a port in use, and no uplink', () => {

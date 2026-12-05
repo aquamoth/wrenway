@@ -36,10 +36,24 @@ export const DEVICE_LABEL = { size: 11.5, name: 35, mark: 47 }
 /** A quiet mark's type size: a device's access group, or the group of a switch or an access point apart. */
 export const MARK = 9.5
 
+/**
+ * What a hub's label says on the map: its name; an inferred switch's how many devices are behind it
+ * ("2 devices"), as the port it is on shows on the interface it hangs off, so a long name such as
+ * "Inferred switch on port 3 of Hall switch" doesn't lie over its neighbours. Its sheet has its name.
+ */
+export function hubLabel(node: Node): string {
+  if (node.kind !== 'inferred_switch') return node.name
+  const n = node.children.length
+  return n === 1 ? '1 device' : `${n} devices`
+}
+
+/** Whether a hub's name has the dot before it that says whether it is reachable: all but an inferred switch, which nobody has seen. */
+export const dotted = (node: Node) => node.kind !== 'inferred_switch'
+
 /** Where a hub's labels sit, from its centre, at full size. */
 export function hubLabelBox(node: Node, shape: Shape, mark?: string): Box {
   const y = labelDrop(shape)
-  const w = Math.max(textWidth(node.name, HUB_LABEL.size, true) + HUB_LABEL.dot * 2, mark ? textWidth(mark, MARK) + 4 : 0)
+  const w = Math.max(textWidth(hubLabel(node), HUB_LABEL.size, true) + (dotted(node) ? HUB_LABEL.dot * 2 : 0), mark ? textWidth(mark, MARK) + 4 : 0)
   return { x0: -w / 2, x1: w / 2, y0: y + 6, y1: y + (mark ? HUB_LABEL.mark + 3 : HUB_LABEL.name + 3) }
 }
 

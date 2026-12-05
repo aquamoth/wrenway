@@ -44,8 +44,8 @@ export type Node = {
   online: boolean
   /** A device's access group, by id. */
   group?: string
-  /** A panel's ports by number, as the appliance lists them, which is the WAN's, and which has an open anomaly. */
-  ports: { port: number; wan: boolean; attention?: boolean }[]
+  /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
+  ports: { port: number; wan: boolean; wifi?: boolean; attention?: boolean }[]
   /** A switch or an access point the router doesn't read, by the group whose pill follows its name: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). It hangs off the router with no port, and a tap opens its sheet. */
   apart?: 'untrusted' | 'black_hole'
   /** Whether an anomaly the owner hasn't accepted is on it. */
@@ -118,7 +118,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       model: item.status.model ?? undefined,
       online: item.status.online,
       apart: apartIn(item),
-      ports: item.status.ports.map(({ port, wan }) => ({ port, wan, attention: onPort(item.id, port) })),
+      ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: onPort(item.id, port) })),
       attention: onItem(item.id),
       children: [],
     })

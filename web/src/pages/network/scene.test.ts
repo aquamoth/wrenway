@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { layout, type Pt } from './layout'
-import { BADGE, deviceBoxes, placeBadge, scene, spread, type Box, type SceneInput } from './scene'
+import { BADGE, deviceBoxes, dotted, hubLabel, placeBadge, scene, spread, type Box, type SceneInput } from './scene'
 import { IFACE, shapeOf } from './shapes'
 import type { Attach, Node } from './tree'
 
@@ -125,6 +125,16 @@ describe('badges', () => {
 })
 
 describe('labels', () => {
+  it('name an inferred switch by how many devices are behind it, with no dot, and any other hub by its name', () => {
+    const inferred = hub('item:inferred-appliance-3', 'inferred_switch', 'Inferred switch on port 3', [on(undefined, device('a')), on(undefined, device('b'))], 0)
+    expect(hubLabel(inferred)).toBe('2 devices')
+    expect(hubLabel({ ...inferred, children: inferred.children.slice(1) })).toBe('1 device')
+    expect(dotted(inferred)).toBe(false)
+    const router = household()
+    expect(hubLabel(router)).toBe('Router')
+    expect(dotted(router)).toBe(true)
+  })
+
   it('show the selected hub’s name whatever its size, and leave out the names of what is drawn small', () => {
     const many = hub(
       'item:1',

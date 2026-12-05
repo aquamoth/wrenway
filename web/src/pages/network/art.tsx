@@ -3,8 +3,8 @@
 // its disc, and a numbered interface circle on its rim for each port in use (scene.ts places them).
 // An interface's colour is its link's state, nothing else: green in use, orange with an anomaly; there
 // is no blue, since the lines show the way to the internet. An item with one port shows no number on
-// it. An inferred switch, which nobody has seen, is a hollow ring with a fork in it and its name in
-// grey italics. A switch's own anomaly is an orange outline round its disc.
+// it. An inferred switch, which nobody has seen, is a hollow ring with a fork in it, and how
+// many devices are behind it in grey italics. A switch's own anomaly is an orange outline round its disc.
 //
 // A label sits over the lines running under it on a halo of the page's grey. A device's name is
 // semibold, with its access group under it as a quiet mark (its icon and name, small and grey); a
@@ -13,8 +13,8 @@
 import { bars, dbmText } from '../../devices/signal'
 import { DEVICE_ICON } from '../../devices/icon'
 import { discOf } from './models'
-import { DEVICE_LABEL, HUB_LABEL, labelDrop, MARK, textWidth, type Iface } from './scene'
-import { ATTENTION, ICON, IFACE, WIFI, type Shape } from './shapes'
+import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, textWidth, type Iface } from './scene'
+import { ATTENTION, cablePorts, ICON, IFACE, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
 
@@ -68,7 +68,7 @@ function Pictogram({ node, r }: { node: Node; r: number }) {
       )
     return <Waves k={r * 0.62} color="#0ea5e9" width={2.4} />
   }
-  const n = node.ports.length || 8
+  const n = cablePorts(node) || 8
   const rows = n > 8 ? 2 : 1
   const cols = Math.min(8, Math.ceil(n / rows))
   const w = r * 1.3
@@ -106,8 +106,8 @@ export function HubArt({ node, shape, selected, ifaces }: { node: Node; shape: S
   }
   const r = shape.round
   const d = discOf(node)
-  // With one port only, its number says nothing.
-  const numbered = node.ports.length > 1
+  // With one port for a cable only, its number says nothing.
+  const numbered = cablePorts(node) > 1
   return (
     <>
       {selected && <circle r={r + IFACE + 4} fill="none" stroke={SELECTED} strokeWidth={2.5} />}
@@ -139,16 +139,17 @@ export function ReachDot({ reach, x, y }: { reach: Reach; x: number; y: number }
   return <circle role="img" aria-label={label} cx={x} cy={y} r={4} fill={color} stroke="#f1f5f9" strokeWidth={1.5} />
 }
 
-/** A hub's name under it, bold, the dot before it; an inferred switch's in grey italics; the quiet mark of a group it is apart in under it. */
+/** A hub's name under it, bold, the dot before it; an inferred switch's count of devices in grey italics, with no dot; the quiet mark of a group it is apart in under it. */
 export function HubLabel({ node, shape, reach, mark }: { node: Node; shape: Shape; reach: Reach; mark?: string }) {
   const inferred = node.kind === 'inferred_switch'
   const y = labelDrop(shape)
-  const w = textWidth(node.name, HUB_LABEL.size, true)
+  const text = hubLabel(node)
+  const w = textWidth(text, HUB_LABEL.size, !inferred)
   return (
     <>
-      <ReachDot reach={reach} x={-w / 2 - HUB_LABEL.dot / 2 - 2} y={y + HUB_LABEL.name - 4} />
+      {dotted(node) && <ReachDot reach={reach} x={-w / 2 - HUB_LABEL.dot / 2 - 2} y={y + HUB_LABEL.name - 4} />}
       <text y={y + HUB_LABEL.name} textAnchor="middle" fontSize={HUB_LABEL.size} fontWeight={inferred ? 400 : 700} fontStyle={inferred ? 'italic' : undefined} fill={inferred ? QUIET : INK} style={HALO}>
-        {node.name}
+        {text}
       </text>
       {mark && (
         <text y={y + HUB_LABEL.mark} textAnchor="middle" fontSize={MARK} fill={QUIET} style={HALO}>
