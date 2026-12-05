@@ -9,7 +9,9 @@
 // nobody confirms or changes (#160). A Wi-Fi device's line, solid light blue, carries its signal, as
 // its access point tells (#155, #166). A switch
 // in the Black hole stays on the map, with its group under its name, and its sheet takes it out again;
-// a device in Untrusted, or a switch nobody trusted, is hidden while it is offline (#166). The
+// a device in Untrusted, or a switch nobody trusted, is hidden while it is offline (#166). A hub's
+// sheet shows its ports, opening on its link toward the router, and a cable is followed from it, or
+// from a device's Connected to: the sheet switches and the map's focus moves (#172). The
 // household's Wi-Fi is on the Home tab (home-wifi.spec.ts). Where each item sits, where its
 // interfaces go and where a badge fits are the unit tests' (src/pages/network/layout.test.ts,
 // scene.test.ts).
@@ -152,13 +154,19 @@ test('the router is selected, with the Internet on its WAN port’s interface, a
   await expect(sheet.getByText('Strong')).toBeVisible()
   await page.keyboard.press('Escape')
 
-  // The router's own sheet lists its links, and shows the Settings tab.
+  // The router's own sheet shows its ports, opening on the Internet's, and the Settings tab.
   await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
   const router = page.getByRole('dialog', { name: 'Router' })
-  const links = router.getByRole('region', { name: 'Links' })
-  await expect(links.getByRole('listitem').filter({ hasText: 'Port 1' })).toContainText('Internet')
-  await expect(links.getByRole('listitem').filter({ hasText: 'Port 3' })).toContainText('hall-switch')
-  await expect(links.getByRole('listitem').filter({ hasText: 'Port 4' })).toContainText('Inferred switch on port 4')
+  const ports = router.getByRole('region', { name: 'Ports' })
+  await expect(ports.getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
+  await expect(ports).toContainText('Port 1 · Internet')
+  await ports.getByRole('button', { name: 'Port 3' }).click()
+  await expect(ports).toContainText('Port 3 · hall-switch, port 8')
+  // The inferred switch named as the map names it.
+  await ports.getByRole('button', { name: 'Port 4' }).click()
+  await expect(ports).toContainText('Port 4 · 2 devices')
+  await expect(router.getByRole('region', { name: 'Links' })).toHaveCount(0)
   await router.getByRole('button', { name: 'Settings' }).click()
   await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
   await expect(page).toHaveURL(/#settings$/)
@@ -396,21 +404,67 @@ test('the owner walks from the router to a reported switch, the access point on 
   await expectInterfaces(item(page, 'hall-switch'), ['1', '2', '8'])
   await expect(page.locator('svg line[stroke-dasharray]')).toHaveCount(0)
 
-  // Its sheet: its uplink, port 8, on the router's port 4, and the access point on its port 1.
+  // Its sheet: its ports, opening on its port 8, on the router's port 4; the access point on its port 1, the TV on its port 2, its port 3 free.
   await hub(page, 'hall-switch').click()
-  const links = page.getByRole('dialog', { name: 'hall-switch' }).getByRole('region', { name: 'Links' })
-  const up = links.getByRole('listitem').filter({ hasText: 'Router, port 4' })
-  await expect(up).toContainText('Port 8')
-  await expect(up).toContainText("Heard on the router's own port")
-  const ap = links.getByRole('listitem').filter({ hasText: 'hall-ap, port 1' })
-  await expect(ap).toContainText('Port 1')
-  await expect(ap).toContainText('From LLDP')
-  await expect(links).not.toContainText('Not known')
-  await expect(links.getByRole('button')).toHaveCount(0)
+  const ports = page.getByRole('dialog', { name: 'hall-switch' }).getByRole('region', { name: 'Ports' })
+  await expect(ports.getByRole('button', { name: /^Port / })).toHaveCount(8)
+  await expect(ports.getByRole('button', { name: 'Port 8' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(ports).toContainText('Port 8 · Router, port 4')
+  await ports.getByRole('button', { name: 'Port 1' }).click()
+  await expect(ports).toContainText('Port 1 · hall-ap, port 1')
+  await expect(ports.getByRole('button', { name: 'Port 8' })).toHaveAttribute('aria-pressed', 'false')
+  await ports.getByRole('button', { name: 'Port 2' }).click()
+  await expect(ports).toContainText('Port 2 · tv')
+  await ports.getByRole('button', { name: 'Port 3' }).click()
+  await expect(ports).toContainText('Port 3 · Free')
   await page.keyboard.press('Escape')
 
   await select(page, 'hall-ap')
   await expect(item(page, 'phone Untrusted').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
+})
+
+test('a cable is followed from a device’s Connected to and from a hub’s port panel: the sheet switches to what is at its other end and the map’s focus moves there', async ({ testbed }) => {
+  const page = await household(testbed)
+  const centre = await middle(page.locator('svg').filter({ has: map(page) }))
+  const near = async (locator: ReturnType<Page['locator']>) => {
+    const at = await middle(locator)
+    return Math.hypot(at.x - centre.x, at.y - centre.y)
+  }
+  const ports = (name: string) => page.getByRole('dialog', { name }).getByRole('region', { name: 'Ports' })
+
+  // From the desktop's Connected to, the router: its sheet opens on the desktop's port.
+  await device(page, 'desktop').click()
+  const desktop = page.getByRole('dialog', { name: 'desktop' })
+  await expect(desktop.getByText('Router, port 2')).toBeVisible()
+  await desktop.getByRole('button', { name: 'Router', exact: true }).click()
+  await expect(ports('Router').getByRole('button', { name: 'Port 2' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(ports('Router')).toContainText('Port 2 · desktop · 1 Gbit/s')
+  // In place of the desktop's, not over it.
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+
+  // From the router's port 3, the hall switch: the map selects it, and its sheet opens on the port the cable arrives on, its port 8.
+  await ports('Router').getByRole('button', { name: 'Port 3' }).click()
+  await ports('Router').getByRole('button', { name: 'hall-switch', exact: true }).click()
+  await expect(ports('hall-switch').getByRole('button', { name: 'Port 8' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(ports('hall-switch')).toContainText('Port 8 · Router, port 3')
+  await expect(selected(page)).toHaveAttribute('aria-label', 'hall-switch')
+  await expect.poll(() => near(item(page, 'hall-switch').locator('circle').first())).toBeLessThan(15)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+
+  // From its port 2, the printer: the map's focus moves onto the device, and its sheet says where it is.
+  await ports('hall-switch').getByRole('button', { name: 'Port 2' }).click()
+  await ports('hall-switch').getByRole('button', { name: 'printer', exact: true }).click()
+  const printer = page.getByRole('dialog', { name: 'printer' })
+  await expect(printer.getByText('hall-switch, port 2')).toBeVisible()
+  await expect.poll(() => near(device(page, 'printer').locator('circle').first())).toBeLessThan(15)
+
+  // And back the same way, to the hall switch's port 2.
+  await printer.getByRole('button', { name: 'hall-switch', exact: true }).click()
+  await expect(ports('hall-switch').getByRole('button', { name: 'Port 2' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(selected(page)).toHaveAttribute('aria-label', 'hall-switch')
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
 test('a switch plugged in after Activate shows up on the Network tab by itself, untrusted, and its sheet sets it up, checks it and trusts it; a printer joins the devices in Untrusted', async ({ testbed }) => {
@@ -444,8 +498,9 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await expectInterfaces(item(page, 'Router'), ['1', '3'])
   await select(page, 'Router')
   await hub(page, 'Router').click()
-  const links = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Links' })
-  await expect(links.getByRole('listitem').filter({ hasText: 'Port 3' })).toContainText('hall-switch')
+  const ports = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Ports' })
+  await ports.getByRole('button', { name: 'Port 3' }).click()
+  await expect(ports).toContainText('Port 3 · hall-switch')
 })
 
 test('a switch moved to the Black hole stays on the map with its group under its name, the Black hole’s filter hides it, and its sheet takes it out again', async ({ testbed }) => {
@@ -578,5 +633,7 @@ test('an access point’s sheet reads like a device’s, with its cable followed
   await hub(page, 'hall-ap').click()
   await sheet.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'hall-switch' }).click()
   await expect(page.getByRole('dialog', { name: 'hall-switch' })).toBeVisible()
+  // Its panel opens on the port the cable arrives on.
+  await expect(page.getByRole('dialog', { name: 'hall-switch' }).getByRole('region', { name: 'Ports' }).getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
   await expect(selected(page)).toHaveAttribute('aria-label', 'hall-switch')
 })
