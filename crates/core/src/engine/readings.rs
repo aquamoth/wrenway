@@ -1,7 +1,8 @@
 //! Reading the switches and access points found over SNMP: what each tells of its wiring (its
-//! ports, LLDP neighbours and forwarding table, [`crate::readings`]), read every few minutes and
-//! kept in memory, which the wiring is worked out from. A reported one's reading is relied on; one
-//! nobody trusted yet is read too, but only to place it and what is behind it (#175).
+//! ports, LLDP neighbours and forwarding table, [`crate::readings`]), read every few minutes, and a
+//! second after a device turns up or moves behind one (#182), and kept in memory, which the wiring is
+//! worked out from. A reported one's reading is relied on; one nobody trusted yet is read too, but
+//! only to place it and what is behind it (#175).
 
 use std::time::Duration;
 
@@ -12,10 +13,16 @@ use super::*;
 /// neighbour lasts without a word.
 pub const READ_EVERY: Duration = Duration::from_secs(120);
 
+/// How long the news that someone turned up or moved behind a switch or an access point is left to
+/// settle before they are read ([`Engine::read_if_behind_a_switch`], #182): a burst of it, as when several devices
+/// join at once, is one reading, and a switch has learned the newcomer by then.
+pub const SETTLE: Duration = Duration::from_secs(1);
+
 impl Engine {
     /// Reads every switch and access point now ([`Engine::read_infrastructure`]), and again every
     /// `every`, or at once when they may have changed (one was found, trusted, moved, or found again
-    /// at another address), for as long as the core runs.
+    /// at another address), or [`SETTLE`] after someone turned up or moved behind one, for as long as
+    /// the core runs.
     pub async fn keep_reading(self: Arc<Self>, every: Duration) {
         loop {
             if let Err(e) = self.read_infrastructure().await {
@@ -24,7 +31,16 @@ impl Engine {
             tokio::select! {
                 () = tokio::time::sleep(every) => {}
                 () = self.read_soon.notified() => {}
+                () = self.read_shortly.notified() => {
+                    // Unless something asks for a reading at once meanwhile, as a trust or a check.
+                    tokio::select! {
+                        () = tokio::time::sleep(SETTLE) => {}
+                        () = self.read_soon.notified() => {}
+                    }
+                }
             }
+            // Whatever was heard by now is in this reading too.
+            let _ = futures_util::FutureExt::now_or_never(self.read_shortly.notified());
         }
     }
 
@@ -102,5 +118,46 @@ impl Engine {
     /// Has the switches and access points read again at once, when they may have changed.
     pub(super) fn read_soon(&self) {
         self.read_soon.notify_one();
+    }
+
+    /// Has the switches and access points read again shortly ([`SETTLE`]), when the router heard
+    /// `address` online, asking for an address, or for the first time or on another of its ports, and
+    /// a switch or an access point found is heard on that port too (#182): one of them may have just
+    /// learned it on one of its own ports, which only a reading tells. The router hears nothing of a
+    /// device moved from one port of a switch to another, but that it asks for its address again, as
+    /// a device does once its link comes back up. Anyone heard alone on a port of the box needs no
+    /// reading, and a core that reads nothing over SNMP reads nothing. A store that can't be read
+    /// is only logged: the next reading comes all the same.
+    pub(super) fn read_if_behind_a_switch(&self, address: &str) {
+        match self.behind_a_switch(address) {
+            Ok(true) => self.read_shortly.notify_one(),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("whether {address} is behind a switch couldn't be told: {e}"),
+        }
+    }
+
+    /// Whether `address` is heard on a port of the box where a switch or an access point found is
+    /// heard too.
+    fn behind_a_switch(&self, address: &str) -> Result<bool, Error> {
+        if self.snmp.is_none() {
+            return Ok(false);
+        }
+        let address = address.to_ascii_lowercase();
+        let heard: Vec<(String, u32)> = match self.ports().as_ref().and_then(|p| p.hearing.as_ref()) {
+            Some(hearing) => hearing.addresses.iter().map(|h| (h.hardware_address.clone(), h.port)).collect(),
+            None => return Ok(false),
+        };
+        let Some(port) = heard.iter().find(|(a, _)| *a == address).map(|(_, port)| *port) else { return Ok(false) };
+        let items: Vec<String> = {
+            let store = self.store();
+            let state = store.state()?;
+            store
+                .seen_infrastructure()?
+                .into_iter()
+                .filter(|seen| !derive::forgot_infrastructure(&state, seen))
+                .map(|seen| seen.hardware_address.to_ascii_lowercase())
+                .collect()
+        };
+        Ok(heard.iter().any(|(a, p)| *p == port && *a != address && items.contains(a)))
     }
 }
