@@ -7,8 +7,9 @@
 // included (HandSetupSteps). Once it has, the steps are a row that opens a sheet of their own
 // (HandSetupSheet).
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
-// Under that, its anomalies (ItemAnomalies), its port panel (PortPanel: with more than one port for a
-// cable; else its links, ItemLinks), and what the router knows of it:
+// Its port panel comes first, right under its name (PortPanel: with more than one port for a cable),
+// so a cable followed to it shows the port it arrives on. Under the rest, its anomalies
+// (ItemAnomalies), its links where it has no panel (ItemLinks), and what the router knows of it:
 // its address is where its own settings page is. Last in its action bar, Forget this switch (or access
 // point), which asks again in place before it forgets it (#163), with its links.
 //
@@ -83,6 +84,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
         <span className="text-4xl" aria-hidden="true">{ICON[item.spec.kind]}</span>
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
+      {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
       <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
         {holed ? (
           <p className="text-slate-600">In the Black hole. It seems online, but everything it sends is logged and dropped.</p>
@@ -100,7 +102,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
           <span className="text-xl text-slate-300" aria-hidden="true">›</span>
         </button>
       )}
-      <Connections item={item} port={port} follow={follow} />
+      {!hasPanel(item) && <ItemLinks item={item} follow={follow} />}
       <Details item={item} />
     </BottomSheet>
   )
@@ -118,11 +120,12 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
         <span className="text-4xl" aria-hidden="true">{ICON[item.spec.kind]}</span>
         <h2 className="min-w-0 flex-1 truncate text-xl font-bold">{item.spec.name}</h2>
       </div>
+      {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
       {item.spec.kind === 'inferred_switch' && (
         <p className="mt-4 rounded-2xl bg-white p-4 text-slate-600 shadow-sm">Several devices answer behind this port, and nothing there says what it is: an unmanaged switch, or a computer running virtual machines. Its devices are kept apart by address only.</p>
       )}
       <ItemAnomalies item={item} />
-      <Connections item={item} port={port} follow={follow} />
+      {!hasPanel(item) && <ItemLinks item={item} follow={follow} />}
       {onSettings && (
         <button type="button" onClick={settings} className={`mt-6 ${ROW}`}>
           <span className="min-w-0 flex-1 font-medium">Settings</span>
@@ -131,11 +134,6 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
       )}
     </BottomSheet>
   )
-}
-
-/** What it is connected to: its port panel (the router, a switch or an access point with more than one port), else its links. */
-function Connections({ item, port, follow }: { item: Infrastructure; port?: number; follow?: Follow }) {
-  return hasPanel(item) ? <PortPanel item={item} initial={port} follow={follow} /> : <ItemLinks item={item} follow={follow} />
 }
 
 /** What the router knows of it. */
