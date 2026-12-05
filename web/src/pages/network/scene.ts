@@ -8,7 +8,7 @@
 //   facing the line; at a device, at its centre.
 // - **Lines.** As thick as the speed the cable runs at, by the focus's size where it runs; orange where
 //   an open anomaly is, the Internet's blue, Wi-Fi light blue, a cable grey; faded to an offline device,
-//   and greyed to a switch or an access point that waits for trust (`DIM`, #175).
+//   and greyed to a switch or an access point that waits for trust (`greyed`, #175).
 // - **Badges.** A Wi-Fi device's signal and a slow cable's speed go on a free stretch of their line:
 //   from the item at its end outwards, the first spot where the badge covers no icon, disc, name or
 //   group mark and nothing covers it (`placeBadge`). Where there is none, it is left out.
@@ -36,8 +36,6 @@ export const HUB_LABEL = { size: 12, name: 17, mark: 30, dot: 10 }
 export const DEVICE_LABEL = { size: 11.5, name: 35, mark: 47 }
 /** A quiet mark's type size: a device's access group, or the group of a switch or an access point apart. */
 export const MARK = 9.5
-/** How a switch or an access point that waits for trust is greyed (#175): its line faded, the hub faded and drained of colour. */
-export const DIM = { line: 0.35, hub: 0.4 }
 
 /**
  * What a hub's label says on the map: its name; an inferred switch's how many devices are behind it
@@ -129,7 +127,7 @@ export const BADGE = { signal: { w: 25, h: 9 }, speed: { w: 20, h: 9 } }
 export type HubDrawn = { placed: Placed; at: Drawn; shape: Shape; ifaces: Iface[]; selected: boolean; labels: boolean }
 export type DeviceDrawn = { placed: Placed; at: Drawn; labels: boolean }
 /** A line to the item `key`, from its parent; `k` its size where it runs, `scale` at its end. */
-export type LineDrawn = { key: string; from: Pt; to: Pt; stroke: string; width: number; opacity: number; attach: Attach; k: number; scale: number }
+export type LineDrawn = { key: string; from: Pt; to: Pt; stroke: string; width: number; opacity: number; greyed: boolean; attach: Attach; k: number; scale: number }
 /** A badge on the line to the item `key`: its centre on screen and its size, and what it says. */
 export type BadgeDrawn = { x: number; y: number; k: number; signal?: number; speed?: number }
 
@@ -194,7 +192,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     const to = end(p, a.uplink, screen.get(parent.node.key)!)
     const k = (from.scale + to.scale) / 2
     const offline = p.node.kind === 'device' && !p.node.online
-    lines.push({ key: p.node.key, from, to, k, scale: to.scale, stroke: lineColour(a), width: Math.max(1, lineWidth(a) * k), opacity: p.node.dim ? DIM.line : offline ? 0.45 : 1, attach: a })
+    lines.push({ key: p.node.key, from, to, k, scale: to.scale, stroke: lineColour(a), width: Math.max(1, lineWidth(a) * k), opacity: offline ? 0.45 : 1, greyed: !!p.node.dim, attach: a })
   }
 
   const hubs: HubDrawn[] = list

@@ -5,18 +5,19 @@
 // is no blue, since the lines show the way to the internet. An item with one port shows no number on
 // it. An inferred switch, which nobody has seen, is a hollow ring with a fork in it, and how
 // many devices are behind it in grey italics. A switch's own anomaly is an orange outline round its disc.
+// A hub's sheet shows the same disc beside its name, without its interfaces (`HubDisc`, #176).
 //
 // A label sits over the lines running under it on a halo of the page's grey. A device's name is
 // semibold, with its access group under it as a quiet mark (its icon and name, small and grey); a
 // hub's name is bold, with the dot before it that says whether it is reachable (`ReachDot`), and the
-// quiet mark of its group under it while it is apart in the Black hole. One that waits for trust (`dim`,
-// #175) is greyed, disc, interfaces and name, with no mark: the grey says it. First boot puts a green
-// tick on one the owner trusted (`TrustedTick`).
-import { bars, dbmText } from '../../devices/signal'
+// quiet mark of its group under it while it is apart in the Black hole. One that waits for trust
+// (`dim`, #175) is greyed (`GREYED`), disc, interfaces and name, its line too, with no mark: the grey
+// says it. First boot puts a green tick on one the owner trusted (`TrustedTick`).
+import { BAR_COLOUR, bars, dbmText } from '../../devices/signal'
 import { DEVICE_ICON } from '../../devices/icon'
 import { discOf } from './models'
 import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, textWidth, type Iface } from './scene'
-import { ATTENTION, cablePorts, ICON, IFACE, WIFI, type Shape } from './shapes'
+import { ATTENTION, cablePorts, ICON, IFACE, shapeOf, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
 
@@ -129,6 +130,25 @@ export function HubArt({ node, shape, selected, ifaces }: { node: Node; shape: S
   )
 }
 
+/** How something nobody trusted yet is greyed, its colour taken away and faded (as the #161 prototype settled). */
+export const GREYED = { opacity: 0.4, filter: 'grayscale(1)' } as const
+
+/**
+ * A hub as its sheet shows it, beside its name (#176): the map's disc and what is drawn on it, with its
+ * own anomaly's orange outline, but without its interfaces; greyed while nobody trusted it. `label`
+ * says what it is, as the picture does, and that it isn't trusted yet, as the greying does.
+ */
+export function HubDisc({ node, label, greyed, size = 48 }: { node: Node; label: string; greyed?: boolean; size?: number }) {
+  const shape = shapeOf(node)
+  // Room round the disc for the outline an anomaly draws.
+  const half = shape.w / 2 + 2
+  return (
+    <svg role="img" aria-label={label} width={size} height={size} viewBox={`${-half} ${-half} ${2 * half} ${2 * half}`} className="shrink-0" style={greyed ? GREYED : undefined}>
+      <HubArt node={node} shape={shape} selected={false} ifaces={[]} />
+    </svg>
+  )
+}
+
 const DOT: Record<Reach, { color: string; label: string }> = {
   reachable: { color: GREEN, label: 'Reachable' },
   unreachable: { color: '#ef4444', label: 'Not reachable' },
@@ -207,8 +227,6 @@ export function InternetArt({ labels, reach }: { labels: boolean; reach: Reach }
   )
 }
 
-const BARS = { 4: '#059669', 3: '#059669', 2: '#d97706', 1: '#dc2626' } as const
-
 /** A Wi-Fi device's signal, on its line: four bars, filled by strength (green, amber, red), and the dBm. */
 export function SignalBadge({ dbm }: { dbm: number }) {
   const n = bars(dbm)
@@ -217,7 +235,7 @@ export function SignalBadge({ dbm }: { dbm: number }) {
     <g role="img" aria-label={`Signal ${text}`} transform="translate(-25,-9)">
       <rect width={50} height={18} rx={9} fill="white" stroke="#bae6fd" />
       {[0, 1, 2, 3].map((i) => (
-        <rect key={i} x={6.5 + i * 4.2} y={13 - (i + 1) * 2.4} width={3} height={(i + 1) * 2.4} rx={0.8} fill={i < n ? BARS[n] : '#cbd5e1'} />
+        <rect key={i} x={6.5 + i * 4.2} y={13 - (i + 1) * 2.4} width={3} height={(i + 1) * 2.4} rx={0.8} fill={i < n ? BAR_COLOUR[n] : '#cbd5e1'} />
       ))}
       <text x={25.5} y={12.5} fontSize={9} fill="#334155">
         {text.replace(' dBm', '')}

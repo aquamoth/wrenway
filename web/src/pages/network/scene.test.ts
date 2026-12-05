@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { layout, type Pt } from './layout'
-import { BADGE, DIM, deviceBoxes, dotted, hubLabel, placeBadge, scene, spread, type Box, type SceneInput } from './scene'
+import { BADGE, deviceBoxes, dotted, hubLabel, placeBadge, scene, spread, type Box, type SceneInput } from './scene'
 import { IFACE, shapeOf } from './shapes'
 import type { Attach, Node } from './tree'
 
@@ -76,12 +76,12 @@ describe('interfaces', () => {
     expect(s.lines.find((l) => l.key === 'device:laptop')!.stroke).toBe('#f97316')
   })
 
-  it('fades the line to a switch or an access point that waits for trust, but not a device’s behind it', () => {
+  it('greys the line to a switch or an access point that waits for trust, but not a device’s behind it', () => {
     const ap = { ...hub('item:2', 'access_point', 'Attic AP', [{ wifi: true, signal: -60, item: device('phone', 'phone') }], 1), dim: true }
     const s = drawn(household([on(4, ap, { uplink: 1 })]), 'item:2')
-    expect(s.lines.find((l) => l.key === 'item:2')!.opacity).toBe(DIM.line)
-    expect(s.lines.find((l) => l.key === 'device:phone')!.opacity).toBe(1)
-    expect(s.lines.find((l) => l.key === 'item:1')!.opacity).toBe(1)
+    expect(s.lines.find((l) => l.key === 'item:2')!.greyed).toBe(true)
+    expect(s.lines.find((l) => l.key === 'device:phone')!.greyed).toBe(false)
+    expect(s.lines.find((l) => l.key === 'item:1')!.greyed).toBe(false)
   })
 
   it('ends a line with no port, such as Wi-Fi, on the rim facing it', () => {

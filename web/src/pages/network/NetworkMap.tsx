@@ -9,7 +9,8 @@
 // nobody trusted yet, or in the Black hole) has nothing on it to look at, so a tap selects it and
 // opens its sheet at once. Pinching, or Ctrl and the wheel (a trackpad's pinch too), zooms in fine
 // steps scaled by the wheel's own movement; the wheel pans, up and down, and sideways with Shift or a
-// trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide.
+// trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide. Following
+// from a sheet (`focus`) moves the focus to what it names, a device too, as a tap on a hub would.
 //
 // A switch or an access point that waits for trust (`Node.dim`, #175) is greyed, its line too; first
 // boot's map (`tapOpens`, `ticks`) opens a hub's sheet at the first tap, and ticks each one trusted.
@@ -18,9 +19,9 @@
 // with its group while it is apart; a device's its name and its group. The selected hub is
 // `aria-current`. On a laptop the router's biggest spoke runs sideways, on a phone down.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { DeviceArt, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge, TrustedTick, type Reach } from './art'
+import { DeviceArt, GREYED, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge, TrustedTick, type Reach } from './art'
 import { layout, type Placed, type Pt } from './layout'
-import { DIM, labelDrop, scene, type BadgeDrawn } from './scene'
+import { labelDrop, scene, type BadgeDrawn } from './scene'
 import { isHub } from './shapes'
 import type { Node } from './tree'
 
@@ -37,12 +38,14 @@ export type NetworkMapProps = {
   tapOpens?: boolean
   /** A green tick on each switch or access point the owner trusted, as first boot shows them. */
   ticks?: boolean
+  /** Moves the focus to the item with this key and slides it into the centre; a new object each time, to move it again. */
+  focus?: { key: string }
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
 const clampZoom = (z: number) => Math.min(2.4, Math.max(0.5, z))
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, tapOpens, ticks }: NetworkMapProps) {
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, tapOpens, ticks }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -78,7 +81,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     }
     glide.current = requestAnimationFrame(tick)
   }
-  /** Selects a hub and slides it into the centre, from wherever the view is now. */
+  /** Selects a hub (or a device followed to) and slides it into the centre, from wherever the view is now. */
   const go = (key: string) => {
     const p = live.current.pos.get(key)
     if (!p) return
@@ -102,9 +105,14 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     go(best)
   }
   const snapRef = useRef(snap)
+  const goRef = useRef(go)
   useEffect(() => {
     snapRef.current = snap
+    goRef.current = go
   })
+  useEffect(() => {
+    if (focus) goRef.current(focus.key)
+  }, [focus])
 
   // Dragging and pinching. The pointer is captured only once it drags, so a tap stays a tap on what it is on.
   const pointers = useRef(new Map<number, Pt>())
@@ -207,7 +215,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
         <svg width={size.w} height={size.h} className="absolute inset-0">
           <g aria-hidden="true">
             {s.lines.map((l) => (
-              <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} />
+              <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} style={l.greyed ? GREYED : undefined} />
             ))}
           </g>
           <g role="list" aria-label="Network">
@@ -231,7 +239,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
                 <Control label={name(p.node)} current={isSelected} onActivate={tap(() => onHub(p))} transform={`translate(${h.x},${h.y}) scale(${h.scale})`}>
                   <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + (labels ? 36 : 10)} fill="transparent" />
                   {/* Waiting for trust: greyed, disc, interfaces and name, with no mark (#175). */}
-                  <g opacity={p.node.dim ? DIM.hub : undefined} style={p.node.dim ? { filter: 'grayscale(1)' } : undefined}>
+                  <g style={p.node.dim ? GREYED : undefined}>
                     <HubArt node={p.node} shape={shape} selected={isSelected} ifaces={ifaces} />
                     {labels && <HubLabel node={p.node} shape={shape} reach={reach(p.node)} mark={p.node.apart && !p.node.dim ? mark(p.node) : undefined} />}
                   </g>
