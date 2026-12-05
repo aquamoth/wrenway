@@ -1,0 +1,140 @@
+//! The Infrastructure network (#179): the core hands the network of the switches and access points
+//! the owner trusted as a group of its own, `infrastructure`, with a subnet and a VLAN, carried on
+//! the trunks like a group VLAN. A switch whose management address is on that VLAN gets its address
+//! in the Infrastructure subnet by DHCP, reaches the box's DNS and RADIUS and the internet, but no
+//! household device; only a group with management access reaches it. Before Activate the group VLANs
+//! aren't handed, so a trunk carries the Infrastructure VLAN alone.
+
+use wrenway_behaviour::{Client, Core, INTERNET, Probe, RadiusAnswer, Testbed};
+use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Radius, RadiusDevice};
+
+use crate::group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability};
+
+/// The box's address in the Infrastructure network's subnet, `192.168.61.0/24`, and its VLAN.
+const INFRASTRUCTURE: &str = "192.168.61.1";
+const INFRASTRUCTURE_VLAN: u16 = 99;
+
+/// Home's VLAN and Visitors', as [`networks`] names them.
+const HOME_VLAN: u16 = 10;
+const VISITORS_VLAN: u16 = 20;
+
+/// The trusted switch's management interface, a tablet in Home on the LAN untagged, and a phone on
+/// Visitors' VLAN.
+const SWITCH: &str = "02:00:00:00:00:21";
+const TABLET: &str = "02:00:00:00:00:01";
+const PHONE: &str = "02:00:00:00:00:02";
+
+const SECRET: &str = "an3xamplesecret4radius";
+
+/// The group subnets (with their VLANs from Activate on, none before) and the Infrastructure
+/// network, with port 2 a trunk.
+fn with_infrastructure(activated: bool) -> Networks {
+    let mut networks = networks();
+    for group in &mut networks.groups {
+        group.vlan = group.vlan.filter(|_| activated);
+    }
+    networks.groups.push(GroupNetwork {
+        id: "infrastructure".into(),
+        address: INFRASTRUCTURE.into(),
+        prefix: 24,
+        vlan: Some(INFRASTRUCTURE_VLAN),
+    });
+    Networks { trunks: vec![2], ..networks }
+}
+
+/// The box with the ISP on port 1, the tablet in Home, the switch in the Infrastructure network,
+/// which Home reaches and which reaches nobody, served from its subnet by hardware address, and the
+/// core observing it once the WAN has its lease.
+async fn the_box(activated: bool) -> (Testbed, Core) {
+    let bed = Testbed::start().await;
+    bed.plug_isp(1).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(with_infrastructure(activated)).await.expect("the networks area converges");
+    let mut rules = reachability(&[TABLET], &[PHONE]);
+    rules.groups[0].reaches.push("infrastructure".into());
+    rules.groups.push(AccessGroup {
+        id: "infrastructure".into(),
+        devices: vec![SWITCH.into()],
+        reaches: vec![],
+        internet: true,
+        management: false,
+        captive: false,
+    });
+    rules.groups[1].management = false;
+    core.apply_reachability(rules).await.unwrap();
+    let mut served = dhcp(&[TABLET], &[PHONE]);
+    served.groups.push(DhcpGroup { id: "infrastructure".into(), devices: vec![SWITCH.into()] });
+    core.apply_dhcp(served).await.unwrap();
+    core.heard(0, std::time::Duration::from_secs(10), |o| {
+        o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some())
+    })
+    .await
+    .expect("the WAN's lease");
+    (bed, core)
+}
+
+async fn address_of(bed: &Testbed, client: &Client) -> String {
+    bed.ask_for_address(client).await.expect("an address")
+}
+
+fn tcp(to: impl std::fmt::Display) -> Probe {
+    Probe::Tcp(to.to_string())
+}
+
+#[tokio::test]
+async fn a_trusted_switch_on_the_infrastructure_vlan_reaches_the_box_and_the_internet_but_no_device_and_home_reaches_it()
+ {
+    let (bed, core) = the_box(true).await;
+    let switch = bed.plug_vlan_switch(2, &[HOME_VLAN, VISITORS_VLAN, INFRASTRUCTURE_VLAN]).await;
+    let management = bed.plug_dhcp_client_on_vlan(&switch, "management", SWITCH, INFRASTRUCTURE_VLAN).await;
+    let phone = bed.plug_dhcp_client_on_vlan(&switch, "phone", PHONE, VISITORS_VLAN).await;
+    let tablet = bed.plug_dhcp_client(3, "tablet", TABLET).await;
+    let (managements, phones, tablets) =
+        (address_of(&bed, &management).await, address_of(&bed, &phone).await, address_of(&bed, &tablet).await);
+    assert!(in_subnet_of(&managements, INFRASTRUCTURE), "{managements}: its address in the Infrastructure subnet");
+    assert!(in_subnet_of(&phones, VISITORS) && in_subnet_of(&tablets, HOME), "{phones} and {tablets}");
+
+    let answered = bed
+        .answered(&[
+            (&management, tcp(format!("{INTERNET}:7"))),
+            (&management, Probe::Dns(INFRASTRUCTURE.into())),
+            (&management, tcp(format!("{tablets}:22"))),
+            (&management, tcp(format!("{phones}:22"))),
+            (&management, tcp(format!("{INFRASTRUCTURE}:443"))),
+            (&tablet, tcp(format!("{managements}:22"))),
+            (&phone, tcp(format!("{managements}:22"))),
+        ])
+        .await;
+    assert_eq!(
+        answered,
+        [true, true, false, false, false, true, false],
+        "the switch reaches the internet and the box's DNS, no device and no management; Home reaches it, Visitors don't"
+    );
+
+    let radius = Radius {
+        secret: SECRET.into(),
+        clients: vec![managements.clone()],
+        devices: vec![RadiusDevice { hardware_address: TABLET.into(), vlan: Some(HOME_VLAN) }],
+        default_vlan: None,
+    };
+    core.apply_radius(radius).await.expect("the RADIUS area converges");
+    assert_eq!(
+        bed.ask_radius(&management, INFRASTRUCTURE, TABLET, 3, SECRET).await,
+        Some(RadiusAnswer::Accepted { vlan: Some(HOME_VLAN) }),
+        "its RADIUS requests on the Infrastructure VLAN are answered"
+    );
+}
+
+#[tokio::test]
+async fn before_activate_a_trunk_carries_the_infrastructure_vlan_alone() {
+    let (bed, _core) = the_box(false).await;
+    let switch = bed.plug_vlan_switch(2, &[HOME_VLAN, INFRASTRUCTURE_VLAN]).await;
+    let management = bed.plug_dhcp_client_on_vlan(&switch, "management", SWITCH, INFRASTRUCTURE_VLAN).await;
+    let laptop = bed.plug_dhcp_client_on_vlan(&switch, "laptop", TABLET, HOME_VLAN).await;
+
+    let managements = address_of(&bed, &management).await;
+
+    assert!(in_subnet_of(&managements, INFRASTRUCTURE), "{managements}");
+    assert_eq!(bed.ask_for_address(&laptop).await, None, "no group VLAN is carried before Activate");
+}

@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 ///
 /// A device listed in one of `groups` gets its address from the rest of that group's subnet, as the
 /// networks area names it ([`crate::GroupNetwork`]), with the appliance's address there as its
-/// router and DNS server. Every other device (a switch or an access point, every device before
-/// Activate, the device the recovery admits, and one the core hasn't heard of yet) gets its address
-/// from the rest of the LAN subnet. A device listed in a group the networks area doesn't name is
-/// served from the LAN subnet too.
+/// router and DNS server: from Activate on, the household's devices; before Activate too, the
+/// switches and access points the owner trusted, in the Infrastructure network's group,
+/// `infrastructure`. Every other device (a switch or an access point nobody trusted yet, every
+/// device before Activate, the device the recovery admits, and one the core hasn't heard of yet)
+/// gets its address from the rest of the LAN subnet. A device listed in a group the networks area
+/// doesn't name is served from the LAN subnet too.
 ///
 /// **A device asking to keep an address it may no longer have is told no** at once (a DHCPNAK),
 /// so it asks again and gets one where it is served now: one from another group's subnet after it

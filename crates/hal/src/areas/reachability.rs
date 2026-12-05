@@ -11,9 +11,13 @@ use serde::{Deserialize, Serialize};
 /// its group, and is in `paused` too, so a resume changes nothing but `paused`.
 ///
 /// Before Activate the core lists the setup group, `setup`: captive, with management access, no
-/// internet, reaching no other group. Every device is in it but the one driving setup, and it is the
-/// default group. Nothing is black-holed then. From Activate on there is no setup group, and the
-/// default group is Untrusted.
+/// internet, reaching no other group. Every device is in it but the one driving setup and the trusted
+/// switches and access points, and it is the default group. Nothing is black-holed then. From
+/// Activate on there is no setup group, and the default group is Untrusted.
+///
+/// The core lists the Infrastructure network, `infrastructure`, before Activate too: the switches
+/// and access points the owner trusted, reaching no group, with the internet from Activate on, and
+/// no management access. Every group with management access reaches it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Reachability {
     // The access groups whose devices are routed, each with its devices and what they may reach.
