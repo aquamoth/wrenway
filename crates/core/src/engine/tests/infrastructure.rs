@@ -310,7 +310,8 @@ pub(super) async fn an_extender_on_the_wifi_of_an_access_point_nobody_trusted_wa
     engine.observed(super::wiring::heard(&[("02:00:00:00:00:16", 3), ("02:00:00:00:00:17", 3)])).await.unwrap();
 
     // Placed on the attic's Wi-Fi, though nobody trusted either.
-    let over_wifi = engine.links().unwrap().into_iter().find(|l| l.status.ends[1].item == extender.id).expect("its link");
+    let over_wifi =
+        engine.links().unwrap().into_iter().find(|l| l.status.ends[1].item == extender.id).expect("its link");
     assert_eq!(over_wifi.status.ends[0].item, attic.id);
     assert_eq!(over_wifi.status.source, crate::resources::LinkSource::WifiClient);
 
@@ -320,7 +321,10 @@ pub(super) async fn an_extender_on_the_wifi_of_an_access_point_nobody_trusted_wa
     };
     assert_eq!(
         (refusal.code(), refusal.message()),
-        ("behind_untrusted", "\"landing-extender\" is behind \"attic-ap\", which isn't trusted yet: trust \"attic-ap\" first.")
+        (
+            "behind_untrusted",
+            "\"landing-extender\" is behind \"attic-ap\", which isn't trusted yet: trust \"attic-ap\" first."
+        )
     );
     engine.update_infrastructure(&attic.id, &trust, None).await.unwrap();
     assert_eq!(engine.update_infrastructure(&extender.id, &trust, None).await.unwrap().spec.trusted, Some(true));

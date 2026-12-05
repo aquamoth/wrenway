@@ -1394,7 +1394,10 @@ mod tests {
     }
 
     /// The same, with `untrusted` found too, nobody having trusted them yet.
-    fn with_an_extender_partly_trusted(known: &[(InfrastructureId, &str)], untrusted: &[(InfrastructureId, &str)]) -> Wiring {
+    fn with_an_extender_partly_trusted(
+        known: &[(InfrastructureId, &str)],
+        untrusted: &[(InfrastructureId, &str)],
+    ) -> Wiring {
         let hall_reading = reading(
             8,
             &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (EXTENDER, 4), (PHONE, 4), (TABLET, 4), (LAPTOP, 5)],
