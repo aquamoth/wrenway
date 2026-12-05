@@ -39,7 +39,7 @@ The access group a device lands in when the appliance doesn't recognise it. A st
 _Avoid_: guest, quarantine, blocked
 
 **Forget**:
-What the owner does to a device, a switch or an access point the household no longer has: everything set for it goes, and the appliance lists it nowhere. It is a change like any other, so a rollback brings it back as it was. Should it be heard again, it is a new one, in Untrusted.
+What the owner does to a device, a switch or an access point the household no longer has: everything set for it goes, and the appliance lists it nowhere. Should it be heard again, it is a new one, in Untrusted. It is a change like any other, so a rollback to before it brings it back as it was, whether or not it was heard again since.
 _Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
 
 **Management access**:

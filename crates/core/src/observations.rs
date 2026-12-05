@@ -26,6 +26,10 @@ pub struct SeenDevice {
     pub first_seen: jiff::Timestamp,
     /// When the appliance last saw it, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
+    /// How many times it was heard again once someone forgot it (#165): each time, it is a new device
+    /// under the same id, and what was set for it before is a rollback's to bring back
+    /// ([`crate::state::State::forgotten_devices`]). 0 for one never forgotten and heard again.
+    pub generation: u32,
 }
 
 /// A switch or an access point a scan found, by its hardware address.
@@ -54,6 +58,9 @@ pub struct SeenInfrastructure {
     /// had never asked the appliance's RADIUS server, by the HAL's clock: the evidence that it doesn't
     /// put devices on their group's VLAN (`no_group_vlan`). `None` while none has.
     pub connected_unasked: Option<jiff::Timestamp>,
+    /// How many times it was heard or found again once someone forgot it, as
+    /// [`SeenDevice::generation`] counts a device's.
+    pub generation: u32,
 }
 
 impl SeenDevice {

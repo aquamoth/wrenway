@@ -1,7 +1,8 @@
 // Forgetting a device, a switch or an access point at phone width (#163): Forget in its sheet asks
 // again in place, and then it is gone from every list, the scheme included, with its links; History
 // lists it, and Roll back brings it back with its name and group. One online when it is forgotten
-// comes back at once as a new one, in Untrusted. Nobody forgets the device they are using.
+// comes back at once as a new one, in Untrusted, and Roll back to before the Forget brings it back as
+// it was all the same (#165). Nobody forgets the device they are using.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -56,7 +57,7 @@ test('Forget in a device’s sheet asks again, then the device is gone everywher
   await expect.poll(() => groupOf(testbed, TABLET)).toBe('home')
 })
 
-test('a device online when it is forgotten comes back at once as a new one, in Untrusted, and the device in use can’t be forgotten', async ({ testbed }) => {
+test('a device online when it is forgotten comes back at once as a new one, in Untrusted, Roll back brings it back as it was, and the device in use can’t be forgotten', async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
@@ -81,6 +82,20 @@ test('a device online when it is forgotten comes back at once as a new one, in U
   await expect(sheet).toBeHidden()
   await expect(row(page, /laptop/)).toContainText('Untrusted')
   await expect.poll(() => groupOf(testbed, LAPTOP)).toBe('untrusted')
+
+  // Roll back to before the Forget, and it is the laptop in Home again, once (#165).
+  await onTab(page, 'Home', 'Home')
+  await page.getByRole('main').getByRole('button', { name: 'History' }).click()
+  const rows = page.getByRole('dialog', { name: 'History' }).getByRole('listitem')
+  await expect(rows.first()).toHaveText(/Forgot device "laptop"/)
+  await rows.nth(1).getByRole('button').click()
+  await page.getByRole('dialog', { name: /^Revision \d+$/ }).getByRole('button', { name: /^Roll back to revision \d+$/ }).click()
+  await expect(rows.first()).toHaveText(/Rolled back to revision/)
+  await page.keyboard.press('Escape')
+  await onTab(page, 'Devices', 'Devices')
+  await expect(row(page, /laptop/)).toHaveCount(1)
+  await expect(row(page, /laptop/)).toContainText('Home')
+  await expect.poll(() => groupOf(testbed, LAPTOP)).toBe('home')
 })
 
 test('Forget in a switch’s sheet takes it off the scheme with its links', async ({ testbed }) => {

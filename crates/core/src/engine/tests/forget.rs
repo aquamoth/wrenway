@@ -17,7 +17,7 @@ pub(super) async fn a_forgotten_device_has_nothing_set_for_it_and_its_observatio
 
     let state = engine.store().state().unwrap();
     assert_eq!(state.devices.get(&tablet), None);
-    assert_eq!(state.forgotten_devices, [tablet.clone()].into());
+    assert_eq!(state.forgotten_devices, [(tablet.clone(), 0)].into());
     assert!(engine.store().seen_device(&tablet).unwrap().is_some(), "kept, for a rollback");
     assert_eq!(engine.devices().unwrap(), vec![]);
     assert!(matches!(engine.device(&tablet), Err(Error::Refused(r)) if r.code() == "no_such_device"));
@@ -28,20 +28,61 @@ pub(super) async fn a_forgotten_device_has_nothing_set_for_it_and_its_observatio
 }
 
 #[tokio::test]
-pub(super) async fn a_forgotten_device_heard_again_is_new_and_a_rollback_then_brings_back_nothing_more() {
+pub(super) async fn a_forgotten_device_heard_again_is_new_under_its_id_and_a_rollback_to_before_brings_it_back_as_it_was()
+ {
     let (engine, _mock, tablet) = activated_with_a_tablet().await;
     engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
-    engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
-
+    engine.update_device(&tablet, &to_home(), root_on_the_web(), None).await.unwrap();
+    let before = engine.revisions().unwrap().last().unwrap().id;
     engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
 
+    // Online, it is heard again at once: new, with nothing set for it, under the id it had.
+    engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
+
     let [again] = &engine.devices().unwrap()[..] else { panic!("one device") };
-    assert_ne!(again.id, tablet);
+    assert_eq!(again.id, tablet);
     assert_eq!(again.spec, DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false });
-    assert_eq!(engine.store().seen_device(&tablet).unwrap(), None, "what was observed of the old one is dropped");
-    // The old one's name comes back to nothing listed: the device is the new one from now on.
-    engine.roll_back(RevisionId(2), root_on_the_web(), None).await.unwrap();
-    assert_eq!(engine.devices().unwrap(), std::slice::from_ref(again));
+    engine.roll_back(before, root_on_the_web(), None).await.unwrap();
+    let [back] = &engine.devices().unwrap()[..] else { panic!("one device, no duplicate") };
+    assert_eq!(back.id, tablet);
+    assert_eq!(back.spec, DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false });
+}
+
+#[tokio::test]
+pub(super) async fn a_trusted_switch_forgotten_online_comes_back_untrusted_and_a_rollback_to_before_trusts_it_again() {
+    let (engine, _mock, switch) = with_a_switch().await;
+    engine.check(&switch.id).await.unwrap();
+    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root_on_the_web()).await.unwrap();
+    engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
+
+    engine.forget_infrastructure(&switch.id, root_on_the_web()).await.unwrap();
+
+    let [again] = &scanned(&engine)[..] else { panic!("one switch") };
+    assert_eq!((&again.id, again.spec.trusted), (&switch.id, Some(false)), "new, under the id it had");
+    engine.roll_back(RevisionId(1), root_on_the_web(), None).await.unwrap();
+    let [back] = &scanned(&engine)[..] else { panic!("one switch, no duplicate") };
+    assert_eq!((&back.id, back.spec.trusted), (&switch.id, Some(true)));
+}
+
+#[tokio::test]
+pub(super) async fn a_device_forgotten_again_once_it_was_heard_again_is_forgotten_and_heard_again_new() {
+    let (engine, _mock, tablet) = activated_with_a_tablet().await;
+    engine.update_device(&tablet, &to_home(), root_on_the_web(), None).await.unwrap();
+    engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
+    engine.observed(presence("02:00:00:00:00:01", true)).await.unwrap();
+    engine.observed(presence("02:00:00:00:00:01", false)).await.unwrap();
+    engine.update_device(&tablet, &to_home(), root_on_the_web(), None).await.unwrap();
+
+    // Set up again, and forgotten again: it is a change, and it is gone until it is heard again.
+    engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
+
+    assert_eq!(engine.devices().unwrap(), vec![]);
+    assert_eq!(summaries(&engine).last().unwrap(), "Forgot device \"tablet\"");
+    engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    let [again] = &engine.devices().unwrap()[..] else { panic!("one device") };
+    assert_eq!((&again.id, &again.spec.group), (&tablet, &GroupId::untrusted()));
 }
 
 #[tokio::test]

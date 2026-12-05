@@ -61,6 +61,7 @@ mod tests {
             hostname: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
@@ -147,6 +148,7 @@ mod tests {
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
             radius_asked: None,
             connected_unasked: None,
         };

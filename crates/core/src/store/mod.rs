@@ -155,8 +155,8 @@ pub trait Store: Send {
     /// left as it is, since its lease says more than a scan. Answers the device, and whether it is
     /// new.
     fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError>;
-    /// Records device `id` as a new device, heard again at `at` once someone forgot it: what was
-    /// observed of it is dropped, and a new device, under an id of its own, is first seen then, with its
+    /// Records device `id` as a new device, heard again at `at` once someone forgot it (#165): under
+    /// the same id, the next generation of it ([`SeenDevice::generation`]) is first seen then, with its
     /// hardware addresses and its latest lease. Answers the new device.
     fn record_device_anew(&mut self, id: &DeviceId, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
 
@@ -175,8 +175,8 @@ pub trait Store: Send {
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError>;
     /// Records switch or access point `id` as a new one, heard or found again at `at` once someone
-    /// forgot it, as [`Store::record_device_anew`] records a device: a new item, under an id of its own,
-    /// with its hardware address, kind, address, name and model, first found then.
+    /// forgot it, as [`Store::record_device_anew`] records a device: the next generation of it, under
+    /// the same id, with all it last answered, first found then.
     fn record_infrastructure_anew(
         &mut self,
         id: &InfrastructureId,

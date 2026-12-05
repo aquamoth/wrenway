@@ -114,6 +114,7 @@ mod tests {
             last_seen: at,
             radius_asked: None,
             connected_unasked: None,
+            generation: 0,
         }
     }
 
