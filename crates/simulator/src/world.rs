@@ -1062,7 +1062,10 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
                     ..running(port, true)
                 };
             }
-            let here = plugged(Some(port));
+            // A port `speed --on` took the link of (disabled by hand) carries nothing: it learns
+            // nobody, and hears no LLDP neighbour.
+            let down = inner.item_speeds.get(&(me.to_string(), port)).is_some_and(|set| set.speed_mbps.is_none());
+            let here: Vec<&String> = if down { Vec::new() } else { plugged(Some(port)) };
             let child = here.iter().filter_map(|a| answering_at(a)).find(|a| lldp(a));
             wrenway_snmp::Port {
                 learned: behind_them(&here),

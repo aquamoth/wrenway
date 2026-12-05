@@ -476,6 +476,37 @@ impl Tree {
             })
             .collect();
 
+        // What one in the Black hole tells is as it was when it went in (#180); what the others tell
+        // is read now, and the freshest observation wins (#181). `placing(q, c)`: where one read now,
+        // `q`, places `c` away from the box: the port it learned `c` on, or its LLDP neighbour is on,
+        // or its Wi-Fi's, that isn't its uplink (`Some(None)` where it can't tell the port).
+        let holed = |id: &InfrastructureId| facts.black_holed.iter().any(|(h, _)| h == id);
+        let placing = |q: &InfrastructureId, c: &InfrastructureId| -> Option<Option<u32>> {
+            let reading = reading(q)?;
+            let (c, uplink) = (address(c), uplinks.get(q).copied());
+            let learned = reading.learned.iter().find(|l| l.hardware_address == c).map(|l| l.port);
+            let lldp = reading.neighbours.iter().find(|n| n.chassis.as_deref() == Some(c.as_str())).map(|n| n.port);
+            if let Some(port) = learned.or(lldp).filter(|p| Some(*p) != uplink) {
+                return Some(Some(port));
+            }
+            reading.stations.iter().any(|s| s.hardware_address == c).then_some(None)
+        };
+        let live = || members.iter().map(|(id, _)| id).filter(|id| !holed(id));
+        // One in the Black hole that one read now places: where it told it hung is out of date.
+        let read_now: BTreeSet<&InfrastructureId> = members
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| holed(id) && live().any(|q| placing(q, id).is_some()))
+            .collect();
+        // What `p`, in the Black hole, told of `c` behind it is out of date when one read now places
+        // `c` elsewhere than towards `p`.
+        let stale = |p: &InfrastructureId, c: &InfrastructureId| {
+            holed(p)
+                && live().filter(|q| *q != c).any(|q| match placing(q, c) {
+                    Some(at) => placing(q, p) != Some(at),
+                    None => false,
+                })
+        };
         let mut edges: Vec<Edge> = Vec::new();
         let joined = |edges: &[Edge], a: &InfrastructureId, b: &InfrastructureId| {
             edges.iter().any(|e| (e.ends[0].0 == *a && e.ends[1].0 == *b) || (e.ends[0].0 == *b && e.ends[1].0 == *a))
@@ -487,7 +518,7 @@ impl Tree {
             let Some(reading) = reading(id) else { continue };
             for station in &reading.stations {
                 let Some(other) = member_at(&station.hardware_address) else { continue };
-                if other == id || over_wifi.contains(other) || joined(&edges, id, other) {
+                if other == id || over_wifi.contains(other) || joined(&edges, id, other) || stale(id, other) {
                     continue;
                 }
                 over_wifi.insert(other.clone());
@@ -500,10 +531,13 @@ impl Tree {
         }
         // LLDP: each neighbour that is another of them.
         for (id, _) in members {
+            if read_now.contains(id) {
+                continue;
+            }
             let Some(reading) = reading(id) else { continue };
             for neighbour in &reading.neighbours {
                 let Some(other) = neighbour.chassis.as_deref().and_then(member_at) else { continue };
-                if other == id || joined(&edges, id, other) {
+                if other == id || joined(&edges, id, other) || stale(id, other) {
                     continue;
                 }
                 let mine = address(id);
@@ -528,7 +562,7 @@ impl Tree {
             let child_address = child_address.to_ascii_lowercase();
             let parent = members
                 .iter()
-                .filter(|(id, _)| id != child)
+                .filter(|(id, _)| id != child && !stale(id, child))
                 .filter_map(|(id, _)| {
                     let reading = reading(id)?;
                     let uplink = *uplinks.get(id)?;
@@ -683,12 +717,27 @@ impl Tree {
                 continue;
             }
             let wanted = addresses(someone);
-            // On the Wi-Fi of an access point that lists it, nearest the box first where several do;
-            // one in the Black hole, which tells of when it went in (#180), only where none other does.
             let held = |id: &InfrastructureId| facts.black_holed.iter().any(|(h, _)| h == id);
+            let points = self.reached.iter().enumerate().filter_map(|(order, (id, depth))| {
+                let reading = reading_of(facts, id)?;
+                let on = wanted.iter().find_map(|a| reading.learned.iter().find(|l| l.hardware_address == *a))?.port;
+                // An extender's way up is its radio, by its forwarding table.
+                let up = self.up_port(id).or_else(|| self.uplinks.get(id).copied());
+                (Some(on) != up).then_some((*depth, order, id, on))
+            });
+            // What one in the Black hole learned is as it was when it went in (#180): it places
+            // someone only where what is read now leads that way, or tells nothing. The freshest
+            // observation wins (#181).
+            let (live, holed): (Vec<_>, Vec<_>) = points.partition(|(_, _, id, _)| !held(id));
+            let live = live.into_iter().max_by_key(|(depth, ..)| *depth);
+            let holed = holed.into_iter().max_by_key(|(depth, ..)| *depth);
+            let still_there = |to: &InfrastructureId| live.is_none_or(|live| self.leads_to(facts, live.2, live.3, to));
+            // On the Wi-Fi of an access point that lists it, nearest the box first where several do;
+            // one in the Black hole, which tells of when it went in, only where none other does and
+            // what is read now doesn't place it elsewhere.
             let reached =
                 self.reached.iter().filter(|(id, _)| !held(id)).chain(self.reached.iter().filter(|(id, _)| held(id)));
-            let station = reached.clone().find_map(|(id, _)| {
+            let station = reached.clone().filter(|(id, _)| !held(id) || still_there(id)).find_map(|(id, _)| {
                 let stations = &reading_of(facts, id)?.stations;
                 let station = wanted.iter().find_map(|a| stations.iter().find(|s| s.hardware_address == *a))?;
                 Some((id, station.signal_dbm))
@@ -703,20 +752,8 @@ impl Tree {
                 wiring.attachments.insert(device.clone(), attachment);
                 continue;
             }
-            let points = self.reached.iter().enumerate().filter_map(|(order, (id, depth))| {
-                let reading = reading_of(facts, id)?;
-                let on = wanted.iter().find_map(|a| reading.learned.iter().find(|l| l.hardware_address == *a))?.port;
-                // An extender's way up is its radio, by its forwarding table.
-                let up = self.up_port(id).or_else(|| self.uplinks.get(id).copied());
-                (Some(on) != up).then_some((*depth, order, id, on))
-            });
-            // What one in the Black hole learned is as it was when it went in (#180): it places
-            // someone only where what is read now leads that way, or tells nothing.
-            let (live, holed): (Vec<_>, Vec<_>) = points.partition(|(_, _, id, _)| !held(id));
-            let live = live.into_iter().max_by_key(|(depth, ..)| *depth);
-            let holed = holed.into_iter().max_by_key(|(depth, ..)| *depth);
             let point = match (live, holed) {
-                (Some(live), Some(holed)) if self.leads_to(facts, live.2, live.3, holed.2) => Some(holed),
+                (Some(_), Some(holed)) if still_there(holed.2) => Some(holed),
                 (Some(live), _) => Some(live),
                 (None, holed) => holed,
             };
@@ -872,6 +909,23 @@ fn cut_off(facts: &Facts, wiring: &Wiring) -> CutOff {
         };
         cut.through.push(Through { on: near.clone(), to: id.clone(), open });
     }
+    // The freshest observation wins (#181): an address the box last heard on a port none of them
+    // hangs off is somewhere else now, whatever a switch read before says it learned.
+    let box_port = |id: &InfrastructureId| {
+        let mut at = id;
+        for _ in 0..=wiring.links.len() {
+            let near = &up(at)?.ends[0];
+            if near.item == appliance() {
+                return near.port;
+            }
+            at = &near.item;
+        }
+        None
+    };
+    let theirs: BTreeSet<u32> = facts.black_holed.iter().filter_map(|(id, _)| box_port(id)).collect();
+    let elsewhere: BTreeSet<String> =
+        facts.heard.iter().filter(|h| !theirs.contains(&h.port)).map(|h| lower(&h.hardware_address)).collect();
+    cut.addresses.retain(|a| !elsewhere.contains(a));
     cut.ports.sort_unstable();
     cut.ports.dedup();
     cut
@@ -1802,8 +1856,21 @@ mod tests {
         holed: &[(InfrastructureId, &str)],
         readings: &Readings,
     ) -> Wiring {
+        let heard: Vec<(&str, u32)> = heard.iter().map(|a| (*a, 3)).collect();
+        in_the_black_hole(&heard, devices, known, untrusted, holed, readings)
+    }
+
+    /// The same, with each of `heard` heard on the box's port it says.
+    fn in_the_black_hole(
+        heard: &[(&str, u32)],
+        devices: &[SeenDevice],
+        known: &[(InfrastructureId, &str)],
+        untrusted: &[(InfrastructureId, &str)],
+        holed: &[(InfrastructureId, &str)],
+        readings: &Readings,
+    ) -> Wiring {
         let heard: Vec<HeardAddress> =
-            heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 }).collect();
+            heard.iter().map(|(a, port)| HeardAddress { hardware_address: a.to_string(), port: *port }).collect();
         let owned = |items: &[(InfrastructureId, &str)]| -> Vec<(InfrastructureId, String)> {
             items.iter().map(|(id, a)| (id.clone(), a.to_string())).collect()
         };
@@ -2009,5 +2076,157 @@ mod tests {
         assert_eq!(wiring.cut_off.ports, [3]);
         assert_eq!(wiring.cut_off.through, []);
         assert_eq!(wiring.cut_off.items, BTreeSet::from([hall(), attic()]));
+    }
+
+    // ---- one place on the map, the freshest observation first (#181) ----
+
+    /// The attic access point in the Black hole, held where it was, on the reported hall switch's port
+    /// 4, the hall switch on the box's port 3 and read before anything moved: it learned the access
+    /// point and the phone on its port 4. Each of `heard` is where the box heard it last.
+    fn attic_held_on_the_hall_switch(heard: &[(&str, u32)], attic_reading: ItemReading) -> Wiring {
+        let before = attic_in_the_black_hole("reported", &[(ATTIC_AP, 4), (PHONE, 4)], None);
+        let mut readings: Readings = [
+            (hall(), reading(8, &[(THE_APPLIANCE, 8), (TABLET, 8), (LAPTOP, 8), (ATTIC_AP, 4), (PHONE, 4)], &[])),
+            (attic(), attic_reading),
+        ]
+        .into_iter()
+        .collect();
+        readings.held.insert(attic(), link(&before, "1:4").clone());
+        in_the_black_hole(
+            heard,
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH)],
+            &[],
+            &[(attic(), ATTIC_AP)],
+            &readings,
+        )
+    }
+
+    fn the_attics_reading() -> ItemReading {
+        reading(2, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[])
+    }
+
+    #[test]
+    fn a_device_from_behind_one_in_the_black_hole_heard_on_another_box_port_is_there_and_no_longer_cut_off() {
+        // The phone turns up on the box's port 2, before the hall switch is read again.
+        let wiring =
+            attic_held_on_the_hall_switch(&[(HALL_SWITCH, 3), (ATTIC_AP, 3), (PHONE, 2)], the_attics_reading());
+
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, on_the_box(2));
+        assert!(wiring.cut_off.devices.is_empty());
+        assert!(!wiring.cut_off.addresses.contains(PHONE), "the box heard it on port 2 since: {:?}", wiring.cut_off);
+        assert!(wiring.cut_off.addresses.contains(ATTIC_AP));
+    }
+
+    #[test]
+    fn one_in_the_black_hole_heard_on_another_box_port_hangs_there_once_not_where_it_was_held() {
+        // The access point, with the phone behind it, is plugged into the box's port 4.
+        let wiring =
+            attic_held_on_the_hall_switch(&[(HALL_SWITCH, 3), (ATTIC_AP, 4), (PHONE, 4)], the_attics_reading());
+
+        let to_attic: Vec<&Link> = wiring.links.iter().filter(|l| l.ends[1].item == attic()).collect();
+        assert_eq!(to_attic.len(), 1, "one link to it: {to_attic:?}");
+        assert_eq!(to_attic[0].ends[0], on_the_box(4));
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&attic(), Some(2)));
+        assert_eq!(wiring.cut_off.ports, [4]);
+        assert_eq!(wiring.cut_off.through, [], "the hall switch no longer leads to it");
+        assert!(item_port(&wiring, &hall(), 4).link.is_none(), "nothing hangs off the hall switch's port 4");
+    }
+
+    #[test]
+    fn a_wifi_client_of_one_in_the_black_hole_heard_on_another_switch_port_is_there() {
+        use crate::readings::{ReadPort, Station};
+        // As the access point read before it went in: the phone on its Wi-Fi.
+        let mut attic_reading = reading(1, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[]);
+        attic_reading.ports.push(ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true });
+        attic_reading.stations = vec![Station { hardware_address: PHONE.into(), signal_dbm: -50 }];
+        let before = attic_in_the_black_hole("reported", &[(ATTIC_AP, 4), (PHONE, 4)], None);
+        let mut readings: Readings = [
+            // Read since: the phone on the hall switch's port 6.
+            (hall(), reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 6)], &[])),
+            (attic(), attic_reading),
+        ]
+        .into_iter()
+        .collect();
+        readings.held.insert(attic(), link(&before, "1:4").clone());
+        let wiring = in_the_black_hole_behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH)],
+            &[],
+            &[(attic(), ATTIC_AP)],
+            &readings,
+        );
+
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&hall(), Some(6)));
+        assert!(wiring.cut_off.devices.is_empty());
+    }
+
+    #[test]
+    fn one_in_the_black_hole_plugged_into_another_switch_hangs_there_once_whatever_it_told_before() {
+        // The access point told over LLDP, before it went in, that it hung off the hall switch's port
+        // 4. It is plugged into the desk switch's port 3 since, the desk switch on the hall switch's
+        // port 2, and both read since.
+        let hall_learned = [(THE_APPLIANCE, 8), (TABLET, 8), (LAPTOP, 8), (DESK_SWITCH, 2), (ATTIC_AP, 2), (PHONE, 2)];
+        let desk_learned = [(THE_APPLIANCE, 1), (TABLET, 1), (LAPTOP, 1), (ATTIC_AP, 3), (PHONE, 3)];
+        let mut readings: Readings = [
+            (hall(), reading(8, &hall_learned, &[(2, DESK_SWITCH, 1)])),
+            (desk(), reading(4, &desk_learned, &[(1, HALL_SWITCH, 2), (3, ATTIC_AP, 1)])),
+            (attic(), reading(2, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[(1, HALL_SWITCH, 4)])),
+        ]
+        .into_iter()
+        .collect();
+        let held = Link {
+            ends: [at(&hall(), Some(4)), at(&attic(), Some(1))],
+            source: LinkSource::Lldp,
+            speed_mbps: Some(1000),
+            both_can_mbps: None,
+            signal_dbm: None,
+        };
+        readings.held.insert(attic(), held);
+        let wiring = in_the_black_hole_behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)],
+            &[],
+            &[(attic(), ATTIC_AP)],
+            &readings,
+        );
+
+        let to_attic: Vec<&Link> = wiring.links.iter().filter(|l| l.ends[1].item == attic()).collect();
+        assert_eq!(to_attic.len(), 1, "one link to it: {to_attic:?}");
+        assert_eq!(to_attic[0].ends, [at(&desk(), Some(3)), at(&attic(), Some(1))]);
+        assert_eq!(item_port(&wiring, &hall(), 4).link, None);
+        assert_eq!(wiring.cut_off.through, [Through { on: at(&desk(), Some(3)), to: attic(), open: true }]);
+    }
+
+    #[test]
+    fn a_switch_from_behind_one_in_the_black_hole_plugged_in_elsewhere_hangs_there_once() {
+        // The desk switch was on the attic access point's port 2 when the access point went in, the
+        // phone on its port 3. It is plugged into the hall switch's port 6 since, and read since.
+        let hall_learned = [(THE_APPLIANCE, 8), (TABLET, 8), (LAPTOP, 8), (ATTIC_AP, 4), (DESK_SWITCH, 6), (PHONE, 6)];
+        let desk_learned = [(THE_APPLIANCE, 1), (TABLET, 1), (LAPTOP, 1), (ATTIC_AP, 1), (PHONE, 3)];
+        let readings: Readings = [
+            (hall(), reading(8, &hall_learned, &[])),
+            (desk(), reading(4, &desk_learned, &[])),
+            (attic(), reading(2, &[(THE_APPLIANCE, 1), (DESK_SWITCH, 2), (PHONE, 2)], &[(2, DESK_SWITCH, 1)])),
+        ]
+        .into_iter()
+        .collect();
+        let wiring = in_the_black_hole_behind_port_3(
+            &[HALL_SWITCH, DESK_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH), (desk(), DESK_SWITCH)],
+            &[],
+            &[(attic(), ATTIC_AP)],
+            &readings,
+        );
+
+        let to_desk: Vec<&Link> = wiring.links.iter().filter(|l| l.ends[1].item == desk()).collect();
+        assert_eq!(to_desk.len(), 1, "one link to it: {to_desk:?}");
+        assert_eq!(to_desk[0].ends[0], at(&hall(), Some(6)));
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&desk(), Some(3)));
+        assert_eq!(wiring.cut_off.items, BTreeSet::from([attic()]));
+        assert!(!wiring.cut_off.addresses.contains(PHONE) && !wiring.cut_off.addresses.contains(DESK_SWITCH));
     }
 }
