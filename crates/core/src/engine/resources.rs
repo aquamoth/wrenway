@@ -18,8 +18,8 @@ impl Engine {
         let store = self.store();
         let seen = store.seen_device_at(&address.to_canonical().to_string())?;
         // A forgotten device is nobody.
-        let forgotten = store.state()?.forgotten_devices;
-        Ok(seen.map(|d| d.id).filter(|id| !forgotten.contains(id)))
+        let state = store.state()?;
+        Ok(seen.filter(|seen| !derive::forgot_device(&state, seen)).map(|seen| seen.id))
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<Device, Error> {
@@ -82,7 +82,7 @@ impl Engine {
     pub(super) fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
         let (seen, devices, infrastructure) = {
             let store = self.store();
-            let seen = store.seen_device(id)?.filter(|_| !state.forgotten_devices.contains(id));
+            let seen = store.seen_device(id)?.filter(|seen| !derive::forgot_device(state, seen));
             (seen.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
@@ -292,8 +292,8 @@ impl Engine {
         }
         let seen = {
             let store = self.store();
-            let forgotten = store.state()?.forgotten_infrastructure;
-            store.seen_infrastructure_item(id)?.filter(|_| !forgotten.contains(id))
+            let state = store.state()?;
+            store.seen_infrastructure_item(id)?.filter(|seen| !derive::forgot_infrastructure(&state, seen))
         };
         let seen = seen.ok_or_else(|| no_infrastructure(id))?;
         let passed = match (&self.scanner, seen.ip_address.parse()) {

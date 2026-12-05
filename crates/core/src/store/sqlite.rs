@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0007_radius_asked.sql"),
     include_str!("migrations/0008_no_owner_set_links.sql"),
     include_str!("migrations/0009_connected_unasked.sql"),
+    include_str!("migrations/0010_heard_again_after_forget.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -80,8 +81,9 @@ impl SqliteStore {
     /// The device the store keeps as `id`, as it recorded it: one whose hardware address is a switch's
     /// or an access point's too.
     fn recorded_device(&self, id: i64) -> Result<SeenDevice, StoreError> {
-        let sql = "SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices WHERE id = ?1";
-        let row = self.db.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        let sql = "SELECT id, ip_address, hostname, first_seen, last_seen, generation FROM seen_devices WHERE id = ?1";
+        let row =
+            self.db.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
         self.seen_device_from(row)
     }
 
@@ -90,7 +92,7 @@ impl SqliteStore {
     /// access point's (see [`Store::seen_devices`]).
     fn select_seen_devices(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
         let sql = format!(
-            "SELECT id, ip_address, hostname, first_seen, last_seen FROM seen_devices
+            "SELECT id, ip_address, hostname, first_seen, last_seen, generation FROM seen_devices
              WHERE id NOT IN (
                  SELECT device_id FROM seen_hardware_addresses
                  WHERE hardware_address IN (SELECT hardware_address FROM seen_infrastructure)
@@ -100,7 +102,7 @@ impl SqliteStore {
         );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
-            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         rows.into_iter().map(|row| self.seen_device_from(row)).collect()
@@ -113,7 +115,7 @@ impl SqliteStore {
         params: impl rusqlite::Params,
     ) -> Result<Vec<SeenInfrastructure>, StoreError> {
         let sql = format!(
-            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked FROM seen_infrastructure {tail}"
+            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked, generation FROM seen_infrastructure {tail}"
         );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
@@ -129,6 +131,7 @@ impl SqliteStore {
                     r.get::<_, String>(7)?,
                     r.get::<_, Option<String>>(8)?,
                     r.get::<_, Option<String>>(9)?,
+                    r.get::<_, u32>(10)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -145,6 +148,7 @@ impl SqliteStore {
                     last_seen,
                     radius_asked,
                     connected_unasked,
+                    generation,
                 )| {
                     Ok(SeenInfrastructure {
                         id: InfrastructureId(id.to_string()),
@@ -158,6 +162,7 @@ impl SqliteStore {
                         last_seen: timestamp(&last_seen)?,
                         radius_asked: radius_asked.as_deref().map(timestamp).transpose()?,
                         connected_unasked: connected_unasked.as_deref().map(timestamp).transpose()?,
+                        generation,
                     })
                 },
             )
@@ -202,7 +207,14 @@ impl SqliteStore {
 
     fn seen_device_from(
         &self,
-        (id, ip_address, hostname, first_seen, last_seen): (i64, Option<String>, Option<String>, String, String),
+        (id, ip_address, hostname, first_seen, last_seen, generation): (
+            i64,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            u32,
+        ),
     ) -> Result<SeenDevice, StoreError> {
         let mut addresses = self.db.prepare_cached(
             "SELECT hardware_address FROM seen_hardware_addresses WHERE device_id = ?1 ORDER BY rowid",
@@ -215,6 +227,7 @@ impl SqliteStore {
             hostname,
             first_seen: timestamp(&first_seen)?,
             last_seen: timestamp(&last_seen)?,
+            generation,
         })
     }
 }
@@ -479,23 +492,15 @@ impl Store for SqliteStore {
     }
 
     fn record_device_anew(&mut self, id: &DeviceId, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
-        let old = id.0.parse::<i64>().map_err(|_| StoreError(format!("no device {id} to record anew")))?;
-        let tx = self.db.transaction()?;
-        let (ip_address, hostname): (Option<String>, Option<String>) =
-            tx.query_row("SELECT ip_address, hostname FROM seen_devices WHERE id = ?1", [old], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
-        let at = at.to_string();
-        tx.execute(
-            "INSERT INTO seen_devices (ip_address, hostname, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
-            params![ip_address, hostname, at],
+        let row = id.0.parse::<i64>().map_err(|_| StoreError(format!("no device {id} to record anew")))?;
+        let changed = self.db.execute(
+            "UPDATE seen_devices SET generation = generation + 1, first_seen = ?2, last_seen = ?2 WHERE id = ?1",
+            params![row, at.to_string()],
         )?;
-        let new = tx.last_insert_rowid();
-        // Its hardware addresses, in the order it used them, are the new device's.
-        tx.execute("UPDATE seen_hardware_addresses SET device_id = ?2 WHERE device_id = ?1", params![old, new])?;
-        tx.execute("DELETE FROM seen_devices WHERE id = ?1", [old])?;
-        tx.commit()?;
-        self.recorded_device(new)
+        if changed == 0 {
+            return Err(StoreError(format!("no device {id} to record anew")));
+        }
+        self.recorded_device(row)
     }
 
     fn record_infrastructure_anew(
@@ -503,23 +508,15 @@ impl Store for SqliteStore {
         id: &InfrastructureId,
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError> {
-        let old = id.0.parse::<i64>().map_err(|_| StoreError(format!("no item {id} to record anew")))?;
-        let tx = self.db.transaction()?;
-        let sql = "SELECT hardware_address, kind, ip_address, name, model FROM seen_infrastructure WHERE id = ?1";
-        let (address, kind, ip_address, name, model): (String, String, String, Option<String>, Option<String>) =
-            tx.query_row(sql, [old], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
-        // Its hardware address is unique: the old row goes before the new one comes.
-        tx.execute("DELETE FROM seen_infrastructure WHERE id = ?1", [old])?;
-        tx.execute(
-            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![address, kind, ip_address, name, model, at.to_string()],
+        let row = id.0.parse::<i64>().map_err(|_| StoreError(format!("no item {id} to record anew")))?;
+        self.db.execute(
+            "UPDATE seen_infrastructure SET generation = generation + 1, first_seen = ?2, last_seen = ?2 WHERE id = ?1",
+            params![row, at.to_string()],
         )?;
-        tx.commit()?;
-        self.select_infrastructure("WHERE hardware_address = ?1", [&address])?
+        self.select_infrastructure("WHERE id = ?1", [row])?
             .into_iter()
             .next()
-            .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
+            .ok_or_else(|| StoreError(format!("no item {id} to record anew")))
     }
 
     fn seen_infrastructure(&self) -> Result<Vec<SeenInfrastructure>, StoreError> {

@@ -111,6 +111,7 @@ fn a_lease_for_a_new_hardware_address_is_a_new_device_first_seen_then() {
             hostname: Some("tablet".into()),
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
+            generation: 0,
         }
     );
     assert_eq!(store.seen_devices().unwrap(), vec![seen.clone()]);
@@ -212,6 +213,7 @@ fn a_device_a_scan_found_is_a_new_device_at_the_address_it_was_found_at() {
             hostname: Some("printer".into()),
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
+            generation: 0,
         }
     );
     assert_eq!(store.seen_devices().unwrap(), vec![seen]);
@@ -256,6 +258,7 @@ fn a_switch_a_scan_found_is_kept_and_found_again_with_what_it_answered_now() {
             model: Some("Example GS-8".into()),
             first_seen: at("2030-01-01T10:00:00Z"),
             last_seen: at("2030-01-01T10:00:00Z"),
+            generation: 0,
             radius_asked: None,
             connected_unasked: None,
         }
@@ -289,7 +292,7 @@ fn a_switch_a_scan_found_is_kept_and_found_again_with_what_it_answered_now() {
 }
 
 #[test]
-fn a_device_recorded_anew_is_a_new_device_with_its_hardware_addresses_and_its_latest_lease() {
+fn a_device_recorded_anew_is_its_next_generation_under_its_id_with_its_hardware_addresses_and_latest_lease() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let old = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.10", Some("tablet")), at("2030-01-01T10:00:00Z"));
     let old = old.unwrap();
@@ -298,25 +301,26 @@ fn a_device_recorded_anew_is_a_new_device_with_its_hardware_addresses_and_its_la
 
     let new = store.record_device_anew(&old.id, at("2030-01-02T10:00:00Z")).unwrap();
 
-    assert_ne!(new.id, old.id);
     assert_eq!(
         new,
         SeenDevice {
-            id: new.id.clone(),
             first_seen: at("2030-01-02T10:00:00Z"),
             last_seen: at("2030-01-02T10:00:00Z"),
+            generation: 1,
             ..old.clone()
         }
     );
-    assert_eq!(store.seen_device(&old.id).unwrap(), None, "what was observed of the old one is dropped");
-    assert_eq!(store.seen_devices().unwrap(), vec![laptop, new.clone()]);
-    // Its next lease is the new device's.
+    assert_eq!(store.seen_devices().unwrap(), vec![new.clone(), laptop], "one device for its hardware address");
+    // Its next lease is the same generation's.
     let again = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.12", None), at("2030-01-02T11:00:00Z"));
-    assert_eq!(again.unwrap().id, new.id);
+    let again = again.unwrap();
+    assert_eq!((again.id, again.generation), (old.id.clone(), 1));
+    assert_eq!(store.record_device_anew(&old.id, at("2030-01-03T10:00:00Z")).unwrap().generation, 2);
+    assert!(store.record_device_anew(&DeviceId("9".into()), at("2030-01-03T10:00:00Z")).is_err());
 }
 
 #[test]
-fn a_switch_recorded_anew_is_a_new_one_with_what_it_last_answered() {
+fn a_switch_recorded_anew_is_its_next_generation_under_its_id_with_what_it_last_answered() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let found_at = found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), Some("Example GS-8"));
     let old = store.record_infrastructure(&found_at, InfrastructureKind::Switch, at("2030-01-01T10:00:00Z")).unwrap();
@@ -324,20 +328,60 @@ fn a_switch_recorded_anew_is_a_new_one_with_what_it_last_answered() {
 
     let new = store.record_infrastructure_anew(&old.id, at("2030-01-02T10:00:00Z")).unwrap();
 
-    assert_ne!(new.id, old.id);
     assert_eq!(
         new,
         SeenInfrastructure {
-            id: new.id.clone(),
             first_seen: at("2030-01-02T10:00:00Z"),
             last_seen: at("2030-01-02T10:00:00Z"),
-            radius_asked: None,
+            radius_asked: Some(at("2030-01-01T10:30:00Z")),
+            generation: 1,
             ..old.clone()
         }
     );
     assert_eq!(store.seen_infrastructure().unwrap(), vec![new.clone()]);
     let again = store.record_infrastructure(&found_at, InfrastructureKind::Switch, at("2030-01-03T10:00:00Z"));
-    assert_eq!(again.unwrap().id, new.id);
+    assert_eq!(again.unwrap().generation, 1, "found again, it is the same generation");
+}
+
+#[test]
+fn the_ids_once_forgotten_are_kept_as_forgotten_in_their_first_generation_in_the_state_and_every_revision() {
+    // A store at its ninth migration, whose state and revision kept the forgotten ids as lists (#163).
+    let mut older = Connection::open_in_memory().unwrap();
+    for migration in &MIGRATIONS[..9] {
+        older.execute_batch(migration).unwrap();
+    }
+    older.pragma_update(None, "user_version", 9).unwrap();
+    older
+        .execute(
+            "INSERT INTO seen_devices (ip_address, hostname, first_seen, last_seen) VALUES ('192.0.2.10', 'tablet', ?1, ?1)",
+            ["2030-01-01T10:00:00Z"],
+        )
+        .unwrap();
+    let document = r#"{"activated":true,"forgotten_devices":["1","12"],"forgotten_infrastructure":["3"]}"#;
+    older.execute("INSERT INTO state (id, document) VALUES (1, ?1)", [document]).unwrap();
+    older
+        .execute(
+            "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, 'root', 'web', 'Forgot', ?2)",
+            ["2030-01-01T10:00:00Z", document],
+        )
+        .unwrap();
+    let older = older.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+
+    let store = SqliteStore::from_image(&older).unwrap();
+
+    let migrated = r#"{"activated":true,"forgotten_devices":{"1":0,"12":0},"forgotten_infrastructure":{"3":0}}"#;
+    assert_eq!(
+        stored_rows(&store, "SELECT document FROM state UNION ALL SELECT document FROM revisions"),
+        [migrated, migrated]
+    );
+    let state = store.state().unwrap();
+    let ids = |ids: &[&str]| ids.iter().map(|id| (id.to_string(), 0)).collect::<Vec<_>>();
+    assert_eq!(state.forgotten_devices.iter().map(|(id, g)| (id.0.clone(), *g)).collect::<Vec<_>>(), ids(&["1", "12"]));
+    assert_eq!(
+        state.forgotten_infrastructure.iter().map(|(id, g)| (id.0.clone(), *g)).collect::<Vec<_>>(),
+        ids(&["3"])
+    );
+    assert_eq!(store.seen_devices().unwrap()[0].generation, 0);
 }
 
 #[test]

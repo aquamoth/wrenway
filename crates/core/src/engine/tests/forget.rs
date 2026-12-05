@@ -17,7 +17,7 @@ pub(super) async fn a_forgotten_device_has_nothing_set_for_it_and_its_observatio
 
     let state = engine.store().state().unwrap();
     assert_eq!(state.devices.get(&tablet), None);
-    assert_eq!(state.forgotten_devices, [tablet.clone()].into());
+    assert_eq!(state.forgotten_devices, [(tablet.clone(), 0)].into());
     assert!(engine.store().seen_device(&tablet).unwrap().is_some(), "kept, for a rollback");
     assert_eq!(engine.devices().unwrap(), vec![]);
     assert!(matches!(engine.device(&tablet), Err(Error::Refused(r)) if r.code() == "no_such_device"));
@@ -28,7 +28,8 @@ pub(super) async fn a_forgotten_device_has_nothing_set_for_it_and_its_observatio
 }
 
 #[tokio::test]
-pub(super) async fn a_forgotten_device_heard_again_is_new_under_its_id_and_a_rollback_to_before_brings_it_back_as_it_was() {
+pub(super) async fn a_forgotten_device_heard_again_is_new_under_its_id_and_a_rollback_to_before_brings_it_back_as_it_was()
+ {
     let (engine, _mock, tablet) = activated_with_a_tablet().await;
     engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
     engine.update_device(&tablet, &to_home(), root_on_the_web(), None).await.unwrap();

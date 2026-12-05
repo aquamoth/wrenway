@@ -196,10 +196,10 @@ impl Engine {
     }
 
     /// Every forgotten device, switch and access point that is heard again (any of its hardware
-    /// addresses passes `heard`) comes back as a new one (#163): what was observed of it is dropped,
-    /// and it is recorded anew, first seen now by the HAL's clock, with nothing set for it, in
-    /// Untrusted. Gives what clients must hear of it. A rollback to before it was forgotten no longer
-    /// brings the old one back then: it is the new one from now on.
+    /// addresses passes `heard`) comes back as a new one (#163): the next generation of it, under the
+    /// same id (#165), first seen now by the HAL's clock, with nothing set for it, in Untrusted. Gives
+    /// what clients must hear of it. A rollback to before it was forgotten still brings back what was
+    /// set for it then, onto the one id: never two items for one hardware address.
     ///
     /// Called with what the HAL sees on the network once a change is made (a device online when it is
     /// forgotten comes back at once), and with each hardware address the HAL reports or a scan finds,
@@ -215,14 +215,14 @@ impl Engine {
             let devices: Vec<DeviceId> = store
                 .seen_devices()?
                 .into_iter()
-                .filter(|seen| state.forgotten_devices.contains(&seen.id))
+                .filter(|seen| derive::forgot_device(&state, seen))
                 .filter(|seen| seen.hardware_addresses.iter().any(|address| heard(address)))
                 .map(|seen| seen.id)
                 .collect();
             let items: Vec<InfrastructureId> = store
                 .seen_infrastructure()?
                 .into_iter()
-                .filter(|seen| state.forgotten_infrastructure.contains(&seen.id) && heard(&seen.hardware_address))
+                .filter(|seen| derive::forgot_infrastructure(&state, seen) && heard(&seen.hardware_address))
                 .map(|seen| seen.id)
                 .collect();
             (devices, items)
@@ -243,11 +243,11 @@ impl Engine {
             let mut store = self.store();
             for id in &devices {
                 let new = store.record_device_anew(id, at)?;
-                tracing::info!("forgotten device {id} was heard again: it is device {} now", new.id);
+                tracing::info!("forgotten device {id} was heard again: it is new, generation {}", new.generation);
             }
             for id in &items {
                 let new = store.record_infrastructure_anew(id, at)?;
-                tracing::info!("forgotten item {id} was heard again: it is item {} now", new.id);
+                tracing::info!("forgotten item {id} was heard again: it is new, generation {}", new.generation);
             }
         }
         Ok(before.changes(self.shown()?))

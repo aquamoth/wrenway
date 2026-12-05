@@ -74,7 +74,7 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     let Some(device) = caller.filter(|_| !rollback) else { return Ok(()) };
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
     let name = &was.name;
-    if after.forgotten_devices.contains(&device.id) && !before.forgotten_devices.contains(&device.id) {
+    if derive::forgot_device(after, device) && !derive::forgot_device(before, device) {
         // Forgotten, it is heard again at once, as a new device: in Untrusted, with nothing set for it.
         let mut as_new = State { activated: true, ..after.clone() };
         as_new.forgotten_devices.remove(&device.id);
@@ -342,6 +342,7 @@ mod tests {
             hostname: Some(format!("device-{id}")),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
@@ -465,7 +466,7 @@ mod tests {
     /// `state` with device `id` forgotten.
     fn forgot(mut state: State, id: &str) -> State {
         state.devices.remove(&DeviceId(id.into()));
-        state.forgotten_devices.insert(DeviceId(id.into()));
+        state.forgotten_devices.insert(DeviceId(id.into()), 0);
         state
     }
 
