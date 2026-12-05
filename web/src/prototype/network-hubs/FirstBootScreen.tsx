@@ -1,19 +1,22 @@
 // PROTOTYPE (#161, #168), throwaway: first boot's view of the network, on the same map as the Network
 // tab. There is no scan: switches and access points appear by themselves as the router hears them,
-// here one a few seconds after the view opens and another a little later. Trust goes outward from the
-// router one hop at a time: an item behind a switch that isn't trusted yet is greyed, with what it
-// waits for under its name, and its Trust says the same. A tap on an item opens its sheet: the
-// hand-setup steps, then Check its settings, then Trust, which leaves the sheet open, so the owner
-// sees it take.
+// here one a few seconds after the view opens and another a little later. An item not trusted yet says
+// Untrusted under its name. Trust goes outward from the router one hop at a time: an item behind a
+// switch that isn't trusted yet is greyed, with what it waits for under its name, and its Trust says
+// the same. A tap on an item opens its sheet: Trust first (this is mine, so the router may read it),
+// then the hand-setup steps, then Check its settings, which confirms them. Both buttons keep their
+// places at the foot of the sheet, and show what has happened in themselves.
 import { useEffect, useMemo, useState } from 'react'
 import { ActionBar, type Action } from '../../ui/ActionBar'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { InlineField } from '../../ui/InlineField'
+import { Spinner } from '../../ui/Spinner'
 import { cx } from '../../ui/cx'
 import { FIRST_BOOT, HEARD_AFTER, heardSoFar, index, portSteps, type Attach, type Item } from './data'
+import { HubIcon } from './art'
 import { StarMap, type Mark } from './StarMap'
 
-type Setup = { address: 'dhcp' | 'fixed'; fixed: string; checked: boolean; trusted: boolean }
+type Setup = { address: 'dhcp' | 'fixed'; fixed: string; checking: boolean; checked: boolean; trusted: boolean }
 
 const FIXED: Record<string, string> = { office: '192.168.1.2', ap1: '192.168.1.3', hall: '192.168.1.4' }
 const SECRET = 'k7Qm-2xPa-9vRt-4hLw'
@@ -38,7 +41,7 @@ export function FirstBootScreen() {
   const root = useMemo(() => renamed(heardSoFar(FIRST_BOOT, heard), names), [heard, names])
   const { parent, all } = useMemo(() => index(root), [root])
 
-  const setupOf = (id: string): Setup => setups[id] ?? { address: 'dhcp', fixed: FIXED[id] ?? '', checked: false, trusted: false }
+  const setupOf = (id: string): Setup => setups[id] ?? { address: 'dhcp', fixed: FIXED[id] ?? '', checking: false, checked: false, trusted: false }
   const change = (id: string, patch: Partial<Setup>) => setSetups((s) => ({ ...s, [id]: { ...(s[id] ?? setupOf(id)), ...patch } }))
   const trusted = (id: string) => id === root.id || setupOf(id).trusted
   /** The hub nearest the router that isn't trusted yet, on the way to this one. */
@@ -51,7 +54,7 @@ export function FirstBootScreen() {
     if (item.id === root.id || item.kind === 'internet') return undefined
     const blocker = waitsFor(item.id)
     if (blocker) return { dim: true, caption: `Trust ${blocker.name} first` }
-    return { trusted: trusted(item.id) }
+    return trusted(item.id) ? { trusted: true } : { untrusted: true }
   }
 
   const actions: Action[] = [{ label: 'Next', primary: true, leaves: true, local: true }]
@@ -90,24 +93,54 @@ export function FirstBootScreen() {
         <ActionBar actions={actions} />
       </div>
       {item && link && (
-        <BottomSheet open={open} onClose={() => setOpen(false)} label={item.name} actions={sheetActions(item, setupOf(item.id), waitsFor(item.id), (p) => change(item.id, p))}>
+        <BottomSheet open={open} onClose={() => setOpen(false)} label={item.name}>
           <FoundSheet item={item} attach={link.attach} setup={setupOf(item.id)} change={(p) => change(item.id, p)} rename={(name) => setNames((n) => ({ ...n, [item.id]: name }))} />
+          <TrustBar setup={setupOf(item.id)} blocker={waitsFor(item.id)} change={(p) => change(item.id, p)} />
         </BottomSheet>
       )}
     </div>
   )
 }
 
-function sheetActions(item: Item, setup: Setup, blocker: Item | undefined, change: (p: Partial<Setup>) => void): Action[] {
-  const done: Action = { label: 'Done', leaves: true, local: true, primary: setup.trusted }
-  if (setup.trusted) return [{ label: 'Trusted ✓', disabled: true, local: true }, done]
-  const check: Action = setup.checked
-    ? { label: 'Settings checked ✓', onClick: () => new Promise((r) => setTimeout(r, 1000)) }
-    : { label: 'Check its settings', primary: true, onClick: () => new Promise((r) => setTimeout(r, 1200)).then(() => change({ checked: true })) }
-  const trust: Action = blocker
-    ? { label: `Trust ${blocker.name} first`, disabled: true, primary: setup.checked }
-    : { label: 'Trust', primary: setup.checked, disabled: !setup.checked, onClick: () => change({ trusted: true }), local: true }
-  return [check, trust, done]
+/**
+ * Trust, then Check its settings, side by side at the foot of the sheet, each always in its own place:
+ * what has happened shows in the button itself. Trust turns into Trusted ✓, grey; Check, which needs
+ * the trust to read the switch, turns from grey to blue once trusted, spins while it checks, and then
+ * says what it found, and checks again on a tap.
+ */
+function TrustBar({ setup, blocker, change }: { setup: Setup; blocker: Item | undefined; change: (p: Partial<Setup>) => void }) {
+  const canTrust = !setup.trusted && !blocker
+  const canCheck = setup.trusted && !setup.checking
+  const check = () => {
+    change({ checking: true })
+    setTimeout(() => change({ checking: false, checked: true }), 1400)
+  }
+  const button = 'min-h-14 rounded-2xl px-2 font-bold leading-tight'
+  return (
+    <div className="sticky -bottom-8 -mx-5 -mb-8 mt-4 grid grid-cols-2 gap-3 bg-slate-50 px-5 pt-3 pb-9">
+      <button type="button" disabled={!canTrust} onClick={() => change({ trusted: true })} className={cx(button, canTrust ? 'bg-blue-600 text-lg text-white active:bg-blue-700' : 'bg-slate-200 text-slate-500', blocker && 'text-sm')}>
+        {setup.trusted ? 'Trusted ✓' : blocker ? `Trust ${blocker.name} first` : 'Trust'}
+      </button>
+      <button
+        type="button"
+        disabled={!canCheck}
+        aria-busy={setup.checking || undefined}
+        onClick={check}
+        className={cx(button, !setup.trusted ? 'bg-slate-200 text-slate-400' : setup.checked && !setup.checking ? 'bg-white text-emerald-700 ring-2 ring-emerald-500 ring-inset' : 'bg-blue-600 text-white active:bg-blue-700')}
+      >
+        {setup.checking ? (
+          <>
+            Checking
+            <Spinner className="ml-2" />
+          </>
+        ) : setup.checked ? (
+          'Settings OK ✓'
+        ) : (
+          'Check settings'
+        )}
+      </button>
+    </div>
+  )
 }
 
 function FoundSheet({ item, attach, setup, change, rename }: { item: Item; attach: Attach; setup: Setup; change: (p: Partial<Setup>) => void; rename: (name: string) => void }) {
@@ -115,7 +148,7 @@ function FoundSheet({ item, attach, setup, change, rename }: { item: Item; attac
   return (
     <>
       <div className="flex items-center gap-3">
-        <span className="text-4xl" aria-hidden="true">{item.kind === 'ap' ? '📡' : '🔀'}</span>
+        <HubIcon item={item} />
         <InlineField label="Name" value={item.name} save={async (name) => (rename(name), true)} maxLength={40} className="min-w-0 flex-1" />
       </div>
       <p className="mt-4 text-slate-600">{item.modelName}, on {attach.port !== undefined ? `port ${attach.port}` : 'Wi-Fi'}. Set it up by hand from its own settings page:</p>

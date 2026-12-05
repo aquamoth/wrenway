@@ -97,6 +97,9 @@ function plan(item: Item, root: boolean): Plan {
   let r = shape.round !== undefined ? Math.max(half + 72, 108) : Math.max(half + 56, 92)
   const hubRoom = (subs.length - devices) * 40 * RAD
   while (devices * 2 * Math.atan(DEVICE / r) > span - hubRoom) r *= 1.05
+  // A badge on a device's line (a Wi-Fi signal, a slow cable's speed) needs a stretch of line of its own,
+  // clear of the hub and of the device's icon and name.
+  if (kids.some((a) => !isHub(a.item) && ((a.wifi && a.signal !== undefined) || (a.anomaly && a.expected !== undefined)))) r += 46
   // Each hub's share of what the devices leave, by what it needs close in; out until it fits it.
   const base = (sub: Plan) => Math.max(r * 1.1, half + back(sub) + 24)
   const deviceNeed = 2 * Math.atan(DEVICE / r)

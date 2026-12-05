@@ -50,11 +50,26 @@ const DISC: Record<string, Disc> = {
   generic: { fill: '#f1f5f9', stroke: '#94a3b8', ink: '#64748b', box: '#ffffff', dots: '#64748b' },
 }
 
+/** Radio waves rising from a dot, `k` across, centred on 0,0: what has a Wi-Fi radio of its own. */
+function Waves({ k, color, width }: { k: number; color: string; width: number }) {
+  const arc = (q: number) => `M${-q},${k * 0.25} A${q},${q} 0 0 1 ${q},${k * 0.25}`
+  return (
+    <g stroke={color} strokeWidth={width} fill="none" strokeLinecap="round">
+      <path d={arc(k * 0.42)} />
+      <path d={arc(k * 0.7)} />
+      <path d={arc(k)} />
+      <circle cy={k * 0.42} r={width * 0.95} fill={color} stroke="none" />
+    </g>
+  )
+}
+
 /**
- * What a hub is, drawn inside its disc, bold enough to read when the focus shrinks it: a router as a
- * box with two aerials and its ports; a switch as a wide box with a row (or two) of ports, as many as
- * its model has across, under two arrows, one each way; an access point as radio waves, or for the example puck its own look, a white
- * puck with its blue ring. The glyph keeps within the inner two thirds, clear of the interfaces.
+ * What a hub is, drawn inside its disc, bold enough to read when the focus shrinks it. Aerials and radio
+ * waves only on what has a Wi-Fi radio of its own: an access point is radio waves (the example puck its
+ * own white puck and blue ring, with the waves in it); a router is a box of its ports under four arrows,
+ * one each way, with two aerials only if it has Wi-Fi; a switch is a wide box of ports, as many across as
+ * its model has, under two arrows, one each way. The glyph keeps within the inner two thirds, clear of
+ * the interfaces.
  */
 function Pictogram({ item, r }: { item: Item; r: number }) {
   const d = DISC[item.model ?? 'generic'] ?? DISC.generic
@@ -62,34 +77,38 @@ function Pictogram({ item, r }: { item: Item; r: number }) {
     if (item.model === 'example-ap-puck')
       return (
         <>
-          <circle r={r * 0.52} fill="none" stroke="#38bdf8" strokeWidth={3} />
-          <circle r={2.6} fill="#38bdf8" />
+          <circle r={r * 0.6} fill="none" stroke="#38bdf8" strokeWidth={2.6} />
+          <Waves k={r * 0.34} color="#0ea5e9" width={2} />
         </>
       )
-    // Radio waves rising from a dot.
-    const wave = (k: number) => `M${-k},${2 - k * 0.15} A${k},${k} 0 0 1 ${k},${2 - k * 0.15}`
-    return (
-      <g stroke="#0ea5e9" strokeWidth={2.4} fill="none" strokeLinecap="round">
-        <path d={wave(r * 0.26)} />
-        <path d={wave(r * 0.44)} />
-        <path d={wave(r * 0.62)} />
-        <circle cy={4} r={2.2} fill="#0ea5e9" stroke="none" />
-      </g>
-    )
+    return <Waves k={r * 0.62} color="#0ea5e9" width={2.4} />
   }
   if (item.kind === 'router') {
     const w = r * 1.1
-    const h = r * 0.42
+    const h = r * 0.4
     const n = item.ports ?? 4
+    const top = r * 0.08
+    // Four arrows from the middle, one each way: it sends traffic on wherever it goes.
+    const a = r * 0.24
+    const cy = top - a - 3
+    const head = 2.6
+    const arrow = (dx: number, dy: number) => {
+      const [tx, ty] = [dx * a, cy + dy * a]
+      const [px, py] = [-dy * head, dx * head]
+      return `M${dx * 2},${cy + dy * 2} L${tx},${ty} M${tx - dx * head + px},${ty - dy * head + py} L${tx},${ty} L${tx - dx * head - px},${ty - dy * head - py}`
+    }
     return (
       <>
-        <g stroke={d.ink} strokeWidth={2} strokeLinecap="round">
-          <line x1={-w * 0.32} y1={-h / 2 + 2} x2={-w * 0.42} y2={-h / 2 - r * 0.34} />
-          <line x1={w * 0.32} y1={-h / 2 + 2} x2={w * 0.42} y2={-h / 2 - r * 0.34} />
-        </g>
-        <rect x={-w / 2} y={-h / 2 + 3} width={w} height={h} rx={3} fill={d.box} stroke={d.ink} strokeWidth={1.6} />
+        {item.radio && (
+          <g stroke={d.ink} strokeWidth={2} strokeLinecap="round">
+            <line x1={-w * 0.34} y1={top + 1} x2={-w * 0.44} y2={top - r * 0.5} />
+            <line x1={w * 0.34} y1={top + 1} x2={w * 0.44} y2={top - r * 0.5} />
+          </g>
+        )}
+        <path d={[arrow(1, 0), arrow(-1, 0), arrow(0, 1), arrow(0, -1)].join(' ')} stroke={d.ink} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <rect x={-w / 2} y={top} width={w} height={h} rx={3} fill={d.box} stroke={d.ink} strokeWidth={1.6} />
         {Array.from({ length: n }, (_, i) => (
-          <rect key={i} x={-w / 2 + 4 + i * ((w - 8) / n) + 0.8} y={3 - 1.6} width={(w - 8) / n - 1.6} height={3.4} rx={0.6} fill={d.dots} />
+          <rect key={i} x={-w / 2 + 4 + i * ((w - 8) / n) + 0.8} y={top + h / 2 - 1.7} width={(w - 8) / n - 1.6} height={3.4} rx={0.6} fill={d.dots} />
         ))}
       </>
     )
@@ -160,6 +179,16 @@ export function HubArt({ item, uplink, selected, ifaces = [] }: { item: Item; up
   )
 }
 
+/** A hub's sheet shows it as the map draws it, its disc and what it is, without its interfaces. */
+export function HubIcon({ item }: { item: Item }) {
+  const r = shapeOf(item).round ?? 20
+  return (
+    <svg width={48} height={48} viewBox={`${-r - 2} ${-r - 2} ${2 * r + 4} ${2 * r + 4}`} aria-hidden="true" className="shrink-0">
+      <HubArt item={item} selected={false} />
+    </svg>
+  )
+}
+
 /**
  * A router's, switch's or access point's front panel, for its sheet: every port in numerical order,
  * free ones dark, used ones coloured as on the map (green, or orange with an anomaly), the internet's
@@ -201,8 +230,12 @@ export function PortPanel({ item, uplink, selected, onSelect }: { item: Item; up
 /** How far below a hub's centre its name goes: under its interfaces. */
 export const labelDrop = (shape: Shape) => shape.h / 2 + (shape.round !== undefined ? IFACE : 0)
 
-/** A hub's name under it, bold; an inferred switch's in grey italics. */
-export function HubLabel({ item, shape, caption }: { item: Item; shape: Shape; caption?: string }) {
+/** An item's mark under its name: its access group, or for a hub not trusted yet, Untrusted. Quiet, no pill. */
+const markText = (group: string) => `${GROUPS[group].icon} ${GROUPS[group].name}`
+const MARK = { fontSize: 9.5, fill: '#64748b' } as const
+
+/** A hub's name under it, bold; an inferred switch's in grey italics. Under it, what it waits for, or Untrusted. */
+export function HubLabel({ item, shape, caption, untrusted }: { item: Item; shape: Shape; caption?: string; untrusted?: boolean }) {
   const y = labelDrop(shape)
   const inferred = item.kind === 'inferred'
   return (
@@ -210,29 +243,43 @@ export function HubLabel({ item, shape, caption }: { item: Item; shape: Shape; c
       <text y={y + 17} textAnchor="middle" fontSize={12} fontWeight={inferred ? 400 : 700} fontStyle={inferred ? 'italic' : undefined} fill={inferred ? '#64748b' : '#0f172a'} style={HALO}>
         {item.name}
       </text>
-      {caption && (
-        <text y={y + 31} textAnchor="middle" fontSize={10.5} fill="#475569" style={HALO}>
-          {caption}
+      {(caption || untrusted) && (
+        <text y={y + 30} textAnchor="middle" {...MARK} fontSize={caption ? 10.5 : MARK.fontSize} style={HALO}>
+          {caption ?? markText('untrusted')}
         </text>
       )}
     </>
   )
 }
 
-/** A device: its icon, its name and its access group's pill, centred under one another. */
+/** Where a hub's name (and the line under it) sits, from its centre, at full size. */
+export function hubLabelBox(item: Item, shape: Shape, second?: string): Box {
+  const y = labelDrop(shape)
+  const w = Math.max(textWidth(item.name, 12, true), second ? textWidth(second, 10.5) : 0)
+  return { x0: -w / 2, x1: w / 2, y0: y + 6, y1: y + (second ? 33 : 20) }
+}
+
+/** A box, from an item's centre, at full size. */
+export type Box = { x0: number; x1: number; y0: number; y1: number }
+
+/** A device's icon, then (when labels show) its name and its group under it. */
+export function deviceBoxes(item: Item, labels: boolean): Box[] {
+  const icon = { x0: -19, x1: 19, y0: -19, y1: 19 }
+  if (!labels) return [icon]
+  const w = Math.max(textWidth(item.name, 11.5, true), textWidth(markText(item.group ?? 'untrusted'), MARK.fontSize) + 4)
+  return [icon, { x0: -w / 2, x1: w / 2, y0: 23, y1: 50 }]
+}
+
+/** A device: its icon, its name, and its access group quietly under it. */
 export function DeviceArt({ item, labels }: { item: Item; labels: boolean }) {
-  const group = GROUPS[item.group ?? 'untrusted']
-  const pill = `${group.icon} ${group.name}`
-  const pw = textWidth(pill, 9.5) + 14
   return (
     <g opacity={item.online === false ? 0.45 : 1}>
       <circle r={19} fill="white" stroke="#e2e8f0" />
       <text y={8} textAnchor="middle" fontSize={21}>{item.icon}</text>
       {labels && (
         <>
-          <text y={34} textAnchor="middle" fontSize={11} fill="#0f172a" style={HALO}>{item.name}</text>
-          <rect x={-pw / 2} y={39} width={pw} height={15} rx={7.5} fill={group.bg} />
-          <text y={50} textAnchor="middle" fontSize={9.5} fontWeight={600} fill={group.fg}>{pill}</text>
+          <text y={35} textAnchor="middle" fontSize={11.5} fontWeight={600} fill="#0f172a" style={HALO}>{item.name}</text>
+          <text y={47} textAnchor="middle" {...MARK} style={HALO}>{markText(item.group ?? 'untrusted')}</text>
         </>
       )}
     </g>
@@ -254,12 +301,12 @@ export function SignalBadge({ dbm }: { dbm: number }) {
   const bars = dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1
   const color = bars >= 3 ? '#059669' : bars === 2 ? '#d97706' : '#dc2626'
   return (
-    <g transform="translate(-28,-9)">
-      <rect width={56} height={18} rx={9} fill="white" stroke="#bae6fd" />
+    <g transform="translate(-25,-9)">
+      <rect width={50} height={18} rx={9} fill="white" stroke="#bae6fd" />
       {[0, 1, 2, 3].map((i) => (
-        <rect key={i} x={7 + i * 4.5} y={13 - (i + 1) * 2.4} width={3} height={(i + 1) * 2.4} rx={0.8} fill={i < bars ? color : '#cbd5e1'} />
+        <rect key={i} x={6.5 + i * 4.2} y={13 - (i + 1) * 2.4} width={3} height={(i + 1) * 2.4} rx={0.8} fill={i < bars ? color : '#cbd5e1'} />
       ))}
-      <text x={27} y={12.5} fontSize={9} fill="#334155">{`−${Math.abs(dbm)}`}</text>
+      <text x={25.5} y={12.5} fontSize={9} fill="#334155">{`−${Math.abs(dbm)}`}</text>
     </g>
   )
 }

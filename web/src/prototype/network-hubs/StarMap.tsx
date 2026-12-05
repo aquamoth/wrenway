@@ -6,11 +6,11 @@
 // pinch) zooms, in fine steps; the wheel pans, up and down, and sideways with Shift or a trackpad.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isHub, type Attach, type Item } from './data'
-import { ATTENTION, cableWidth, DeviceArt, HubArt, HubLabel, InternetArt, labelDrop, SignalBadge, SpeedBadge, type Iface } from './art'
+import { ATTENTION, cableWidth, DeviceArt, deviceBoxes, HubArt, HubLabel, hubLabelBox, InternetArt, labelDrop, SignalBadge, SpeedBadge, type Box, type Iface } from './art'
 import { IFACE, layout, lens, shapeOf, type Placed, type Pt } from './layout'
 
-/** How first boot marks an item: greyed, with a word on why; or trusted. */
-export type Mark = { dim?: boolean; caption?: string; trusted?: boolean }
+/** How first boot marks an item: greyed, with a word on why; untrusted; or trusted. */
+export type Mark = { dim?: boolean; caption?: string; untrusted?: boolean; trusted?: boolean }
 
 export type StarMapProps = {
   root: Item
@@ -19,11 +19,13 @@ export type StarMapProps = {
   mark?: (item: Item) => Mark | undefined
   /** A tap on any hub opens its sheet, as well as selecting it. */
   tapOpens?: boolean
+  /** Moves the focus to this item, as a tap on it would; a new object each time, to move it again. */
+  focus?: { id: string }
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
 
-export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps) {
+export function StarMap({ root, onOpen, initial, mark, tapOpens, focus }: StarMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -81,6 +83,11 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps)
   }
   const snapRef = useRef(snap)
   snapRef.current = snap
+  const goRef = useRef(go)
+  goRef.current = go
+  useEffect(() => {
+    if (focus) goRef.current(focus.id)
+  }, [focus])
 
   // Dragging and pinching.
   const pointers = useRef(new Map<number, Pt>())
@@ -208,10 +215,7 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps)
     const m = mark?.(p.item)
     const offline = p.item.kind === 'device' && p.item.online === false
     const stroke = a.anomaly ? ATTENTION : p.item.kind === 'internet' ? '#3b82f6' : a.wifi ? '#38bdf8' : '#94a3b8'
-    const ps = shapeFor(parent)
-    // How far from the line's start a badge keeps clear of its hub.
-    const clear = (ps.round !== undefined ? IFACE : Math.hypot(ps.w, ps.h) / 2) * from.scale + 4
-    return [{ id: p.item.id, from, to, k, stroke, width: Math.max(1, cableWidth(a) * k), opacity: m?.dim ? 0.35 : offline ? 0.45 : 1, a, scale: to.scale, clear }]
+    return [{ id: p.item.id, from, to, k, stroke, width: Math.max(1, cableWidth(a) * k), opacity: m?.dim ? 0.35 : offline ? 0.45 : 1, a, scale: to.scale }]
   })
 
   /** A hub's place on screen, and how it is drawn there. */
@@ -222,8 +226,49 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps)
       const shape = shapeFor(p)
       const angles = ifaceAngles.get(p.item.id)
       const ifaces: Iface[] = angles && shape.round !== undefined ? [...angles].map(([port, a]) => ({ port, x: Math.cos(a) * shape.round!, y: Math.sin(a) * shape.round! })) : []
-      return { p, s, shape, ifaces, selected: p.item.id === shownAnchor, m: mark?.(p.item) }
+      const selected = p.item.id === shownAnchor
+      return { p, s, shape, ifaces, selected, labels: selected || s.scale >= 0.42, m: mark?.(p.item) }
     })
+
+  // Everything a badge on a line must keep off, on screen: every icon, disc, name and group mark.
+  const keepOff: Obstacle[] = []
+  const boxAt = (s: { x: number; y: number; scale: number }, b: Box): Obstacle => ({ x0: s.x + b.x0 * s.scale, x1: s.x + b.x1 * s.scale, y0: s.y + b.y0 * s.scale, y1: s.y + b.y1 * s.scale })
+  for (const p of placedList) {
+    if (p.item.kind !== 'device') continue
+    const s = screen(at2(p))
+    for (const b of deviceBoxes(p.item, s.scale >= 0.5)) keepOff.push(boxAt(s, b))
+  }
+  if (internet) {
+    keepOff.push({ cx: internet.x, cy: internet.y, r: 19 * internet.scale })
+    if (internet.scale > 0.45) keepOff.push(boxAt(internet, { x0: -30, x1: 30, y0: -38, y1: -22 }))
+  }
+  for (const { p, s, shape, labels, m } of hubs) {
+    keepOff.push({ cx: s.x, cy: s.y, r: ((shape.round ?? shape.w / 2) + IFACE + 2) * s.scale })
+    if (labels) keepOff.push(boxAt(s, hubLabelBox(p.item, shape, m?.caption ?? (m?.untrusted ? '❔ Untrusted' : undefined))))
+  }
+  // Each badge goes on the visible part of its line: from the device outwards, the first place where
+  // it covers nothing and nothing covers it; left out where the line has no such place.
+  const badges: { id: string; x: number; y: number; k: number; signal?: number; speed?: number }[] = []
+  for (const l of lines) {
+    const signal = l.a.wifi ? l.a.signal : undefined
+    const speed = l.a.anomaly && l.a.expected !== undefined ? l.a.speed : undefined
+    if ((signal === undefined && speed === undefined) || l.scale < 0.5) continue
+    const k = Math.min(1, l.k)
+    const hw = (signal !== undefined ? 25 : 20) * k + 2
+    const hh = 9 * k + 2
+    const len = Math.hypot(l.from.x - l.to.x, l.from.y - l.to.y)
+    const ux = (l.from.x - l.to.x) / (len || 1)
+    const uy = (l.from.y - l.to.y) / (len || 1)
+    for (let d = 0; d <= len; d += 1.5) {
+      const x = l.to.x + ux * d
+      const y = l.to.y + uy * d
+      const rect = { x0: x - hw, x1: x + hw, y0: y - hh, y1: y + hh }
+      if (keepOff.some((o) => overlaps(rect, o))) continue
+      badges.push({ id: l.id, x, y, k, signal, speed })
+      keepOff.push(rect)
+      break
+    }
+  }
 
   return (
     <div
@@ -239,28 +284,11 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps)
           {lines.map((l) => (
             <line key={l.id} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} />
           ))}
-          {lines.map((l) => {
-            const showSignal = l.a.wifi && l.a.signal !== undefined
-            const showSpeed = !!l.a.anomaly && l.a.expected !== undefined && l.a.speed !== undefined
-            const len = Math.hypot(l.to.x - l.from.x, l.to.y - l.from.y) || 1
-            if ((!showSignal && !showSpeed) || l.scale < 0.55) return null
-            // A signal, or a slow speed, on its line just clear of the device's icon, name and pill;
-            // left out where the line is too short to carry it clear of the hub too.
-            const k = Math.min(1, l.k)
-            const ux = (l.from.x - l.to.x) / len
-            const uy = (l.from.y - l.to.y) / len
-            const halfW = showSignal ? 28 : 20
-            const reach = Math.min(Math.abs(ux) > 0.01 ? (40 + halfW + 2) / Math.abs(ux) : Infinity, uy > 0.01 ? 68 / uy : uy < -0.01 ? 31 / -uy : Infinity) * k
-            if (reach + l.clear + 20 * k > len) return null
-            const t = 1 - reach / len
-            const x = l.from.x + (l.to.x - l.from.x) * t
-            const y = l.from.y + (l.to.y - l.from.y) * t
-            return (
-              <g key={`b-${l.id}`} transform={`translate(${x},${y}) scale(${Math.min(1, l.k)})`}>
-                {showSignal ? <SignalBadge dbm={l.a.signal!} /> : <SpeedBadge mbit={l.a.speed!} />}
-              </g>
-            )
-          })}
+          {badges.map((b) => (
+            <g key={`b-${b.id}`} transform={`translate(${b.x},${b.y}) scale(${b.k})`}>
+              {b.signal !== undefined ? <SignalBadge dbm={b.signal} /> : <SpeedBadge mbit={b.speed!} />}
+            </g>
+          ))}
           {internet && (
             <g transform={`translate(${internet.x},${internet.y}) scale(${internet.scale})`}>
               <InternetArt labels={internet.scale > 0.45} />
@@ -282,8 +310,7 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps)
               <HubArt item={p.item} uplink={p.attach?.uplink} selected={selected} ifaces={ifaces} />
             </g>
           ))}
-          {hubs.map(({ p, s, shape, selected, m }) => {
-            const labels = selected || s.scale >= 0.42
+          {hubs.map(({ p, s, shape, selected, labels, m }) => {
             return (
               <g
                 key={p.item.id}
@@ -296,7 +323,7 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps)
               >
                 <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + 36} fill="transparent" />
                 {m?.trusted && <TrustedTick x={shape.round !== undefined ? shape.round * 0.72 : shape.w / 2} y={shape.round !== undefined ? -shape.round * 0.72 : -shape.h / 2} />}
-                {labels && <HubLabel item={p.item} shape={shape} caption={m?.caption} />}
+                {labels && <HubLabel item={p.item} shape={shape} caption={m?.caption} untrusted={m?.untrusted} />}
               </g>
             )
           })}
@@ -318,6 +345,18 @@ function TrustedTick({ x, y }: { x: number; y: number }) {
 const clampZoom = (z: number) => Math.min(2.4, Math.max(0.5, z))
 
 /** Interface angles nudged apart until no two are closer than `gap`, each moving as little as it can. */
+/** Something on screen a badge must not touch: a box, or a disc. */
+type Obstacle = { x0: number; x1: number; y0: number; y1: number } | { cx: number; cy: number; r: number }
+
+function overlaps(r: { x0: number; x1: number; y0: number; y1: number }, o: Obstacle): boolean {
+  if ('r' in o) {
+    const dx = o.cx - Math.max(r.x0, Math.min(o.cx, r.x1))
+    const dy = o.cy - Math.max(r.y0, Math.min(o.cy, r.y1))
+    return dx * dx + dy * dy < o.r * o.r
+  }
+  return r.x0 < o.x1 && o.x0 < r.x1 && r.y0 < o.y1 && o.y0 < r.y1
+}
+
 function spread(wants: { port: number; angle: number }[], gap: number): Map<number, number> {
   const list = wants.map((w) => ({ ...w })).sort((a, b) => a.angle - b.angle)
   const n = list.length

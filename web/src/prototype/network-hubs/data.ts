@@ -29,6 +29,8 @@ export type Item = {
   ports?: number
   /** The router: the port the internet is on. */
   wan?: number
+  /** The router: it has a Wi-Fi radio of its own (this one has none). An access point always has. */
+  radio?: boolean
   /** Devices: their access group. */
   group?: string
   /** Devices: online now, or offline (known, but not on the network now). */
