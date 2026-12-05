@@ -1,4 +1,4 @@
-// The wiring scheme's tree, worked out from what the appliance says (plain logic, no drawing): the
+// The network map's tree, worked out from what the appliance says (plain logic, no drawing): the
 // router at its root, and under each item what hangs off it, by the port it is on.
 //
 // - **Links** (`links`) hang an item of infrastructure off the item at their nearer end, at that end's
@@ -27,9 +27,10 @@ import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
 import { isShown } from '../../devices/shown'
 
 export type Link = Schemas['Link']
-export type Kind = Infrastructure['spec']['kind'] | 'device'
+/** What an item is; `internet` is the map's own, on the router's WAN port. */
+export type Kind = Infrastructure['spec']['kind'] | 'device' | 'internet'
 
-/** One item of the scheme: an item of infrastructure, the router included, or a device. */
+/** One item of the map: an item of infrastructure, the router included, or a device. */
 export type Node = {
   /** Unique in the tree: a device and an item of infrastructure may share an id. */
   key: string
@@ -72,7 +73,7 @@ export type Attach = {
   item: Node
 }
 
-/** Which known devices the scheme draws: all, only those online, or only those offline; and the access groups whose devices it hides. */
+/** Which known devices the map draws: all, only those online, or only those offline; and the access groups whose devices it hides. */
 export type Filter = { show: 'all' | 'online' | 'offline'; hidden: ReadonlySet<string> }
 
 export const EVERY_DEVICE: Filter = { show: 'all', hidden: new Set() }
@@ -80,7 +81,7 @@ export const EVERY_DEVICE: Filter = { show: 'all', hidden: new Set() }
 /** The router's id as an item of infrastructure (`APPLIANCE` in crates/core/src/wiring.rs). */
 export const ROUTER = 'appliance'
 
-/** Whether the scheme draws a device: one the web UI shows, as the filter says. */
+/** Whether the map draws a device: one the web UI shows, as the filter says. */
 export function shows(filter: Filter, device: Device): boolean {
   if (!isShown(device) || filter.hidden.has(device.spec.group)) return false
   if (filter.show === 'online') return device.status.online
@@ -94,14 +95,14 @@ export function apartIn(item: Infrastructure): Node['apart'] {
   return item.spec.trusted === false ? 'untrusted' : undefined
 }
 
-/** Whether the scheme draws an item of infrastructure: one the web UI shows, but one apart in a group the filter hides. */
+/** Whether the map draws an item of infrastructure: one the web UI shows, but one apart in a group the filter hides. */
 export function isDrawn(filter: Filter, item: Infrastructure): boolean {
   const apart = apartIn(item)
   return isShown(item) && !(apart && filter.hidden.has(apart))
 }
 
-/** The scheme's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
-export function scheme(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter, anomalies: Anomaly[] = []): Node | undefined {
+/** The map's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
+export function tree(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter, anomalies: Anomaly[] = []): Node | undefined {
   const open = anomalies.filter((a) => !a.spec.accepted)
   const onItem = (id: string) => open.some(({ status: { on } }) => on.item === id && on.port == null)
   const onPort = (id: string, port?: number | null, kind?: Anomaly['status']['kind']) =>
@@ -167,24 +168,4 @@ function ordered(children: Attach[]): Attach[] {
     .map((a, i) => ({ a, i }))
     .sort((x, y) => rank(x.a) - rank(y.a) || (x.a.port ?? 0) - (y.a.port ?? 0) || x.i - y.i)
     .map(({ a }) => a)
-}
-
-/** Every item of the tree by key, with what it hangs off: its parent and how. */
-export function index(root: Node): Map<string, { node: Node; up?: { parent: Node; attach: Attach } }> {
-  const all = new Map<string, { node: Node; up?: { parent: Node; attach: Attach } }>([[root.key, { node: root }]])
-  const walk = (parent: Node) => {
-    for (const attach of parent.children) {
-      all.set(attach.item.key, { node: attach.item, up: { parent, attach } })
-      walk(attach.item)
-    }
-  }
-  walk(root)
-  return all
-}
-
-/** The way from the router down to an item, both included. */
-export function pathTo(all: ReturnType<typeof index>, key: string): Node[] {
-  const path: Node[] = []
-  for (let at = all.get(key); at; at = at.up && all.get(at.up.parent.key)) path.unshift(at.node)
-  return path
 }

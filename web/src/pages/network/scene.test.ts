@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest'
+import { layout, type Pt } from './layout'
+import { BADGE, deviceBoxes, placeBadge, scene, spread, type Box, type SceneInput } from './scene'
+import { IFACE, shapeOf } from './shapes'
+import type { Attach, Node } from './tree'
+
+const ports = (n: number, wan?: number) => Array.from({ length: n }, (_, i) => ({ port: i + 1, wan: i + 1 === wan }))
+const hub = (key: string, kind: Node['kind'], name: string, children: Attach[] = [], n = 8, wan?: number): Node => ({ key, id: key, kind, name, online: true, ports: ports(n, wan), children })
+const device = (id: string, name = `device ${id}`): Node => ({ key: `device:${id}`, id, kind: 'device', name, online: true, group: 'home', ports: [], children: [] })
+const on = (port: number | undefined, item: Node, extra: Partial<Attach> = {}): Attach => ({ port, wifi: false, item, ...extra })
+
+/** The router (WAN on port 2 of 5), a desktop on port 1, and the hall switch on port 3 by its port 8, with a printer on its port 5 and a laptop on its port 6 over a slow cable. */
+function household(extra: Attach[] = []): Node {
+  const hall = hub('item:1', 'switch', 'Hall switch', [on(5, device('printer', 'printer')), on(6, device('laptop', 'laptop'), { speed: 100, slow: true, attention: true })])
+  return hub('item:appliance', 'appliance', 'Router', [on(1, device('desktop', 'desktop')), on(3, hall, { uplink: 8 }), ...extra], 5, 2)
+}
+
+/** The scene with `selected` in the centre of a phone's screen, everything where it settles. */
+function drawn(root: Node, selected = 'item:appliance', w = 390): ReturnType<typeof scene> {
+  const placed = layout(root, Math.PI / 2)
+  const at = new Map<string, Pt>([...placed].map(([key, p]) => [key, { x: p.x, y: p.y }]))
+  const centre = at.get(selected)!
+  const input: SceneInput = { placed, at, view: { w, h: 640, centre, zoom: 1 }, selected, mark: (n) => (n.kind === 'device' ? '🏠 Home' : undefined) }
+  return scene(input)
+}
+
+const deg = (rad: number) => (rad * 180) / Math.PI
+const within = (r: Box, o: Box) => r.x0 < o.x1 && o.x0 < r.x1 && r.y0 < o.y1 && o.y0 < r.y1
+
+describe('interfaces', () => {
+  it('nudges two interfaces that would collide apart, each by as little as it can, and leaves the rest', () => {
+    const gap = 0.3
+    const out = spread(
+      [
+        { port: 1, angle: 1 },
+        { port: 2, angle: 1.1 },
+        { port: 3, angle: 3 },
+      ],
+      gap,
+    )
+    expect(out.get(2)! - out.get(1)!).toBeCloseTo(gap)
+    expect((out.get(1)! + out.get(2)!) / 2).toBeCloseTo(1.05)
+    expect(out.get(3)).toBe(3)
+  })
+
+  it('spaces them evenly round the rim where they can’t all keep the gap', () => {
+    const out = spread(
+      Array.from({ length: 4 }, (_, i) => ({ port: i + 1, angle: 0 })),
+      2,
+    )
+    const sorted = [...out.values()].sort((a, b) => a - b)
+    for (let i = 1; i < 4; i++) expect(sorted[i] - sorted[i - 1]).toBeCloseTo(Math.PI / 2)
+  })
+
+  it('puts one on a hub’s rim for each port in use, facing what it leads to, and none on an unused port', () => {
+    const s = drawn(household())
+    const router = s.hubs.find((h) => h.placed.node.key === 'item:appliance')!
+    expect(router.ifaces.map((f) => f.port).sort()).toEqual([1, 2, 3])
+    const hall = s.hubs.find((h) => h.placed.node.key === 'item:1')!
+    expect(hall.ifaces.map((f) => f.port).sort()).toEqual([5, 6, 8])
+    const r = router.shape.round!
+    for (const f of router.ifaces) expect(Math.hypot(f.x, f.y)).toBeCloseTo(r)
+    // Port 3 faces the hall switch, and the line to it leaves from there.
+    const toHall = s.lines.find((l) => l.key === 'item:1')!
+    const port3 = router.ifaces.find((f) => f.port === 3)!
+    const facing = Math.atan2(hall.at.y - router.at.y, hall.at.x - router.at.x)
+    expect(Math.abs(deg(Math.atan2(port3.y, port3.x) - facing))).toBeLessThan(15)
+    expect(toHall.from.x).toBeCloseTo(router.at.x + port3.x * router.at.scale)
+    expect(toHall.from.y).toBeCloseTo(router.at.y + port3.y * router.at.scale)
+  })
+
+  it('colours a port with an open anomaly orange, through its interface, and its line', () => {
+    const s = drawn(household(), 'item:1')
+    const hall = s.hubs.find((h) => h.placed.node.key === 'item:1')!
+    expect(hall.ifaces.filter((f) => f.attention).map((f) => f.port)).toEqual([6])
+    expect(s.lines.find((l) => l.key === 'device:laptop')!.stroke).toBe('#f97316')
+  })
+
+  it('ends a line with no port, such as Wi-Fi, on the rim facing it', () => {
+    const ap = hub('item:2', 'access_point', 'Attic AP', [{ wifi: true, signal: -60, item: device('phone', 'phone') }], 1)
+    const s = drawn(household([on(4, ap, { uplink: 1 })]), 'item:2')
+    const drawnAp = s.hubs.find((h) => h.placed.node.key === 'item:2')!
+    expect(drawnAp.ifaces.map((f) => f.port)).toEqual([1])
+    const wifi = s.lines.find((l) => l.key === 'device:phone')!
+    expect(Math.hypot(wifi.from.x - drawnAp.at.x, wifi.from.y - drawnAp.at.y)).toBeCloseTo(shapeOf(ap, false).round! * drawnAp.at.scale)
+    expect(wifi.stroke).toBe('#38bdf8')
+  })
+})
+
+describe('badges', () => {
+  const box = (x: number, y: number, r = 10): Box => ({ x0: x - r, x1: x + r, y0: y - r, y1: y + r })
+
+  it('go on the first free stretch of their line, from the item at its end outwards', () => {
+    const rect = placeBadge({ x: 200, y: 0 }, { x: 0, y: 0 }, { w: 10, h: 5 }, [box(0, 0, 20), box(35, 0, 5)])!
+    // Clear of the item at 0,0 (20 out) and of what sits at 35 (30 to 40): 20 wide, it fits between neither, so past the second.
+    expect(rect.x0).toBeGreaterThanOrEqual(40)
+    expect(rect.x0).toBeLessThan(42)
+  })
+
+  it('are left out where the line has no free stretch', () => {
+    expect(placeBadge({ x: 40, y: 0 }, { x: 0, y: 0 }, { w: 10, h: 5 }, [box(0, 0, 20), box(40, 0, 20)])).toBeUndefined()
+  })
+
+  it('never touch an item’s name or group mark, and a Wi-Fi device’s signal and a slow cable’s speed are on their lines', () => {
+    const ap = hub('item:2', 'access_point', 'Attic AP', [{ wifi: true, signal: -60, item: device('phone', 'phone') }, { wifi: true, signal: -75, item: device('tablet', 'tablet') }], 1)
+    for (const selected of ['item:2', 'item:1']) {
+      const s = drawn(household([on(4, ap, { uplink: 1 })]), selected)
+      const labels = s.devices.flatMap((d) => deviceBoxes(d.placed.node, d.labels, '🏠 Home').map((b) => ({ x0: d.at.x + b.x0 * d.at.scale, x1: d.at.x + b.x1 * d.at.scale, y0: d.at.y + b.y0 * d.at.scale, y1: d.at.y + b.y1 * d.at.scale })))
+      for (const [, b] of s.badges) {
+        const size = b.signal !== undefined ? BADGE.signal : BADGE.speed
+        const rect = { x0: b.x - size.w * b.k, x1: b.x + size.w * b.k, y0: b.y - size.h * b.k, y1: b.y + size.h * b.k }
+        for (const l of labels) expect(within(rect, l)).toBe(false)
+      }
+    }
+    const s = drawn(household([on(4, ap, { uplink: 1 })]), 'item:2')
+    expect(s.badges.get('device:phone')).toMatchObject({ signal: -60 })
+    const t = drawn(household([on(4, ap, { uplink: 1 })]), 'item:1')
+    expect(t.badges.get('device:laptop')).toMatchObject({ speed: 100 })
+    // On its line: between its ends.
+    const line = t.lines.find((l) => l.key === 'device:laptop')!
+    const b = t.badges.get('device:laptop')!
+    const cross = (line.from.x - line.to.x) * (b.y - line.to.y) - (line.from.y - line.to.y) * (b.x - line.to.x)
+    expect(Math.abs(cross) / Math.hypot(line.from.x - line.to.x, line.from.y - line.to.y)).toBeLessThan(1)
+  })
+})
+
+describe('labels', () => {
+  it('show the selected hub’s name whatever its size, and leave out the names of what is drawn small', () => {
+    const many = hub(
+      'item:1',
+      'switch',
+      'Hall switch',
+      Array.from({ length: 16 }, (_, i) => on(i + 1, device(`d${i}`))),
+      16,
+    )
+    const far = hub('item:3', 'switch', 'Far switch', [on(1, many, { uplink: 16 })])
+    const s = drawn(hub('item:appliance', 'appliance', 'Router', [on(3, far, { uplink: 8 })], 5, 2))
+    expect(s.hubs.find((h) => h.selected)?.labels).toBe(true)
+    expect(s.devices.some((d) => !d.labels)).toBe(true)
+    for (const d of s.devices) expect(d.labels).toBe(d.at.scale >= 0.5)
+  })
+
+  it('draws an interface circle the size it is, on the rim', () => {
+    const s = drawn(household())
+    const router = s.hubs.find((h) => h.placed.node.key === 'item:appliance')!
+    const sorted = router.ifaces.map((f) => Math.atan2(f.y, f.x)).sort((a, b) => a - b)
+    for (let i = 1; i < sorted.length; i++) expect((sorted[i] - sorted[i - 1]) * router.shape.round!).toBeGreaterThanOrEqual(2 * IFACE)
+  })
+})
+

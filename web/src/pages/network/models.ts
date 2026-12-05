@@ -1,39 +1,41 @@
-// How each item is drawn in the wiring scheme, by its model: a known model as itself (its colours, how
-// its ports sit), anything else plainly. A model is known by the start of what it says it is
-// (`status.model`, such as "Example GS-8 8-port switch"), so one entry covers a model's variants.
-// The router is the box itself, whatever it says.
+// How each hub's disc is drawn on the network map, by its model: a known model in its own colours,
+// anything else plainly. A model is known by the start of what it says it is (`status.model`, such as
+// "Example GS-8 8-port switch"), so one entry covers a model's variants. The router is always the
+// Wrenway logotype, whatever it says.
 //
-// A new model is one entry in `MODELS`. The two example switches are the made-up models the hardware
-// simulator answers as (docs/development/simulator.md), so a known model shows on a computer too.
-import type { Node } from './scheme'
+// A new model is one entry in `MODELS`. The example switches and access point are the made-up models
+// the hardware simulator answers as (docs/development/simulator.md), so a known model shows on a
+// computer too.
+import type { Node } from './tree'
 
-export type Look = {
-  /** The body's fill and outline, a free port's fill, and the colour of what is written on it. */
-  body: string
+export type Disc = {
+  /** The disc's fill and outline. */
+  fill: string
   stroke: string
-  port: string
-  label: string
-  /** The body's corner radius. */
-  rounded: number
-  /** How many rows its ports sit in; unless it says, one up to 8 ports, two above. */
-  rows?: 1 | 2
+  /** A switch's arrows and its box's outline, its box, and its ports. */
+  ink: string
+  box: string
+  dots: string
+  /** An access point drawn as a puck: a ring round its waves. */
+  puck?: boolean
 }
 
-/** The box Wrenway runs on. */
-export const BOX: Look = { body: '#4c1d95', stroke: '#2e1065', port: '#1e1b4b', label: '#ede9fe', rounded: 8 }
+/** The router: the logotype's purple (web/public/icon.svg), with a white W on it. */
+export const LOGO: Disc = { fill: '#9333ea', stroke: '#7e22ce', ink: '#ffffff', box: '#ffffff', dots: '#ffffff' }
 
-/** Anything the scheme knows no drawing of. */
-export const PLAIN: Look = { body: '#f8fafc', stroke: '#94a3b8', port: '#475569', label: '#0f172a', rounded: 6 }
+/** Anything the map knows no drawing of. */
+export const PLAIN: Disc = { fill: '#f1f5f9', stroke: '#94a3b8', ink: '#64748b', box: '#ffffff', dots: '#64748b' }
 
 /** Known models, by the start of what each says it is. */
-export const MODELS: Record<string, Look> = {
-  'Example GS-16': { body: '#1f2937', stroke: '#111827', port: '#0b1220', label: '#e5e7eb', rounded: 4, rows: 2 },
-  'Example GS-8': { body: '#e5e7eb', stroke: '#9ca3af', port: '#374151', label: '#111827', rounded: 4, rows: 1 },
+export const MODELS: Record<string, Disc> = {
+  'Example GS-16': { fill: '#1f2937', stroke: '#111827', ink: '#9ca3af', box: '#0b1220', dots: '#9ca3af' },
+  'Example GS-8': { fill: '#e5e7eb', stroke: '#9ca3af', ink: '#6b7280', box: '#f8fafc', dots: '#374151' },
+  'Example AP': { ...PLAIN, fill: '#ffffff', puck: true },
 }
 
-/** How an item is drawn: the box for the router, its model's look where it is known, else plainly. */
-export function lookOf(node: Pick<Node, 'kind' | 'model'>): Look {
-  if (node.kind === 'appliance') return BOX
+/** How a hub's disc is drawn: the logotype for the router, its model's where it is known, else plainly. */
+export function discOf(node: Pick<Node, 'kind' | 'model'>): Disc {
+  if (node.kind === 'appliance') return LOGO
   const model = node.model
   if (!model) return PLAIN
   // The longest that fits, so "Example GS-16" wins over an "Example GS-1".

@@ -7,7 +7,7 @@
 import { useGroups } from '../../groups/live'
 import { lookOf } from '../../groups/look'
 import { cx } from '../../ui/cx'
-import type { Filter } from './scheme'
+import type { Filter } from './tree'
 
 const SHOW: { show: Filter['show']; label: string }[] = [
   { show: 'all', label: 'All' },
