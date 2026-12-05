@@ -3,7 +3,9 @@
 //
 // - **Links** (`links`) hang an item of infrastructure off the item at their nearer end, at that end's
 //   port, landing on the far end's port, its uplink. Where the appliance can't tell a port, the cable
-//   leaves the parent's body, or lands on the item's, not a port.
+//   leaves the parent's body, or lands on the item's, not a port. A link over an access point's Wi-Fi
+//   (source `wifi_client`, #174) hangs an extender off it on Wi-Fi, with the signal the access point
+//   hears it at, and no port at either end.
 // - **Devices** hang off their attachment point: the item, at its port. One on an access point with no
 //   port is on its Wi-Fi, with its signal where the access point tells it.
 // - **What the appliance can't place yet** (a switch or an access point the owner trusted that no
@@ -68,7 +70,7 @@ export type Attach = {
   attention?: boolean
   /** Whether its cable runs slower than both its ends can, an anomaly the owner hasn't accepted: its speed is shown on the wire. */
   slow?: boolean
-  /** A device's Wi-Fi signal, in dBm, while it is online, where its access point tells. */
+  /** A device's or an extender's Wi-Fi signal, in dBm, while it is online, where its access point tells. */
   signal?: number
   item: Node
 }
@@ -145,7 +147,8 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     const parent = nodes.get(near?.item ?? '')
     const child = nodes.get(far?.item ?? '')
     if (!parent || !child || parent.apart || child.apart || placed.has(child.id) || !placed.has(parent.id)) continue
-    parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
+    if (status.source === 'wifi_client') parent.children.push({ wifi: true, signal: child.online ? (status.signal_dbm ?? undefined) : undefined, item: child })
+    else parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
     placed.add(child.id)
   }
   for (const node of nodes.values()) if (!placed.has(node.id)) root.children.push({ wifi: false, item: node })

@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { Infrastructure } from '../api/client'
 import { listed, portSteps } from './handSetup'
 
-const item = (ports: { port: number; wifi?: boolean }[], setup: { trunks: number[]; mab: number[]; untagged: number[] }): Infrastructure => ({
+const item = (ports: { port: number; wifi?: boolean }[], setup: { trunks: number[]; mab: number[]; untagged: number[]; extender?: boolean }, kind: 'switch' | 'access_point' = 'switch'): Infrastructure => ({
   id: '1',
-  spec: { kind: 'switch', name: 'hall-switch', group: 'untrusted', trusted: true },
+  spec: { kind, name: 'hall-switch', group: 'untrusted', trusted: true },
   status: {
     adoptable: false,
     online: true,
     ports: ports.map(({ port, wifi }) => ({ port, wan: false, wifi: !!wifi })),
-    hand_setup: { ...setup, vlans: [10, 20, 30, 40], radius_server: '192.168.77.1', radius_port: 1812, radius_secret: 'abc', disconnect_port: 3799 },
+    hand_setup: { extender: false, ...setup, vlans: [10, 20, 30, 40], radius_server: '192.168.77.1', radius_port: 1812, radius_secret: 'abc', disconnect_port: 3799 },
   },
 })
 
@@ -32,6 +32,22 @@ describe('the hand-setup steps', () => {
       'Port 1: trunk. The LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged.',
       'Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.',
     ])
+  })
+})
+
+describe('an extender’s hand-setup steps', () => {
+  const extender = "Extender mode: join the network's Wi-Fi as its uplink, with the LAN untagged (VLAN 1) and VLANs 10, 20, 30 and 40 tagged carried over it."
+
+  it('joins the Wi-Fi in extender mode instead of a trunk port, with MAC authentication on its own port and a VLAN per Wi-Fi client', () => {
+    expect(portSteps(item([{ port: 1 }, { port: 2, wifi: true }], { trunks: [], mab: [1, 2], untagged: [], extender: true }, 'access_point'))).toEqual([
+      extender,
+      'Port 1: MAC authentication (MAB) against the router.',
+      'Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.',
+    ])
+  })
+
+  it('says extender mode before its ports are known too', () => {
+    expect(portSteps(item([], { trunks: [], mab: [], untagged: [], extender: true }, 'access_point'))).toEqual([extender, 'Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.'])
   })
 })
 
