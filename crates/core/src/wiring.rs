@@ -1,43 +1,53 @@
 //! The wiring (pure): how the household's network is cabled, as the appliance works it out from
-//! what it hears and what its reported switches tell it. Facts in ([`Facts`]), the [`Wiring`] out:
-//! each port of the box and of each reported switch or access point it read, with its speed and
-//! what is on it, the links between items of infrastructure, the inferred switches, and each
-//! device's attachment point and separation.
+//! what it hears and what its switches and access points tell it. Facts in ([`Facts`]), the
+//! [`Wiring`] out: each port of the box and of each switch or access point it read, with its speed
+//! and what is on it, the links between items of infrastructure, the inferred switches, each
+//! device's attachment point and separation, and the box's ports that carry the group VLANs.
+//!
+//! **What a switch or an access point nobody trusted yet tells is for placing it, and nothing else**
+//! (#175). The appliance reads it over SNMP as it reads a reported one, and its reading places it,
+//! and what is behind it, as a reported one's does: so an access point behind a switch nobody trusted
+//! yet hangs behind that switch, not off the box. What the router relies on stays with trust: only a
+//! reported one behind a box port has the port carry the group VLANs ([`Wiring::trunks`]); only a
+//! reported one that asked the appliance's RADIUS server keeps devices strongly separated; and only a
+//! reported one has a plan, steps by port and anomalies ([`crate::plan`]). One in the Black hole is
+//! neither: it is off the network, and counts as one more address where it is heard.
 //!
 //! **On each of the box's ports but the WAN's**, from who the HAL last heard there:
 //!
-//! - one or more switches or access points the appliance knows (reported) are heard there: they are
-//!   behind the port, as a tree (below), and the port's link is to its root (source `box_port`);
+//! - one or more switches or access points the appliance found are heard there (reported, or not
+//!   trusted yet): they are behind the port, as a tree (below), and the port's link is to its root
+//!   (source `box_port`);
 //! - else several are heard there (a device counts once whichever of its hardware addresses was
-//!   heard; anything else, such as a switch or an access point nobody trusted, counts by its own
+//!   heard; anything else, such as a switch or an access point in the Black hole, counts by its own
 //!   address): an inferred switch is there (source `several_addresses`), and its devices have weak
 //!   separation;
 //! - else one device is heard there: it is alone on the port, its attachment point is the port, and
 //!   its separation is strong.
 //!
-//! **The tree behind a box port** is worked out from each reported switch's reading over SNMP
-//! ([`crate::readings`]), where there is one:
+//! **The tree behind a box port** is worked out from each switch's or access point's reading over
+//! SNMP ([`crate::readings`]), where there is one:
 //!
 //! - a switch's **uplink**, the port towards the box, is the one where it learned addresses the box
 //!   didn't hear on this port: the box's own, and those on its other ports;
-//! - two reported items whose LLDP names one the other are linked port to port (source `lldp`); the
-//!   far end's port is the one its own reading names the near one on, or else the one its LLDP port
-//!   id names;
-//! - else an item is linked to the reported switch that learned it on a port other than its uplink,
-//!   the nearest one where several did (the port that learned the fewest addresses), from that port
-//!   to the item's uplink (source `forwarding_table`);
+//! - two items whose LLDP names one the other are linked port to port (source `lldp`); the far end's
+//!   port is the one its own reading names the near one on, or else the one its LLDP port id names;
+//! - else an item is linked to the switch that learned it on a port other than its uplink, the
+//!   nearest one where several did (the port that learned the fewest addresses), from that port to
+//!   the item's uplink (source `forwarding_table`);
 //! - the **root**, linked to the box's port at its uplink, is the item no other learned that way,
-//!   whose uplink no LLDP link ends at; the first found where that doesn't tell. An item no
-//!   link reaches from the root has no link until a reading tells where it is.
+//!   whose uplink no LLDP link ends at; the first found where that doesn't tell, a reported one
+//!   before one not trusted yet. An item no link reaches from the root has no link until a reading
+//!   tells where it is.
 //!
-//! **Behind a reported switch**, each device is at the port of the switch nearest it (furthest from
-//! the box) that learned it, but its uplink: behind a link there, it is attached to the item at the
-//! link's far end; on an access point's radio, to the access point; with others there that no link
-//! leads to, to the inferred switch on that port (source `several_addresses`); alone there, to the
-//! port itself. A device no switch learned is attached to the root. Its separation is weak, since it is
-//! on the LAN untagged behind a switch, but alone on a port of a switch, or on the Wi-Fi of an access
-//! point, that has asked the appliance's RADIUS server (`asked_radius`): the plan has MAB there, or a
-//! VLAN per Wi-Fi client, so it is on its group's VLAN, strongly separated.
+//! **Behind a switch**, each device is at the port of the switch nearest it (furthest from the box)
+//! that learned it, but its uplink: behind a link there, it is attached to the item at the link's far
+//! end; on an access point's radio, to the access point; with others there that no link leads to, to
+//! the inferred switch on that port (source `several_addresses`); alone there, to the port itself. A
+//! device no switch learned is attached to the root. Its separation is weak, since it is on the LAN
+//! untagged behind a switch, but alone on a port of a switch, or on the Wi-Fi of an access point, that
+//! has asked the appliance's RADIUS server (`asked_radius`, only ever a reported one): the plan has
+//! MAB there, or a VLAN per Wi-Fi client, so it is on its group's VLAN, strongly separated.
 //!
 //! **A Wi-Fi client an access point lists** with its signal ([`ItemReading::stations`], #155) is on
 //! that access point's Wi-Fi, with that signal, whatever the forwarding tables say: the access point
@@ -93,6 +103,10 @@ pub struct Facts<'a> {
     /// The switches and access points the appliance knows (reported), by id and hardware address,
     /// in the order they were first found.
     pub known: &'a [(InfrastructureId, String)],
+    /// The switches and access points found that nobody trusted yet, but those in the Black hole, by
+    /// id and hardware address, in the order they were first found: placed by what they and their
+    /// neighbours tell, and relied on for nothing (#175).
+    pub untrusted: &'a [(InfrastructureId, String)],
     /// The latest reading of each reported switch or access point that answered over SNMP.
     pub readings: &'a Readings,
     /// The reported switches and access points that put devices on their group's VLAN: those that
@@ -118,21 +132,11 @@ pub struct Wiring {
     /// Each device heard on a port that isn't the WAN's: where it is, and how strongly it is kept
     /// apart there.
     pub attachments: BTreeMap<DeviceId, Attachment>,
-}
-
-impl Wiring {
-    /// The box's ports whose link is to a switch or an access point the appliance knows (reported):
-    /// the ports that carry every group VLAN tagged. Never one with an inferred switch, a device
-    /// alone, or nothing on it, nor the WAN's: a device there can't be let tag itself into another
-    /// group's VLAN.
-    pub fn trunks(&self) -> Vec<u32> {
-        let inferred: BTreeSet<&InfrastructureId> = self.inferred.iter().map(|i| &i.id).collect();
-        self.ports
-            .iter()
-            .filter(|p| !p.wan && p.link.as_ref().is_some_and(|item| !inferred.contains(item)))
-            .map(|p| p.port)
-            .collect()
-    }
+    /// The box's ports that carry every group VLAN tagged: those with a switch or an access point
+    /// the appliance knows (reported) behind them, in order. Never one with only switches and access
+    /// points nobody trusted yet, an inferred switch, a device alone, or nothing on it, nor the WAN's:
+    /// a device there can't be let tag itself into another group's VLAN.
+    pub trunks: Vec<u32>,
 }
 
 /// A port of the box, or of a reported switch or access point: what it runs at, and what is on it.
@@ -225,7 +229,7 @@ pub fn wire(facts: Facts) -> Wiring {
             behind.entry(port).or_default().insert(Someone::Device(device.id.clone()));
         }
     }
-    for (id, address) in facts.known {
+    for (id, address) in facts.known.iter().chain(facts.untrusted) {
         taken.insert(address.to_ascii_lowercase());
         if let Some(port) = port_of(address) {
             behind.entry(port).or_default().insert(Someone::Known(id.clone()));
@@ -258,10 +262,20 @@ pub fn wire(facts: Facts) -> Wiring {
         };
         let heard_here: BTreeSet<String> =
             facts.heard.iter().filter(|h| h.port == port).map(|h| h.hardware_address.to_ascii_lowercase()).collect();
-        // The switches and access points known here, in the order they were found.
-        let members: Vec<&(InfrastructureId, String)> =
-            facts.known.iter().filter(|(id, _)| everyone.contains(&Someone::Known(id.clone()))).collect();
+        // The switches and access points here, reported or not trusted yet: the reported ones first,
+        // each in the order they were found.
+        let members: Vec<&(InfrastructureId, String)> = facts
+            .known
+            .iter()
+            .chain(facts.untrusted)
+            .filter(|(id, _)| everyone.contains(&Someone::Known(id.clone())))
+            .collect();
         if !members.is_empty() {
+            // Only a reported one behind it has the port carry the group VLANs: the router relies on
+            // none it doesn't know.
+            if members.iter().any(|m| facts.known.contains(m)) {
+                wiring.trunks.push(port);
+            }
             let tree = Tree::grow(&facts, &members, &heard_here);
             let root = tree.root.clone();
             // What both ends can do, as the box's NIC tells, or else as the switch's uplink does.
@@ -306,12 +320,13 @@ pub fn wire(facts: Facts) -> Wiring {
         wiring.ports.push(box_port);
     }
 
-    // Every reported item that answered has its ports, reached or not, so its sheet lists them and the
-    // plan has its steps, and their VLAN settings where it tells them.
-    for (id, _) in facts.known {
+    // Every item that answered has its ports, reached or not, so its sheet lists them and the plan has a
+    // reported one's steps; and a reported one its VLAN settings where it tells them, for the plan to
+    // check.
+    for (id, _) in facts.known.iter().chain(facts.untrusted) {
         if let Some(reading) = facts.readings.get(id) {
             wiring.items.entry(id.clone()).or_insert_with(|| reading.ports.iter().map(unlinked).collect());
-            if let Some(vlans) = &reading.vlans {
+            if let Some(vlans) = reading.vlans.as_ref().filter(|_| facts.known.iter().any(|(k, _)| k == id)) {
                 wiring.vlans.insert(id.clone(), vlans.clone());
             }
         }
@@ -711,6 +726,7 @@ mod tests {
             speeds: &BTreeMap::new(),
             devices,
             known,
+            untrusted: &[],
             readings: &Readings::new(),
             asked_radius: &BTreeSet::new(),
         })
@@ -733,6 +749,7 @@ mod tests {
             speeds: &speeds(&[running(2, 1000, &[1000, 100], &[1000, 100])]),
             devices: &[device("1", &[TABLET])],
             known: &[],
+            untrusted: &[],
             readings: &Readings::new(),
             asked_radius: &BTreeSet::new(),
         });
@@ -773,8 +790,8 @@ mod tests {
         );
         let alone = wired(&heard(&[(TABLET, 4)]), &[device("1", &[TABLET])], &[]);
 
-        assert_eq!(wiring.trunks(), [2], "port 3 has an inferred switch on it");
-        assert_eq!(alone.trunks(), Vec::<u32>::new(), "a device alone on a port tags nothing");
+        assert_eq!(wiring.trunks, [2], "port 3 has an inferred switch on it");
+        assert_eq!(alone.trunks, Vec::<u32>::new(), "a device alone on a port tags nothing");
     }
 
     #[test]
@@ -842,7 +859,8 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_nobody_trusted_counts_as_one_more_address_behind_its_port() {
+    fn a_switch_in_the_black_hole_counts_as_one_more_address_behind_its_port() {
+        // Neither reported nor nobody's-trusted-yet: one in the Black hole is off the network.
         let wiring = wired(&heard(&[(HALL_SWITCH, 2), (TABLET, 2)]), &[device("1", &[TABLET])], &[]);
 
         assert_eq!(port(&wiring, 2).link, Some(inferred_id(&appliance(), 2)));
@@ -913,6 +931,7 @@ mod tests {
             speeds: &speeds(&[running(2, 100, &[2500, 1000, 100, 10], &[1000, 100, 10])]),
             devices: &[],
             known: &[],
+            untrusted: &[],
             readings: &Readings::new(),
             asked_radius: &BTreeSet::new(),
         });
@@ -989,9 +1008,22 @@ mod tests {
         known: &[(InfrastructureId, &str)],
         readings: &[(InfrastructureId, ItemReading)],
     ) -> Wiring {
+        with_untrusted_behind_port_3(heard, devices, known, &[], readings)
+    }
+
+    /// The same, with `untrusted` there too: switches and access points nobody trusted yet.
+    fn with_untrusted_behind_port_3(
+        heard: &[&str],
+        devices: &[SeenDevice],
+        known: &[(InfrastructureId, &str)],
+        untrusted: &[(InfrastructureId, &str)],
+        readings: &[(InfrastructureId, ItemReading)],
+    ) -> Wiring {
         let heard: Vec<HeardAddress> =
             heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 }).collect();
-        let known: Vec<(InfrastructureId, String)> = known.iter().map(|(id, a)| (id.clone(), a.to_string())).collect();
+        let owned = |items: &[(InfrastructureId, &str)]| -> Vec<(InfrastructureId, String)> {
+            items.iter().map(|(id, a)| (id.clone(), a.to_string())).collect()
+        };
         let readings: Readings = readings.iter().cloned().collect();
         wire(Facts {
             ports: &[1, 2, 3, 4],
@@ -999,7 +1031,8 @@ mod tests {
             heard: &heard,
             speeds: &BTreeMap::new(),
             devices,
-            known: &known,
+            known: &owned(known),
+            untrusted: &owned(untrusted),
             readings: &readings,
             asked_radius: &BTreeSet::new(),
         })
@@ -1011,6 +1044,65 @@ mod tests {
 
     fn item_port<'a>(wiring: &'a Wiring, item: &InfrastructureId, number: u32) -> &'a WiredPort {
         wiring.items[item].iter().find(|p| p.port == number).unwrap()
+    }
+
+    // ---- switches and access points nobody trusted yet: placed, relied on for nothing (#175) ----
+
+    #[test]
+    fn a_switch_nobody_trusted_yet_is_placed_on_its_port_with_its_devices_behind_it_but_its_port_is_no_trunk() {
+        // The hall switch, untrusted, on the box's port 3 by its port 8: the tablet on its port 2, the
+        // laptop on its port 5.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (TABLET, 2), (LAPTOP, 5)], &[]);
+        let wiring = with_untrusted_behind_port_3(
+            &[HALL_SWITCH, TABLET, LAPTOP],
+            &[device("1", &[TABLET]), device("2", &[LAPTOP])],
+            &[],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        assert_eq!(port(&wiring, 3).link, Some(hall()), "no inferred switch: the switch it is");
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))]);
+        assert!(wiring.inferred.is_empty());
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&hall(), Some(2)));
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].separation, Separation::Weak);
+        assert_eq!(item_port(&wiring, &hall(), 2).device, Some(DeviceId("1".into())));
+        assert_eq!(wiring.trunks, Vec::<u32>::new(), "the router relies on no switch nobody trusted");
+    }
+
+    #[test]
+    fn an_access_point_behind_a_switch_nobody_trusted_yet_hangs_behind_it_not_off_the_box() {
+        // The attic access point on the hall switch's port 4, both untrusted; only the switch answers.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4)], &[]);
+        let wiring = with_untrusted_behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[],
+            &[(hall(), HALL_SWITCH), (attic(), ATTIC_AP)],
+            &[(hall(), hall_reading)],
+        );
+
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))]);
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), None)]);
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&attic(), None), "on its Wi-Fi");
+        assert_eq!(wiring.trunks, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_reported_access_point_behind_a_switch_nobody_trusted_has_its_box_port_carry_the_group_vlans() {
+        // As a store from before #175 may have it: the access point trusted, the switch in front not.
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4)], &[]);
+        let wiring = with_untrusted_behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP],
+            &[],
+            &[(attic(), ATTIC_AP)],
+            &[(hall(), HALL_SWITCH)],
+            &[(hall(), hall_reading)],
+        );
+
+        assert_eq!(port(&wiring, 3).link, Some(hall()));
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), None)]);
+        assert_eq!(wiring.trunks, [3]);
     }
 
     #[test]
@@ -1325,6 +1417,7 @@ mod tests {
                 speeds: &BTreeMap::new(),
                 devices: &devices,
                 known: &known,
+                untrusted: &[],
                 readings: &readings,
                 asked_radius,
             })

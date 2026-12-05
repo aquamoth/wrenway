@@ -1,4 +1,4 @@
-//! What the appliance reads over SNMP from each reported switch and access point, to work out the
+//! What the appliance reads over SNMP from each switch and access point found, to work out the
 //! wiring ([`crate::wiring`]): its ports with their speeds and states, its LLDP neighbours, and its
 //! forwarding table. What is read is observed, never set: the engine keeps the latest reading of
 //! each in memory ([`crate::observations::Readings`]), and reads each again every few minutes

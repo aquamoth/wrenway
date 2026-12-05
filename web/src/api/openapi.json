@@ -1054,7 +1054,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name",
+            "description": "The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time",
             "content": {
               "application/json": {
                 "schema": {
@@ -1071,7 +1071,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,\nand then the check confirms it. Every reported switch and access point is read again at once\ntoo, so the wiring follows what changed on it.",
+        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,\nand then the check confirms it. Every switch and access point is read again at once\ntoo, so the wiring follows what changed on it.",
         "operationId": "check",
         "parameters": [
           {
@@ -4654,7 +4654,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance reads it and answers its RADIUS requests. It is trusted first, then set up by hand,\nthen checked. The appliance shows it and reports what it can read from it, but never\nconfigures it. Null for the appliance and an inferred switch."
+            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it and answers its RADIUS requests. It is trusted first,\nthen set up by hand, then checked. The appliance shows it and reports what it can read from it,\nbut never configures it. One nobody trusted yet is read too, but only to place it. Trust goes\noutward from the appliance, one hop at a time: one behind a switch or an access point nobody\ntrusted yet can't be trusted until that one is. Null for the appliance and an inferred switch."
           }
         }
       },
@@ -4771,7 +4771,7 @@
             "items": {
               "$ref": "#/components/schemas/Port"
             },
-            "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected); a reported switch's or access point's, as it last told\nover SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's\ncan't be told."
+            "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected); a switch's or an access point's, reported or not\ntrusted yet, as it last told over SNMP (its bridge ports; none until it has answered). An\ninferred switch's can't be told."
           }
         }
       },

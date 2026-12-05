@@ -398,7 +398,7 @@ export interface paths {
          *     passes when it answers as the same switch or access point. It takes a second or two at most, so
          *     it answers when it is done, with the item and how the check went in `status.check`; live
          *     subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
-         *     and then the check confirms it. Every reported switch and access point is read again at once
+         *     and then the check confirms it. Every switch and access point is read again at once
          *     too, so the wiring follows what changed on it.
          */
         post: operations["check"];
@@ -1904,9 +1904,11 @@ export interface components {
             name: string;
             /**
              * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
-             *     appliance reads it and answers its RADIUS requests. It is trusted first, then set up by hand,
-             *     then checked. The appliance shows it and reports what it can read from it, but never
-             *     configures it. Null for the appliance and an inferred switch.
+             *     appliance relies on what it reads from it and answers its RADIUS requests. It is trusted first,
+             *     then set up by hand, then checked. The appliance shows it and reports what it can read from it,
+             *     but never configures it. One nobody trusted yet is read too, but only to place it. Trust goes
+             *     outward from the appliance, one hop at a time: one behind a switch or an access point nobody
+             *     trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
              */
             trusted?: boolean | null;
         };
@@ -1976,9 +1978,9 @@ export interface components {
             online: boolean;
             /**
              * @description Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
-             *     names (none while no HAL is connected); a reported switch's or access point's, as it last told
-             *     over SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's
-             *     can't be told.
+             *     names (none while no HAL is connected); a switch's or an access point's, reported or not
+             *     trusted yet, as it last told over SNMP (its bridge ports; none until it has answered). An
+             *     inferred switch's can't be told.
              */
             ports: components["schemas"]["Port"][];
         };
@@ -3767,7 +3769,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name */
+            /** @description The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time */
             422: {
                 headers: {
                     [name: string]: unknown;

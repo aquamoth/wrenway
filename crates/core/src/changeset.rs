@@ -119,7 +119,7 @@ pub struct Context<'a> {
     /// How the appliance's latest check of each switch and access point went, which clients see
     /// with it.
     pub checks: Option<&'a Checks>,
-    /// What each reported switch and access point told of its wiring over SNMP lately.
+    /// What each switch and access point told of its wiring over SNMP lately.
     pub readings: Option<&'a Readings>,
 }
 
@@ -270,6 +270,14 @@ impl Operation {
                 let named = patch.name.is_some() && !state.infrastructure.contains_key(id);
                 if spec == current && !named {
                     return Ok(None);
+                }
+                // Trust goes outward, one hop at a time (#175): not behind one nobody trusted yet.
+                if spec.trusted && !current.trusted {
+                    let readings = context.readings.cloned().unwrap_or_default();
+                    let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
+                    if let Some(blocker) = derive::waits_behind(state, context.infrastructure, &wiring, id) {
+                        return Err(behind_untrusted(&spec, &derive::infrastructure_spec(state, blocker)));
+                    }
                 }
                 let summary = spec.summary_since(&current, &group_name(state, &spec.group));
                 after.infrastructure.insert(id.clone(), spec.intent());
@@ -588,6 +596,21 @@ pub(crate) fn not_trusted(spec: &crate::state::InfrastructureSpec) -> Refusal {
     Refusal::invalid(
         "not_trusted",
         format!("\"{}\" isn't trusted yet: trust it first, then check its settings.", spec.name),
+    )
+}
+
+/// Trusting `spec`'s item, which is behind `blocker`, nobody trusted yet: trust goes outward from the
+/// box, one hop at a time (#175).
+pub(crate) fn behind_untrusted(
+    spec: &crate::state::InfrastructureSpec,
+    blocker: &crate::state::InfrastructureSpec,
+) -> Refusal {
+    Refusal::invalid(
+        "behind_untrusted",
+        format!(
+            "\"{}\" is behind \"{}\", which isn't trusted yet: trust \"{}\" first.",
+            spec.name, blocker.name, blocker.name
+        ),
     )
 }
 

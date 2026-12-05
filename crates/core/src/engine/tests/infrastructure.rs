@@ -208,3 +208,96 @@ pub(super) async fn an_access_point_that_asked_for_an_address_is_no_device_once_
     assert_eq!(item.status.ip_address, Some("192.0.2.10".into()));
     assert_eq!(engine.devices().unwrap(), vec![]);
 }
+
+// ---- trust goes outward, one hop at a time (#175) ----
+
+/// An engine that heard the hall switch (`02:00:00:00:00:15`) and the attic access point
+/// (`02:00:00:00:00:16`) on the box's port 3, nobody trusting either, the access point on the
+/// switch's port 2 as the switch's reading tells, and both as clients see them.
+async fn an_access_point_behind_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infrastructure, Infrastructure) {
+    use crate::readings::{ItemReading, Learned, ReadPort};
+    let (engine, mock, _) =
+        hearing(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
+    hear(&engine, 21).await;
+    hear(&engine, 22).await;
+    let items = found_items(&engine);
+    let switch = items.iter().find(|i| i.spec.name == "hall-switch").unwrap().clone();
+    let access_point = items.iter().find(|i| i.spec.name == "attic-ap").unwrap().clone();
+    let learned = |entries: &[(&str, u32)]| {
+        entries.iter().map(|(a, port)| Learned { hardware_address: a.to_string(), port: *port }).collect()
+    };
+    let reading = ItemReading {
+        ports: (1..=4)
+            .map(|port| ReadPort { port, speed_mbps: Some(1000), both_can_mbps: None, wifi: false })
+            .collect(),
+        learned: learned(&[("02:00:00:00:00:16", 2), ("02:00:00:00:ff:fe", 4)]),
+        ..ItemReading::default()
+    };
+    engine.readings().insert(switch.id.clone(), reading);
+    engine.observed(super::wiring::heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:16", 3)])).await.unwrap();
+    (engine, mock, switch, access_point)
+}
+
+#[tokio::test]
+pub(super) async fn an_access_point_behind_a_switch_nobody_trusted_is_placed_behind_it_by_the_switchs_reading() {
+    let (engine, mock, switch, access_point) = an_access_point_behind_a_switch().await;
+
+    let links: Vec<_> = engine.links().unwrap().into_iter().map(|l| l.status.ends).collect();
+    let at = |item: &InfrastructureId, port| crate::resources::ItemPort { item: item.clone(), port };
+    assert_eq!(
+        links,
+        [
+            [at(&InfrastructureId("appliance".into()), Some(3)), at(&switch.id, Some(4))],
+            [at(&switch.id, Some(2)), at(&access_point.id, None)],
+        ],
+        "behind the switch, not off the box"
+    );
+    // Placed, and relied on for nothing: its port carries no group VLAN, even from Activate on.
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    assert_eq!(mock.networks().expect("the networks area").trunks, Vec::<u32>::new());
+    let item = engine.infrastructure_item(&switch.id).unwrap();
+    assert_eq!(item.status.ports.len(), 4, "its ports, as it tells");
+    assert!(item.status.ports.iter().all(|p| p.role.is_none()), "no steps by port until it is trusted");
+}
+
+#[tokio::test]
+pub(super) async fn an_item_behind_a_switch_nobody_trusted_cant_be_trusted_until_the_switch_is() {
+    let (engine, mock, switch, access_point) = an_access_point_behind_a_switch().await;
+    let trust = infrastructure_patch(None, None, Some(true));
+    mock.clear_calls();
+
+    let Err(Error::Refused(refusal)) = engine.update_infrastructure(&access_point.id, &trust, None).await else {
+        panic!("refused")
+    };
+    assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "behind_untrusted"));
+    assert_eq!(
+        refusal.message(),
+        "\"attic-ap\" is behind \"hall-switch\", which isn't trusted yet: trust \"hall-switch\" first."
+    );
+    assert_eq!(engine.infrastructure_item(&access_point.id).unwrap().spec.trusted, Some(false));
+    assert_eq!(mock.calls(), vec![], "nothing changed");
+
+    engine.update_infrastructure(&switch.id, &trust, None).await.unwrap();
+    let trusted = engine.update_infrastructure(&access_point.id, &trust, None).await.unwrap();
+    assert_eq!(trusted.spec.trusted, Some(true));
+}
+
+#[tokio::test]
+pub(super) async fn a_changeset_may_trust_a_switch_and_then_what_is_behind_it() {
+    let (engine, _mock, switch, access_point) = an_access_point_behind_a_switch().await;
+    let trusting = |first: &InfrastructureId, then: &InfrastructureId| {
+        super::changesets::changeset(serde_json::json!([
+            { "op": "update_infrastructure", "id": first.0, "spec": { "trusted": true } },
+            { "op": "update_infrastructure", "id": then.0, "spec": { "trusted": true } },
+        ]))
+    };
+
+    let Err(Error::Refused(refusal)) = engine.apply(&trusting(&access_point.id, &switch.id), None, None).await else {
+        panic!("refused: the access point comes first")
+    };
+    assert_eq!(refusal.code(), "behind_untrusted");
+
+    engine.apply(&trusting(&switch.id, &access_point.id), None, None).await.unwrap();
+    assert!(found_items(&engine).iter().all(|i| i.spec.trusted == Some(true)));
+}

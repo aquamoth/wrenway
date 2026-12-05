@@ -54,12 +54,14 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_untrusted_
                 "check": "unchecked",
                 "first_seen": switch["status"]["first_seen"],
                 "last_seen": switch["status"]["last_seen"],
-                "ports": [],
+                "ports": switch["status"]["ports"],
                 "hand_setup": switch["status"]["hand_setup"],
             }
         })
     );
-    // Not trusted yet, so its ports aren't read: every hand-setup step but its ports by role.
+    // Not trusted yet: it is read only to place it (#175), so its ports have no role, and it has every
+    // hand-setup step but its ports by role.
+    assert!(switch["status"]["ports"].as_array().unwrap().iter().all(|p| p["role"].is_null()));
     let steps = &switch["status"]["hand_setup"];
     assert_eq!((&steps["trunks"], &steps["mab"], &steps["untagged"]), (&json!([]), &json!([]), &json!([])));
     assert_eq!((&steps["radius_port"], &steps["disconnect_port"]), (&json!(1812), &json!(3799)));

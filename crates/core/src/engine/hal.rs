@@ -298,8 +298,12 @@ impl Engine {
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
         let Some(attachment) = wiring.attachments.get(&device.id) else { return Ok(None) };
         let asked = derive::doing_radius(&state, &infrastructure);
+        // Only a reported one: what is on one nobody trusted yet only places it (#175).
         let unasked = infrastructure.iter().find(|seen| {
-            seen.id == attachment.point.item && seen.connected_unasked.is_none() && !asked.contains_key(&seen.id)
+            seen.id == attachment.point.item
+                && seen.connected_unasked.is_none()
+                && !asked.contains_key(&seen.id)
+                && derive::infrastructure_spec(&state, seen).trusted
         });
         Ok(unasked.map(|seen| seen.id.clone()))
     }

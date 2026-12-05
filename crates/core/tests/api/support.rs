@@ -138,7 +138,7 @@ impl TestCore {
                 panic!("the mock HAL was refused: {refused}");
             }
         });
-        // It reads its reported switches and access points as the program does.
+        // It reads its switches and access points as the program does.
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
