@@ -113,8 +113,8 @@ pub struct Ports {
 /// hasn't checked since the core started has no entry.
 ///
 /// This is live state, like [`Online`]: what the appliance read just now, kept in memory, never in
-/// the store. A check that passed lets the owner trust the item; once trusted, it stays trusted (that
-/// is in the state document), and after a restart it is simply not checked yet.
+/// the store. A check confirms the hand setup of an item the owner trusted; trust stays (that is in
+/// the state document), and after a restart the item is simply not checked yet.
 pub type Checks = BTreeMap<InfrastructureId, bool>;
 
 /// The latest reading over SNMP of each reported switch and access point that answered, by its id:

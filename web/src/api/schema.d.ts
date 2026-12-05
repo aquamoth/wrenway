@@ -397,8 +397,9 @@ export interface paths {
          *     community `public`) at its address (where it was last heard, or its latest lease since), and it
          *     passes when it answers as the same switch or access point. It takes a second or two at most, so
          *     it answers when it is done, with the item and how the check went in `status.check`; live
-         *     subscribers hear it too. Once a check has passed, it can be trusted. Every reported switch and
-         *     access point is read again at once too, so the wiring follows what changed on it.
+         *     subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
+         *     and then the check confirms it. Every reported switch and access point is read again at once
+         *     too, so the wiring follows what changed on it.
          */
         post: operations["check"];
         delete?: never;
@@ -1902,9 +1903,10 @@ export interface components {
              */
             name: string;
             /**
-             * @description Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and
-             *     Reported. The appliance shows it and reports what it can read from it, but never configures
-             *     it. Null for the appliance and an inferred switch.
+             * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
+             *     appliance reads it and answers its RADIUS requests. It is trusted first, then set up by hand,
+             *     then checked. The appliance shows it and reports what it can read from it, but never
+             *     configures it. Null for the appliance and an inferred switch.
              */
             trusted?: boolean | null;
         };
@@ -1922,8 +1924,10 @@ export interface components {
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
             /**
-             * @description `true` trusts it, which makes it Reported; refused until the appliance's check of it has
-             *     passed (`POST /infrastructure/{id}/check`). `false` stops trusting it.
+             * @description `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
+             *     over SNMP and answers its RADIUS requests. It needs no check first: the check
+             *     (`POST /infrastructure/{id}/check`) comes after, and confirms the hand setup. `false` stops
+             *     trusting it.
              */
             trusted?: boolean | null;
         };
@@ -3763,7 +3767,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, or trusting it before its check has passed (`not_checked`) */
+            /** @description The change can't be made, such as an empty name */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3796,6 +3800,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't trusted yet (`not_trusted`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

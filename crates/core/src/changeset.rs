@@ -116,8 +116,8 @@ pub struct Context<'a> {
     pub now: Option<&'a Zoned>,
     /// Every switch and access point found: one that nobody changed has its default spec.
     pub infrastructure: &'a [SeenInfrastructure],
-    /// How the appliance's latest check of each switch and access point went: one is trusted only
-    /// once its check has passed.
+    /// How the appliance's latest check of each switch and access point went, which clients see
+    /// with it.
     pub checks: Option<&'a Checks>,
     /// What each reported switch and access point told of its wiring over SNMP lately.
     pub readings: Option<&'a Readings>,
@@ -264,8 +264,7 @@ impl Operation {
                 }
                 let seen = known_infrastructure(state, context, id)?;
                 let current = derive::infrastructure_spec(state, seen);
-                let checked = context.checks.and_then(|checks| checks.get(id)).copied().unwrap_or(false);
-                let spec = patch.apply_to(&current, &state.group_ids(), checked)?;
+                let spec = patch.apply_to(&current, &state.group_ids())?;
                 // A name given to one still on its default spec is saved, as a device's is, so that it
                 // stays when it names itself otherwise.
                 let named = patch.name.is_some() && !state.infrastructure.contains_key(id);
@@ -581,6 +580,15 @@ pub(crate) fn not_set_up_by_hand(id: &InfrastructureId) -> Option<Refusal> {
 
 pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
     Refusal::not_found("no_such_infrastructure", format!("There is no item of infrastructure {id}."))
+}
+
+/// Why a switch or an access point nobody trusted isn't checked: it is trusted first (it is the
+/// household's), then set up by hand, and then the check confirms that setup.
+pub(crate) fn not_trusted(spec: &crate::state::InfrastructureSpec) -> Refusal {
+    Refusal::invalid(
+        "not_trusted",
+        format!("\"{}\" isn't trusted yet: trust it first, then check its settings.", spec.name),
+    )
 }
 
 pub(crate) fn no_link(id: &str) -> Refusal {

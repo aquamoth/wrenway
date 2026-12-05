@@ -111,7 +111,6 @@ pub(super) async fn from_activate_on_the_port_a_trusted_switch_is_heard_on_carri
     use super::infrastructure::{infrastructure_patch, with_a_switch};
     let (engine, mock, switch) = with_a_switch().await;
     let trunks = |mock: &MockHal| mock.networks().expect("the networks area").trunks;
-    engine.check(&switch.id).await.unwrap();
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
     engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
     assert_eq!(trunks(&mock), Vec::<u32>::new(), "no port carries a group VLAN before Activate");
