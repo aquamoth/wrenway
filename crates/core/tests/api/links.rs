@@ -123,6 +123,7 @@ async fn the_links_are_listed_with_their_ends_their_source_and_their_speed() {
                     "source": "several_addresses",
                     "speed_mbps": 100,
                     "both_can_mbps": 1000,
+                    "signal_dbm": null,
                 },
             },
             {
@@ -132,6 +133,7 @@ async fn the_links_are_listed_with_their_ends_their_source_and_their_speed() {
                     "source": "box_port",
                     "speed_mbps": null,
                     "both_can_mbps": null,
+                    "signal_dbm": null,
                 },
             },
         ]})
@@ -282,21 +284,21 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
         status("appliance:4".into()),
         json!({
             "ends": [{ "item": "appliance", "port": 4 }, { "item": hall, "port": 4 }],
-            "source": "box_port", "speed_mbps": 1000, "both_can_mbps": 1000,
+            "source": "box_port", "speed_mbps": 1000, "both_can_mbps": 1000, "signal_dbm": null,
         })
     );
     assert_eq!(
         status(format!("{hall}:3")),
         json!({
             "ends": [{ "item": hall, "port": 3 }, { "item": desk, "port": 1 }],
-            "source": "lldp", "speed_mbps": 1000, "both_can_mbps": null,
+            "source": "lldp", "speed_mbps": 1000, "both_can_mbps": null, "signal_dbm": null,
         })
     );
     assert_eq!(
         status(format!("{hall}:2")),
         json!({
             "ends": [{ "item": hall, "port": 2 }, { "item": inferred, "port": null }],
-            "source": "several_addresses", "speed_mbps": 1000, "both_can_mbps": null,
+            "source": "several_addresses", "speed_mbps": 1000, "both_can_mbps": null, "signal_dbm": null,
         })
     );
     let (_, item) = core.get(&format!("/api/v1/infrastructure/{inferred}")).await;

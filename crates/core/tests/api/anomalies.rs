@@ -107,6 +107,7 @@ async fn a_reported_switch_has_hand_setup_steps_with_the_routers_address_and_the
             "radius_port": 1812,
             "radius_secret": steps["radius_secret"],
             "disconnect_port": 3799,
+            "extender": false,
         })
     );
     assert!(router["status"]["ip_address"].is_string());

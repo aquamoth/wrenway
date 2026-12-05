@@ -230,6 +230,21 @@ describe('the map’s tree', () => {
     expect(back.get('item:7')?.node.apart).toBe('untrusted')
   })
 
+  it('hangs an extender off the access point whose Wi-Fi it joined, on Wi-Fi with its signal and no port at either end, with its own clients on its Wi-Fi', () => {
+    // The landing extender on the attic's Wi-Fi at -67 dBm; the e-reader on the extender's Wi-Fi.
+    const found = [...infrastructure, infra('9', 'access_point', 'Landing extender')]
+    const overWifi: Link = { id: '2:wifi:9', status: { ends: [{ item: '2', port: null }, { item: '9', port: null }], source: 'wifi_client', signal_dbm: -67 } }
+    const onLanding = device('8', 'e-reader', 'home', true, ['9', null])
+    const reader = { ...onLanding, status: { ...onLanding.status, signal_dbm: -58 } }
+    const root = tree(found, [...links, overWifi], [...devices, reader], EVERY_DEVICE)!
+    const all = index(root)
+    expect(shape(root)['Attic AP']).toEqual(['Landing extender~', 'phone~'])
+    const { port, uplink, speed, wifi, signal } = all.get('item:9')!.up!.attach
+    expect({ port, uplink, speed, wifi, signal }).toEqual({ port: undefined, uplink: undefined, speed: undefined, wifi: true, signal: -67 })
+    expect(all.get('device:8')?.up).toMatchObject({ parent: { name: 'Landing extender' }, attach: { wifi: true, signal: -58 } })
+    expect(pathTo(all, 'device:8').map((n) => n.name)).toEqual(['Router', 'Hall switch', 'Attic AP', 'Landing extender', 'e-reader'])
+  })
+
   it('draws an item alone, as its sheet’s disc does, as the map has it before anything hangs off it', () => {
     const anomalies: Anomaly[] = [
       { id: 'no_group_vlan:1', spec: { accepted: false }, status: { kind: 'no_group_vlan', on: { item: '1', port: null }, why: 'Why.', fix: null } },

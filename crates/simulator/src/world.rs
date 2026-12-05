@@ -1001,7 +1001,11 @@ fn agent_of(inner: &Inner, answering: &Answering) -> wrenway_snmp::Agent {
 ///   first switch or access point plugged in there, when both speak LLDP.
 /// - An access point's **radio** learned everyone online on its Wi-Fi, and behind them, and lists
 ///   everyone online on its Wi-Fi as its Wi-Fi clients, each with its signal (`lease --signal`), as
-///   RouterOS does.
+///   RouterOS does: an access point on its Wi-Fi too (`snmp access-point --on` with no port), an
+///   extender (#174).
+/// - An **extender** reaches the network over its radio, so that is its uplink instead: it learned
+///   the box's own address and everyone online elsewhere there too, with no LLDP neighbour, and its
+///   Ethernet port has nothing plugged in.
 /// - Once `vlan` set any port of a switch, it tells **each port's VLAN settings** over Q-BRIDGE-MIB:
 ///   what `vlan` set, or as switches come (the LAN untagged, nothing else).
 fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
@@ -1040,15 +1044,19 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
     };
     // What each port is set to carry, where the switch tells its VLAN settings.
     let vlans = |port: u32| inner.item_vlans.get(me).map(|set| set.get(&port).cloned().unwrap_or_default());
+    // An access point on another's Wi-Fi reaches the network over its radio, not its uplink port.
+    let extender = answering.kind == "access_point" && inner.behind.get(me).is_some_and(|(_, at)| at.is_none());
+    let away = || {
+        let elsewhere = inner.online.keys().filter(|a| a.as_str() != me && !mine.contains(*a));
+        std::iter::once(THE_BOX.to_string()).chain(elsewhere.cloned()).filter_map(|a| bytes(&a)).collect::<Vec<_>>()
+    };
     let uplink = answering.uplink.unwrap_or(1);
     let mut ports: Vec<wrenway_snmp::Port> = (1..=answering.ports.unwrap_or(1))
         .map(|port| {
-            if port == uplink {
-                let elsewhere = inner.online.keys().filter(|a| a.as_str() != me && !mine.contains(*a));
-                let learned = std::iter::once(THE_BOX.to_string()).chain(elsewhere.cloned());
+            if port == uplink && !extender {
                 let parent = inner.behind.get(me).and_then(|(on, at)| Some((answering_at(on)?, *at)));
                 return wrenway_snmp::Port {
-                    learned: learned.filter_map(|a| bytes(&a)).collect(),
+                    learned: away(),
                     neighbour: parent.filter(|(p, _)| lldp(p)).and_then(|(p, at)| neighbour(p, at)),
                     vlans: vlans(port),
                     ..running(port, true)
@@ -1069,7 +1077,7 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
         ports.push(wrenway_snmp::Port {
             speed_mbps: None,
             wifi: true,
-            learned: behind_them(&on_wifi),
+            learned: [behind_them(&on_wifi), if extender { away() } else { Vec::new() }].concat(),
             neighbour: None,
             stations: on_wifi
                 .iter()
@@ -1309,6 +1317,50 @@ mod tests {
         world.lease(PHONE.into(), None, None, None);
         world.leave(TABLET.into()).await.unwrap();
         assert_eq!(read(&world, attic_at).await.stations, [station(PHONE, -55)]);
+    }
+
+    #[tokio::test]
+    async fn an_access_point_on_anothers_wifi_is_its_wifi_client_and_reaches_the_network_over_its_radio() {
+        // The attic access point on the box's port 2, with the phone on its Wi-Fi; the landing
+        // extender on the attic's Wi-Fi at -67 dBm, with the tablet on its own Wi-Fi; the laptop on the
+        // box's port 3.
+        const LANDING: &str = "02:00:00:00:00:24";
+        let world = world();
+        let (attic_at, landing_at) = (Ipv4Addr::new(127, 0, 6, 7), Ipv4Addr::new(127, 0, 6, 8));
+        let access_point = |address: &str, on: Option<&str>| Answering {
+            hardware_address: address.into(),
+            on: on.map(Into::into),
+            lldp: true,
+            ports: Some(1),
+            uplink: Some(1),
+            ..Answering::default()
+        };
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, attic_at, access_point(ATTIC, None), Some(2)).await.unwrap();
+        world.set_signal(LANDING, -67);
+        let landing = access_point(LANDING, Some(ATTIC));
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, landing_at, landing, None).await.unwrap();
+        world.lease(PHONE.into(), None, None, Some((ATTIC.into(), None)));
+        world.lease(TABLET.into(), None, None, Some((LANDING.into(), None)));
+        world.lease(LAPTOP.into(), None, Some(3), None);
+
+        let station = |address: &str, signal_dbm| Station { hardware_address: address.into(), signal_dbm };
+        let attic = read(&world, attic_at).await;
+        assert_eq!(attic.stations, [station(PHONE, SIGNAL_DBM), station(LANDING, -67)]);
+        let on_radio =
+            |r: &ItemReading| learned(r).into_iter().filter(|(_, p)| *p == 2).map(|(a, _)| a).collect::<Vec<_>>();
+        assert_eq!(on_radio(&attic), [TABLET, PHONE, LANDING], "the extender and everyone behind it");
+        assert_eq!(heard_on(&world, LANDING), Some(2), "heard on the box's port the attic is on");
+
+        let landing = read(&world, landing_at).await;
+        assert_eq!(landing.stations, [station(TABLET, SIGNAL_DBM)]);
+        assert_eq!(landing.ports[0].speed_mbps, None, "no cable in its Ethernet port");
+        assert!(landing.ports[1].wifi);
+        assert_eq!(
+            on_radio(&landing),
+            [TABLET, LAPTOP, PHONE, ATTIC, THE_BOX],
+            "its radio is its way up: everyone else is learned there, with its own Wi-Fi clients"
+        );
+        assert!(landing.neighbours.is_empty(), "no LLDP over Wi-Fi");
     }
 
     #[test]

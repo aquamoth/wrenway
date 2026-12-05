@@ -21,6 +21,7 @@ const SOURCE: Record<Schemas['LinkSource'], string> = {
   lldp: 'From LLDP',
   forwarding_table: 'From a forwarding table',
   several_addresses: 'Several devices behind one port, no LLDP',
+  wifi_client: 'Listed among its Wi-Fi clients',
 }
 
 /** A speed in Mbit/s, as people say it. */

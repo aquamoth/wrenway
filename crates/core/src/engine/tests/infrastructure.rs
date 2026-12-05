@@ -284,6 +284,49 @@ pub(super) async fn an_item_behind_a_switch_nobody_trusted_cant_be_trusted_until
 }
 
 #[tokio::test]
+pub(super) async fn an_extender_on_the_wifi_of_an_access_point_nobody_trusted_waits_for_it() {
+    use crate::readings::{ItemReading, Learned, ReadPort, Station};
+    let (engine, _mock, _) =
+        hearing(vec![answering(22, 78, true, "attic-ap"), answering(23, 78, true, "landing-extender")]).await;
+    hear(&engine, 22).await;
+    hear(&engine, 23).await;
+    let items = found_items(&engine);
+    let attic = items.iter().find(|i| i.spec.name == "attic-ap").unwrap().clone();
+    let extender = items.iter().find(|i| i.spec.name == "landing-extender").unwrap().clone();
+    // The attic lists the extender among its Wi-Fi clients.
+    let reading = ItemReading {
+        ports: vec![
+            ReadPort { port: 1, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
+            ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true },
+        ],
+        learned: vec![
+            Learned { hardware_address: "02:00:00:00:ff:fe".into(), port: 1 },
+            Learned { hardware_address: "02:00:00:00:00:17".into(), port: 2 },
+        ],
+        stations: vec![Station { hardware_address: "02:00:00:00:00:17".into(), signal_dbm: -67 }],
+        ..ItemReading::default()
+    };
+    engine.readings().insert(attic.id.clone(), reading);
+    engine.observed(super::wiring::heard(&[("02:00:00:00:00:16", 3), ("02:00:00:00:00:17", 3)])).await.unwrap();
+
+    // Placed on the attic's Wi-Fi, though nobody trusted either.
+    let over_wifi = engine.links().unwrap().into_iter().find(|l| l.status.ends[1].item == extender.id).expect("its link");
+    assert_eq!(over_wifi.status.ends[0].item, attic.id);
+    assert_eq!(over_wifi.status.source, crate::resources::LinkSource::WifiClient);
+
+    let trust = infrastructure_patch(None, None, Some(true));
+    let Err(Error::Refused(refusal)) = engine.update_infrastructure(&extender.id, &trust, None).await else {
+        panic!("refused")
+    };
+    assert_eq!(
+        (refusal.code(), refusal.message()),
+        ("behind_untrusted", "\"landing-extender\" is behind \"attic-ap\", which isn't trusted yet: trust \"attic-ap\" first.")
+    );
+    engine.update_infrastructure(&attic.id, &trust, None).await.unwrap();
+    assert_eq!(engine.update_infrastructure(&extender.id, &trust, None).await.unwrap().spec.trusted, Some(true));
+}
+
+#[tokio::test]
 pub(super) async fn a_changeset_may_trust_a_switch_and_then_what_is_behind_it() {
     let (engine, _mock, switch, access_point) = an_access_point_behind_a_switch().await;
     let trusting = |first: &InfrastructureId, then: &InfrastructureId| {

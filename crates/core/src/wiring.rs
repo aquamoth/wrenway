@@ -35,6 +35,9 @@
 //! - else an item is linked to the switch that learned it on a port other than its uplink, the
 //!   nearest one where several did (the port that learned the fewest addresses), from that port to
 //!   the item's uplink (source `forwarding_table`);
+//! - an item an access point lists among its **Wi-Fi clients** is an extender on that access point's
+//!   Wi-Fi (source `wifi_client`, #174): linked to it with no port at either end, with the signal the
+//!   access point hears it at, whatever LLDP or the forwarding tables say;
 //! - the **root**, linked to the box's port at its uplink, is the item no other learned that way,
 //!   whose uplink no LLDP link ends at; the first found where that doesn't tell, a reported one
 //!   before one not trusted yet. An item no link reaches from the root has no link until a reading
@@ -61,6 +64,10 @@
 //! until the HAL starts again, so a device that left is still counted where it was last heard: its
 //! attachment point stays where it was. The WAN's port is the internet's: nothing heard there is
 //! wired.
+//!
+//! **An extender** reaches the network over its own radio, so that is its uplink by its forwarding
+//! table, and its own Wi-Fi clients are there too: they are placed by the clients it lists. What it
+//! learned there is never placed on it.
 //!
 //! Links are only what the appliance works out: nobody sets or confirms one (#160). Where it can't
 //! tell a link's port, the end has none, and clients draw the cable to the item, not to a port.
@@ -139,6 +146,13 @@ pub struct Wiring {
     pub trunks: Vec<u32>,
 }
 
+impl Wiring {
+    /// Whether the link that reaches `id` is over an access point's Wi-Fi: `id` is an extender.
+    pub fn over_wifi(&self, id: &InfrastructureId) -> bool {
+        self.links.iter().any(|l| l.ends[1].item == *id && l.source == LinkSource::WifiClient)
+    }
+}
+
 /// A port of the box, or of a reported switch or access point: what it runs at, and what is on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WiredPort {
@@ -165,13 +179,17 @@ pub struct Link {
     pub source: LinkSource,
     pub speed_mbps: Option<u32>,
     pub both_can_mbps: Option<u32>,
+    /// Over an access point's Wi-Fi, the signal it hears the far end at, in dBm.
+    pub signal_dbm: Option<i32>,
 }
 
 impl Link {
-    /// Its id: the end nearer the box, as `item:port`.
+    /// Its id: the end nearer the box, as `item:port`; over an access point's Wi-Fi, which carries
+    /// several, `item:wifi:far`.
     pub fn id(&self) -> String {
-        let [near, _] = &self.ends;
+        let [near, far] = &self.ends;
         match near.port {
+            _ if self.source == LinkSource::WifiClient => format!("{}:wifi:{}", near.item, far.item),
             Some(port) => format!("{}:{port}", near.item),
             None => near.item.to_string(),
         }
@@ -286,6 +304,7 @@ pub fn wire(facts: Facts) -> Wiring {
                 source: LinkSource::BoxPort,
                 speed_mbps,
                 both_can_mbps: both_can_mbps.or(uplink.and_then(|p| p.both_can_mbps)),
+                signal_dbm: None,
             });
             box_port.link = Some(root);
             tree.wire(&facts, &everyone, &mut wiring);
@@ -301,6 +320,7 @@ pub fn wire(facts: Facts) -> Wiring {
                 source: LinkSource::SeveralAddresses,
                 speed_mbps,
                 both_can_mbps,
+                signal_dbm: None,
             });
             for device in devices(&everyone) {
                 let point = ItemPort { item: id.clone(), port: None };
@@ -363,6 +383,8 @@ fn weakly(point: ItemPort, link_speed_mbps: Option<u32>) -> Attachment {
 struct Edge {
     ends: [(InfrastructureId, Option<u32>); 2],
     source: LinkSource,
+    /// Over Wi-Fi, the signal the access point hears the other at.
+    signal_dbm: Option<i32>,
 }
 
 /// The reported switches and access points behind one of the box's ports, as a tree from its root.
@@ -404,6 +426,24 @@ impl Tree {
         let joined = |edges: &[Edge], a: &InfrastructureId, b: &InfrastructureId| {
             edges.iter().any(|e| (e.ends[0].0 == *a && e.ends[1].0 == *b) || (e.ends[0].0 == *b && e.ends[1].0 == *a))
         };
+        // Wi-Fi: each one an access point among them lists as a Wi-Fi client is an extender on its
+        // Wi-Fi, with no port at either end. Nothing else links it.
+        let mut over_wifi = BTreeSet::new();
+        for (id, _) in members {
+            let Some(reading) = reading(id) else { continue };
+            for station in &reading.stations {
+                let Some(other) = member_at(&station.hardware_address) else { continue };
+                if other == id || over_wifi.contains(other) || joined(&edges, id, other) {
+                    continue;
+                }
+                over_wifi.insert(other.clone());
+                edges.push(Edge {
+                    ends: [(id.clone(), None), (other.clone(), None)],
+                    source: LinkSource::WifiClient,
+                    signal_dbm: Some(station.signal_dbm),
+                });
+            }
+        }
         // LLDP: each neighbour that is another of them.
         for (id, _) in members {
             let Some(reading) = reading(id) else { continue };
@@ -420,13 +460,17 @@ impl Tree {
                 edges.push(Edge {
                     ends: [(id.clone(), Some(neighbour.port)), (other.clone(), far)],
                     source: LinkSource::Lldp,
+                    signal_dbm: None,
                 });
             }
         }
         // Forwarding tables: each one learned by another on a port that isn't its uplink, at the
         // nearest such port.
-        let mut learned_by_another = BTreeSet::new();
+        let mut learned_by_another = over_wifi.clone();
         for (child, child_address) in members {
+            if over_wifi.contains(child) {
+                continue;
+            }
             let child_address = child_address.to_ascii_lowercase();
             let parent = members
                 .iter()
@@ -443,7 +487,7 @@ impl Tree {
                 learned_by_another.insert(child.clone());
                 if !joined(&edges, parent, child) {
                     let ends = [(parent.clone(), Some(on)), (child.clone(), uplinks.get(child).copied())];
-                    edges.push(Edge { ends, source: LinkSource::ForwardingTable });
+                    edges.push(Edge { ends, source: LinkSource::ForwardingTable, signal_dbm: None });
                 }
             }
         }
@@ -481,7 +525,7 @@ impl Tree {
                     continue;
                 }
                 reached.push((far.0.clone(), depth + 1));
-                links.push(Edge { ends: [near, far], source: edge.source });
+                links.push(Edge { ends: [near, far], source: edge.source, signal_dbm: edge.signal_dbm });
             }
         }
         Tree { root, uplinks, reached, links }
@@ -522,6 +566,7 @@ impl Tree {
                 source: link.source,
                 speed_mbps: speed(near, *near_port).or_else(|| speed(far, *far_port)),
                 both_can_mbps: both_can(near, *near_port).or_else(|| both_can(far, *far_port)),
+                signal_dbm: link.signal_dbm,
             });
         }
 
@@ -569,7 +614,9 @@ impl Tree {
                     let reading = reading_of(facts, id)?;
                     let on =
                         wanted.iter().find_map(|a| reading.learned.iter().find(|l| l.hardware_address == *a))?.port;
-                    (Some(on) != self.up_port(id)).then_some((*depth, order, id, on))
+                    // An extender's way up is its radio, by its forwarding table.
+                    let up = self.up_port(id).or_else(|| self.uplinks.get(id).copied());
+                    (Some(on) != up).then_some((*depth, order, id, on))
                 })
                 .max_by_key(|(depth, ..)| *depth);
             match point {
@@ -629,6 +676,7 @@ impl Tree {
                     source: LinkSource::SeveralAddresses,
                     speed_mbps: speed(&id, Some(on)),
                     both_can_mbps: both_can(&id, Some(on)),
+                    signal_dbm: None,
                 });
                 for device in devices {
                     wiring.attachments.insert(device, weakly(ItemPort { item: inferred.clone(), port: None }, None));
@@ -1310,6 +1358,122 @@ mod tests {
             let attachment = &wiring.attachments[&DeviceId(device.into())];
             assert_eq!((&attachment.point, attachment.signal_dbm), (&at(&attic(), None), None));
         }
+    }
+
+    const EXTENDER: &str = "02:00:00:00:00:24";
+
+    fn landing() -> InfrastructureId {
+        InfrastructureId("4".into())
+    }
+
+    /// An access point's reading: its Ethernet port 1 (up or not), its radio port 2, what it learned
+    /// and its Wi-Fi clients with their signal.
+    fn access_point(
+        cabled: bool,
+        learned: &[(&str, u32)],
+        neighbours: &[(u32, &str, u32)],
+        stations: &[(&str, i32)],
+    ) -> ItemReading {
+        use crate::readings::{ReadPort, Station};
+        let mut read = reading(1, learned, neighbours);
+        read.ports[0].speed_mbps = cabled.then_some(1000);
+        read.ports.push(ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true });
+        read.stations = stations
+            .iter()
+            .map(|(address, signal)| Station { hardware_address: address.to_string(), signal_dbm: *signal })
+            .collect();
+        read
+    }
+
+    /// The hall switch on the box's port 3; the attic access point on its port 4, by LLDP, with the
+    /// phone on its Wi-Fi; the landing extender on the attic's Wi-Fi, its radio its way up and its
+    /// Ethernet port empty, with the tablet on its own Wi-Fi; the laptop on the hall switch's port 5.
+    /// Everyone was found in `found` order.
+    fn with_an_extender(found: &[(InfrastructureId, &str)]) -> Wiring {
+        with_an_extender_partly_trusted(found, &[])
+    }
+
+    /// The same, with `untrusted` found too, nobody having trusted them yet.
+    fn with_an_extender_partly_trusted(known: &[(InfrastructureId, &str)], untrusted: &[(InfrastructureId, &str)]) -> Wiring {
+        let hall_reading = reading(
+            8,
+            &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (EXTENDER, 4), (PHONE, 4), (TABLET, 4), (LAPTOP, 5)],
+            &[(4, ATTIC_AP, 1)],
+        );
+        let attic_reading = access_point(
+            true,
+            &[(THE_APPLIANCE, 1), (LAPTOP, 1), (PHONE, 2), (EXTENDER, 2), (TABLET, 2)],
+            &[(1, HALL_SWITCH, 4)],
+            &[(PHONE, -50), (EXTENDER, -67)],
+        );
+        let landing_reading = access_point(
+            false,
+            &[(THE_APPLIANCE, 2), (LAPTOP, 2), (PHONE, 2), (ATTIC_AP, 2), (TABLET, 2)],
+            &[],
+            &[(TABLET, -58)],
+        );
+        with_untrusted_behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, EXTENDER, PHONE, TABLET, LAPTOP],
+            &[device("5", &[PHONE]), device("1", &[TABLET]), device("2", &[LAPTOP])],
+            known,
+            untrusted,
+            &[(hall(), hall_reading), (attic(), attic_reading), (landing(), landing_reading)],
+        )
+    }
+
+    #[test]
+    fn an_extender_nobody_trusted_yet_hangs_on_the_wifi_of_an_access_point_nobody_trusted_either() {
+        // Only the hall switch is trusted: the attic and the extender are placed all the same.
+        let wiring =
+            with_an_extender_partly_trusted(&[(hall(), HALL_SWITCH)], &[(attic(), ATTIC_AP), (landing(), EXTENDER)]);
+
+        let over_wifi = link(&wiring, "3:wifi:4");
+        assert_eq!(over_wifi.ends, [at(&attic(), None), at(&landing(), None)]);
+        assert_eq!((over_wifi.source, over_wifi.signal_dbm), (LinkSource::WifiClient, Some(-67)));
+        assert!(wiring.over_wifi(&landing()));
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), Some(1))]);
+        assert_eq!(wiring.trunks, [3], "the trusted hall switch is on port 3");
+        // Its own Wi-Fi client is on its Wi-Fi, weakly separated, as on any access point nobody trusted.
+        let tablet = &wiring.attachments[&DeviceId("1".into())];
+        assert_eq!((&tablet.point, tablet.separation), (&at(&landing(), None), Separation::Weak));
+    }
+
+    #[test]
+    fn an_access_point_among_anothers_wifi_clients_is_linked_over_wifi_with_its_own_clients_behind_it() {
+        let wiring = with_an_extender(&[(hall(), HALL_SWITCH), (attic(), ATTIC_AP), (landing(), EXTENDER)]);
+
+        // Over the attic's Wi-Fi, with the signal the attic hears it at: no port at either end.
+        let over_wifi = link(&wiring, "3:wifi:4");
+        assert_eq!(over_wifi.ends, [at(&attic(), None), at(&landing(), None)]);
+        assert_eq!(
+            (over_wifi.source, over_wifi.signal_dbm, over_wifi.speed_mbps, over_wifi.both_can_mbps),
+            (LinkSource::WifiClient, Some(-67), None, None)
+        );
+        assert!(wiring.over_wifi(&landing()));
+        assert!(!wiring.over_wifi(&attic()), "the attic is cabled");
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), Some(1))]);
+        assert_eq!(wiring.links.len(), 3, "the box to the hall switch, to the attic, to the extender");
+        assert_eq!(port(&wiring, 3).link, Some(hall()));
+
+        // Its own clients are on its Wi-Fi; the attic's on the attic's.
+        let tablet = &wiring.attachments[&DeviceId("1".into())];
+        assert_eq!((&tablet.point, tablet.signal_dbm), (&at(&landing(), None), Some(-58)));
+        let phone = &wiring.attachments[&DeviceId("5".into())];
+        assert_eq!((&phone.point, phone.signal_dbm), (&at(&attic(), None), Some(-50)));
+        // What it learned over its way up is no client of its.
+        assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), Some(5)));
+        // Neither of its ports leads anywhere: its way up is the Wi-Fi.
+        assert!(wiring.items[&landing()].iter().all(|p| p.link.is_none() && p.device.is_none()));
+        assert_eq!(item_port(&wiring, &attic(), 2).link, None, "the attic's radio carries it, as any client");
+    }
+
+    #[test]
+    fn an_extender_found_before_the_access_point_it_joins_still_hangs_off_it() {
+        let wiring = with_an_extender(&[(landing(), EXTENDER), (attic(), ATTIC_AP), (hall(), HALL_SWITCH)]);
+
+        assert_eq!(port(&wiring, 3).link, Some(hall()), "the root is the switch nearest the box");
+        assert_eq!(link(&wiring, "3:wifi:4").ends, [at(&attic(), None), at(&landing(), None)]);
+        assert_eq!(wiring.links.len(), 3);
     }
 
     #[test]

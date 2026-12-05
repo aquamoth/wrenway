@@ -2,8 +2,8 @@ use crate::{
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     plan::{self, Plan, Reported},
     resources::{
-        Anomaly, AnomalySpec, AnomalyStatus, Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkStatus,
-        Port,
+        Anomaly, AnomalySpec, AnomalyStatus, Check, HandSetup, Infrastructure, InfrastructureStatus, ItemSpec, Link,
+        LinkStatus, Port,
     },
     state::{GroupId, InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
     wiring::{self, Facts, InferredSwitch, WiredPort, Wiring},
@@ -61,7 +61,8 @@ fn item(
             // One whose ports by role aren't known gets every other step, but none in the Black hole.
             hand_setup: match planned {
                 Some(planned) => Some(planned.hand_setup.clone()),
-                None => (spec(state, seen).group != GroupId::black_hole()).then(|| plan.unwired.clone()),
+                None => (spec(state, seen).group != GroupId::black_hole())
+                    .then(|| HandSetup { extender: wiring.over_wifi(&seen.id), ..plan.unwired.clone() }),
             },
         },
     }
@@ -298,6 +299,7 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
                 source: link.source,
                 speed_mbps: link.speed_mbps,
                 both_can_mbps: link.both_can_mbps,
+                signal_dbm: link.signal_dbm,
             },
         })
         .collect()

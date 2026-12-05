@@ -72,15 +72,16 @@ function plan(node: Node, root: boolean): Plan {
   // A badge on a device's line needs a stretch of line of its own, clear of the hub and of the
   // device's icon and name.
   if (kids.some((a) => !isHub(a.item) && badged(a))) r += BADGE_ROOM
-  // Each hub's share of what the devices leave, by what it needs close in; out until it fits it.
-  const base = (sub: Plan) => Math.max(r * 1.1, half + back(sub) + 24)
+  // Each hub's share of what the devices leave, by what it needs close in; out until it fits it. A hub
+  // whose line carries a badge (an extender's signal) sits further out, for the badge's room.
+  const base = (sub: Plan, i: number) => Math.max(r * 1.1, half + back(sub) + 24) + (badged(kids[i]) ? BADGE_ROOM : 0)
   const deviceNeed = 2 * Math.atan(DEVICE / r)
-  const close = subs.map((s) => (s ? wedge(s, base(s)) + 6 * RAD : 0))
+  const close = subs.map((s, i) => (s ? wedge(s, base(s, i)) + 6 * RAD : 0))
   const left = span - devices * deviceNeed
   const total = close.reduce((a, b) => a + b, 0)
   const dists = subs.map((s, i) => {
     if (!s) return r
-    let d = base(s)
+    let d = base(s, i)
     const share = total > left ? (left * close[i]) / total : Infinity
     for (let k = 0; k < 200 && wedge(s, d) + 6 * RAD > share; k++) d += 10
     return d

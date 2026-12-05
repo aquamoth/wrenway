@@ -75,7 +75,9 @@ impl SnmpInterface {
     /// simulator stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard
     /// there; with `on`, into port `on_port` of the switch with that hardware address (none: onto
     /// an access point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was
-    /// heard before, or on port 1.
+    /// heard before, or on port 1. An access point on another's Wi-Fi is an extender (#174): it is
+    /// heard at `signal_dbm` there (-50 dBm until given), which the other lists with its Wi-Fi
+    /// clients, and it reaches the network over its radio.
     ///
     /// A switch has `ports` Ethernet ports (8 when left out) and its `uplink` towards the box (its
     /// last port when left out); an access point has one, its uplink, and its radio. Both speak LLDP
@@ -94,6 +96,7 @@ impl SnmpInterface {
         ports: Option<u32>,
         uplink: Option<u32>,
         lldp: Option<bool>,
+        signal_dbm: Option<i32>,
     ) -> Result<Answered, SnmpError> {
         if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
             return Err(SnmpError::InvalidPort { port });
@@ -136,6 +139,9 @@ impl SnmpInterface {
             lldp: as_kind != wrenway_snmp::Kind::Printer && lldp.unwrap_or(true),
             ..Answering::default()
         };
+        if let Some(signal) = signal_dbm {
+            self.0.set_signal(&answering.hardware_address, signal);
+        }
         let answering = self
             .0
             .answer_snmp(as_kind, address, answering, box_port)
@@ -187,6 +193,7 @@ pub trait SnmpProxy {
         ports: Option<u32>,
         uplink: Option<u32>,
         lldp: Option<bool>,
+        signal_dbm: Option<i32>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
     async fn vlan(
         &mut self,

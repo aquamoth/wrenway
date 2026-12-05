@@ -29,6 +29,12 @@ describe('what an item’s way up is connected to', () => {
     expect(connectedTo('office', links)).toEqual({ item: 'appliance', port: 4, speed: 1000 })
   })
 
+  it('is over Wi-Fi for an extender, with the signal its access point hears it at', () => {
+    const overWifi: Schemas['Link'] = { id: 'ap:wifi:ext', status: { ends: [{ item: 'ap', port: null }, { item: 'ext', port: null }], source: 'wifi_client', signal_dbm: -67 } }
+    expect(connectedTo('ext', [overWifi])).toEqual({ item: 'ap', wifi: true, signal: -67 })
+    expect(connectedTo('ap', [link(['office', 1], ['ap', 1], 100)])).not.toHaveProperty('wifi')
+  })
+
   it('names no port or speed where the router can’t tell them', () => {
     expect(connectedTo('ap', [link(['desk', null], ['ap', null])])).toEqual({ item: 'desk' })
   })

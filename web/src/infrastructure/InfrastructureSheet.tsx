@@ -13,8 +13,9 @@
 // (ItemAnomalies) and what the router knows of it: its address is where its own settings page is. One
 // with a single port, such as most access points (#173), reads like a device's instead: "Connected
 // to" the item and port its cable leads to, a link that follows the cable on the map (`follow`, which
-// only the Network tab hands it), the speed it runs at and whether it is online. An access point's
-// sheet lists its Wi-Fi clients under that (WifiClients). Last in its action bar, Forget this switch (or access
+// only the Network tab hands it), the speed it runs at and whether it is online; an extender's (#174), the
+// access point whose Wi-Fi it joined, "over Wi-Fi", and the signal that one hears it at. An access
+// point's sheet lists its Wi-Fi clients under that (WifiClients), extenders among them. Last in its action bar, Forget this switch (or access
 // point), which asks again in place before it forgets it (#163), with its links.
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
@@ -50,6 +51,7 @@ import { waitsFor } from './trust'
 import { TrustBar } from './TrustBar'
 import { onePort, connectedTo } from './connectedTo'
 import { WifiClients } from './WifiClients'
+import { Signal } from '../devices/Signal'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
@@ -159,8 +161,9 @@ function Details({ item, follow }: { item: Infrastructure; follow?: Follow }) {
         {name}
       </FollowLink>
     )
-    rows.push(['Connected to', up.port ? <>{to}, port {up.port}</> : to])
+    rows.push(['Connected to', up.wifi ? <>{to}, over Wi-Fi</> : up.port ? <>{to}, port {up.port}</> : to])
     if (up.speed) rows.push(['Speed', speedText(up.speed)])
+    if (up.signal !== undefined && item.status.online) rows.push(['Signal', <Signal dbm={up.signal} />])
   }
   if (single) rows.push(['State', item.status.online ? 'Online' : 'Offline'])
   rows.push(['Model', item.status.model ?? '—'], ['Address', item.status.ip_address ?? '—'], ['Hardware address', item.status.hardware_address ?? '—'])

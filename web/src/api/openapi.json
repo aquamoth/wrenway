@@ -3217,7 +3217,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
+                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
                   "required": [
                     "id",
                     "status"
@@ -3225,7 +3225,7 @@
                   "properties": {
                     "id": {
                       "type": "string",
-                      "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+                      "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`\n(`3:wifi:4`). It stays while the link does.",
                       "example": "appliance:3"
                     },
                     "status": {
@@ -3252,7 +3252,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
+                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
                 "required": [
                   "id",
                   "status"
@@ -3260,7 +3260,7 @@
                 "properties": {
                   "id": {
                     "type": "string",
-                    "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+                    "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`\n(`3:wifi:4`). It stays while the link does.",
                     "example": "appliance:3"
                   },
                   "status": {
@@ -4504,7 +4504,8 @@
           "mab",
           "untagged",
           "radius_port",
-          "disconnect_port"
+          "disconnect_port",
+          "extender"
         ],
         "properties": {
           "disconnect_port": {
@@ -4513,6 +4514,10 @@
             "description": "The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be\nturned on.",
             "example": 3799,
             "minimum": 0
+          },
+          "extender": {
+            "type": "boolean",
+            "description": "Whether it is an extender (#174): an access point that joins the network's Wi-Fi in extender\nmode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in\nplace of a trunk port."
           },
           "mab": {
             "type": "array",
@@ -5002,7 +5007,7 @@
       },
       "Link": {
         "type": "object",
-        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
+        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
         "required": [
           "id",
           "status"
@@ -5010,7 +5015,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+            "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`\n(`3:wifi:4`). It stays while the link does.",
             "example": "appliance:3"
           },
           "status": {
@@ -5040,7 +5045,8 @@
           "box_port",
           "several_addresses",
           "lldp",
-          "forwarding_table"
+          "forwarding_table",
+          "wifi_client"
         ]
       },
       "LinkStatus": {
@@ -5066,6 +5072,15 @@
               "$ref": "#/components/schemas/ItemPort"
             },
             "description": "Its two ends: first the one nearer the appliance, then the other. An end's port is absent\nwhere the appliance can't tell it."
+          },
+          "signal_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Over Wi-Fi (source `wifi_client`), the signal the nearer access point hears the farther at, in\ndBm; null on a cable.",
+            "example": -67
           },
           "source": {
             "$ref": "#/components/schemas/LinkSource",
