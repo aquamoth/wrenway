@@ -32,7 +32,7 @@ export function Funnel() {
       <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" aria-hidden="true">
         <path d="M3.5 5h17l-6.5 7.5V19l-4 1.5v-8z" />
       </svg>
-      {on && <span aria-hidden="true" className="absolute top-2 right-2 size-2.5 rounded-full bg-blue-600 ring-2 ring-white" />}
+      {on && <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-2.5 rounded-full bg-blue-600 ring-2 ring-white" />}
     </button>
   )
 }
