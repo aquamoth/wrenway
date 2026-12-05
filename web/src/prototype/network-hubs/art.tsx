@@ -44,7 +44,6 @@ export type Iface = { port: number; x: number; y: number }
 /** A hub's disc and pictogram: its model's colours where we know the model, a plain look otherwise. */
 type Disc = { fill: string; stroke: string; ink: string; box: string; dots: string }
 const DISC: Record<string, Disc> = {
-  'wrenway-box': { fill: '#4c1d95', stroke: '#2e1065', ink: '#ede9fe', box: '#2e1065', dots: '#a78bfa' },
   'example-gs16': { fill: '#1f2937', stroke: '#111827', ink: '#9ca3af', box: '#0b1220', dots: '#9ca3af' },
   'example-gs8': { fill: '#e5e7eb', stroke: '#9ca3af', ink: '#6b7280', box: '#f8fafc', dots: '#374151' },
   generic: { fill: '#f1f5f9', stroke: '#94a3b8', ink: '#64748b', box: '#ffffff', dots: '#64748b' },
@@ -64,15 +63,21 @@ function Waves({ k, color, width }: { k: number; color: string; width: number })
 }
 
 /**
- * What a hub is, drawn inside its disc, bold enough to read when the focus shrinks it. Aerials and radio
- * waves only on what has a Wi-Fi radio of its own: an access point is radio waves (the example puck its
- * own white puck and blue ring, with the waves in it); a router is a box of its ports under four arrows,
- * one each way, with two aerials only if it has Wi-Fi; a switch is a wide box of ports, as many across as
- * its model has, under two arrows, one each way. The glyph keeps within the inner two thirds, clear of
- * the interfaces.
+ * What a hub is, drawn inside its disc, bold enough to read when the focus shrinks it. The router is
+ * always the Wrenway logotype (web/public/icon.svg: a white W on the purple disc), whatever its model
+ * and whether or not it has Wi-Fi; its interfaces and lines tell the rest. An access point is radio
+ * waves (the example puck its own white puck and blue ring, with the waves in it); a switch is a wide
+ * box of ports, as many across as its model has, under two arrows, one each way. The glyph keeps within
+ * the inner two thirds, clear of the interfaces.
  */
 function Pictogram({ item, r }: { item: Item; r: number }) {
   const d = DISC[item.model ?? 'generic'] ?? DISC.generic
+  if (item.kind === 'router')
+    return (
+      <text y={r * 0.37} textAnchor="middle" fontSize={r * 1.05} fontWeight={700} fill="#ffffff" fontFamily="ui-sans-serif, system-ui, -apple-system, sans-serif">
+        W
+      </text>
+    )
   if (item.kind === 'ap') {
     if (item.model === 'example-ap-puck')
       return (
@@ -82,36 +87,6 @@ function Pictogram({ item, r }: { item: Item; r: number }) {
         </>
       )
     return <Waves k={r * 0.62} color="#0ea5e9" width={2.4} />
-  }
-  if (item.kind === 'router') {
-    const w = r * 1.1
-    const h = r * 0.4
-    const n = item.ports ?? 4
-    const top = r * 0.08
-    // Four arrows from the middle, one each way: it sends traffic on wherever it goes.
-    const a = r * 0.24
-    const cy = top - a - 3
-    const head = 2.6
-    const arrow = (dx: number, dy: number) => {
-      const [tx, ty] = [dx * a, cy + dy * a]
-      const [px, py] = [-dy * head, dx * head]
-      return `M${dx * 2},${cy + dy * 2} L${tx},${ty} M${tx - dx * head + px},${ty - dy * head + py} L${tx},${ty} L${tx - dx * head - px},${ty - dy * head - py}`
-    }
-    return (
-      <>
-        {item.radio && (
-          <g stroke={d.ink} strokeWidth={2} strokeLinecap="round">
-            <line x1={-w * 0.34} y1={top + 1} x2={-w * 0.44} y2={top - r * 0.5} />
-            <line x1={w * 0.34} y1={top + 1} x2={w * 0.44} y2={top - r * 0.5} />
-          </g>
-        )}
-        <path d={[arrow(1, 0), arrow(-1, 0), arrow(0, 1), arrow(0, -1)].join(' ')} stroke={d.ink} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" fill="none" />
-        <rect x={-w / 2} y={top} width={w} height={h} rx={3} fill={d.box} stroke={d.ink} strokeWidth={1.6} />
-        {Array.from({ length: n }, (_, i) => (
-          <rect key={i} x={-w / 2 + 4 + i * ((w - 8) / n) + 0.8} y={top + h / 2 - 1.7} width={(w - 8) / n - 1.6} height={3.4} rx={0.6} fill={d.dots} />
-        ))}
-      </>
-    )
   }
   // A switch: a wide box of ports, in its model's rows.
   const n = item.ports ?? 8
@@ -160,7 +135,8 @@ export function HubArt({ item, uplink, selected, ifaces = [] }: { item: Item; up
   const r = shape.round
   // With one port only, its number says nothing.
   const single = (item.ports ?? 1) === 1
-  const d = item.model === 'example-ap-puck' ? { ...DISC.generic, fill: 'white' } : (DISC[item.model ?? 'generic'] ?? DISC.generic)
+  // The router: the logotype's purple; the example puck white; any other its model's colours.
+  const d = item.kind === 'router' ? { ...DISC.generic, fill: '#9333ea', stroke: '#7e22ce' } : item.model === 'example-ap-puck' ? { ...DISC.generic, fill: 'white' } : (DISC[item.model ?? 'generic'] ?? DISC.generic)
   return (
     <>
       {selected && <circle r={r + IFACE + 4} fill="none" stroke="#2563eb" strokeWidth={2.5} />}
@@ -230,35 +206,26 @@ export function PortPanel({ item, uplink, selected, onSelect }: { item: Item; up
 /** How far below a hub's centre its name goes: under its interfaces. */
 export const labelDrop = (shape: Shape) => shape.h / 2 + (shape.round !== undefined ? IFACE : 0)
 
-/** An item's mark under its name: its access group, or for a hub not trusted yet, Untrusted. Quiet, no pill. */
+/** A device's mark under its name: its access group, quiet, no pill. */
 const markText = (group: string) => `${GROUPS[group].icon} ${GROUPS[group].name}`
 const MARK = { fontSize: 9.5, fill: '#64748b' } as const
 
-/** A hub's name under it, bold; an inferred switch's in grey italics. Under it, what it waits for, or Untrusted. */
-export function HubLabel({ item, shape, caption, untrusted }: { item: Item; shape: Shape; caption?: string; untrusted?: boolean }) {
-  const y = labelDrop(shape)
+/** A hub's name under it, bold; an inferred switch's in grey italics. Nothing more: greying says the rest. */
+export function HubLabel({ item, shape }: { item: Item; shape: Shape }) {
   const inferred = item.kind === 'inferred'
   return (
-    <>
-      <text y={y + 17} textAnchor="middle" fontSize={12} fontWeight={inferred ? 400 : 700} fontStyle={inferred ? 'italic' : undefined} fill={inferred ? '#64748b' : '#0f172a'} style={HALO}>
-        {item.name}
-      </text>
-      {(caption || untrusted) && (
-        <text y={y + 30} textAnchor="middle" {...MARK} fontSize={caption ? 10.5 : MARK.fontSize} style={HALO}>
-          {caption ?? markText('untrusted')}
-        </text>
-      )}
-    </>
+    <text y={labelDrop(shape) + 17} textAnchor="middle" fontSize={12} fontWeight={inferred ? 400 : 700} fontStyle={inferred ? 'italic' : undefined} fill={inferred ? '#64748b' : '#0f172a'} style={HALO}>
+      {item.name}
+    </text>
   )
 }
 
-/** Where a hub's name (and the line under it) sits, from its centre, at full size. */
-export function hubLabelBox(item: Item, shape: Shape, second?: string): Box {
+/** Where a hub's name sits, from its centre, at full size. */
+export function hubLabelBox(item: Item, shape: Shape): Box {
   const y = labelDrop(shape)
-  const w = Math.max(textWidth(item.name, 12, true), second ? textWidth(second, 10.5) : 0)
-  return { x0: -w / 2, x1: w / 2, y0: y + 6, y1: y + (second ? 33 : 20) }
+  const w = textWidth(item.name, 12, true)
+  return { x0: -w / 2, x1: w / 2, y0: y + 6, y1: y + 20 }
 }
-
 /** A box, from an item's centre, at full size. */
 export type Box = { x0: number; x1: number; y0: number; y1: number }
 

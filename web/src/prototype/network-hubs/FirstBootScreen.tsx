@@ -1,9 +1,9 @@
 // PROTOTYPE (#161, #168), throwaway: first boot's view of the network, on the same map as the Network
 // tab. There is no scan: switches and access points appear by themselves as the router hears them,
 // here an access point, then an extender on its Wi-Fi, then another switch. An item not trusted yet
-// is greyed, Untrusted under its name: the router lets nothing through it. Trust goes outward from the
-// router one hop at a time: an item behind a switch that isn't trusted yet is greyed too, with what
-// it waits for under its name, and its Trust says the same. A tap on an item opens its sheet: Trust
+// is greyed, with only its name under it: the router lets nothing through it. Trust goes outward from
+// the router one hop at a time: an item behind a switch that isn't trusted yet is greyed too, and its
+// Trust says what it waits for. A tap on an item opens its sheet: Trust
 // first (this is mine, so the router may read it), then the hand-setup steps, then Check its settings,
 // which confirms them. Both buttons keep their places at the foot of the sheet, and show what has
 // happened in themselves.
@@ -54,9 +54,9 @@ export function FirstBootScreen() {
   const mark = (item: Item): Mark | undefined => {
     if (item.id === root.id || item.kind === 'internet') return undefined
     const blocker = waitsFor(item.id)
-    if (blocker) return { dim: true, caption: `Trust ${blocker.name} first` }
+    if (blocker) return { dim: true }
     // Not trusted yet: greyed like what waits behind it, since the router lets nothing through it yet.
-    return trusted(item.id) ? { trusted: true } : { dim: true, untrusted: true }
+    return trusted(item.id) ? { trusted: true } : { dim: true }
   }
 
   const actions: Action[] = [{ label: 'Next', primary: true, leaves: true, local: true }]

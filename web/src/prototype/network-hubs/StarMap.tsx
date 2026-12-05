@@ -9,8 +9,8 @@ import { isHub, type Attach, type Item } from './data'
 import { ATTENTION, cableWidth, DeviceArt, deviceBoxes, HubArt, HubLabel, hubLabelBox, InternetArt, labelDrop, SignalBadge, SpeedBadge, type Box, type Iface } from './art'
 import { IFACE, layout, lens, shapeOf, type Placed, type Pt } from './layout'
 
-/** How first boot marks an item: greyed, with a word on why; untrusted; or trusted. */
-export type Mark = { dim?: boolean; caption?: string; untrusted?: boolean; trusted?: boolean }
+/** How first boot marks an item: greyed (not trusted yet, or waiting behind what isn't), or trusted. */
+export type Mark = { dim?: boolean; trusted?: boolean }
 
 export type StarMapProps = {
   root: Item
@@ -244,7 +244,7 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens, focus }: StarMa
   }
   for (const { p, s, shape, labels, m } of hubs) {
     keepOff.push({ cx: s.x, cy: s.y, r: ((shape.round ?? shape.w / 2) + IFACE + 2) * s.scale })
-    if (labels) keepOff.push(boxAt(s, hubLabelBox(p.item, shape, m?.caption ?? (m?.untrusted ? '❔ Untrusted' : undefined))))
+    if (labels) keepOff.push(boxAt(s, hubLabelBox(p.item, shape)))
   }
   // Each badge goes on the visible part of its line: from the device outwards, the first place where
   // it covers nothing and nothing covers it; left out where the line has no such place.
@@ -323,7 +323,7 @@ export function StarMap({ root, onOpen, initial, mark, tapOpens, focus }: StarMa
               >
                 <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + 36} fill="transparent" />
                 {m?.trusted && <TrustedTick x={shape.round !== undefined ? shape.round * 0.72 : shape.w / 2} y={shape.round !== undefined ? -shape.round * 0.72 : -shape.h / 2} />}
-                {labels && <HubLabel item={p.item} shape={shape} caption={m?.caption} untrusted={m?.untrusted} />}
+                {labels && <HubLabel item={p.item} shape={shape} />}
               </g>
             )
           })}

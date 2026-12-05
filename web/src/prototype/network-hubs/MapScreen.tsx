@@ -4,7 +4,7 @@
 // hub, opens its sheet. In a hub's sheet, the name of what is on the other end of a port follows the
 // cable: the map's focus moves there and the sheet shows it, a hub with that cable's port selected. An
 // item with one port only (an access point, an extender) has no panel: its link is in rows, as a
-// device's is. An access point's sheet lists its Wi-Fi clients, each following to it on a tap.
+// device's is. An access point's sheet lists its online Wi-Fi clients, each following to it on a tap.
 import { useMemo, useState, type ReactNode } from 'react'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { cx } from '../../ui/cx'
@@ -119,7 +119,8 @@ function ItemSheet({ item, port, follow }: { item: Item; port?: number; follow: 
   // More than one port: its front panel, which says what its links are. One port only (an access point,
   // an extender): its link as a device's, in rows.
   const panel = hub && (item.ports ?? 1) > 1
-  const clients = item.kind === 'ap' ? item.children.filter((a) => a.wifi) : []
+  // Online clients only: one gone offline may be gone for good, or turn up on another access point.
+  const clients = item.kind === 'ap' ? item.children.filter((a) => a.wifi && a.item.online !== false) : []
   const rows: [string, ReactNode][] = []
   if (parent && attach && !panel) {
     const name = parent.kind === 'inferred' ? undefined : (
@@ -195,12 +196,12 @@ function Client({ attach, follow }: { attach: Attach; follow: Follow }) {
   const hub = isHub(d)
   return (
     <button type="button" onClick={() => follow(d.id)} className="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left active:bg-slate-50">
-      {hub ? <HubIcon item={d} size={32} /> : <span className={cx('w-8 text-center text-2xl', d.online === false && 'opacity-45')} aria-hidden="true">{d.icon}</span>}
+      {hub ? <HubIcon item={d} size={32} /> : <span className="w-8 text-center text-2xl" aria-hidden="true">{d.icon}</span>}
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{d.name}</span>
         <span className="block text-xs text-slate-500">{hub ? 'Extender' : `${group.icon} ${group.name}`}</span>
       </span>
-      {attach.signal !== undefined ? <Signal dbm={attach.signal} /> : <span className="text-sm text-slate-400">Offline</span>}
+      {attach.signal !== undefined && <Signal dbm={attach.signal} />}
     </button>
   )
 }
