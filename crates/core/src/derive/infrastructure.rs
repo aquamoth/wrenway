@@ -117,7 +117,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         .iter()
         .filter(|seen| {
             let spec = spec(state, seen);
-            spec.trusted && spec.group != GroupId::black_hole()
+            spec.trusted && !black_holed(state, seen)
         })
         .map(|seen| Reported {
             id: seen.id.clone(),
@@ -130,6 +130,11 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
     vlans.sort_unstable();
     vlans.dedup();
     let radius_server = state.lan.map(|lan| lan.address().to_string());
+    let black_holed: Vec<(InfrastructureId, InfrastructureKind)> = infrastructure
+        .iter()
+        .filter(|seen| black_holed(state, seen))
+        .map(|seen| (seen.id.clone(), seen.kind))
+        .collect();
     plan::plan(plan::Facts {
         wiring,
         reported: &reported,
@@ -137,6 +142,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         radius_server: radius_server.as_deref(),
         radius_secret: state.radius_secret.as_deref(),
         accepted: &state.accepted_anomalies,
+        black_holed: &black_holed,
     })
 }
 
@@ -221,10 +227,11 @@ fn inferred(
 
 /// The wiring: how the network is cabled, from what the HAL heard on the box's ports and what they
 /// run at (`ports`; nothing while no HAL is connected), the devices, the switches and access points
-/// found, but those in the Black hole, which are off the network: those the owner trusted (reported),
-/// and those nobody trusted yet, which are placed and relied on for nothing (#175); what each told of
-/// its wiring over SNMP lately (`readings`), and which reported ones have asked the appliance's RADIUS
-/// server, so put devices on their group's VLAN.
+/// found: those the owner trusted (reported), those nobody trusted yet, which are placed and relied on
+/// for nothing (#175), and those in the Black hole, placed as they were and cutting off what is behind
+/// them (#180); what each told of its wiring over SNMP lately, and the link the wiring last had to each
+/// in the Black hole (`readings`); and which reported ones have asked the appliance's RADIUS server, so
+/// put devices on their group's VLAN.
 pub fn wiring(
     state: &State,
     devices: &[SeenDevice],
@@ -236,14 +243,15 @@ pub fn wiring(
         (super::known_devices(state, devices), super::known_infrastructure(state, infrastructure));
     let (devices, infrastructure) = (devices.as_ref(), infrastructure.as_ref());
     let Some(ports) = ports else { return Wiring::default() };
-    // Those in the Black hole are off the network: neither reported nor placed.
-    let (known, untrusted): (Vec<_>, Vec<_>) = infrastructure
-        .iter()
-        .filter(|seen| spec(state, seen).group != GroupId::black_hole())
-        .map(|seen| (spec(state, seen).trusted, (seen.id.clone(), seen.hardware_address.clone())))
-        .partition(|(trusted, _)| *trusted);
-    let known: Vec<(InfrastructureId, String)> = known.into_iter().map(|(_, item)| item).collect();
-    let untrusted: Vec<(InfrastructureId, String)> = untrusted.into_iter().map(|(_, item)| item).collect();
+    // Those in the Black hole are placed apart: relied on for nothing, and cutting off what is behind
+    // them (#180).
+    let (holed, rest): (Vec<&SeenInfrastructure>, Vec<&SeenInfrastructure>) =
+        infrastructure.iter().partition(|seen| black_holed(state, seen));
+    let item = |seen: &&SeenInfrastructure| (seen.id.clone(), seen.hardware_address.clone());
+    let (known, untrusted): (Vec<_>, Vec<_>) = rest.iter().partition(|seen| spec(state, seen).trusted);
+    let known: Vec<(InfrastructureId, String)> = known.iter().map(&item).collect();
+    let untrusted: Vec<(InfrastructureId, String)> = untrusted.iter().map(&item).collect();
+    let black_holed: Vec<(InfrastructureId, String)> = holed.iter().map(item).collect();
     let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
     let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
     wiring::wire(Facts {
@@ -254,6 +262,7 @@ pub fn wiring(
         devices,
         known: &known,
         untrusted: &untrusted,
+        black_holed: &black_holed,
         readings,
         asked_radius: &asked_radius,
     })
@@ -311,6 +320,12 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
 pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
     InfrastructureSpec::of(seen.kind, intent)
+}
+
+/// Whether someone put switch or access point `seen` in the Black hole: it is read no more, the
+/// router relies on nothing it told, and from Activate on it cuts off what is behind it (#180).
+pub fn black_holed(state: &State, seen: &SeenInfrastructure) -> bool {
+    spec(state, seen).group == GroupId::black_hole()
 }
 
 /// The access group the HAL is to treat a switch or an access point as in, as a device is placed
@@ -583,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_in_the_black_hole_is_no_switch_the_wiring_knows() {
+    fn a_switch_in_the_black_hole_stays_where_it_is_heard_and_cuts_off_its_box_port() {
         let mut state = State::default();
         let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::black_hole(), trusted: true };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
@@ -591,7 +606,9 @@ mod tests {
 
         let wiring = wiring(&state, &[], &[switch], Some(&ports(&[("02:00:00:00:00:21", 3)])), &Readings::new());
 
-        assert!(wiring.links.is_empty());
+        assert_eq!(links(&wiring)[0].status.ends[1].item, InfrastructureId("1".into()));
+        assert_eq!(wiring.cut_off.ports, [3]);
+        assert_eq!(wiring.trunks, Vec::<u32>::new(), "relied on for nothing");
     }
 
     /// The household of #160: the hall switch on the box's port 4 by its port 8, the hall access
@@ -649,8 +666,9 @@ mod tests {
             stations: vec![Station { hardware_address: "02:00:00:00:00:05".into(), signal_dbm: -48 }],
             ..ItemReading::default()
         };
-        let readings: Readings =
-            [(InfrastructureId("1".into()), access_point), (InfrastructureId("2".into()), switch)].into();
+        let readings: Readings = [(InfrastructureId("1".into()), access_point), (InfrastructureId("2".into()), switch)]
+            .into_iter()
+            .collect();
         let devices = [device("3", "02:00:00:00:00:03"), device("5", "02:00:00:00:00:05")];
         wiring(state, &devices, &seen, Some(&ports), &readings)
     }

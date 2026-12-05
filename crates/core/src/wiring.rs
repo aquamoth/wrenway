@@ -114,6 +114,11 @@ pub struct Facts<'a> {
     /// id and hardware address, in the order they were first found: placed by what they and their
     /// neighbours tell, and relied on for nothing (#175).
     pub untrusted: &'a [(InfrastructureId, String)],
+    /// The switches and access points in the Black hole, by id and hardware address, in the order they
+    /// were found (#180): placed as one nobody trusted yet is, by the reading each had when it went in
+    /// and the link the wiring last had to it ([`Readings::held`]), relied on for nothing, and cutting
+    /// off what is behind them ([`Wiring::cut_off`]).
+    pub black_holed: &'a [(InfrastructureId, String)],
     /// The latest reading of each reported switch or access point that answered over SNMP.
     pub readings: &'a Readings,
     /// The reported switches and access points that put devices on their group's VLAN: those that
@@ -144,6 +149,53 @@ pub struct Wiring {
     /// points nobody trusted yet, an inferred switch, a device alone, or nothing on it, nor the WAN's:
     /// a device there can't be let tag itself into another group's VLAN.
     pub trunks: Vec<u32>,
+    /// What the switches and access points in the Black hole cut off (#180).
+    pub cut_off: CutOff,
+}
+
+/// What the switches and access points in the Black hole cut off, with everything behind them
+/// (#180): the router can't trust one to pass traffic, since it could send frames in its devices'
+/// names, so nothing that comes through it gets through.
+///
+/// - **Alone on one of the box's ports** (its link is to the box), that port carries nothing.
+/// - **Behind a reported switch**, every address that switch learned on its port to it is dropped,
+///   and the port is to be disabled by hand: the plan says so, with an anomaly while its link is up
+///   ([`crate::plan`]). An extender on a reported access point's Wi-Fi is to be kept off that Wi-Fi,
+///   with an anomaly while the access point lists it among its Wi-Fi clients.
+/// - **Behind a switch nobody trusted yet**, only what the wiring places behind it is dropped, as best
+///   it can be.
+///
+/// Every device, switch, access point and inferred switch the wiring places behind it is dropped in
+/// each case. Devices on the same switch behind it still reach each other there, since that traffic
+/// never reaches the router. One in the Black hole behind another is cut off with it, and adds
+/// nothing of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CutOff {
+    /// The box's ports a switch or an access point in the Black hole is on: they carry nothing.
+    pub ports: Vec<u32>,
+    /// Each port of a reported switch or access point, or its Wi-Fi (no port), that leads to one in
+    /// the Black hole, in the order of the links.
+    pub through: Vec<Through>,
+    /// Every switch, access point and inferred switch in the Black hole or behind one.
+    pub items: BTreeSet<InfrastructureId>,
+    /// Every device behind one.
+    pub devices: BTreeSet<DeviceId>,
+    /// Every hardware address dropped for it, lowercased: those of the items and devices behind it,
+    /// those heard behind its inferred switches, and those a reported switch learned on its port to
+    /// it.
+    pub addresses: BTreeSet<String>,
+}
+
+/// A port of a reported switch or access point, or its Wi-Fi (no port), that leads to a switch or an
+/// access point in the Black hole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Through {
+    pub on: ItemPort,
+    /// The one in the Black hole it leads to.
+    pub to: InfrastructureId,
+    /// Whether it still carries it: the port's link is up, or the access point still lists it among
+    /// its Wi-Fi clients.
+    pub open: bool,
 }
 
 impl Wiring {
@@ -247,7 +299,7 @@ pub fn wire(facts: Facts) -> Wiring {
             behind.entry(port).or_default().insert(Someone::Device(device.id.clone()));
         }
     }
-    for (id, address) in facts.known.iter().chain(facts.untrusted) {
+    for (id, address) in facts.known.iter().chain(facts.untrusted).chain(facts.black_holed) {
         taken.insert(address.to_ascii_lowercase());
         if let Some(port) = port_of(address) {
             behind.entry(port).or_default().insert(Someone::Known(id.clone()));
@@ -280,12 +332,13 @@ pub fn wire(facts: Facts) -> Wiring {
         };
         let heard_here: BTreeSet<String> =
             facts.heard.iter().filter(|h| h.port == port).map(|h| h.hardware_address.to_ascii_lowercase()).collect();
-        // The switches and access points here, reported or not trusted yet: the reported ones first,
-        // each in the order they were found.
+        // The switches and access points here, reported, not trusted yet or in the Black hole: the
+        // reported ones first, each in the order they were found.
         let members: Vec<&(InfrastructureId, String)> = facts
             .known
             .iter()
             .chain(facts.untrusted)
+            .chain(facts.black_holed)
             .filter(|(id, _)| everyone.contains(&Someone::Known(id.clone())))
             .collect();
         if !members.is_empty() {
@@ -343,7 +396,7 @@ pub fn wire(facts: Facts) -> Wiring {
     // Every item that answered has its ports, reached or not, so its sheet lists them and the plan has a
     // reported one's steps; and a reported one its VLAN settings where it tells them, for the plan to
     // check.
-    for (id, _) in facts.known.iter().chain(facts.untrusted) {
+    for (id, _) in facts.known.iter().chain(facts.untrusted).chain(facts.black_holed) {
         if let Some(reading) = facts.readings.get(id) {
             wiring.items.entry(id.clone()).or_insert_with(|| reading.ports.iter().map(unlinked).collect());
             if let Some(vlans) = reading.vlans.as_ref().filter(|_| facts.known.iter().any(|(k, _)| k == id)) {
@@ -351,6 +404,7 @@ pub fn wire(facts: Facts) -> Wiring {
             }
         }
     }
+    wiring.cut_off = cut_off(&facts, &wiring);
     wiring
 }
 
@@ -492,13 +546,33 @@ impl Tree {
             }
         }
 
-        // The root: learned by no other, its uplink no LLDP link's end.
-        let lldp_end = |id: &InfrastructureId, port: Option<u32>| {
+        let lldp_end = |edges: &[Edge], id: &InfrastructureId, port: Option<u32>| {
             port.is_some()
                 && edges
                     .iter()
                     .any(|e| e.source == LinkSource::Lldp && e.ends.iter().any(|end| end.0 == *id && end.1 == port))
         };
+        // One in the Black hole that nothing above tells the way up of, as when the port to it was
+        // disabled, hangs where the wiring last had it (#180).
+        for (id, _) in members.iter().filter(|m| facts.black_holed.contains(m)) {
+            if learned_by_another.contains(id) || lldp_end(&edges, id, uplinks.get(id).copied()) {
+                continue;
+            }
+            let Some(link) = facts.readings.held.get(id) else { continue };
+            let near = &link.ends[0];
+            if !members.iter().any(|(m, _)| *m == near.item) || joined(&edges, &near.item, id) {
+                continue;
+            }
+            learned_by_another.insert(id.clone());
+            edges.push(Edge {
+                ends: [(near.item.clone(), near.port), (id.clone(), link.ends[1].port)],
+                source: link.source,
+                signal_dbm: link.signal_dbm,
+            });
+        }
+
+        // The root: learned by no other, its uplink no LLDP link's end.
+        let lldp_end = |id: &InfrastructureId, port: Option<u32>| lldp_end(&edges, id, port);
         let unlearned: Vec<&InfrastructureId> =
             members.iter().map(|(id, _)| id).filter(|id| !learned_by_another.contains(*id)).collect();
         let root = unlearned
@@ -543,6 +617,25 @@ impl Tree {
     /// The item at the far end of the link from `port` of `id`, outwards.
     fn child_at(&self, id: &InfrastructureId, port: u32) -> Option<&InfrastructureId> {
         self.links.iter().find(|l| l.ends[0].0 == *id && l.ends[0].1 == Some(port)).map(|l| &l.ends[1].0)
+    }
+
+    /// Whether `port` of `id` leads towards `to`: the link from `id` on the way up from `to` leaves
+    /// that port, or that port is `id`'s Wi-Fi and the link is over it.
+    fn leads_to(&self, facts: &Facts, id: &InfrastructureId, port: u32, to: &InfrastructureId) -> bool {
+        let mut at = to;
+        let mut passed = 0;
+        while let Some(link) = self.links.iter().find(|l| l.ends[1].0 == *at) {
+            if link.ends[0].0 == *id {
+                let wifi = reading_of(facts, id).is_some_and(|r| r.ports.iter().any(|p| p.port == port && p.wifi));
+                return link.ends[0].1 == Some(port) || (link.ends[0].1.is_none() && wifi);
+            }
+            at = &link.ends[0].0;
+            passed += 1;
+            if passed > self.links.len() {
+                return false;
+            }
+        }
+        false
     }
 
     /// Adds to `wiring` the tree's links, its items' ports, the inferred switches on their ports, and
@@ -590,8 +683,12 @@ impl Tree {
                 continue;
             }
             let wanted = addresses(someone);
-            // On the Wi-Fi of an access point that lists it, nearest the box first where several do.
-            let station = self.reached.iter().find_map(|(id, _)| {
+            // On the Wi-Fi of an access point that lists it, nearest the box first where several do;
+            // one in the Black hole, which tells of when it went in (#180), only where none other does.
+            let held = |id: &InfrastructureId| facts.black_holed.iter().any(|(h, _)| h == id);
+            let reached =
+                self.reached.iter().filter(|(id, _)| !held(id)).chain(self.reached.iter().filter(|(id, _)| held(id)));
+            let station = reached.clone().find_map(|(id, _)| {
                 let stations = &reading_of(facts, id)?.stations;
                 let station = wanted.iter().find_map(|a| stations.iter().find(|s| s.hardware_address == *a))?;
                 Some((id, station.signal_dbm))
@@ -606,19 +703,23 @@ impl Tree {
                 wiring.attachments.insert(device.clone(), attachment);
                 continue;
             }
-            let point = self
-                .reached
-                .iter()
-                .enumerate()
-                .filter_map(|(order, (id, depth))| {
-                    let reading = reading_of(facts, id)?;
-                    let on =
-                        wanted.iter().find_map(|a| reading.learned.iter().find(|l| l.hardware_address == *a))?.port;
-                    // An extender's way up is its radio, by its forwarding table.
-                    let up = self.up_port(id).or_else(|| self.uplinks.get(id).copied());
-                    (Some(on) != up).then_some((*depth, order, id, on))
-                })
-                .max_by_key(|(depth, ..)| *depth);
+            let points = self.reached.iter().enumerate().filter_map(|(order, (id, depth))| {
+                let reading = reading_of(facts, id)?;
+                let on = wanted.iter().find_map(|a| reading.learned.iter().find(|l| l.hardware_address == *a))?.port;
+                // An extender's way up is its radio, by its forwarding table.
+                let up = self.up_port(id).or_else(|| self.uplinks.get(id).copied());
+                (Some(on) != up).then_some((*depth, order, id, on))
+            });
+            // What one in the Black hole learned is as it was when it went in (#180): it places
+            // someone only where what is read now leads that way, or tells nothing.
+            let (live, holed): (Vec<_>, Vec<_>) = points.partition(|(_, _, id, _)| !held(id));
+            let live = live.into_iter().max_by_key(|(depth, ..)| *depth);
+            let holed = holed.into_iter().max_by_key(|(depth, ..)| *depth);
+            let point = match (live, holed) {
+                (Some(live), Some(holed)) if self.leads_to(facts, live.2, live.3, holed.2) => Some(holed),
+                (Some(live), _) => Some(live),
+                (None, holed) => holed,
+            };
             match point {
                 Some((_, order, id, on)) => at.entry((order, id.clone(), on)).or_default().push(someone),
                 None => nowhere.push(someone),
@@ -709,6 +810,73 @@ impl Tree {
     }
 }
 
+/// What the switches and access points in the Black hole that `wiring` places cut off ([`CutOff`]).
+fn cut_off(facts: &Facts, wiring: &Wiring) -> CutOff {
+    let mut cut = CutOff::default();
+    let up = |id: &InfrastructureId| wiring.links.iter().find(|l| l.ends[1].item == *id);
+    let holed: Vec<&(InfrastructureId, String)> = facts.black_holed.iter().filter(|(id, _)| up(id).is_some()).collect();
+    // Each one, and everything behind it, outwards from it.
+    let mut behind: Vec<InfrastructureId> = holed.iter().map(|(id, _)| id.clone()).collect();
+    let mut next = 0;
+    while let Some(id) = behind.get(next).cloned() {
+        next += 1;
+        for link in wiring.links.iter().filter(|l| l.ends[0].item == id) {
+            if !behind.contains(&link.ends[1].item) {
+                behind.push(link.ends[1].item.clone());
+            }
+        }
+    }
+    cut.items = behind.into_iter().collect();
+    for (device, attachment) in &wiring.attachments {
+        if cut.items.contains(&attachment.point.item) {
+            cut.devices.insert(device.clone());
+        }
+    }
+    let lower = |a: &String| a.to_ascii_lowercase();
+    for device in facts.devices.iter().filter(|d| cut.devices.contains(&d.id)) {
+        cut.addresses.extend(device.hardware_addresses.iter().map(lower));
+    }
+    for (id, address) in facts.known.iter().chain(facts.untrusted).chain(facts.black_holed) {
+        if cut.items.contains(id) {
+            cut.addresses.insert(lower(address));
+        }
+    }
+    for inferred in wiring.inferred.iter().filter(|i| cut.items.contains(&i.id)) {
+        cut.addresses.extend(inferred.heard.iter().map(lower));
+    }
+    // Where each that isn't behind another is reached from.
+    for (id, address) in holed {
+        let Some(link) = up(id) else { continue };
+        let near = &link.ends[0];
+        if cut.items.contains(&near.item) {
+            continue;
+        }
+        if near.item == appliance() {
+            cut.ports.extend(near.port);
+            continue;
+        }
+        let Some(reading) = facts.known.iter().any(|(k, _)| *k == near.item).then(|| reading_of(facts, &near.item))
+        else {
+            continue;
+        };
+        let open = match near.port {
+            Some(port) => {
+                // Everything the switch learned on that port.
+                let learned = reading.iter().flat_map(|r| r.learned.iter().filter(|l| l.port == port));
+                cut.addresses.extend(learned.map(|l| lower(&l.hardware_address)));
+                reading.is_some_and(|r| r.ports.iter().any(|p| p.port == port && p.speed_mbps.is_some()))
+            }
+            None => {
+                reading.is_some_and(|r| r.stations.iter().any(|s| s.hardware_address.eq_ignore_ascii_case(address)))
+            }
+        };
+        cut.through.push(Through { on: near.clone(), to: id.clone(), open });
+    }
+    cut.ports.sort_unstable();
+    cut.ports.dedup();
+    cut
+}
+
 /// How strongly a device alone on a port of the reported `id`, or on its Wi-Fi, is kept apart: strongly
 /// once `id` has asked the appliance's RADIUS server, which puts it on its group's VLAN; until then it
 /// is on the LAN untagged.
@@ -775,6 +943,7 @@ mod tests {
             devices,
             known,
             untrusted: &[],
+            black_holed: &[],
             readings: &Readings::new(),
             asked_radius: &BTreeSet::new(),
         })
@@ -798,6 +967,7 @@ mod tests {
             devices: &[device("1", &[TABLET])],
             known: &[],
             untrusted: &[],
+            black_holed: &[],
             readings: &Readings::new(),
             asked_radius: &BTreeSet::new(),
         });
@@ -907,8 +1077,8 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_in_the_black_hole_counts_as_one_more_address_behind_its_port() {
-        // Neither reported nor nobody's-trusted-yet: one in the Black hole is off the network.
+    fn a_switch_the_appliance_never_found_counts_as_one_more_address_behind_its_port() {
+        // Neither reported, nor nobody's-trusted-yet, nor in the Black hole: one more address.
         let wiring = wired(&heard(&[(HALL_SWITCH, 2), (TABLET, 2)]), &[device("1", &[TABLET])], &[]);
 
         assert_eq!(port(&wiring, 2).link, Some(inferred_id(&appliance(), 2)));
@@ -980,6 +1150,7 @@ mod tests {
             devices: &[],
             known: &[],
             untrusted: &[],
+            black_holed: &[],
             readings: &Readings::new(),
             asked_radius: &BTreeSet::new(),
         });
@@ -1081,6 +1252,7 @@ mod tests {
             devices,
             known: &owned(known),
             untrusted: &owned(untrusted),
+            black_holed: &[],
             readings: &readings,
             asked_radius: &BTreeSet::new(),
         })
@@ -1585,6 +1757,7 @@ mod tests {
                 devices: &devices,
                 known: &known,
                 untrusted: &[],
+                black_holed: &[],
                 readings: &readings,
                 asked_radius,
             })
@@ -1615,5 +1788,226 @@ mod tests {
         );
 
         assert_eq!(wiring.attachments[&DeviceId("2".into())].point, at(&hall(), None));
+    }
+
+    // ---- what the Black hole cuts off (#180) ----
+
+    /// The household's box, with everything in `heard` heard on port 3: the reported `known`, those
+    /// nobody trusted yet (`untrusted`) and those in the Black hole (`holed`), as `readings` has them.
+    fn in_the_black_hole_behind_port_3(
+        heard: &[&str],
+        devices: &[SeenDevice],
+        known: &[(InfrastructureId, &str)],
+        untrusted: &[(InfrastructureId, &str)],
+        holed: &[(InfrastructureId, &str)],
+        readings: &Readings,
+    ) -> Wiring {
+        let heard: Vec<HeardAddress> =
+            heard.iter().map(|a| HeardAddress { hardware_address: a.to_string(), port: 3 }).collect();
+        let owned = |items: &[(InfrastructureId, &str)]| -> Vec<(InfrastructureId, String)> {
+            items.iter().map(|(id, a)| (id.clone(), a.to_string())).collect()
+        };
+        wire(Facts {
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard: &heard,
+            speeds: &BTreeMap::new(),
+            devices,
+            known: &owned(known),
+            untrusted: &owned(untrusted),
+            black_holed: &owned(holed),
+            readings,
+            asked_radius: &BTreeSet::new(),
+        })
+    }
+
+    const STRANGER: &str = "02:00:00:00:00:77";
+
+    /// The attic access point in the Black hole on the hall switch's port 4 (its uplink port 1), the
+    /// phone on its port 2; the hall switch, which `hall` says, reported or not, learned what
+    /// `hall_learned` says besides the box. The access point's reading is as it went in.
+    fn attic_in_the_black_hole(hall: &str, hall_learned: &[(&str, u32)], held: Option<Link>) -> Wiring {
+        let mut learned = vec![(THE_APPLIANCE, 8)];
+        learned.extend_from_slice(hall_learned);
+        let mut readings: Readings = [
+            (super::tests::hall(), reading(8, &learned, &[])),
+            (attic(), reading(2, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[])),
+        ]
+        .into_iter()
+        .collect();
+        readings.held.extend(held.map(|l| (attic(), l)));
+        let switch = [(super::tests::hall(), HALL_SWITCH)];
+        let (known, untrusted): (&[_], &[_]) = if hall == "reported" { (&switch, &[]) } else { (&[], &switch) };
+        in_the_black_hole_behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE, STRANGER],
+            &[device("5", &[PHONE])],
+            known,
+            untrusted,
+            &[(attic(), ATTIC_AP)],
+            &readings,
+        )
+    }
+
+    #[test]
+    fn a_switch_in_the_black_hole_alone_on_a_box_port_cuts_the_port_with_everything_behind_it() {
+        // Read before it went in: the tablet on its port 2.
+        let readings: Readings = [(hall(), reading(8, &[(THE_APPLIANCE, 8), (TABLET, 2)], &[]))].into_iter().collect();
+        let wiring = in_the_black_hole_behind_port_3(
+            &[HALL_SWITCH, TABLET, STRANGER],
+            &[device("1", &[TABLET])],
+            &[],
+            &[],
+            &[(hall(), HALL_SWITCH)],
+            &readings,
+        );
+
+        assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), Some(8))], "where it is");
+        assert_eq!(wiring.attachments[&DeviceId("1".into())].point, at(&hall(), Some(2)), "the tablet stays");
+        assert_eq!(wiring.trunks, Vec::<u32>::new());
+        let cut = &wiring.cut_off;
+        assert_eq!(cut.ports, [3]);
+        assert_eq!(cut.through, []);
+        assert_eq!(cut.items, BTreeSet::from([hall()]));
+        assert_eq!(cut.devices, BTreeSet::from([DeviceId("1".into())]));
+        assert!(cut.addresses.contains(TABLET) && cut.addresses.contains(HALL_SWITCH));
+    }
+
+    #[test]
+    fn an_access_point_in_the_black_hole_behind_a_reported_switch_cuts_off_all_its_port_learned_and_wants_it_disabled()
+    {
+        let wiring =
+            attic_in_the_black_hole("reported", &[(ATTIC_AP, 4), (PHONE, 4), (STRANGER, 4), (TABLET, 2)], None);
+
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), Some(1))]);
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&attic(), Some(2)));
+        let cut = &wiring.cut_off;
+        assert_eq!(cut.ports, Vec::<u32>::new(), "the box's port carries the hall switch too");
+        assert_eq!(cut.through, [Through { on: at(&hall(), Some(4)), to: attic(), open: true }]);
+        assert_eq!(cut.devices, BTreeSet::from([DeviceId("5".into())]));
+        let cut: Vec<&str> = cut.addresses.iter().map(String::as_str).collect();
+        assert_eq!(cut, [PHONE, ATTIC_AP, STRANGER], "all the hall switch learned on port 4, and nothing else");
+    }
+
+    #[test]
+    fn behind_a_switch_nobody_trusted_yet_only_what_is_placed_behind_it_is_cut_off() {
+        let wiring = attic_in_the_black_hole("untrusted", &[(ATTIC_AP, 4), (PHONE, 4), (STRANGER, 4)], None);
+
+        let cut = &wiring.cut_off;
+        assert_eq!(cut.through, [], "the router asks nothing of a switch it doesn't trust");
+        let cut: Vec<&str> = cut.addresses.iter().map(String::as_str).collect();
+        assert_eq!(cut, [PHONE, ATTIC_AP]);
+    }
+
+    #[test]
+    fn once_the_port_to_it_is_disabled_it_and_what_is_behind_it_stay_where_they_were() {
+        let before = attic_in_the_black_hole("reported", &[(ATTIC_AP, 4), (PHONE, 4)], None);
+        let held = link(&before, "1:4").clone();
+
+        // The hall switch's port 4 is down, and its forwarding table has forgotten them.
+        let mut wiring = attic_in_the_black_hole("reported", &[], Some(held));
+        assert_eq!(link(&wiring, "1:4").ends, [at(&hall(), Some(4)), at(&attic(), Some(1))]);
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&attic(), Some(2)));
+        assert!(wiring.cut_off.through[0].open, "its reading says port 4 is up");
+
+        let mut readings = Readings::new();
+        let mut hall_reading = reading(8, &[(THE_APPLIANCE, 8)], &[]);
+        hall_reading.ports[3].speed_mbps = None;
+        readings.items.insert(hall(), hall_reading);
+        readings.items.insert(attic(), reading(2, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[]));
+        readings.held.insert(attic(), link(&before, "1:4").clone());
+        wiring = in_the_black_hole_behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[(hall(), HALL_SWITCH)],
+            &[],
+            &[(attic(), ATTIC_AP)],
+            &readings,
+        );
+        assert_eq!(wiring.cut_off.through, [Through { on: at(&hall(), Some(4)), to: attic(), open: false }]);
+        assert!(wiring.cut_off.devices.contains(&DeviceId("5".into())), "the phone is still cut off");
+    }
+
+    #[test]
+    fn a_device_that_turns_up_on_another_port_is_no_longer_cut_off() {
+        // The phone moved to the hall switch's port 6; the access point's reading still has it.
+        let wiring = attic_in_the_black_hole("reported", &[(ATTIC_AP, 4), (PHONE, 6)], None);
+
+        assert_eq!(wiring.attachments[&DeviceId("5".into())].point, at(&hall(), Some(6)));
+        assert!(wiring.cut_off.devices.is_empty());
+        assert!(!wiring.cut_off.addresses.contains(PHONE));
+    }
+
+    #[test]
+    fn an_extender_in_the_black_hole_on_a_reported_access_points_wifi_is_open_while_it_is_listed() {
+        use crate::readings::{ReadPort, Station};
+        const EXTENDER: &str = "02:00:00:00:00:24";
+        let extender = InfrastructureId("4".into());
+        let wired = |listed: bool| {
+            // Off its Wi-Fi, the access point has forgotten it and what is behind it.
+            let learned: &[_] =
+                if listed { &[(THE_APPLIANCE, 1), (EXTENDER, 2), (PHONE, 2)] } else { &[(THE_APPLIANCE, 1)] };
+            let mut attic_reading = reading(1, learned, &[]);
+            attic_reading.ports.push(ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true });
+            attic_reading.stations =
+                if listed { vec![Station { hardware_address: EXTENDER.into(), signal_dbm: -67 }] } else { vec![] };
+            let mut extender_reading = reading(1, &[(PHONE, 1)], &[]);
+            extender_reading.ports[0].wifi = true;
+            extender_reading.stations = vec![Station { hardware_address: PHONE.into(), signal_dbm: -50 }];
+            let mut readings: Readings =
+                [(attic(), attic_reading), (extender.clone(), extender_reading)].into_iter().collect();
+            if !listed {
+                readings.held.insert(
+                    extender.clone(),
+                    Link {
+                        ends: [at(&attic(), None), at(&extender, None)],
+                        source: LinkSource::WifiClient,
+                        speed_mbps: None,
+                        both_can_mbps: None,
+                        signal_dbm: Some(-67),
+                    },
+                );
+            }
+            in_the_black_hole_behind_port_3(
+                &[ATTIC_AP, EXTENDER, PHONE],
+                &[device("5", &[PHONE])],
+                &[(attic(), ATTIC_AP)],
+                &[],
+                &[(extender.clone(), EXTENDER)],
+                &readings,
+            )
+        };
+
+        let listed = wired(true);
+        assert_eq!(listed.cut_off.through, [Through { on: at(&attic(), None), to: extender.clone(), open: true }]);
+        assert_eq!(listed.attachments[&DeviceId("5".into())].point, at(&extender, None), "on the extender's Wi-Fi");
+        assert!(listed.cut_off.addresses.contains(PHONE));
+
+        let off = wired(false);
+        assert_eq!(off.cut_off.through, [Through { on: at(&attic(), None), to: extender.clone(), open: false }]);
+        assert!(off.cut_off.devices.contains(&DeviceId("5".into())), "still where it was");
+    }
+
+    #[test]
+    fn one_in_the_black_hole_behind_another_adds_nothing_of_its_own() {
+        // The hall switch alone on port 3 and the attic access point on its port 4, both in the Black
+        // hole, as each read before it went in.
+        let readings: Readings = [
+            (hall(), reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4)], &[])),
+            (attic(), reading(2, &[(THE_APPLIANCE, 1), (PHONE, 2)], &[])),
+        ]
+        .into_iter()
+        .collect();
+        let wiring = in_the_black_hole_behind_port_3(
+            &[HALL_SWITCH, ATTIC_AP, PHONE],
+            &[device("5", &[PHONE])],
+            &[],
+            &[],
+            &[(hall(), HALL_SWITCH), (attic(), ATTIC_AP)],
+            &readings,
+        );
+
+        assert_eq!(wiring.cut_off.ports, [3]);
+        assert_eq!(wiring.cut_off.through, []);
+        assert_eq!(wiring.cut_off.items, BTreeSet::from([hall(), attic()]));
     }
 }

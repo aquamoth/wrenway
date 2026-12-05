@@ -27,6 +27,11 @@ pub enum AnomalyKind {
     /// A port of a reported switch whose VLAN settings, read back over SNMP, aren't what its
     /// hand-setup steps say for its role. On the port. A fault.
     VlanSettings,
+    /// A port of a reported switch still carries a switch or an access point in the Black hole, its
+    /// link up; or a reported access point still has one on its Wi-Fi, an extender (#180). On the
+    /// port, or on the access point. A fault: it clears once the port is down, or the access point no
+    /// longer lists it among its Wi-Fi clients.
+    BlackHoleLink,
 }
 
 impl AnomalyKind {
@@ -37,6 +42,7 @@ impl AnomalyKind {
             AnomalyKind::SharedPort => "shared_port",
             AnomalyKind::SlowCable => "slow_cable",
             AnomalyKind::VlanSettings => "vlan_settings",
+            AnomalyKind::BlackHoleLink => "black_hole_link",
         }
     }
 
@@ -46,7 +52,7 @@ impl AnomalyKind {
         match self {
             AnomalyKind::NoGroupVlan => Some("Keep apart by address only"),
             AnomalyKind::SharedPort => Some("Leave them on one port"),
-            AnomalyKind::SlowCable | AnomalyKind::VlanSettings => None,
+            AnomalyKind::SlowCable | AnomalyKind::VlanSettings | AnomalyKind::BlackHoleLink => None,
         }
     }
 }

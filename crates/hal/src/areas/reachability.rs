@@ -24,9 +24,15 @@ pub struct Reachability {
     // before Activate, Untrusted after.
     pub default_group: String,
     // The hardware addresses of the devices that are black-holed: everything they send is logged
-    // and silently dropped, with no answer of any kind. Only from Activate on: the devices the owner
-    // put in the Black hole.
+    // and silently dropped, with no answer of any kind. Only from Activate on: the devices, switches
+    // and access points the owner put in the Black hole, and every hardware address it cuts off behind
+    // a switch or an access point in it (#180), each in no group.
     pub black_hole: Vec<String>,
+    // The box's ports that carry nothing: every frame in on one is logged and silently dropped, as a
+    // black-holed device's are, whoever sent it, and nothing goes out on it. Only from Activate on:
+    // the ports a switch or an access point in the Black hole is on, alone, so that nothing behind it
+    // gets through either (#180). By the numbers the handshake names.
+    pub black_hole_ports: Vec<u32>,
     // The hardware addresses of the devices that are paused, each one also in its group above: they
     // reach nothing (no other device, not the management, not the internet, not the appliance's
     // DNS) until they are resumed, whatever their group's rules say. Only the appliance's DHCP

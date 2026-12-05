@@ -211,6 +211,7 @@ mod tests {
             devices,
             known: &known,
             untrusted: &[],
+            black_holed: &[],
             readings: &readings,
             asked_radius: &Default::default(),
         })

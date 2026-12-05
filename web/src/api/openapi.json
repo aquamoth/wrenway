@@ -2439,7 +2439,8 @@
           "no_group_vlan",
           "shared_port",
           "slow_cable",
-          "vlan_settings"
+          "vlan_settings",
+          "black_hole_link"
         ]
       },
       "AnomalyList": {
@@ -4503,11 +4504,21 @@
           "vlans",
           "mab",
           "untagged",
+          "disabled",
           "radius_port",
           "disconnect_port",
           "extender"
         ],
         "properties": {
+          "disabled": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports to disable: a switch or an access point in the Black hole is behind (#180)."
+          },
           "disconnect_port": {
             "type": "integer",
             "format": "int32",
@@ -5545,7 +5556,8 @@
         "enum": [
           "trunk",
           "mab",
-          "untagged"
+          "untagged",
+          "disabled"
         ]
       },
       "Preview": {

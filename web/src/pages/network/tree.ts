@@ -21,13 +21,15 @@
 // group. One nobody trusted yet hangs where the router placed it, from what it and its neighbours tell
 // (#175), and is greyed (`dim`), as is every switch or access point behind it, which waits for it:
 // trust goes outward from the router, one hop at a time. A device behind it keeps its own look: it is
-// on the network all the same. One in the Black hole is off the network, so it hangs off the router
-// with no port, whatever link the router still knows to it, and its sheet takes it out again.
+// on the network all the same. One in the Black hole (#180) hangs where the router last placed it, from
+// what it told before it went in and the link the router last had to it, greyed with its group's mark,
+// and everything behind it greyed too, devices included: it cuts them off, though each keeps its own
+// group. Its sheet takes it out again.
 //
 // What the web UI hides (devices/shown.ts, #166) is left out: a device in Untrusted while it is
 // offline, and a switch or an access point nobody trusted while it is offline. The filter (`Filter`,
 // online devices only at first) takes out devices, and with an access group a switch or an access
-// point apart in it: a trusted one always stays.
+// point apart in it: a trusted one always stays. Hiding the Black hole hides what it cuts off too.
 import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
 import { isShown } from '../../devices/shown'
 
@@ -51,9 +53,9 @@ export type Node = {
   group?: string
   /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
   ports: { port: number; wan: boolean; wifi?: boolean; attention?: boolean }[]
-  /** A switch or an access point the router doesn't rely on, by its group: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`), which hangs off the router with no port. A tap opens its sheet. */
+  /** A switch or an access point the router doesn't rely on, by its group: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). A tap opens its sheet. */
   apart?: 'untrusted' | 'black_hole'
-  /** Greyed: a switch or an access point nobody trusted yet, or an item of infrastructure behind one, which waits for it (#175). */
+  /** Greyed: a switch or an access point nobody trusted yet, or an item of infrastructure behind one, which waits for it (#175); one in the Black hole, and everything behind it, devices too, which it cuts off (#180). */
   dim?: boolean
   /** A switch or an access point the owner trusted. */
   trusted?: boolean
@@ -142,21 +144,21 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     port != null && open.some(({ status }) => status.on.item === id && status.on.port === port && (!kind || status.kind === kind))
   const slow = (id: string, port?: number | null) => onPort(id, port, 'slow_cable')
   const nodes = new Map<string, Node>()
-  for (const item of infrastructure.filter((i) => isDrawn(filter, i))) nodes.set(item.id, itemNode(item, open))
+  // One in the Black hole the filter hides is placed all the same, and taken out with its branch below.
+  const placedApart = (i: Infrastructure) => isDrawn(filter, i) || (isShown(i) && apartIn(i) === 'black_hole')
+  for (const item of infrastructure.filter(placedApart)) nodes.set(item.id, itemNode(item, open))
   const root = nodes.get(ROUTER)
   if (!root) return undefined
 
   // Links come from the box outwards, so the item at a link's nearer end is placed before it. A link
-  // the tree can't take (to something not drawn, to what already hangs somewhere, off what isn't
-  // placed, or to or from what is in the Black hole) is left out, and whatever no link placed hangs off
-  // the router.
+  // the tree can't take (to something not drawn, to what already hangs somewhere, or off what isn't
+  // placed) is left out, and whatever no link placed hangs off the router.
   const placed = new Set([ROUTER])
-  const holed = (node: Node) => node.apart === 'black_hole'
   for (const { status } of links) {
     const [near, far] = status.ends
     const parent = nodes.get(near?.item ?? '')
     const child = nodes.get(far?.item ?? '')
-    if (!parent || !child || holed(parent) || holed(child) || placed.has(child.id) || !placed.has(parent.id)) continue
+    if (!parent || !child || placed.has(child.id) || !placed.has(parent.id)) continue
     if (status.source === 'wifi_client') parent.children.push({ wifi: true, signal: child.online ? (status.signal_dbm ?? undefined) : undefined, item: child })
     else parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
     placed.add(child.id)
@@ -181,16 +183,32 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
   }
 
   for (const node of nodes.values()) node.children = ordered(node.children)
-  greyFrom(root, false)
+  if (filter.hidden.has('black_hole')) pruneHoled(root)
+  greyFrom(root, false, false)
   return root
 }
 
-/** Greys each switch or access point nobody trusted yet below `node`, and every item of infrastructure behind it (`behind`); never a device. */
-function greyFrom(node: Node, behind: boolean) {
+/** Takes out each switch or access point in the Black hole below `node`, with what it cuts off. */
+function pruneHoled(node: Node) {
+  node.children = node.children.filter(({ item }) => item.apart !== 'black_hole')
+  for (const { item } of node.children) pruneHoled(item)
+}
+
+/**
+ * Greys each switch or access point nobody trusted yet below `node`, and every item of infrastructure
+ * behind it (`waiting`), but no device; and each one in the Black hole, and everything behind it,
+ * devices too (`cut`).
+ */
+function greyFrom(node: Node, waiting: boolean, cut: boolean) {
   for (const { item } of node.children) {
-    if (item.kind === 'device') continue
-    item.dim = behind || item.apart === 'untrusted' || undefined
-    greyFrom(item, !!item.dim)
+    if (item.kind === 'device') {
+      item.dim = cut || undefined
+      continue
+    }
+    const holed = cut || item.apart === 'black_hole'
+    const waits = waiting || item.apart === 'untrusted'
+    item.dim = holed || waits || undefined
+    greyFrom(item, waits, holed)
   }
 }
 

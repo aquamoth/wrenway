@@ -30,8 +30,8 @@ pub use devices::{device, devices, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use infrastructure::{
-    anomalies, appliance, infrastructure, infrastructure_item, links, plan, spec as infrastructure_spec, waits_behind,
-    wiring,
+    anomalies, appliance, black_holed, infrastructure, infrastructure_item, links, plan, spec as infrastructure_spec,
+    waits_behind, wiring,
 };
 pub use internet_off::internet_off;
 pub use networks::networks;
@@ -69,15 +69,18 @@ pub struct Desired {
 }
 
 /// What the HAL should have, from the state, what the HAL sees, the switches and access points a
-/// found (`infrastructure`), and `now`: the last reading of the HAL's clock, in the appliance's
+/// found (`infrastructure`) and what the appliance keeps of their wiring (`readings`), and `now`: the last reading of the HAL's clock, in the appliance's
 /// time zone (`None` while nobody can tell the time), which said the box booted `since_boot`
 /// before. `deadline` is the open confirm window's, which joins the alarm, as does the next moment
 /// the recovery may open or close ([`recovery::next_change`]).
+// Each argument is one thing the areas follow from: grouping them would only hide which.
+#[allow(clippy::too_many_arguments)]
 pub fn desired(
     state: &State,
     seen: &[SeenDevice],
     infrastructure: &[SeenInfrastructure],
     ports: &Ports,
+    readings: &Readings,
     now: Option<&Zoned>,
     since_boot: Option<SignedDuration>,
     deadline: Option<jiff::Timestamp>,
@@ -90,7 +93,12 @@ pub fn desired(
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
         networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),
-        reachability: admitting(reachability(state, seen, infrastructure), state, admitted.as_deref()),
+        // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
+        reachability: admitting(
+            reachability(state, seen, infrastructure, &wiring(state, seen, infrastructure, Some(ports), readings)),
+            state,
+            admitted.as_deref(),
+        ),
         rate_limits: rate_limits(state, seen, infrastructure),
         radius: radius(state, &dhcp, infrastructure, admitted.as_deref()),
         dhcp,

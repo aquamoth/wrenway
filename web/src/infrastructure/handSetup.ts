@@ -22,7 +22,7 @@ const extenderMode = (vlans: number[]) =>
 
 /**
  * The steps for its ports, in order: trunks, MAC authentication, an access point's Wi-Fi, the LAN
- * untagged. Before its ports by role are known, the rule: the port toward the router and those to
+ * untagged, and those to disable: a switch or an access point in the Black hole is behind (#180). Before its ports by role are known, the rule: the port toward the router and those to
  * other switches and access points trunks, the LAN untagged behind an unmanaged switch, MAC
  * authentication on the rest; an access point's port toward the router a trunk, and its Wi-Fi. An
  * extender joins the network's Wi-Fi in extender mode first, with no trunk.
@@ -32,7 +32,7 @@ export function portSteps(item: Infrastructure): string[] {
   if (!setup) return []
   const vlans = setup.vlans.length ? `, ${setup.vlans.length === 1 ? 'VLAN' : 'VLANs'} ${listed(setup.vlans)} tagged` : ''
   const trunk = `trunk. The LAN untagged (VLAN 1)${vlans}.`
-  if (!setup.trunks.length && !setup.mab.length && !setup.untagged.length) {
+  if (!setup.trunks.length && !setup.mab.length && !setup.untagged.length && !setup.disabled.length) {
     if (setup.extender) return [extenderMode(setup.vlans), WIFI]
     if (item.spec.kind === 'access_point') return [`The port toward the router: ${trunk}`, WIFI]
     return [
@@ -48,5 +48,6 @@ export function portSteps(item: Infrastructure): string[] {
   if (mab.length) lines.push(`${ports(mab)}: MAC authentication (MAB) against the router.`)
   if (setup.mab.some((p) => wifi.has(p))) lines.push(WIFI)
   if (setup.untagged.length) lines.push(`${ports(setup.untagged)}: the LAN untagged, no MAC authentication.`)
+  if (setup.disabled.length) lines.push(`${ports(setup.disabled)}: disabled.`)
   return lines
 }

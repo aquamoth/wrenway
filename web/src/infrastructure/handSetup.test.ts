@@ -2,14 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { Infrastructure } from '../api/client'
 import { listed, portSteps } from './handSetup'
 
-const item = (ports: { port: number; wifi?: boolean }[], setup: { trunks: number[]; mab: number[]; untagged: number[]; extender?: boolean }, kind: 'switch' | 'access_point' = 'switch'): Infrastructure => ({
+const item = (ports: { port: number; wifi?: boolean }[], setup: { trunks: number[]; mab: number[]; untagged: number[]; disabled?: number[]; extender?: boolean }, kind: 'switch' | 'access_point' = 'switch'): Infrastructure => ({
   id: '1',
   spec: { kind, name: 'hall-switch', group: 'untrusted', trusted: true },
   status: {
     adoptable: false,
     online: true,
     ports: ports.map(({ port, wifi }) => ({ port, wan: false, wifi: !!wifi })),
-    hand_setup: { extender: false, ...setup, vlans: [10, 20, 30, 40], radius_server: '192.168.77.1', radius_port: 1812, radius_secret: 'abc', disconnect_port: 3799 },
+    hand_setup: { extender: false, disabled: [], ...setup, vlans: [10, 20, 30, 40], radius_server: '192.168.77.1', radius_port: 1812, radius_secret: 'abc', disconnect_port: 3799 },
   },
 })
 
@@ -70,6 +70,15 @@ describe('the hand-setup steps before its ports are known', () => {
     expect(portSteps(unread('access_point'))).toEqual([
       'The port toward the router: trunk. The LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged.',
       'Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.',
+    ])
+  })
+
+  it('has a port to a switch or an access point in the Black hole disabled', () => {
+    const ports = [1, 2, 3, 4].map((port) => ({ port }))
+    expect(portSteps(item(ports, { trunks: [4], mab: [1, 2], untagged: [], disabled: [3] }))).toEqual([
+      'Port 4: trunk. The LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged.',
+      'Ports 1 and 2: MAC authentication (MAB) against the router.',
+      'Port 3: disabled.',
     ])
   })
 })

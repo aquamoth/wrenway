@@ -129,6 +129,9 @@ pub enum PortRole {
     /// The LAN untagged, with no MAC authentication: on a port with an inferred switch behind it,
     /// whose devices are kept apart by their group subnets only.
     Untagged,
+    /// Disabled by hand: on a port with a link to a switch or an access point in the Black hole, so
+    /// that nothing comes through it (#180).
+    Disabled,
 }
 
 /// What a switch or an access point must be set to, by hand from its own settings page: its
@@ -146,6 +149,8 @@ pub struct HandSetup {
     pub mab: Vec<u32>,
     /// The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind.
     pub untagged: Vec<u32>,
+    /// The ports to disable: a switch or an access point in the Black hole is behind (#180).
+    pub disabled: Vec<u32>,
     /// The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its
     /// LAN subnet.
     #[schema(example = "192.168.77.1")]

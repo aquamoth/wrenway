@@ -1048,7 +1048,7 @@ export interface components {
          *     it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
          * @enum {string}
          */
-        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings";
+        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link";
         /** @description Every anomaly the appliance worked out. */
         AnomalyList: {
             items: components["schemas"]["Anomaly"][];
@@ -1818,6 +1818,8 @@ export interface components {
          *     empty while they aren't known.
          */
         HandSetup: {
+            /** @description The ports to disable: a switch or an access point in the Black hole is behind (#180). */
+            disabled: number[];
             /**
              * Format: int32
              * @description The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be
@@ -2333,7 +2335,7 @@ export interface components {
          * @description What the appliance's plan has a port of a reported switch or access point set to.
          * @enum {string}
          */
-        PortRole: "trunk" | "mab" | "untagged";
+        PortRole: "trunk" | "mab" | "untagged" | "disabled";
         /**
          * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
          *     is the changeset with `base` filled in, ready to apply as it is.

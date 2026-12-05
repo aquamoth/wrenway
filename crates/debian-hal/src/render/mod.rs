@@ -305,7 +305,13 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
                 internet_off::add(inet, &desired.internet_off);
             }
-            ruleset.tables.push(black_hole::table(&members, &reachability.black_hole)?);
+            // The ports a switch or an access point in the Black hole is on carry nothing (#180).
+            let cut: BTreeSet<String> = ports
+                .iter()
+                .filter(|p| served(p) && reachability.black_hole_ports.contains(&p.number))
+                .filter_map(|p| p.interface.clone())
+                .collect();
+            ruleset.tables.push(black_hole::table(&members, &reachability.black_hole, &cut)?);
             if let Some(throttled) = &throttled {
                 rate_limits::firewall(&mut ruleset, throttled, &lan_side);
             }

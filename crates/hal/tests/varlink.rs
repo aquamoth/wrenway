@@ -229,6 +229,7 @@ async fn the_hal_gets_the_whole_reachability_area() {
         ],
         default_group: "setup".into(),
         black_hole: vec!["02:00:00:00:00:01".into()],
+        black_hole_ports: vec![],
         paused: vec!["02:00:00:00:00:02".into()],
     };
 
