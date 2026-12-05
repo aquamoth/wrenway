@@ -14,6 +14,10 @@
 //!   which puts the device on its group's VLAN; an access point's Wi-Fi gets a VLAN per client from
 //!   RADIUS, the same way.
 //!
+//! An **extender**, an access point linked over another's Wi-Fi (#174), has no port as its way up: it
+//! joins the network's Wi-Fi in extender mode instead, carrying the LAN untagged and every group VLAN
+//! tagged (`HandSetup::extender`), and every port of its own, its Wi-Fi included, gets MAB.
+//!
 //! The **hand-setup steps** follow from the roles, with the group VLANs, the appliance's address as
 //! the RADIUS server, the RADIUS secret, and RADIUS Disconnect turned on, so a device that moves to
 //! another access group gets its new VLAN at once. One whose roles aren't known, such as one not
@@ -136,6 +140,7 @@ pub fn plan(facts: Facts) -> Plan {
         radius_port: RADIUS_PORT,
         radius_secret: facts.radius_secret.map(Into::into),
         disconnect_port: DISCONNECT_PORT,
+        extender: false,
     };
     let mut plan = Plan { unwired, items: BTreeMap::new(), anomalies: Vec::new() };
     for reported in facts.reported {
@@ -145,6 +150,7 @@ pub fn plan(facts: Facts) -> Plan {
             trunks: with(PortRole::Trunk),
             mab: with(PortRole::Mab),
             untagged: with(PortRole::Untagged),
+            extender: facts.wiring.over_wifi(&reported.id),
             ..plan.unwired.clone()
         };
         plan.items.insert(reported.id.clone(), ItemPlan { roles, hand_setup });
@@ -160,16 +166,19 @@ pub fn plan(facts: Facts) -> Plan {
 }
 
 /// Each port's role on the reported item `id`; `None` while the wiring doesn't know its way up, or
-/// has none of its ports.
+/// has none of its ports. An extender's way up is the Wi-Fi, no port of its.
 fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>> {
     let ports = facts.wiring.items.get(id)?;
-    let up = facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?;
+    let up = match facts.wiring.over_wifi(id) {
+        true => None,
+        false => Some(facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?),
+    };
     let inferred: BTreeSet<&InfrastructureId> = facts.wiring.inferred.iter().map(|i| &i.id).collect();
     let roles = ports
         .iter()
         .map(|p| {
             let role = match &p.link {
-                _ if p.port == up => PortRole::Trunk,
+                _ if Some(p.port) == up => PortRole::Trunk,
                 Some(item) if inferred.contains(item) => PortRole::Untagged,
                 Some(_) => PortRole::Trunk,
                 None => PortRole::Mab,
@@ -400,7 +409,7 @@ mod tests {
     }
 
     fn link(near: ItemPort, far: ItemPort) -> Link {
-        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None }
+        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None, signal_dbm: None }
     }
 
     fn ports(count: u32, links: &[(u32, &InfrastructureId)], wifi: &[u32]) -> Vec<WiredPort> {
@@ -525,6 +534,7 @@ mod tests {
                 radius_port: 1812,
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
+                extender: false,
             }
         );
     }
@@ -547,12 +557,45 @@ mod tests {
                 radius_port: 1812,
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
+                extender: false,
             }
         );
         assert_eq!(
             plan.items[&hall()].hand_setup,
             HandSetup { trunks: vec![2, 4, 8], mab: vec![1, 3, 5, 7], untagged: vec![6], ..plan.unwired.clone() }
         );
+    }
+
+    #[test]
+    fn an_extender_joins_the_wifi_in_extender_mode_with_no_trunk_and_its_own_ports_and_wifi_by_mab() {
+        // The landing extender on the attic's Wi-Fi: its Ethernet port 1 empty, its radio port 2.
+        let landing = InfrastructureId("4".into());
+        let mut wiring = household();
+        wiring.items.insert(landing.clone(), ports(2, &[], &[2]));
+        wiring.links.push(Link {
+            source: LinkSource::WifiClient,
+            signal_dbm: Some(-67),
+            ..link(at(&attic(), None), at(&landing, None))
+        });
+        let mut reported = none_asked();
+        reported.push(super::Reported {
+            id: landing.clone(),
+            kind: InfrastructureKind::AccessPoint,
+            asked_radius: false,
+            connected_unasked: false,
+        });
+
+        let plan = planned(&wiring, &reported, &[]);
+
+        let extender = &plan.items[&landing];
+        assert_eq!(extender.roles, BTreeMap::from([(1, PortRole::Mab), (2, PortRole::Mab)]));
+        assert_eq!(
+            extender.hand_setup,
+            HandSetup { mab: vec![1, 2], extender: true, ..plan.unwired.clone() },
+            "no port is its way up: it joins the network's Wi-Fi"
+        );
+        assert!(!plan.items[&attic()].hand_setup.extender, "the attic is cabled");
+        assert!(!plan.unwired.extender);
     }
 
     #[test]

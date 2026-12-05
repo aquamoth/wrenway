@@ -158,6 +158,10 @@ pub struct HandSetup {
     /// turned on.
     #[schema(example = 3799)]
     pub disconnect_port: u16,
+    /// Whether it is an extender (#174): an access point that joins the network's Wi-Fi in extender
+    /// mode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in
+    /// place of a trunk port.
+    pub extender: bool,
 }
 
 /// How the appliance's latest check of a switch or an access point went.

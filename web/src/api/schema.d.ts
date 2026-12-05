@@ -1335,7 +1335,8 @@ export interface components {
             items: {
                 /**
                  * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
-                 *     one link at most. It stays while the link does.
+                 *     one link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`
+                 *     (`3:wifi:4`). It stays while the link does.
                  * @example appliance:3
                  */
                 id: string;
@@ -1345,14 +1346,16 @@ export interface components {
             kind: "snapshot";
         } | {
             /**
-             * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
-             *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
-             *     what its reported switches tell it over SNMP; nobody sets or confirms one (#160).
+             * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
+             *     an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by
+             *     itself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and
+             *     access points tell it over SNMP; nobody sets or confirms one (#160).
              */
             item: {
                 /**
                  * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
-                 *     one link at most. It stays while the link does.
+                 *     one link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`
+                 *     (`3:wifi:4`). It stays while the link does.
                  * @example appliance:3
                  */
                 id: string;
@@ -1823,6 +1826,12 @@ export interface components {
              */
             disconnect_port: number;
             /**
+             * @description Whether it is an extender (#174): an access point that joins the network's Wi-Fi in extender
+             *     mode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in
+             *     place of a trunk port.
+             */
+            extender: boolean;
+            /**
              * @description The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
              *     them takes a VLAN per client from RADIUS.
              */
@@ -2104,14 +2113,16 @@ export interface components {
             state: components["schemas"]["JobState"];
         };
         /**
-         * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
-         *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
-         *     what its reported switches tell it over SNMP; nobody sets or confirms one (#160).
+         * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
+         *     an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by
+         *     itself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and
+         *     access points tell it over SNMP; nobody sets or confirms one (#160).
          */
         Link: {
             /**
              * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
-             *     one link at most. It stays while the link does.
+             *     one link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`
+             *     (`3:wifi:4`). It stays while the link does.
              * @example appliance:3
              */
             id: string;
@@ -2125,7 +2136,7 @@ export interface components {
          * @description Where the appliance worked a link out from.
          * @enum {string}
          */
-        LinkSource: "box_port" | "several_addresses" | "lldp" | "forwarding_table";
+        LinkSource: "box_port" | "several_addresses" | "lldp" | "forwarding_table" | "wifi_client";
         /** @description What the appliance worked out about a link. Only the appliance writes it. */
         LinkStatus: {
             /**
@@ -2140,6 +2151,13 @@ export interface components {
              *     where the appliance can't tell it.
              */
             ends: components["schemas"]["ItemPort"][];
+            /**
+             * Format: int32
+             * @description Over Wi-Fi (source `wifi_client`), the signal the nearer access point hears the farther at, in
+             *     dBm; null on a cable.
+             * @example -67
+             */
+            signal_dbm?: number | null;
             /** @description Where the appliance worked it out from. */
             source: components["schemas"]["LinkSource"];
             /**
