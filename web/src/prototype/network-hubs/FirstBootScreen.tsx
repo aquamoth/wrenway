@@ -1,11 +1,12 @@
 // PROTOTYPE (#161, #168), throwaway: first boot's view of the network, on the same map as the Network
 // tab. There is no scan: switches and access points appear by themselves as the router hears them,
-// here one a few seconds after the view opens and another a little later. An item not trusted yet says
-// Untrusted under its name. Trust goes outward from the router one hop at a time: an item behind a
-// switch that isn't trusted yet is greyed, with what it waits for under its name, and its Trust says
-// the same. A tap on an item opens its sheet: Trust first (this is mine, so the router may read it),
-// then the hand-setup steps, then Check its settings, which confirms them. Both buttons keep their
-// places at the foot of the sheet, and show what has happened in themselves.
+// here an access point, then an extender on its Wi-Fi, then another switch. An item not trusted yet
+// is greyed, Untrusted under its name: the router lets nothing through it. Trust goes outward from the
+// router one hop at a time: an item behind a switch that isn't trusted yet is greyed too, with what
+// it waits for under its name, and its Trust says the same. A tap on an item opens its sheet: Trust
+// first (this is mine, so the router may read it), then the hand-setup steps, then Check its settings,
+// which confirms them. Both buttons keep their places at the foot of the sheet, and show what has
+// happened in themselves.
 import { useEffect, useMemo, useState } from 'react'
 import { ActionBar, type Action } from '../../ui/ActionBar'
 import { BottomSheet } from '../../ui/BottomSheet'
@@ -18,7 +19,7 @@ import { StarMap, type Mark } from './StarMap'
 
 type Setup = { address: 'dhcp' | 'fixed'; fixed: string; checking: boolean; checked: boolean; trusted: boolean }
 
-const FIXED: Record<string, string> = { office: '192.168.1.2', ap1: '192.168.1.3', hall: '192.168.1.4' }
+const FIXED: Record<string, string> = { office: '192.168.1.2', ap1: '192.168.1.3', hall: '192.168.1.4', ext: '192.168.1.5' }
 const SECRET = 'k7Qm-2xPa-9vRt-4hLw'
 
 function renamed(item: Item, names: Record<string, string>): Item {
@@ -54,7 +55,8 @@ export function FirstBootScreen() {
     if (item.id === root.id || item.kind === 'internet') return undefined
     const blocker = waitsFor(item.id)
     if (blocker) return { dim: true, caption: `Trust ${blocker.name} first` }
-    return trusted(item.id) ? { trusted: true } : { untrusted: true }
+    // Not trusted yet: greyed like what waits behind it, since the router lets nothing through it yet.
+    return trusted(item.id) ? { trusted: true } : { dim: true, untrusted: true }
   }
 
   const actions: Action[] = [{ label: 'Next', primary: true, leaves: true, local: true }]
@@ -144,14 +146,14 @@ function TrustBar({ setup, blocker, change }: { setup: Setup; blocker: Item | un
 }
 
 function FoundSheet({ item, attach, setup, change, rename }: { item: Item; attach: Attach; setup: Setup; change: (p: Partial<Setup>) => void; rename: (name: string) => void }) {
-  const steps = portSteps(item, attach.uplink)
+  const steps = portSteps(item, attach)
   return (
     <>
       <div className="flex items-center gap-3">
         <HubIcon item={item} />
         <InlineField label="Name" value={item.name} save={async (name) => (rename(name), true)} maxLength={40} className="min-w-0 flex-1" />
       </div>
-      <p className="mt-4 text-slate-600">{item.modelName}, on {attach.port !== undefined ? `port ${attach.port}` : 'Wi-Fi'}. Set it up by hand from its own settings page:</p>
+      <p className="mt-4 text-slate-600">{item.modelName}, {attach.port !== undefined ? `on port ${attach.port}` : 'over Wi-Fi'}. Set it up by hand from its own settings page:</p>
       <ol className="mt-3 list-decimal space-y-3 rounded-2xl bg-white py-4 pr-4 pl-9 shadow-sm marker:text-slate-400">
         <li>
           Its address:

@@ -72,7 +72,16 @@ const livingRoomAp = (children: Attach[]): Item => ({
   children,
 })
 
-const officeSwitch = (children: Attach[]): Item => ({
+const hallwayExtender = (children: Attach[]): Item => ({
+  id: 'ext',
+  kind: 'ap',
+  name: 'Hallway extender',
+  model: 'generic',
+  modelName: 'Example extender',
+  children,
+})
+
+const officeSwitch =(children: Attach[]): Item => ({
   id: 'office',
   kind: 'switch',
   name: 'Office switch',
@@ -119,6 +128,8 @@ export const NETWORK: Item = router([
           wifi(device('speaker', 'Speaker', '🔊', 'iot'), -74),
           wifi(device('guest', 'Guest phone', '📱', 'visitors'), -82),
           wifi(device('watch', 'Watch', '⌚', 'home', false)),
+          // A Wi-Fi extender: an access point whose uplink is Living room AP's Wi-Fi, no cable.
+          wifi(hallwayExtender([wifi(device('ereader', 'E-reader', '📖', 'home'), -58), wifi(device('doorbell', 'Doorbell camera', '🔔', 'iot'), -81), wifi(device('guest2', 'Guest laptop', '💻', 'visitors'), -66)]), -67),
         ]),
         { uplink: 1, speed: 2500 },
       ),
@@ -171,13 +182,14 @@ export const NETWORK: Item = router([
 
 /**
  * What first boot hears, as it hears it (there is no scan, #168): a switch on the router's port 4 at
- * once, then an access point on the switch's port 1, then another switch on its port 2.
+ * once, then an access point on the switch's port 1, then an extender on that access point's Wi-Fi,
+ * then another switch on the switch's port 2.
  */
 export const FIRST_BOOT: Item = router([
   cable(
     4,
     officeSwitch([
-      cable(1, livingRoomAp([]), { uplink: 1, speed: 2500 }),
+      cable(1, livingRoomAp([wifi(hallwayExtender([]), -67)]), { uplink: 1, speed: 2500 }),
       cable(2, { id: 'hall', kind: 'switch', name: 'Hall switch', model: 'example-gs8', modelName: 'Example GS-8', ports: 8, children: [] }, { uplink: 1, speed: 1000 }),
     ]),
     { uplink: 16, speed: 2500 },
@@ -185,7 +197,7 @@ export const FIRST_BOOT: Item = router([
 ])
 
 /** When each item is first heard, in milliseconds after the view opens; anything else at once. */
-export const HEARD_AFTER: Record<string, number> = { ap1: 3000, hall: 6500 }
+export const HEARD_AFTER: Record<string, number> = { ap1: 3000, ext: 4500, hall: 6500 }
 
 /** The tree with only the items heard so far. */
 export function heardSoFar(item: Item, heard: ReadonlySet<string>): Item {
@@ -219,12 +231,15 @@ export function filtered(item: Item, f: Filter): Item {
 }
 
 /** The steps to set a switch or access point up by hand, worked out from its links, as the router's plan has them. */
-export function portSteps(item: Item, uplink: number | undefined): string[] {
+export function portSteps(item: Item, attach: Attach): string[] {
+  const uplink = attach.uplink
   const trunks = [...item.children.filter((a) => a.port !== undefined && isHub(a.item)).map((a) => a.port!), ...(uplink ? [uplink] : [])].sort((a, b) => a - b)
   const lines: string[] = []
   const vlans = 'the LAN untagged (VLAN 1), VLANs 10, 20, 30 and 40 tagged'
   if (item.kind === 'ap') {
-    lines.push(`Port ${uplink ?? 1}: trunk, ${vlans}.`)
+    // An extender has no cable: its uplink is the Wi-Fi of the access point it joins.
+    if (attach.wifi) lines.push(`Extender mode: join the network's Wi-Fi as its uplink, with ${vlans} carried over it.`)
+    else lines.push(`Port ${uplink ?? 1}: trunk, ${vlans}.`)
     lines.push('Wi-Fi: a VLAN per client from RADIUS, by MAC authentication against the router.')
     return lines
   }

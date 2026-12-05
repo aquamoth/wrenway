@@ -2,11 +2,13 @@
 // devices only at first; the funnel in the corner opens the filters (online or all, and each access
 // group), and a dot on it says a filter other than that is on. A tap on a device, or on the selected
 // hub, opens its sheet. In a hub's sheet, the name of what is on the other end of a port follows the
-// cable: the map's focus moves there and the sheet shows it, a hub with that cable's port selected.
+// cable: the map's focus moves there and the sheet shows it, a hub with that cable's port selected. An
+// item with one port only (an access point, an extender) has no panel: its link is in rows, as a
+// device's is. An access point's sheet lists its Wi-Fi clients, each following to it on a tap.
 import { useMemo, useState, type ReactNode } from 'react'
 import { BottomSheet } from '../../ui/BottomSheet'
 import { cx } from '../../ui/cx'
-import { filtered, GROUPS, index, NETWORK, type Attach, type Filter, type Item } from './data'
+import { filtered, GROUPS, index, isHub, NETWORK, type Attach, type Filter, type Item } from './data'
 import { HubIcon, PortPanel } from './art'
 import { StarMap } from './StarMap'
 
@@ -113,31 +115,38 @@ function ItemSheet({ item, port, follow }: { item: Item; port?: number; follow: 
   const parent = up?.item
   const attach = up?.attach
   const group = item.group ? GROUPS[item.group] : undefined
-  // A router, switch or access point shows its front panel, which says what its links are.
-  const panel = item.kind === 'router' || item.kind === 'switch' || item.kind === 'ap'
+  const hub = item.kind === 'router' || item.kind === 'switch' || item.kind === 'ap'
+  // More than one port: its front panel, which says what its links are. One port only (an access point,
+  // an extender): its link as a device's, in rows.
+  const panel = hub && (item.ports ?? 1) > 1
+  const clients = item.kind === 'ap' ? item.children.filter((a) => a.wifi) : []
   const rows: [string, ReactNode][] = []
-  if (item.modelName) rows.push(['Model', item.modelName])
   if (parent && attach && !panel) {
-    const where =
-      attach.port !== undefined ? (
-        <>
-          <Go to={parent.id} port={attach.port} follow={follow}>{parent.name}</Go>, port {attach.port}
-        </>
-      ) : parent.kind === 'inferred' ? (
-        `Behind ${parent.name.toLowerCase()} on one port`
-      ) : (
-        <Go to={parent.id} follow={follow}>{parent.name}</Go>
-      )
-    rows.push([attach.wifi ? 'Wi-Fi' : 'Connected to', where])
+    const name = parent.kind === 'inferred' ? undefined : (
+      <Go to={parent.id} port={attach.port} follow={follow}>
+        {parent.name}
+      </Go>
+    )
+    const where = attach.wifi ? (
+      <>{name}, over Wi-Fi</>
+    ) : attach.port !== undefined ? (
+      <>
+        {name}, port {attach.port}
+      </>
+    ) : (
+      name ?? `Behind ${parent.name.toLowerCase()} on one port`
+    )
+    rows.push(['Connected to', where])
     if (attach.speed) rows.push(['Speed', speedText(attach.speed)])
-    if (attach.signal !== undefined) rows.push(['Signal', `−${Math.abs(attach.signal)} dBm`])
+    if (attach.signal !== undefined) rows.push(['Signal', <Signal dbm={attach.signal} />])
   }
-  if (item.kind === 'device') rows.push(['State', item.online === false ? 'Offline' : 'Online'])
+  if (item.kind === 'device' || (hub && !panel)) rows.push(['State', item.online === false ? 'Offline' : 'Online'])
+  if (item.modelName) rows.push(['Model', item.modelName])
   const anomaly = item.anomaly ?? attach?.anomaly
   return (
     <>
       <div className="flex items-center gap-3">
-        {panel ? <HubIcon item={item} /> : <span className="text-4xl" aria-hidden="true">{item.icon ?? '🔀'}</span>}
+        {hub ? <HubIcon item={item} /> : <span className="text-4xl" aria-hidden="true">{item.icon ?? '🔀'}</span>}
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-xl font-bold">{item.name}</h2>
           {group && (
@@ -157,13 +166,58 @@ function ItemSheet({ item, port, follow }: { item: Item; port?: number; follow: 
       {panel && <Ports item={item} parent={parent} attach={attach} initial={port} follow={follow} />}
       <div className="mt-4 divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">
         {rows.map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-4 py-2">
+          <div key={k} className="flex items-center justify-between gap-4 py-2">
             <span className="text-slate-500">{k}</span>
             <span className="truncate font-medium">{v}</span>
           </div>
         ))}
       </div>
+      {clients.length > 0 && (
+        <>
+          <h3 className="mt-5 mb-1.5 px-1 text-sm font-semibold text-slate-500">Wi-Fi clients</h3>
+          <ul className="divide-y divide-slate-100 rounded-2xl bg-white shadow-sm">
+            {clients.map((a) => (
+              <li key={a.item.id}>
+                <Client attach={a} follow={follow} />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </>
+  )
+}
+
+/** One of an access point's Wi-Fi clients: what it is, its group, its signal; a tap follows it there. */
+function Client({ attach, follow }: { attach: Attach; follow: Follow }) {
+  const d = attach.item
+  const group = GROUPS[d.group ?? 'untrusted']
+  const hub = isHub(d)
+  return (
+    <button type="button" onClick={() => follow(d.id)} className="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left active:bg-slate-50">
+      {hub ? <HubIcon item={d} size={32} /> : <span className={cx('w-8 text-center text-2xl', d.online === false && 'opacity-45')} aria-hidden="true">{d.icon}</span>}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium">{d.name}</span>
+        <span className="block text-xs text-slate-500">{hub ? 'Extender' : `${group.icon} ${group.name}`}</span>
+      </span>
+      {attach.signal !== undefined ? <Signal dbm={attach.signal} /> : <span className="text-sm text-slate-400">Offline</span>}
+    </button>
+  )
+}
+
+/** A signal as on the map's badge: four bars, filled by strength, and the dBm. */
+function Signal({ dbm }: { dbm: number }) {
+  const bars = dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1
+  const color = bars >= 3 ? 'bg-emerald-600' : bars === 2 ? 'bg-amber-600' : 'bg-red-600'
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-sm text-slate-600">
+      <span className="inline-flex items-end gap-0.5" aria-hidden="true">
+        {[0, 1, 2, 3].map((i) => (
+          <span key={i} className={cx('w-1 rounded-sm', i < bars ? color : 'bg-slate-300')} style={{ height: 4 + i * 3 }} />
+        ))}
+      </span>
+      −{Math.abs(dbm)} dBm
+    </span>
   )
 }
 

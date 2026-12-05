@@ -180,10 +180,10 @@ export function HubArt({ item, uplink, selected, ifaces = [] }: { item: Item; up
 }
 
 /** A hub's sheet shows it as the map draws it, its disc and what it is, without its interfaces. */
-export function HubIcon({ item }: { item: Item }) {
+export function HubIcon({ item, size = 48 }: { item: Item; size?: number }) {
   const r = shapeOf(item).round ?? 20
   return (
-    <svg width={48} height={48} viewBox={`${-r - 2} ${-r - 2} ${2 * r + 4} ${2 * r + 4}`} aria-hidden="true" className="shrink-0">
+    <svg width={size} height={size} viewBox={`${-r - 2} ${-r - 2} ${2 * r + 4} ${2 * r + 4}`} aria-hidden="true" className="shrink-0">
       <HubArt item={item} selected={false} />
     </svg>
   )
