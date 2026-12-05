@@ -14,8 +14,8 @@
 // port of one, and the cable that leaves that port (to a device too). A slow cable's is marked so as
 // well, to show its speed on the wire.
 //
-// The infrastructure drawn is the router, every inferred switch, and every switch and access point a
-// scan found, but one in the Black hole. One nobody trusted yet (#164) is `untrusted`: no link
+// The infrastructure drawn is the router, every inferred switch, and every switch and access point the
+// router found, but one in the Black hole. One nobody trusted yet (#164) is `untrusted`: no link
 // reaches it, since the router reads only what it trusts, so it hangs off the router with no port,
 // and its sheet sets it up, checks it and trusts it. The filter only ever takes out devices
 // (`Filter`): infrastructure always stays.
@@ -40,7 +40,7 @@ export type Node = {
   group?: string
   /** A panel's ports by number, as the appliance lists them, which is the WAN's, and which has an open anomaly. */
   ports: { port: number; wan: boolean; attention?: boolean }[]
-  /** A switch or an access point a scan found that nobody trusted yet. */
+  /** A switch or an access point the router found that nobody trusted yet. */
   untrusted?: boolean
   /** Whether an anomaly the owner hasn't accepted is on it. */
   attention?: boolean

@@ -1,21 +1,21 @@
-// A switch's or an access point's bottom sheet, at phone width, from the scan step of first boot:
-// every hand-setup step it needs, VLANs and RADIUS included, first (#158), then the router's check (it
-// reads the switch over SNMP, as the scan does), then Trust, which makes it Reported and leaves the
-// sheet open, showing it so; its name, edited in place; and the Black hole, through its access group,
-// which the simulator is handed from Activate on. Nothing is adoptable in this build.
+// A switch's or an access point's bottom sheet, at phone width, from the switches and access points
+// step of first boot: every hand-setup step it needs, VLANs and RADIUS included, first (#158), then
+// the router's check (it reads the switch over SNMP, as it did when the switch was first heard), then
+// Trust, which makes it Reported and leaves the sheet open, showing it so; its name, edited in place;
+// and the Black hole, through its access group, which the simulator is handed from Activate on.
+// Nothing is adoptable in this build.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
 const SWITCH = '02:00:00:00:00:21'
 
-/** A signed-in phone on the scan step, after a scan that found the hall switch. */
-async function scanned(testbed: Testbed): Promise<Page> {
+/** A signed-in phone on the switches and access points step, once the hall switch was heard there. */
+async function heard(testbed: Testbed): Promise<Page> {
   await testbed.answering('switch', '127.0.3.10', SWITCH, 'hall-switch', 'Example GS-8')
   await testbed.savePassword()
   await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
-  await button(page, 'Scan').click()
   await expect(row(page, /hall-switch/)).toBeVisible()
   return page
 }
@@ -39,7 +39,7 @@ async function hallSwitch(testbed: Testbed) {
 
 test('a found switch’s sheet lists every hand-setup step above Check and Trust; the check passes, and Trust keeps the sheet open, showing it Reported', async ({ testbed }) => {
   await testbed.start()
-  const page = await scanned(testbed)
+  const page = await heard(testbed)
   await expect(row(page, /hall-switch/)).toContainText('Needs setting up by hand')
 
   await row(page, /hall-switch/).click()
@@ -81,7 +81,7 @@ test('a found switch’s sheet lists every hand-setup step above Check and Trust
 
 test('a check that gets no answer says so in its own button, and passes once the switch answers again', async ({ testbed }) => {
   await testbed.start()
-  const page = await scanned(testbed)
+  const page = await heard(testbed)
   // A fresh simulator answers for nothing: the switch is as good as unplugged.
   await testbed.restartSimulator()
   await row(page, /hall-switch/).click()
@@ -97,7 +97,7 @@ test('a check that gets no answer says so in its own button, and passes once the
 
 test('a switch is named in place, sent to the Black hole and taken out again, and stays in the setup group until Activate', async ({ testbed }) => {
   await testbed.start()
-  const page = await scanned(testbed)
+  const page = await heard(testbed)
   await row(page, /hall-switch/).click()
   const sheet = page.getByRole('dialog')
 
@@ -126,7 +126,7 @@ test('a switch is named in place, sent to the Black hole and taken out again, an
 test('names, trust and the Black hole survive a restart of the core', async ({ testbed }) => {
   await testbed.start()
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  const page = await scanned(testbed)
+  const page = await heard(testbed)
   await row(page, /attic-ap/).click()
   await button(page, 'Check its settings').click()
   await page.getByRole('dialog').getByRole('textbox', { name: 'Name' }).fill('Attic')
@@ -142,7 +142,7 @@ test('names, trust and the Black hole survive a restart of the core', async ({ t
   await testbed.restartCore()
   await page.reload()
 
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
   await expect(row(page, /Attic/)).toContainText('Reported')
   await expect(row(page, /hall-switch/)).toContainText('Black hole')
   // From Activate on it is black-holed at the HAL.

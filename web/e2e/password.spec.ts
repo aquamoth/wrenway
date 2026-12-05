@@ -113,7 +113,7 @@ test('saving the password signs this browser in with a cookie that is HttpOnly, 
 
   await page.getByRole('button', { name: 'Next', exact: true }).click()
 
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
   expect(await page.context().cookies()).toEqual([
     expect.objectContaining({ name: '__Host-wrenway-session', httpOnly: true, secure: true, sameSite: 'Strict' }),
   ])
@@ -127,12 +127,12 @@ test('after a restart of the core the wizard resumes at its step, the session is
   await toPasswordStep(page)
   const password = await page.getByLabel('Admin password').inputValue()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 
   await testbed.restartCore()
   await page.reload()
 
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 
   // Another browser has no session: it gets the sign-in page, which takes only the password.
   const other = await testbed.phone()
@@ -147,7 +147,7 @@ test('after a restart of the core the wizard resumes at its step, the session is
   await expect(other.getByRole('alert'), 'and says so over the screen').toHaveText('Incorrect admin password.')
   await field.fill(password)
   await other.getByRole('button', { name: 'Sign in' }).click()
-  await expect(other.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(other.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 })
 
 test('Back and Forward move the wizard, it resumes where it was, and the password step changes the password', async ({ testbed }) => {
@@ -162,7 +162,7 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await expect(page.getByRole('heading', { name: 'Checking your router' })).toBeVisible()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Forward' })).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Back' }).click()
@@ -177,7 +177,7 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await page.getByRole('button', { name: 'Forward' }).click()
   await expect(page.getByRole('heading', { name: 'Admin password' })).toBeVisible()
   await page.getByRole('button', { name: 'Forward' }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 
   // Back on the password step, the saved password isn't shown again; a new one replaces it.
   await page.getByRole('button', { name: 'Back' }).click()
@@ -186,13 +186,13 @@ test('Back and Forward move the wizard, it resumes where it was, and the passwor
   await page.getByRole('button', { name: 'New password' }).click()
   const changed = await field.inputValue()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 
   const other = await testbed.phone()
   await other.goto('/')
   await other.getByLabel('Admin password').fill(changed)
   await other.getByRole('button', { name: 'Sign in' }).click()
-  await expect(other.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(other.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 })
 
 test('a test can open a phone that is signed in already', async ({ testbed }) => {
@@ -214,7 +214,7 @@ test('the check page stays live once the password is saved, with no reload', asy
   // Its live updates opened before the password existed, so without the session cookie.
   await toPasswordStep(page)
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 
   // One step at a time: a second Back pressed before the first has landed can be lost.
   await page.getByRole('button', { name: 'Back' }).click()
@@ -239,7 +239,7 @@ test.describe('in a browser in New York', () => {
 
     await page.getByLabel('Admin password').fill(PASSWORD)
     await page.getByRole('button', { name: 'Next', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
 
     // The box runs on UTC: 21:00 in New York is 02:00 UTC.
     await testbed.signIn()

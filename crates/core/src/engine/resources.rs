@@ -313,6 +313,8 @@ impl Engine {
         let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
         let item = item.ok_or_else(|| no_infrastructure(id))?;
         self.announce(Changed::Infrastructure(item.clone()));
+        // A reported one is read again at once: what it tells of its wiring may have changed too.
+        self.read_soon();
         Ok(item)
     }
 }

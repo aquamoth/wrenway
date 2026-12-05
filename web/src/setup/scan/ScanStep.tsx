@@ -1,28 +1,18 @@
-// The scan step, grown from the scan page on prototype/first-boot-journey: Scan, or Skip. A scan is
-// a job of the appliance's; the switches and access points it finds appear as they are found, and
-// the button that started it says how far it has come instead of a line of its own. Once a scan has
-// run, Next goes on and Scan again looks again, for anything connected since. Nothing is adoptable in
-// this build, so each switch and access point found is set up by hand: its row opens its bottom
-// sheet, with the steps, the router's check and Trust, or the Black hole.
+// The step for the switches and access points (#168): there is no scan. Whatever the router hears on
+// the network shows up by itself, and the router asks each new one over SNMP what it is, so the
+// switches and access points heard so far are listed here, live, as they come. Nothing is adoptable
+// in this build, so each is set up by hand: its row opens its bottom sheet, with the steps, the
+// router's check and Trust, or the Black hole. The step's final look waits on the #161 prototype.
 import { useLive } from '../../api/live'
 import { InfrastructureRow, isSetUpByHand } from '../../infrastructure/InfrastructureRow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
-import { scanAction, useScan } from '../../infrastructure/scan'
-import type { Action } from '../../ui/ActionBar'
 import { useOpenSheet } from '../../ui/sheets'
 import { StepActions, type StepProps } from '../step'
 
 export function ScanStep({ next }: StepProps) {
   // The router itself and the inferred switches are infrastructure too, but nobody sets them up.
   const found = useLive('infrastructure')?.filter(isSetUpByHand)
-  const scan = useScan()
   const openSheet = useOpenSheet()
-  // A scan has run since the appliance started, or one found something before it restarted.
-  const scanned = scan.ended || (found?.length ?? 0) > 0
-
-  const actions: Action[] = scanned
-    ? [{ label: 'Next', primary: true, leaves: true, onClick: next }, scanAction(scan, 'Scan again')]
-    : [scanAction(scan, 'Scan', true), { label: 'Skip', leaves: true, onClick: next }]
 
   return (
     <div>
@@ -30,12 +20,10 @@ export function ScanStep({ next }: StepProps) {
         <div className="divide-y divide-slate-200">
           {found.map((item) => <InfrastructureRow key={item.id} item={item} onOpen={() => openSheet((sheet) => <InfrastructureSheet id={item.id} {...sheet} />)} />)}
         </div>
-      ) : scan.ended ? (
-        <p className="text-center text-slate-500">No switches or access points found.</p>
       ) : (
-        <p className="text-center text-slate-600">Look for everything connected to your network, including switches and access points.</p>
+        <p className="text-center text-slate-600">Switches and access points connected to your network appear here.</p>
       )}
-      <StepActions actions={actions} />
+      <StepActions actions={[{ label: 'Next', primary: true, leaves: true, onClick: next }]} />
     </div>
   )
 }

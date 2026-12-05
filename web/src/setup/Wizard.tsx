@@ -17,7 +17,7 @@
 // view does: each step holds its own, so its sheets go with it.
 //
 // **Which steps the wizard has** is the appliance's to say (`setup.status.steps`): the Wi-Fi step
-// only once there is Wi-Fi to configure, which trusting an access point on the scan step brings. The
+// only once there is Wi-Fi to configure, which trusting an access point on the step before brings. The
 // wizard follows `setup` live for it, so the step (and its bar in the progress) appears as soon as
 // the access point is trusted. A step that has appeared never goes again, so the wizard has every
 // step either the page's copy of `setup` or the live one lists.
@@ -44,7 +44,7 @@ const STEPS = [
   { id: 'welcome', title: 'Welcome to Wrenway', Page: WelcomeStep },
   { id: 'check', title: 'Checking your router', Page: CheckStep },
   { id: 'password', title: 'Admin password', Page: PasswordStep },
-  { id: 'scan', title: 'Scan your network', Page: ScanStep },
+  { id: 'scan', title: 'Switches and access points', Page: ScanStep },
   { id: 'wifi', title: 'Your Wi-Fi', Page: WifiStep },
   { id: 'devices', title: 'Your devices', Page: DevicesStep },
   { id: 'ready', title: 'Ready', Page: ReadyStep },

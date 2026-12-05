@@ -1071,7 +1071,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Once a check has passed, it can be trusted.",
+        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Once a check has passed, it can be trusted. Every reported switch and\naccess point is read again at once too, so the wiring follows what changed on it.",
         "operationId": "check",
         "parameters": [
           {

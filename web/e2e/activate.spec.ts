@@ -12,8 +12,8 @@ async function toReady(page: Page, password?: string) {
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   if (password) await page.getByLabel('Admin password').fill(password)
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
-  await page.getByRole('button', { name: 'Skip' }).click()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
@@ -113,8 +113,8 @@ test('devices placed on the Devices step are routed by their groups once Activat
   await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
-  await page.getByRole('button', { name: 'Skip' }).click()
+  await expect(page.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   // One goes to each group, the phone into Untrusted by way of Home, and the laptop stays where it

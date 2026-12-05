@@ -115,7 +115,8 @@ async fn forget_infrastructure(
 /// community `public`) at its address (where it was last heard, or its latest lease since), and it
 /// passes when it answers as the same switch or access point. It takes a second or two at most, so
 /// it answers when it is done, with the item and how the check went in `status.check`; live
-/// subscribers hear it too. Once a check has passed, it can be trusted.
+/// subscribers hear it too. Once a check has passed, it can be trusted. Every reported switch and
+/// access point is read again at once too, so the wiring follows what changed on it.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/check",

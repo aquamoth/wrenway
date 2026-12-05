@@ -39,8 +39,8 @@ test('the device that saves the password gets internet in Home, the other stays 
 
   await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()
 
-  await expect(onTheTablet.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
-  await onTheTablet.getByRole('button', { name: 'Skip' }).click()
+  await expect(onTheTablet.getByRole('heading', { name: 'Switches and access points' })).toBeVisible()
+  await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(onTheTablet.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   const tablet = onTheTablet.getByRole('button', { name: /tablet/ })
   await expect(tablet).toContainText('this device')

@@ -4,7 +4,7 @@
 //
 // - the Internet, above the router, and every switch and access point, each with the dot that says
 //   whether it is reachable before its name (ReachDot), the name on the page's own grey, so a
-//   cable running down to the item passes behind it; one a scan found that nobody trusted yet has
+//   cable running down to the item passes behind it; one the router found that nobody trusted yet has
 //   the Untrusted pill after its name, and a tap on it opens its sheet, to set it up (#164);
 // - the item in focus, drawn large, which opens its sheet; what it hangs off, above it, and each
 //   neighbour of infrastructure below it, which the scheme moves to;

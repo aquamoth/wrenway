@@ -26,19 +26,14 @@ const unreachable = (place: ReturnType<typeof item>) => place.getByRole('img', {
 const device = (page: Page, name: string) => scheme(page).getByRole('button', { name: new RegExp(`^${name} `) })
 const path = (page: Page) => page.getByRole('navigation', { name: 'Path' })
 
-type Item = { id: string; spec: { name: string } }
-
 /**
- * Has the core scan the network and find whatever answers, then checks and trusts each one named in
- * `trust`, as its sheet does, and moves each named in `blackHole` to the Black hole. Needs a session.
+ * Once the core has found each switch or access point named in `trust` (as it hears them), checks and
+ * trusts each, as its sheet does, and moves each named in `blackHole` to the Black hole. Needs a
+ * session.
  */
-async function scanAndTrust(testbed: Testbed, trust: string[], blackHole: string[] = []) {
-  const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
-  const jobPath = `/api/v1/jobs/${(job as { id: string }).id}`
-  await expect.poll(async () => ((await testbed.get(jobPath)).body as { status: { state: string } }).status.state).not.toBe('running')
-  const items = ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items
+async function trustFound(testbed: Testbed, trust: string[], blackHole: string[] = []) {
   for (const name of [...trust, ...blackHole]) {
-    const found = items.find((i) => i.spec.name === name)!
+    const found = await testbed.found(name)
     expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
     const spec = trust.includes(name) ? { trusted: true } : { trusted: true, group: 'black_hole' }
     expect((await testbed.request('PATCH', `/api/v1/infrastructure/${found.id}`, { spec })).status).toBe(200)
@@ -74,7 +69,7 @@ async function household(testbed: Testbed): Promise<Page> {
   await testbed.sim('lease', A_VIRTUAL_MACHINE, '--hostname', 'build-vm', '--port', '4')
   await testbed.sim('lease', PRINTER, '--hostname', 'printer', '--on', HALL_SWITCH, '--port', '2')
   await testbed.sim('speed', '2', '1000', '--can', '1000')
-  await scanAndTrust(testbed, ['hall-switch'])
+  await trustFound(testbed, ['hall-switch'])
   return networkTab(testbed)
 }
 
@@ -183,7 +178,7 @@ test('each trusted switch and access point shows whether it is reachable, live, 
   await testbed.answering('switch', '127.0.3.13', '02:00:00:00:00:24', 'old-switch', 'Example GS-4')
   await testbed.activate()
   // The desk switch is found but never trusted; the old one is trusted but in the Black hole.
-  await scanAndTrust(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
+  await trustFound(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
   const page = await networkTab(testbed)
 
   for (const name of ['Router', 'hall-switch', 'attic-ap']) await expect(reachable(item(page, name))).toBeVisible()
@@ -211,7 +206,7 @@ test('a Wi-Fi device’s wire carries its signal as its access point tells it, a
   await testbed.device(PHONE, 'phone', 'home')
   await testbed.sim('lease', PHONE, '--on', ATTIC_AP, '--signal', '-71')
   await testbed.sim('lease', TABLET, '--hostname', 'tablet', '--on', ATTIC_AP, '--signal', '-48')
-  await scanAndTrust(testbed, ['attic-ap'])
+  await trustFound(testbed, ['attic-ap'])
   const page = await networkTab(testbed)
 
   await item(page, 'attic-ap').getByRole('button', { name: 'attic-ap', exact: true }).click()
@@ -273,7 +268,7 @@ test('the owner walks from the router to a reported switch, the access point on 
   await testbed.activate()
   await testbed.sim('lease', TV, '--hostname', 'tv', '--on', HALL_SWITCH, '--port', '2')
   await testbed.sim('lease', PHONE, '--hostname', 'phone', '--on', HALL_AP, '--signal', '-48')
-  await scanAndTrust(testbed, ['hall-ap', 'hall-switch'])
+  await trustFound(testbed, ['hall-ap', 'hall-switch'])
   const page = await networkTab(testbed)
 
   // On the router's port 4 the hall switch alone; the access point is behind it.
@@ -301,23 +296,20 @@ test('the owner walks from the router to a reported switch, the access point on 
   await expect(device(page, 'phone').getByRole('img', { name: 'Signal −48 dBm' })).toBeVisible()
 })
 
-test('Scan on the Network tab finds a switch plugged in after Activate, untrusted, whose sheet sets it up, checks it and trusts it; a printer it finds joins the devices in Untrusted', async ({ testbed }) => {
+test('a switch plugged in after Activate shows up on the Network tab by itself, untrusted, and its sheet sets it up, checks it and trusts it; a printer joins the devices in Untrusted', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.activate()
   const page = await networkTab(testbed)
-  const scan = page.getByRole('button', { name: 'Scan', exact: true })
-  await expect(scan).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Scan', exact: true }), 'there is no scan').toHaveCount(0)
+
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
   await testbed.answering('printer', '127.0.3.12', PRINTER, 'office-printer', 'Example LP-1')
-
-  await scan.click()
 
   // Untrusted, it hangs off the router with the Untrusted pill, until it is trusted.
   const found = item(page, 'hall-switch Untrusted')
   await expect(found).toBeVisible()
   await expect(device(page, 'office-printer')).toContainText('Untrusted')
-  await expect(scan, 'the scan has ended').toBeEnabled()
 
   // A tap opens its sheet: the hand-setup steps, then Check its settings, then Trust.
   await found.getByRole('button', { name: 'hall-switch Untrusted', exact: true }).click()
@@ -335,4 +327,16 @@ test('Scan on the Network tab finds a switch plugged in after Activate, untruste
   await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
   const links = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Links' })
   await expect(links.getByRole('listitem').filter({ hasText: 'Port 3' })).toContainText('hall-switch')
+})
+
+test('a switch heard before Activate is on the Network tab after it, untrusted, with no scan', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await testbed.found('hall-switch')
+
+  await testbed.activate()
+  const page = await networkTab(testbed)
+
+  await expect(item(page, 'hall-switch Untrusted')).toBeVisible()
 })

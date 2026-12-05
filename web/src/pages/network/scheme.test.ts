@@ -5,7 +5,7 @@ import { EVERY_DEVICE, index, pathTo, scheme, type Link, type Node } from './sch
 // A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
 // (reported) on port 3, an inferred switch on port 4 with a laptop behind it, the attic access point
 // on port 5 of the hall switch with a phone on its Wi-Fi, a printer on port 2 of the hall switch, a
-// shed switch the owner trusted that no link reaches, a switch a scan found that nobody trusted yet, and a tablet not heard
+// shed switch the owner trusted that no link reaches, a switch the router found that nobody trusted yet, and a tablet not heard
 // on any port since the box restarted.
 
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
@@ -135,7 +135,7 @@ describe('the scheme’s tree', () => {
   })
 
 
-  it('draws a switch or an access point a scan found and nobody trusted yet off the router with no port, marked untrusted, but none in the Black hole', () => {
+  it('draws a switch or an access point the router found and nobody trusted yet off the router with no port, marked untrusted, but none in the Black hole', () => {
     const found = [...infrastructure, infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }), infra('6', 'switch', 'Gone switch', { trusted: true, group: 'black_hole' })]
     const all = index(scheme(found, links, devices, EVERY_DEVICE)!)
     expect(all.get('item:4')?.up?.parent.name).toBe('Router')

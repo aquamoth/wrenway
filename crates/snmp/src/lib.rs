@@ -1,7 +1,7 @@
 //! SNMP over UDP, as much as Wrenway needs, on SNMPv2c with the community [`COMMUNITY`].
 //!
 //! - [`Client`]: reads values from something on the network that answers SNMP, with `GET` and
-//!   `GETNEXT`. The core's scan reads switches and access points with it.
+//!   `GETNEXT`. The core asks each device it hears what it is with it.
 //! - [`Agent`] (feature `agent`): answers `GET` and `GETNEXT` from a table of values. The hardware
 //!   simulator's switches and access points answer with it, and so do the core's tests. It is never
 //!   in the core itself.

@@ -38,22 +38,20 @@ Domain words (access group, Untrusted, adopted, Reported…) come from `CONTEXT.
 
 1. **Declutter.** Before adding a button, pill, card or line, check whether an existing control can carry it. Nothing repeats what a button already says. No row is shown for something with nothing to act on, unless its state is what the list is for (the Network tab, which says what is reachable).
 2. **State lives in the control.** A control shows its own state (a version in red, a button that says what it needs). No added status line appears or disappears and moves the layout.
-3. **Plain words.** Labels are verbs that name the result ("Scan", "Update to 0.9.1", "Replace its settings"). "Next" only when the action is just moving on. No "OK", no "Submit".
+3. **Plain words.** Labels are verbs that name the result ("Trust", "Update to 0.9.1", "Replace its settings"). "Next" only when the action is just moving on. No "OK", no "Submit".
 
 ## Actions
 
 Every action has two separate properties, and each decides one thing:
 
 - **Emphasis** decides the style. The action recommended now is the primary button; everything else is a text button. At most one primary per screen.
-- **Effect** decides the position. An action either **stays** (it acts on what is on screen: scan, adopt, trust, move to the Black hole) or **leaves** (it moves to another page or dismisses the sheet: Next, Skip, Done).
+- **Effect** decides the position. An action either **stays** (it acts on what is on screen: check, adopt, trust, move to the Black hole) or **leaves** (it moves to another page or dismisses the sheet: Next, Skip, Done).
 
 **Order in the action bar**: actions that stay sit above actions that leave. Within each group, the primary comes first. The way out is therefore always at the bottom, and a staying action is never mistaken for one that moves on.
 
 | Screen | Top | Bottom | Why |
 | --- | --- | --- | --- |
-| Scan, before scanning | **Scan** (stays, primary) | Skip (leaves) | Scanning is recommended and keeps you here |
-| Scan, after scanning | Scan again (stays) | **Next** (leaves, primary) | Moving on is now recommended |
-| Devices | Scan again (stays) | **Next** (leaves, primary) | Same |
+| Switches and access points, Devices | | **Next** (leaves, primary) | Nothing to start: what the router hears shows up by itself (#168) |
 | Firmware available | **Update to 0.9.1** (stays, primary) | Not now (leaves) | The update runs on this page |
 | Wi-Fi | **Next** (leaves, primary) | Keep Wi-Fi disabled (leaves), only for the box's own radios | Both leave; primary first |
 | Switch or access point, set up by hand | **Check its settings** (stays, primary), Move to the Black hole (stays) | | The check runs in the sheet; while it runs the button says "Checking…", and after a check that got no answer "Check again · it didn't answer" |
@@ -130,9 +128,9 @@ Most controls send a request to the appliance: a button that acts, a choice, a f
 
 - **Not while the router can't be reached.** While the banner says "Can't reach the router", every control that sends a request is grayed out and does nothing, with "Can't reach the router" as its tooltip and accessible description, as a ruled-out control has its reason; an inline field is read-only. So nothing waits in the browser to act once the link is back. What sends nothing still works: reading the page, opening a sheet, changing tabs, Done, Cancel, Copy. A page with no banner, such as the sign-in page, never grays out.
 - **Every request has a time limit** of 8 seconds, its answer included; one that carries or fetches a configuration file (a restore, an install that brings one, a download) has 60 seconds, since the router opens the file and may restart its LAN ports before it answers. A request not answered by then is abandoned, and the refusal strip says "Couldn't reach the router. Try again.", also for a control that keeps refusals in a place of its own, such as a field outlined red: the words are not about its value. The control stays as it was. An answer that comes later is never heard, so the page never moves on or changes half a minute after a tap. The request may still reach the appliance once the link is back, but too late: every write says by when it must arrive, by the appliance's own clock, and the appliance refuses one that comes later, doing nothing (docs/design/rest-api.md, Transport). So a request the page gave up never changes the router.
-- **A tapped control shows that its request is pending**, inside itself, until it is answered or has failed: a spinner after a button's label (in place of a pause button's icon, of a port's number, and beside Back and Forward), and `aria-busy`. Nothing moves. Meanwhile it takes no other tap, and neither do the other controls of its group that send, such as its action bar's. A label that already says what is going on ("Checking…", "Scanning… 40%") says that instead. Fields, chips and day buttons, whose state follows the appliance live, show none.
+- **A tapped control shows that its request is pending**, inside itself, until it is answered or has failed: a spinner after a button's label (in place of a pause button's icon, of a port's number, and beside Back and Forward), and `aria-busy`. Nothing moves. Meanwhile it takes no other tap, and neither do the other controls of its group that send, such as its action bar's. A label that already says what is going on ("Checking…") says that instead. Fields, chips and day buttons, whose state follows the appliance live, show none.
 
-The wizard follows the same rules: every move (Next, Skip, Back, Forward) is saved with the appliance first, so it is a request, as Scan, Activate and Take over setup are.
+The wizard follows the same rules: every move (Next, Back, Forward) is saved with the appliance first, so it is a request, as Activate and Take over setup are.
 
 ## Fields
 
@@ -175,7 +173,7 @@ The wizard follows the same rules: every move (Next, Skip, Back, Forward) is sav
 - **Every cable runs from its own port to the neighbour's uplink**, dropping to a lane of its own, right to a gutter of its own and into the neighbour, so no two cross. Its thickness is the speed it runs at, 100 Mbit/s thin to 10 Gbit/s thickest; Wi-Fi is dotted. Where the router can't tell a link's port, its cable leaves from, or lands on, the item, not a port: a port the router doesn't know is never drawn (#160).
 - **A tap on a neighbour of infrastructure moves the scheme to it**; the path back to the router sits above the scheme, each item on it a text button, and so does what the item hangs off. A tap on the item in focus opens its sheet; a tap on a device opens the device's.
 - **Folding**: a neighbour with neighbours of its own shows them folded away, as a round **+N** button right of it, and unfolds them in place, one step in, where the button turns to **−**. Its state is its label, so nothing else moves.
-- **Scan** (#164) is a text button right of the tab's title: it runs the same scan as first boot, and says how far it has come in its own label ("Scanning… 40%"). A switch or an access point it finds that nobody trusted yet hangs off the router with no port and the Untrusted pill after its name; a tap opens its sheet, with the hand-setup steps, Check its settings and Trust. A device with a fixed address that it finds joins the devices in Untrusted.
+- **No scan** (#168 took back #164's Scan button): a switch or an access point plugged in shows up by itself once the router hears it. One that nobody trusted yet hangs off the router with no port and the Untrusted pill after its name; a tap opens its sheet, with the hand-setup steps, Check its settings and Trust. A device with a fixed address that the router hears joins the devices in Untrusted.
 - **Filters** sit above the scheme: All, Online or Offline, one pressed; and one chip per access group, filled while its devices show and outlined while they are hidden. Switches and access points always stay.
 - A device is its icon, its name and its access group's pill, centred under one another, faded while it is offline. On Wi-Fi, its wire carries its **signal** just above its icon, where its access point tells it (#155): four bars (from −55 dBm up four, from −65 three, from −75 two, else one; green at three or four, amber at two, red at one) and the dBm. Its sheet has a Signal row too. A switch is a panel of its ports, a known model in its own colours, anything else plainly; a port with something on it is coloured (the WAN's blue, the uplink's light blue, any other green). An inferred switch is outlined dashed, since nobody has seen it.
 - **An item's sheet lists its links**, one row per port: the other end, and under it where the link came from ("From LLDP", "From a forwarding table", "Heard on the router's own port") and its speed. Links are only what the router worked out (#160): there is nothing to confirm or change, and a port the router doesn't know isn't named. A switch or an access point no link reaches has no row for its way up.
