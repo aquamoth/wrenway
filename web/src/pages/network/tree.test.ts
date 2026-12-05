@@ -10,7 +10,7 @@ import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type
 
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
   id,
-  spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, group: null, ...extra },
+  spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null, ...extra },
   status: { adoptable: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
 })
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
@@ -183,8 +183,8 @@ describe('the map’s tree', () => {
   it('draws a switch or an access point no link reaches, or one in the Black hole, off the router with no port, with its group', () => {
     const found = [
       ...infrastructure,
-      infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }),
-      infra('6', 'switch', 'Gone switch', { trusted: true, group: 'black_hole' }, [1, 2]),
+      infra('5', 'access_point', 'Old AP', { trusted: false, black_hole: true }),
+      infra('6', 'switch', 'Gone switch', { trusted: true, black_hole: true }, [1, 2]),
     ]
     // A link the router still knows reaches the Black-holed switch: it hangs off the router all the same.
     const all = index(tree(found, [...links, link(['appliance', 5], ['6', 1])], devices, EVERY_DEVICE)!)
@@ -201,8 +201,8 @@ describe('the map’s tree', () => {
 
   it('hides a switch or an access point with its group: the Black hole’s, or Untrusted’s nobody trusted, but never a trusted one', () => {
     const found = [
-      ...infrastructure.map((i) => (i.spec.kind === 'switch' || i.spec.kind === 'access_point' ? { ...i, spec: { ...i.spec, group: 'untrusted' } } : i)),
-      infra('5', 'access_point', 'Old AP', { trusted: false, group: 'black_hole' }),
+      ...infrastructure.map((i) => (i.spec.kind === 'switch' || i.spec.kind === 'access_point' ? { ...i, spec: { ...i.spec, black_hole: false } } : i)),
+      infra('5', 'access_point', 'Old AP', { trusted: false, black_hole: true }),
     ]
     const noHole = index(tree(found, links, devices, { show: 'all', hidden: new Set(['black_hole']) })!)
     expect(noHole.get('item:5')).toBeUndefined()
@@ -215,7 +215,7 @@ describe('the map’s tree', () => {
   })
 
   it('leaves out a device in Untrusted while it is offline, and a switch or an access point nobody trusted, even with every device drawn', () => {
-    const found = [...infrastructure, infra('7', 'switch', 'Unplugged switch', { trusted: false, group: 'untrusted' }), infra('8', 'switch', 'Old switch', { trusted: false, group: 'black_hole' })]
+    const found = [...infrastructure, infra('7', 'switch', 'Unplugged switch', { trusted: false, black_hole: false }), infra('8', 'switch', 'Old switch', { trusted: false, black_hole: true })]
     const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false } } : i)
     const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4]), device('7', 'old phone', 'black_hole', false)]
     const all = index(tree(found.map(offline), links, heard, EVERY_DEVICE)!)

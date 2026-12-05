@@ -12,7 +12,7 @@ const anomaly = (item: string, port: number, accepted = false): Anomaly => ({
 })
 const infra = (id: string): Infrastructure => ({
   id,
-  spec: { kind: 'switch', name: id, trusted: true, group: 'untrusted' },
+  spec: { kind: 'switch', name: id, trusted: true, black_hole: false },
   status: { adoptable: false, online: true, ports: [] },
 })
 const link = (near: [string, number], far: [string, number]): Schemas['Link'] => ({

@@ -4,7 +4,7 @@ import { onePort, connectedTo } from './connectedTo'
 
 const item = (id: string, ports: { port: number; wifi?: boolean }[]): Infrastructure => ({
   id,
-  spec: { kind: 'access_point', name: id, group: 'untrusted', trusted: true },
+  spec: { kind: 'access_point', name: id, black_hole: false, trusted: true },
   status: { adoptable: false, online: true, ports: ports.map(({ port, wifi }) => ({ port, wan: false, wifi: !!wifi })) },
 })
 /** A link from `near` (nearer the router) to `far`. */
