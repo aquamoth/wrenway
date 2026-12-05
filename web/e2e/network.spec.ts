@@ -691,7 +691,7 @@ test('a Wi-Fi extender hangs off the access point whose Wi-Fi it joined, on a Wi
   await sheet.getByRole('button', { name: 'Hand-setup steps' }).click()
   const steps = page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem')
   await expect(steps.filter({ hasText: 'Extender mode' })).toHaveText(
-    "Extender mode: join the network's Wi-Fi as its uplink, with the LAN untagged (VLAN 1) and VLANs 10, 20, 30 and 40 tagged carried over it.",
+    "Extender mode: join the network's Wi-Fi as its uplink, with the LAN untagged (VLAN 1) and VLANs 10, 20, 30, 40 and 99 tagged carried over it.",
   )
   await expect(steps.filter({ hasText: 'trunk' })).toHaveCount(0)
   await page.keyboard.press('Escape')

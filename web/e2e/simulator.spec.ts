@@ -24,6 +24,7 @@ test('a device reported from the command line is in Untrusted, and the simulator
       ],
       default_group: 'setup',
       black_hole: [],
+      black_hole_ports: [],
       paused: [],
     },
     rate_limits: { groups: [{ id: 'untrusted', devices: [], download_kbps: 1000, upload_kbps: 1000 }] },

@@ -47,12 +47,12 @@ const infrastructure = (internet: boolean) => ({ id: 'infrastructure', devices: 
  *  captive, reaches the management and nothing else, and is the default group. Nobody is black-holed. */
 function inSetup(devices: string[]) {
   const setup = { id: 'setup', devices, reaches: [], internet: false, management: true, captive: true }
-  return { groups: [...routed({}), infrastructure(false), setup], default_group: 'setup', black_hole: [], paused: [] }
+  return { groups: [...routed({}), infrastructure(false), setup], default_group: 'setup', black_hole: [], black_hole_ports: [], paused: [] }
 }
 
 /** The reachability area from Activate on: no setup group, and Untrusted the default group. */
 function afterActivate(groups: ReturnType<typeof routed>, black_hole: string[] = []) {
-  return { groups: [...groups, infrastructure(true)], default_group: 'untrusted', black_hole, paused: [] }
+  return { groups: [...groups, infrastructure(true)], default_group: 'untrusted', black_hole, black_hole_ports: [], paused: [] }
 }
 
 /** The rate limits as the simulator is handed them: Untrusted's throttle, with these devices in it. */

@@ -186,25 +186,25 @@ test('a slow cable on a reported switch’s port, as the switch tells over MAU-M
 
 test('a switch set up as its steps say has no anomaly for its VLAN settings, and a port set up otherwise has one', async ({ testbed }) => {
   // The owner set the hall switch up by its steps: its uplink, port 8, a trunk with every group VLAN
-  // tagged, and every other port as it came. It tells its VLAN settings over Q-BRIDGE-MIB.
+  // and the Infrastructure VLAN, 99, tagged, and every other port as it came. It tells its VLAN settings over Q-BRIDGE-MIB.
   const { page, hall } = await household(testbed, async () => {
     const { body } = await testbed.get('/api/v1/groups')
     const vlans = (body as { items: { spec: { vlan: number | null } }[] }).items.flatMap((g) => g.spec.vlan ?? [])
-    await testbed.sim('vlan', '8', '--on', HALL_SWITCH, '--tagged', vlans.join(','))
+    await testbed.sim('vlan', '8', '--on', HALL_SWITCH, '--tagged', [...vlans, 99].join(','))
   })
   const settings = async () =>
     ((await testbed.get('/api/v1/anomalies')).body as { items: { id: string }[] }).items.map((a) => a.id).filter((id) => id.startsWith('vlan_settings'))
   await expect(orangeCables(page)).toHaveCount(1)
   expect(await settings()).toEqual([])
 
-  // Someone puts the desktop's port on VLAN 99 by hand; the router reads the switch again.
-  await testbed.sim('vlan', '1', '--on', HALL_SWITCH, '--pvid', '99')
+  // Someone puts the desktop's port on VLAN 77 by hand; the router reads the switch again.
+  await testbed.sim('vlan', '1', '--on', HALL_SWITCH, '--pvid', '77')
   await readAgain(testbed, hall)
 
   await expect.poll(settings).toEqual([`vlan_settings:${hall.id}:1`])
   await expect(orangeCables(page)).toHaveCount(2)
   await tap(page, 'hall-switch')
   const card = page.getByRole('dialog', { name: 'hall-switch' }).getByRole('listitem').filter({ hasText: "Port 1 isn't set up as the steps say" })
-  await expect(card).toHaveText("Port 1 isn't set up as the steps say: its PVID is 99, not 1.Leave port 1 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.")
+  await expect(card).toHaveText("Port 1 isn't set up as the steps say: its PVID is 77, not 1.Leave port 1 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.")
   await expect(card.getByRole('button')).toHaveCount(0)
 })
