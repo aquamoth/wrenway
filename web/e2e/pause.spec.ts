@@ -34,7 +34,7 @@ async function layout(page: Page) {
   return Promise.all((await page.getByRole('main').getByRole('button').all()).map((b) => b.boundingBox()))
 }
 
-test('a group paused from its card stops every device in it, every phone has it at once, and a resume from its sheet restores it', async ({ testbed }) => {
+test('a group paused from its card stops every device in it, every phone has it at once, and a resume from its sheet restores it', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
@@ -77,7 +77,7 @@ test('a group paused from its card stops every device in it, every phone has it 
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reachability).toEqual(before)
 })
 
-test('a device paused from its sheet stops only that device, and pauses survive a restart of the core', async ({ testbed }) => {
+test('a device paused from its sheet stops only that device, and pauses survive a restart of the core', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')

@@ -1,74 +1,163 @@
-//! Reading the reported switches and access points over SNMP: what each tells of its wiring (its
-//! ports, LLDP neighbours and forwarding table, [`crate::readings`]), read every few minutes and
-//! kept in memory, which the wiring is worked out from.
+//! Reading the switches and access points found over SNMP: what each tells of its wiring (its
+//! ports, LLDP neighbours and forwarding table, [`crate::readings`]), read every few minutes, and a
+//! second after a device turns up or moves behind one (#182), and kept in memory, which the wiring is
+//! worked out from. A reported one's reading is relied on; one nobody trusted yet is read too, but
+//! only to place it and what is behind it (#175).
 
 use std::time::Duration;
 
 use super::*;
 
-/// How often every reported switch and access point is read again: every two minutes, within the
-/// 300 seconds a switch keeps an address it no longer hears in its forwarding table, and the 120
-/// seconds an LLDP neighbour lasts without a word.
+/// How often every switch and access point is read again: every two minutes, within the 300 seconds
+/// a switch keeps an address it no longer hears in its forwarding table, and the 120 seconds an LLDP
+/// neighbour lasts without a word.
 pub const READ_EVERY: Duration = Duration::from_secs(120);
 
+/// How long the news that someone turned up or moved behind a switch or an access point is left to
+/// settle before they are read ([`Engine::read_if_behind_a_switch`], #182): a burst of it, as when several devices
+/// join at once, is one reading, and a switch has learned the newcomer by then.
+pub const SETTLE: Duration = Duration::from_secs(1);
+
 impl Engine {
-    /// Reads every reported switch and access point now ([`Engine::read_reported`]), and again every
-    /// `every`, or at once when the reported ones may have changed (one was trusted, moved, or found
-    /// again by a scan), for as long as the core runs.
+    /// Reads every switch and access point now ([`Engine::read_infrastructure`]), and again every
+    /// `every`, or at once when they may have changed (one was found, trusted, moved, or found again
+    /// at another address), or [`SETTLE`] after someone turned up or moved behind one, for as long as
+    /// the core runs.
     pub async fn keep_reading(self: Arc<Self>, every: Duration) {
         loop {
-            if let Err(e) = self.read_reported().await {
-                tracing::warn!("the reported switches and access points couldn't be read: {e}");
+            if let Err(e) = self.read_infrastructure().await {
+                tracing::warn!("the switches and access points couldn't be read: {e}");
             }
             tokio::select! {
                 () = tokio::time::sleep(every) => {}
                 () = self.read_soon.notified() => {}
+                () = self.read_shortly.notified() => {
+                    // Unless something asks for a reading at once meanwhile, as a trust or a check.
+                    tokio::select! {
+                        () = tokio::time::sleep(SETTLE) => {}
+                        () = self.read_soon.notified() => {}
+                    }
+                }
             }
+            // Whatever was heard by now is in this reading too.
+            let _ = futures_util::FutureExt::now_or_never(self.read_shortly.notified());
         }
     }
 
-    /// Reads every switch and access point the owner trusted (reported), but those in the Black hole,
-    /// over SNMP at its address, all at once, and keeps what each told (see [`Readings`]): one that
-    /// doesn't answer keeps its last reading, and one no longer reported has none. Clients hear every
-    /// device, item and link the wiring changed with it. Nothing of it is in the store or a revision.
-    pub async fn read_reported(&self) -> Result<(), Error> {
-        let Some(scanner) = &self.scanner else { return Ok(()) };
-        let reported: Vec<(InfrastructureId, Option<std::net::Ipv4Addr>)> = {
+    /// Reads every switch and access point found, trusted (reported) or not yet, but those in the
+    /// Black hole, over SNMP at its address, all at once, and keeps what each told (see
+    /// [`Readings`]): one that doesn't answer keeps its last reading, one forgotten has none, and one
+    /// in the Black hole keeps the reading it had when it went in, with the link the wiring last had
+    /// to it, so that it and what is behind it stay where they were (#180). The HAL is handed what
+    /// follows, since what the Black hole cuts off goes by the wiring, and clients hear every device,
+    /// item and link the wiring changed with it. Nothing of it is in the store or a revision.
+    pub async fn read_infrastructure(&self) -> Result<(), Error> {
+        let Some(snmp) = &self.snmp else { return Ok(()) };
+        let (known, found): (Vec<InfrastructureId>, Vec<(InfrastructureId, Option<std::net::Ipv4Addr>)>) = {
             let store = self.store();
             let state = store.state()?;
-            store
+            let known: Vec<SeenInfrastructure> = store
                 .seen_infrastructure()?
                 .into_iter()
-                .filter(|seen| {
-                    let spec = derive::infrastructure_spec(&state, seen);
-                    spec.trusted && spec.group != GroupId::black_hole()
-                })
-                .map(|seen| (seen.id, seen.ip_address.parse().ok()))
-                .collect()
+                .filter(|seen| !derive::forgot_infrastructure(&state, seen))
+                .collect();
+            let found = known
+                .iter()
+                .filter(|seen| !derive::black_holed(&state, seen))
+                .map(|seen| (seen.id.clone(), seen.ip_address.parse().ok()))
+                .collect();
+            (known.into_iter().map(|seen| seen.id).collect(), found)
         };
-        let read = futures_util::future::join_all(reported.iter().map(|(id, address)| async move {
+        let read = futures_util::future::join_all(found.iter().map(|(id, address)| async move {
             let reading = match address {
-                Some(address) => scanner.read_wiring(*address).await,
+                Some(address) => snmp.read_wiring(*address).await,
                 None => None,
             };
             (id.clone(), reading)
         }))
         .await;
-        // Kept and told under the connection lock (not held for the reads themselves, which may take
-        // seconds), so that clients never hear the wiring as it was before a change made meanwhile.
-        let _conn = self.connection.lock().await;
+        // Kept, handed and told under the connection lock (not held for the reads themselves, which
+        // may take seconds), so that clients never hear the wiring as it was before a change made
+        // meanwhile.
+        let mut conn = self.connection.lock().await;
         let before = self.shown()?;
         {
             let mut readings = self.readings();
-            readings.retain(|id, _| reported.iter().any(|(r, _)| r == id));
-            readings.extend(read.into_iter().filter_map(|(id, reading)| Some((id, reading?))));
+            readings.items.retain(|id, _| known.contains(id));
+            readings.items.extend(read.into_iter().filter_map(|(id, reading)| Some((id, reading?))));
         }
+        hand_over_saved(&mut conn, self.handing()?).await;
         self.announce_all(before.changes(self.shown()?));
         Ok(())
     }
 
-    /// Has the reported switches and access points read again at once, when they may have changed.
+    /// Keeps, for each switch and access point in the Black hole, the link the wiring has to it now,
+    /// where it has one, and forgets the link of each that isn't in it (#180). One whose link the
+    /// wiring no longer works out, as when the port to it is disabled, keeps the last.
+    pub(super) fn hold_black_holed(&self) -> Result<(), Error> {
+        let (state, devices, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let holed: Vec<InfrastructureId> = derive::known_infrastructure(&state, &infrastructure)
+            .iter()
+            .filter(|seen| derive::black_holed(&state, seen))
+            .map(|seen| seen.id.clone())
+            .collect();
+        let wiring = self.wiring_in(&state, &devices, &infrastructure);
+        let mut readings = self.readings();
+        readings.held.retain(|id, _| holed.contains(id));
+        for id in holed {
+            if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
+                readings.held.insert(id, link.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Has the switches and access points read again at once, when they may have changed.
     pub(super) fn read_soon(&self) {
         self.read_soon.notify_one();
+    }
+
+    /// Has the switches and access points read again shortly ([`SETTLE`]), when the router heard
+    /// `address` online, asking for an address, or for the first time or on another of its ports, and
+    /// a switch or an access point found is heard on that port too (#182): one of them may have just
+    /// learned it on one of its own ports, which only a reading tells. The router hears nothing of a
+    /// device moved from one port of a switch to another, but that it asks for its address again, as
+    /// a device does once its link comes back up. Anyone heard alone on a port of the box needs no
+    /// reading, and a core that reads nothing over SNMP reads nothing. A store that can't be read
+    /// is only logged: the next reading comes all the same.
+    pub(super) fn read_if_behind_a_switch(&self, address: &str) {
+        match self.behind_a_switch(address) {
+            Ok(true) => self.read_shortly.notify_one(),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("whether {address} is behind a switch couldn't be told: {e}"),
+        }
+    }
+
+    /// Whether `address` is heard on a port of the box where a switch or an access point found is
+    /// heard too.
+    fn behind_a_switch(&self, address: &str) -> Result<bool, Error> {
+        if self.snmp.is_none() {
+            return Ok(false);
+        }
+        let address = address.to_ascii_lowercase();
+        let heard: Vec<(String, u32)> = match self.ports().as_ref().and_then(|p| p.hearing.as_ref()) {
+            Some(hearing) => hearing.addresses.iter().map(|h| (h.hardware_address.clone(), h.port)).collect(),
+            None => return Ok(false),
+        };
+        let Some(port) = heard.iter().find(|(a, _)| *a == address).map(|(_, port)| *port) else { return Ok(false) };
+        let items: Vec<String> = {
+            let store = self.store();
+            let state = store.state()?;
+            store
+                .seen_infrastructure()?
+                .into_iter()
+                .filter(|seen| !derive::forgot_infrastructure(&state, seen))
+                .map(|seen| seen.hardware_address.to_ascii_lowercase())
+                .collect()
+        };
+        Ok(heard.iter().any(|(a, p)| *p == port && *a != address && items.contains(a)))
     }
 }

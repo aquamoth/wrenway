@@ -2,19 +2,16 @@
 
 use super::*;
 
-/// An engine whose scan found the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
-/// `attic-ap` (`02:00:00:00:00:16`), both checked and neither trusted, with the admin password
+/// An engine that heard the switch `hall-switch` (`02:00:00:00:00:15`) and the access point
+/// `attic-ap` (`02:00:00:00:00:16`), neither trusted, with the admin password
 /// saved, and the access point as clients see it.
 pub(super) async fn with_an_access_point() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
-    let (engine, mock) =
-        scanning(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
-    let job = engine.scan(root()).await.unwrap();
-    ended(&engine, &job.id).await;
+    let (engine, mock, _) =
+        hearing(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
+    hear(&engine, 21).await;
+    hear(&engine, 22).await;
     engine.save_password(PASSWORD, None, None).await.unwrap();
-    for item in scanned(&engine) {
-        engine.check(&item.id).await.unwrap();
-    }
-    let access_point = scanned(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
+    let access_point = found_items(&engine).into_iter().find(|i| i.spec.name == "attic-ap").unwrap();
     (engine, mock, access_point)
 }
 
@@ -25,7 +22,7 @@ pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpec
 #[tokio::test]
 pub(super) async fn with_no_trusted_access_point_there_is_no_wifi_and_the_wizard_has_no_wifi_step() {
     let (engine, _mock, _) = with_an_access_point().await;
-    let switch = scanned(&engine).into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
+    let switch = found_items(&engine).into_iter().find(|i| i.spec.name == "hall-switch").unwrap();
 
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
 
@@ -76,7 +73,7 @@ pub(super) async fn once_the_wifi_is_in_it_stays_with_its_step_and_its_suggestio
     let spec = engine.wifi().unwrap().unwrap().spec;
     let mut live = engine.subscribe();
 
-    let holed = infrastructure_patch(None, Some(GroupId::black_hole()), None);
+    let holed = infrastructure_patch(None, Some(true), None);
     engine.update_infrastructure(&access_point.id, &holed, None).await.unwrap();
 
     let wifi = engine.wifi().unwrap().unwrap();
@@ -86,10 +83,7 @@ pub(super) async fn once_the_wifi_is_in_it_stays_with_its_step_and_its_suggestio
     assert!(heard.contains(&Changed::Wifi(Some(wifi))), "clients hear which access points serve it");
     assert!(!heard.iter().any(|changed| matches!(changed, Changed::Setup(_))), "the steps stay as they were");
 
-    engine
-        .update_infrastructure(&access_point.id, &infrastructure_patch(None, Some(GroupId::untrusted()), None), None)
-        .await
-        .unwrap();
+    engine.update_infrastructure(&access_point.id, &infrastructure_patch(None, Some(false), None), None).await.unwrap();
     assert_eq!(engine.wifi().unwrap().unwrap().spec, spec, "the suggestion is made once");
 }
 

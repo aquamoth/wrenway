@@ -140,6 +140,7 @@ async fn a_black_holed_client_is_heard_though_the_box_answers_it_nothing() {
         groups: vec![untrusted],
         default_group: "untrusted".into(),
         black_hole: vec![LAPTOP.into()],
+        black_hole_ports: vec![],
         paused: vec![],
     };
     core.apply_reachability(reachability).await.expect("the black hole");

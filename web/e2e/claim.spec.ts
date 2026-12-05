@@ -23,7 +23,7 @@ async function drivenBy(testbed: Testbed) {
   return ((await testbed.get('/api/v1/setup')).body as { status: { driven_by: string | null } }).status.driven_by
 }
 
-const nobody = { home: [], visitors: [], untrusted: [] }
+const nobody = { home: [], visitors: [], untrusted: [], infrastructure: [] }
 
 test('the device that saves the password gets internet in Home, the other stays in the setup group, across a restart', async ({ testbed }) => {
   await testbed.start()
@@ -39,8 +39,8 @@ test('the device that saves the password gets internet in Home, the other stays 
 
   await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()
 
-  await expect(onTheTablet.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
-  await onTheTablet.getByRole('button', { name: 'Skip' }).click()
+  await expect(onTheTablet.getByRole('heading', { name: 'Your network' })).toBeVisible()
+  await onTheTablet.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(onTheTablet.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   const tablet = onTheTablet.getByRole('button', { name: /tablet/ })
   await expect(tablet).toContainText('this device')

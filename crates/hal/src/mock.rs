@@ -488,7 +488,11 @@ mod tests {
     use crate::Presence;
 
     fn presence(online: bool) -> Observation {
-        Observation::presence(Presence { hardware_address: "02:00:00:00:00:01".into(), online })
+        Observation::presence(if online {
+            Presence::online("02:00:00:00:00:01", None)
+        } else {
+            Presence::offline("02:00:00:00:00:01")
+        })
     }
 
     #[tokio::test]

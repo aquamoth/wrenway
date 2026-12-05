@@ -53,11 +53,11 @@ test('a device in Untrusted is promoted to Home from the phone, and the simulato
 
   await expect(chooser.getByRole('radio', { name: 'Home' })).toBeChecked()
   await expect(untrusted.getByRole('button', { name: /tablet/ })).toHaveCount(0)
-  await expect.poll(() => placedNow(testbed)).toEqual({ home: [TABLET], visitors: [], untrusted: [], black_hole: [] })
+  await expect.poll(() => placedNow(testbed)).toEqual({ home: [TABLET], visitors: [], untrusted: [], infrastructure: [], black_hole: [] })
   await expect.poll(() => throttledNow(testbed)).toEqual({ untrusted: [] })
 })
 
-test('the move shows on another signed-in phone within a second, and survives a restart of the core', async ({ testbed }) => {
+test('the move shows on another signed-in phone within a second, and survives a restart of the core', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet')
@@ -83,7 +83,7 @@ test('the move shows on another signed-in phone within a second, and survives a 
   await expect(page.getByRole('main').getByRole('button', { name: /tablet/ })).toContainText('Visitors')
   await page.getByRole('main').getByRole('button', { name: /tablet/ }).click()
   await expect(groupChooser(page, 'tablet').getByRole('radio', { name: 'Visitors' })).toBeChecked()
-  await expect.poll(() => placedNow(testbed)).toEqual({ home: [], visitors: [TABLET], untrusted: [LAPTOP], black_hole: [] })
+  await expect.poll(() => placedNow(testbed)).toEqual({ home: [], visitors: [TABLET], untrusted: [LAPTOP], infrastructure: [], black_hole: [] })
   await expect.poll(() => throttledNow(testbed)).toEqual({ untrusted: [LAPTOP] })
 })
 
@@ -100,10 +100,10 @@ test('the same control moves a device between any two groups, into the Black hol
 
   await chooser.getByRole('radio', { name: 'Black hole' }).click()
   await expect(chooser.getByRole('radio', { name: 'Black hole' })).toBeChecked()
-  await expect.poll(() => placedNow(testbed)).toEqual({ home: [], visitors: [], untrusted: [], black_hole: [TABLET] })
+  await expect.poll(() => placedNow(testbed)).toEqual({ home: [], visitors: [], untrusted: [], infrastructure: [], black_hole: [TABLET] })
 
   await chooser.getByRole('radio', { name: 'Untrusted' }).click()
   await expect(chooser.getByRole('radio', { name: 'Untrusted' })).toBeChecked()
-  await expect.poll(() => placedNow(testbed)).toEqual({ home: [], visitors: [], untrusted: [TABLET], black_hole: [] })
+  await expect.poll(() => placedNow(testbed)).toEqual({ home: [], visitors: [], untrusted: [TABLET], infrastructure: [], black_hole: [] })
   await expect.poll(() => throttledNow(testbed)).toEqual({ untrusted: [TABLET] })
 })

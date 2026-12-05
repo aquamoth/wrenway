@@ -17,13 +17,9 @@ async function withWifi(testbed: Testbed): Promise<Page> {
   await testbed.start()
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
   await testbed.activate()
-  const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
-  const jobPath = `/api/v1/jobs/${(job as { id: string }).id}`
-  await expect.poll(async () => ((await testbed.get(jobPath)).body as { status: { state: string } }).status.state).not.toBe('running')
-  const items = ((await testbed.get('/api/v1/infrastructure')).body as { items: { id: string; spec: { name: string } }[] }).items
-  const ap = items.find((i) => i.spec.name === 'attic-ap')!
-  expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
+  const ap = await testbed.found('attic-ap')
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${ap.id}`, { spec: { trusted: true } })).status).toBe(200)
+  expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
   return testbed.phone({ signedIn: true })
 }
 

@@ -6,7 +6,8 @@
 // every tab and sheet (confirm/; the app shows it, App.tsx).
 //
 // Each tab's page is a folder under pages/ and an entry in TABS. The tab shown is kept in the
-// address (`#family`), so a reload stays on it.
+// address (`#family`), so a reload stays on it. A page scrolls, but one that `fills` the screen (the
+// Network tab's map) gets the height between the top and the tab bar, and nothing scrolls.
 import { useState, type ComponentType } from 'react'
 import { HomeTab } from '../pages/home/HomeTab'
 import { FamilyTab } from '../pages/family/FamilyTab'
@@ -18,10 +19,10 @@ import { cx } from '../ui/cx'
 import { SheetHost } from '../ui/sheets'
 import type { TabId, TabProps } from './tab'
 
-const TABS: { id: TabId; label: string; icon: string; Page: ComponentType<TabProps> }[] = [
+const TABS: { id: TabId; label: string; icon: string; Page: ComponentType<TabProps>; fills?: boolean }[] = [
   { id: 'home', label: 'Home', icon: '🏠', Page: HomeTab },
   { id: 'family', label: 'Family', icon: '👪', Page: FamilyTab },
-  { id: 'network', label: 'Network', icon: '📶', Page: NetworkTab },
+  { id: 'network', label: 'Network', icon: '📶', Page: NetworkTab, fills: true },
   { id: 'devices', label: 'Devices', icon: '📱', Page: DevicesTab },
   { id: 'settings', label: 'Settings', icon: '⚙️', Page: SettingsTab },
 ]
@@ -37,13 +38,13 @@ export function Daily() {
     setCurrent(tab)
     window.scrollTo(0, 0)
   }
-  const { Page } = current
+  const { Page, fills } = current
   return (
     <SheetHost>
       <ConfirmWhenReached />
       {/* The tab bar sticks to the bottom of the screen, but keeps its room: nothing ends up under it. */}
-      <div className="flex min-h-dvh flex-col">
-        <main className="pt-safe mx-auto w-full max-w-3xl flex-1 px-4 pb-6">
+      <div className={cx('flex flex-col', fills ? 'h-dvh overflow-hidden' : 'min-h-dvh')}>
+        <main className={cx('pt-safe mx-auto w-full max-w-3xl flex-1 px-4', fills ? 'flex min-h-0 flex-col' : 'pb-6')}>
           <Page go={go} />
         </main>
         <div className="sticky bottom-0 z-30">

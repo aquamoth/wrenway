@@ -30,7 +30,8 @@ pub use devices::{device, devices, spec as device_spec};
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use infrastructure::{
-    anomalies, appliance, infrastructure, infrastructure_item, links, plan, spec as infrastructure_spec, wiring,
+    anomalies, appliance, black_holed, infrastructure, infrastructure_item, links, plan, spec as infrastructure_spec,
+    waits_behind, wiring,
 };
 pub use internet_off::internet_off;
 pub use networks::networks;
@@ -68,15 +69,18 @@ pub struct Desired {
 }
 
 /// What the HAL should have, from the state, what the HAL sees, the switches and access points a
-/// scan found (`infrastructure`), and `now`: the last reading of the HAL's clock, in the appliance's
-/// time zone (`None` while nobody can tell the time), which said the box booted `since_boot` before.
-/// `deadline` is the open confirm window's, which joins the alarm, as does the next moment the
-/// recovery may open or close ([`recovery::next_change`]).
+/// found (`infrastructure`) and what the appliance keeps of their wiring (`readings`), and `now`: the last reading of the HAL's clock, in the appliance's
+/// time zone (`None` while nobody can tell the time), which said the box booted `since_boot`
+/// before. `deadline` is the open confirm window's, which joins the alarm, as does the next moment
+/// the recovery may open or close ([`recovery::next_change`]).
+// Each argument is one thing the areas follow from: grouping them would only hide which.
+#[allow(clippy::too_many_arguments)]
 pub fn desired(
     state: &State,
     seen: &[SeenDevice],
     infrastructure: &[SeenInfrastructure],
     ports: &Ports,
+    readings: &Readings,
     now: Option<&Zoned>,
     since_boot: Option<SignedDuration>,
     deadline: Option<jiff::Timestamp>,
@@ -84,12 +88,17 @@ pub fn desired(
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     let deadline = [deadline, recovery].into_iter().flatten().min();
-    let dhcp = dhcp(state, ports, seen, admitted.as_deref());
+    let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     Desired {
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
         networks: networks(state, &ports.leases, &wiring(state, seen, infrastructure, Some(ports), &Readings::new())),
-        reachability: admitting(reachability(state, seen, infrastructure), state, admitted.as_deref()),
+        // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
+        reachability: admitting(
+            reachability(state, seen, infrastructure, &wiring(state, seen, infrastructure, Some(ports), readings)),
+            state,
+            admitted.as_deref(),
+        ),
         rate_limits: rate_limits(state, seen, infrastructure),
         radius: radius(state, &dhcp, infrastructure, admitted.as_deref()),
         dhcp,
@@ -119,28 +128,37 @@ pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
     leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
 }
 
+/// Whether `state` forgot device `seen` ([`State::forgotten_devices`]): someone forgot this
+/// generation of it. One heard again since is the next generation, a new device under the same id
+/// (#165), which `state` doesn't forget.
+pub fn forgot_device(state: &State, seen: &SeenDevice) -> bool {
+    state.forgotten_devices.get(&seen.id) == Some(&seen.generation)
+}
+
+/// Whether `state` forgot switch or access point `seen`, as [`forgot_device`] tells for a device.
+pub fn forgot_infrastructure(state: &State, seen: &SeenInfrastructure) -> bool {
+    state.forgotten_infrastructure.get(&seen.id) == Some(&seen.generation)
+}
+
 /// The devices of `seen` that `state` knows: every one but those someone forgot
-/// ([`State::forgotten_devices`]), whose observations the store keeps for a rollback. Every
-/// derivation from the devices seen reads them through this, so a forgotten device is listed
-/// nowhere and placed nowhere: the HAL treats it as any hardware address it isn't handed, in
-/// Untrusted.
+/// ([`forgot_device`]), whose observations the store keeps for a rollback. Every derivation from the
+/// devices seen reads them through this, so a forgotten device is listed nowhere and placed
+/// nowhere: the HAL treats it as any hardware address it isn't handed, in Untrusted.
 pub fn known_devices<'a>(state: &State, seen: &'a [SeenDevice]) -> Cow<'a, [SeenDevice]> {
     match state.forgotten_devices.is_empty() {
         true => Cow::Borrowed(seen),
-        false => Cow::Owned(seen.iter().filter(|s| !state.forgotten_devices.contains(&s.id)).cloned().collect()),
+        false => Cow::Owned(seen.iter().filter(|s| !forgot_device(state, s)).cloned().collect()),
     }
 }
 
 /// The switches and access points of `infrastructure` that `state` knows, as [`known_devices`]: every
-/// one but those someone forgot ([`State::forgotten_infrastructure`]).
+/// one but those someone forgot ([`forgot_infrastructure`]).
 pub fn known_infrastructure<'a>(
     state: &State,
     infrastructure: &'a [SeenInfrastructure],
 ) -> Cow<'a, [SeenInfrastructure]> {
     match state.forgotten_infrastructure.is_empty() {
         true => Cow::Borrowed(infrastructure),
-        false => Cow::Owned(
-            infrastructure.iter().filter(|s| !state.forgotten_infrastructure.contains(&s.id)).cloned().collect(),
-        ),
+        false => Cow::Owned(infrastructure.iter().filter(|s| !forgot_infrastructure(state, s)).cloned().collect()),
     }
 }

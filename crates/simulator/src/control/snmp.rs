@@ -1,5 +1,5 @@
 //! `org.wrenway.simulator.Snmp`: switches, access points and printers on the simulated network,
-//! which a scan finds because they answer SNMP.
+//! which the core reads over SNMP at the address it hears them at.
 // `Answer` takes each of its parameters by name, as Varlink calls do, and its proxy hands them on.
 #![allow(clippy::too_many_arguments)]
 
@@ -69,13 +69,15 @@ const SWITCH_PORTS: u32 = 8;
 impl SnmpInterface {
     /// Something with a fixed address on the network, at `ip_address` on the computer's loopback,
     /// starts answering SNMP there, as a `kind` (`switch`, `access_point` or `printer`) of `model`
-    /// named `name`, with the hardware address `hardware_address`, does. It never asks the appliance
-    /// for an address, so only a scan finds it; it is on the network, so the simulator reports it
-    /// online. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the simulator
-    /// stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard there; with
-    /// `on`, into port `on_port` of the switch with that hardware address (none: onto an access
-    /// point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was heard
-    /// before, or on port 1.
+    /// named `name`, with the hardware address `hardware_address`, does. It never asks the
+    /// appliance for an address, but it is on the network, so the simulator reports it online at
+    /// `ip_address`. It answers until it leaves (`org.wrenway.simulator.Devices.Leave`) or the
+    /// simulator stops. With `box_port` it is plugged into that port of the box (1 to 4), and heard
+    /// there; with `on`, into port `on_port` of the switch with that hardware address (none: onto
+    /// an access point's Wi-Fi), and heard on the box's port that one is on; otherwise where it was
+    /// heard before, or on port 1. An access point on another's Wi-Fi is an extender (#174): it is
+    /// heard at `signal_dbm` there (-50 dBm until given), which the other lists with its Wi-Fi
+    /// clients, and it reaches the network over its radio.
     ///
     /// A switch has `ports` Ethernet ports (8 when left out) and its `uplink` towards the box (its
     /// last port when left out); an access point has one, its uplink, and its radio. Both speak LLDP
@@ -94,6 +96,7 @@ impl SnmpInterface {
         ports: Option<u32>,
         uplink: Option<u32>,
         lldp: Option<bool>,
+        signal_dbm: Option<i32>,
     ) -> Result<Answered, SnmpError> {
         if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
             return Err(SnmpError::InvalidPort { port });
@@ -136,6 +139,9 @@ impl SnmpInterface {
             lldp: as_kind != wrenway_snmp::Kind::Printer && lldp.unwrap_or(true),
             ..Answering::default()
         };
+        if let Some(signal) = signal_dbm {
+            self.0.set_signal(&answering.hardware_address, signal);
+        }
         let answering = self
             .0
             .answer_snmp(as_kind, address, answering, box_port)
@@ -187,6 +193,7 @@ pub trait SnmpProxy {
         ports: Option<u32>,
         uplink: Option<u32>,
         lldp: Option<bool>,
+        signal_dbm: Option<i32>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
     async fn vlan(
         &mut self,

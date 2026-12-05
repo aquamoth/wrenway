@@ -29,8 +29,8 @@ use wrenway_core::{
     engine::{Engine, READ_EVERY},
     factory_reset::{self, Files},
     hal_link,
-    scan::{Range, Scanner},
     snapshot::{self, Placed},
+    snmp::SnmpReader,
     store::SqliteStore,
     web::{self, Listeners, certificate::Certificate},
 };
@@ -71,14 +71,8 @@ struct Cli {
     #[arg(long, value_name = "DIR", default_value_os_t = default_ui())]
     ui: PathBuf,
 
-    /// The addresses a scan reads instead of the LAN subnet, as a network (a /16 at the widest): for
-    /// development, where the hardware simulator's switches and access points answer on
-    /// 127.0.3.0/24. Left out, as on the appliance, a scan reads the LAN subnet the core picked.
-    #[arg(long, value_name = "NETWORK")]
-    scan_range: Option<Range>,
-
-    /// The port a scan reads switches and access points on over SNMP: 161 on real hardware. The
-    /// default is the hardware simulator's, since binding 161 needs privileges.
+    /// The port the core reads switches, access points and devices on over SNMP: 161 on real
+    /// hardware. The default is the hardware simulator's, since binding 161 needs privileges.
     #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
     snmp_port: u16,
 }
@@ -201,12 +195,9 @@ fn finish_factory_reset(files: &Files, hal: Endpoint) -> ExitCode {
 async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
-    let engine = Engine::with_scanner(store, Scanner::snmp(cli.scan_range, cli.snmp_port));
+    let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
     engine.erases(files);
-    match cli.scan_range {
-        Some(range) => tracing::info!("scan: SNMP on port {} of {range}", cli.snmp_port),
-        None => tracing::info!("scan: SNMP on port {} of the LAN subnet", cli.snmp_port),
-    }
+    tracing::info!("SNMP: port {}", cli.snmp_port);
 
     let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let certificate = Certificate::load_or_create(store_dir)?;
@@ -237,11 +228,11 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     // requests each run in a task of their own already).
     let link =
         restarting("the link to the HAL", || hal_link::run(engine.clone(), hal.clone(), Duration::from_millis(500)));
-    // The reported switches and access points are read over SNMP every few minutes, in a task of its
+    // The switches and access points are read over SNMP every few minutes, in a task of its
     // own that starts again when it panics.
     tokio::spawn({
         let engine = engine.clone();
-        restarting("reading the reported switches", move || engine.clone().keep_reading(READ_EVERY))
+        restarting("reading the switches and access points", move || engine.clone().keep_reading(READ_EVERY))
     });
 
     tokio::select! {

@@ -15,12 +15,16 @@
 //!   the one the entry had last tells whose it is.
 //! - **A short grace period.** A device whose every entry failed is offline only after [`GRACE`],
 //!   unless one turns `REACHABLE` again before that: one missed probe is no departure.
+//! - **The address it answered at.** A device online is reported with the IPv4 address of an entry
+//!   that answered, so the core can tell a device with a fixed address. It keeps that address while
+//!   the entry still answers; once it no longer does and another answers, the device is reported
+//!   again, at that one. A device that answers only over IPv6 is online with no address.
 //! - **A departed device's entries are forgotten**, deleted from the table, so the kernel doesn't
 //!   probe them for ever. So is a failed entry of a device that isn't online.
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     time::{Duration, Instant},
 };
 
@@ -105,8 +109,8 @@ pub enum Action {
 pub struct Neighbours {
     /// Each entry with a hardware address, by interface and IP.
     entries: BTreeMap<Key, Known>,
-    /// The hardware addresses the core was told are online.
-    online: BTreeSet<String>,
+    /// The hardware addresses the core was told are online, each with the address it was told.
+    online: BTreeMap<String, Option<Ipv4Addr>>,
     /// Those of them whose every entry failed, with when they count as offline.
     leaving: BTreeMap<String, Instant>,
 }
@@ -171,7 +175,7 @@ impl Neighbours {
                 self.entries.remove(&key);
                 actions.push(Action::Forget(key));
             }
-            actions.push(Action::Report(Presence { hardware_address, online: false }));
+            actions.push(Action::Report(Presence::offline(hardware_address)));
         }
         actions
     }
@@ -217,21 +221,39 @@ impl Neighbours {
         let failed = entry.state == State::Failed;
         self.settle(&hardware_address, now, actions);
         // A device that isn't online gains nothing from its failed entry being probed again.
-        if failed && !self.online.contains(&hardware_address) {
+        if failed && !self.online.contains_key(&hardware_address) {
             self.entries.remove(&key);
             actions.push(Action::Forget(key));
         }
     }
 
-    /// Works out whether `hardware_address` is online after a change to one of its entries.
+    /// Works out whether `hardware_address` is online after a change to one of its entries, and at
+    /// which address: the one it was reported at while that still answers, else the first IPv4
+    /// address that does.
     fn settle(&mut self, hardware_address: &str, now: Instant, actions: &mut Vec<Action>) {
+        let answering: Vec<Ipv4Addr> = self
+            .entries
+            .iter()
+            .filter(|(_, k)| k.hardware_address == hardware_address && k.answers)
+            .filter_map(|((_, ip), _)| match ip {
+                IpAddr::V4(v4) => Some(*v4),
+                IpAddr::V6(_) => None,
+            })
+            .collect();
         let answers = self.entries.values().any(|k| k.hardware_address == hardware_address && k.answers);
         if answers {
             self.leaving.remove(hardware_address);
-            if self.online.insert(hardware_address.to_string()) {
-                actions.push(Action::Report(Presence { hardware_address: hardware_address.into(), online: true }));
+            let reported = self.online.get(hardware_address).copied();
+            let address = match reported {
+                Some(Some(kept)) if answering.contains(&kept) => Some(kept),
+                _ => answering.first().copied(),
+            };
+            if reported != Some(address) {
+                self.online.insert(hardware_address.to_string(), address);
+                let ip_address = address.map(|a| a.to_string());
+                actions.push(Action::Report(Presence::online(hardware_address, ip_address)));
             }
-        } else if self.online.contains(hardware_address) && !self.leaving.contains_key(hardware_address) {
+        } else if self.online.contains_key(hardware_address) && !self.leaving.contains_key(hardware_address) {
             self.leaving.insert(hardware_address.to_string(), now + GRACE);
         }
     }
@@ -259,12 +281,12 @@ mod tests {
         }
     }
 
-    fn online(hardware_address: &str) -> Action {
-        Action::Report(Presence { hardware_address: hardware_address.into(), online: true })
+    fn online(hardware_address: &str, last: u8) -> Action {
+        Action::Report(Presence::online(hardware_address, Some(ip(last).to_string())))
     }
 
     fn offline(hardware_address: &str) -> Action {
-        Action::Report(Presence { hardware_address: hardware_address.into(), online: false })
+        Action::Report(Presence::offline(hardware_address))
     }
 
     fn reports(actions: Vec<Action>) -> Vec<Action> {
@@ -299,7 +321,7 @@ mod tests {
         let again = table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
 
         assert_eq!(stale, [], "STALE proves nothing");
-        assert_eq!(reachable, [online(TABLET)]);
+        assert_eq!(reachable, [online(TABLET, 10)]);
         assert_eq!(again, []);
     }
 
@@ -405,7 +427,7 @@ mod tests {
 
         let moved = table.seen(entry(10, State::Confirmed, Some(PHONE)), now);
 
-        assert_eq!(moved, [online(PHONE)]);
+        assert_eq!(moved, [online(PHONE, 10)]);
         assert_eq!(table.tick(now + GRACE), [offline(TABLET)]);
     }
 
@@ -417,8 +439,36 @@ mod tests {
 
         let dumped = table.dumped(vec![entry(11, State::Confirmed, Some(PHONE))], now);
 
-        assert_eq!(reports(dumped), [online(PHONE)]);
+        assert_eq!(reports(dumped), [online(PHONE, 11)]);
         assert_eq!(table.tick(now + GRACE), [offline(TABLET)]);
+    }
+
+    #[test]
+    fn a_device_is_reported_at_the_address_it_answered_at_and_again_once_that_one_no_longer_answers() {
+        let mut table = Neighbours::default();
+        let now = Instant::now();
+        table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
+
+        let another_too = table.seen(entry(11, State::Confirmed, Some(TABLET)), now);
+        let first_fails = table.seen(entry(10, State::Failed, None), now);
+        let back_at_the_first = table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
+
+        assert_eq!(another_too, [], "it still answers where it was reported");
+        assert_eq!(first_fails, [online(TABLET, 11)]);
+        assert_eq!(back_at_the_first, [], "it still answers at 11");
+    }
+
+    #[test]
+    fn a_device_that_answers_only_over_ipv6_is_online_with_no_address_until_ipv4_answers() {
+        let mut table = Neighbours::default();
+        let now = Instant::now();
+        let link_local = Entry { ip: "fe80::1".parse().unwrap(), ..entry(10, State::Confirmed, Some(TABLET)) };
+
+        let over_ipv6 = table.seen(link_local, now);
+        let over_ipv4 = table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
+
+        assert_eq!(over_ipv6, [Action::Report(Presence::online(TABLET, None))]);
+        assert_eq!(over_ipv4, [online(TABLET, 10)]);
     }
 
     #[test]

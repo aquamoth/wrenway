@@ -75,9 +75,9 @@ pub struct World {
 struct Inner {
     /// Every lease handed out so far. A core that connects hears them first.
     leases: Vec<Lease>,
-    /// The hardware addresses of the devices on the network now. A core that connects hears them
-    /// after the leases.
-    online: BTreeSet<String>,
+    /// The hardware addresses of the devices on the network now, each with the address it is heard
+    /// at. A core that connects hears them after the leases.
+    online: BTreeMap<String, Option<String>>,
     /// The lease on each port with an upstream. A core that connects hears them first, with the
     /// times they were obtained and first reached the internet, so it picks the same WAN again.
     upstreams: BTreeMap<u32, UpstreamLease>,
@@ -135,7 +135,7 @@ impl Default for Inner {
     fn default() -> Self {
         Inner {
             leases: Vec::new(),
-            online: BTreeSet::new(),
+            online: BTreeMap::new(),
             upstreams: BTreeMap::new(),
             offset: SignedDuration::ZERO,
             areas: Areas::default(),
@@ -241,9 +241,10 @@ impl World {
         }
         let _ = self.live.send(Observation::lease(lease.clone()));
         self.plug(&mut inner, &hardware_address, box_port, on);
-        if inner.online.insert(hardware_address.clone()) {
-            let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
-        }
+        // Heard where it answers SNMP, when it does, and otherwise at its lease.
+        let answering = inner.snmp.iter().find(|a| a.answering.hardware_address == hardware_address);
+        let at = answering.map_or_else(|| lease.ip_address.clone(), |a| a.answering.ip_address.clone());
+        self.heard_at(&mut inner, hardware_address, at);
         self.settle(&mut inner);
         lease
     }
@@ -264,8 +265,8 @@ impl World {
             if !leased && stopped.is_empty() {
                 return None;
             }
-            let presence = Presence { hardware_address, online: false };
-            if inner.online.remove(&presence.hardware_address) {
+            let presence = Presence::offline(hardware_address);
+            if inner.online.remove(&presence.hardware_address).is_some() {
                 let _ = self.live.send(Observation::presence(presence.clone()));
             }
             self.settle(&mut inner);
@@ -299,12 +300,12 @@ impl World {
         Ok((address, *self.lock().browsers.entry(hardware_address.to_string()).or_insert(opened)))
     }
 
-    /// Something with a fixed address starts answering SNMP at `address` on the computer's loopback,
-    /// on the simulator's SNMP port, as `answering` says (its address and port are filled in here).
-    /// It never asks for an address, so only a scan finds it, but it is on the network: the core
-    /// hears that it is online, as a HAL sees any hardware address on the network. It answers until it
-    /// leaves (`leave`) or the simulator stops. A socket can be bound to any address of `127.0.0.0/8`
-    /// on Linux, so no setup and no privileges are needed.
+    /// Something with a fixed address starts answering SNMP at `address` on the computer's
+    /// loopback, on the simulator's SNMP port, as `answering` says (its address and port are filled
+    /// in here). It never asks for an address, but it is on the network: the core hears that it is
+    /// online, at `address`, as a HAL sees any hardware address on the network. It answers until it
+    /// leaves (`leave`) or the simulator stops. A socket can be bound to any address of
+    /// `127.0.0.0/8` on Linux, so no setup and no privileges are needed.
     ///
     /// A switch or an access point answers for its wiring too, as it is now and as it changes: each
     /// port's speed, what it learned there, and its LLDP neighbour there ([`ports_of`]). It is plugged
@@ -331,9 +332,7 @@ impl World {
             (answering.on, answering.on_port) = (Some(item.clone()), *port);
         }
         inner.snmp.push(Answer { answering: answering.clone(), agent: agent.clone(), task: None });
-        if inner.online.insert(hardware_address.clone()) {
-            let _ = self.live.send(Observation::presence(Presence { hardware_address, online: true }));
-        }
+        self.heard_at(&mut inner, hardware_address, address.to_string());
         self.settle(&mut inner);
         // It answers once its agent holds what it is.
         if let Some(answer) = inner.snmp.last_mut() {
@@ -470,7 +469,7 @@ impl World {
         let online = inner
             .online
             .iter()
-            .map(|address| Observation::presence(Presence { hardware_address: address.clone(), online: true }));
+            .map(|(address, at)| Observation::presence(Presence::online(address.clone(), at.clone())));
         // The simulated box has listened on every port from the start: it has no links, and its
         // listening takes no time.
         let upstreams = PORTS.map(|port| {
@@ -733,7 +732,7 @@ impl World {
         let was = std::mem::take(&mut inner.heard);
         inner.heard = inner
             .online
-            .iter()
+            .keys()
             .map(|address| {
                 let port = was.iter().find(|h| h.hardware_address == *address).map_or(HEARD_ON, |h| h.port);
                 HeardAddress { hardware_address: address.clone(), port }
@@ -815,10 +814,20 @@ impl World {
         }
     }
 
-    /// After anything was plugged in, moved or left: everything behind a switch or an access point is
-    /// heard on the box's port that one is behind (every observing core hears it when that changed),
-    /// and every switch's and access point's agent answers for its wiring as it is now. Called under
-    /// the lock.
+    /// `hardware_address` is on the network, heard at `at`: every observing core hears it once it
+    /// came, and again when it is heard at another address, as a HAL reports it. Called under the
+    /// lock.
+    fn heard_at(&self, inner: &mut Inner, hardware_address: String, at: String) {
+        let at = Some(at);
+        if inner.online.insert(hardware_address.clone(), at.clone()) != Some(at.clone()) {
+            let _ = self.live.send(Observation::presence(Presence::online(hardware_address, at)));
+        }
+    }
+
+    /// After anything was plugged in, moved or left: everything behind a switch or an access point
+    /// is heard on the box's port that one is behind (every observing core hears it when that
+    /// changed), and every switch's and access point's agent answers for its wiring as it is now.
+    /// Called under the lock.
     fn settle(&self, inner: &mut Inner) {
         if rehear(inner) {
             let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
@@ -992,13 +1001,17 @@ fn agent_of(inner: &Inner, answering: &Answering) -> wrenway_snmp::Agent {
 ///   first switch or access point plugged in there, when both speak LLDP.
 /// - An access point's **radio** learned everyone online on its Wi-Fi, and behind them, and lists
 ///   everyone online on its Wi-Fi as its Wi-Fi clients, each with its signal (`lease --signal`), as
-///   RouterOS does.
+///   RouterOS does: an access point on its Wi-Fi too (`snmp access-point --on` with no port), an
+///   extender (#174).
+/// - An **extender** reaches the network over its radio, so that is its uplink instead: it learned
+///   the box's own address and everyone online elsewhere there too, with no LLDP neighbour, and its
+///   Ethernet port has nothing plugged in.
 /// - Once `vlan` set any port of a switch, it tells **each port's VLAN settings** over Q-BRIDGE-MIB:
 ///   what `vlan` set, or as switches come (the LAN untagged, nothing else).
 fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
     let me = answering.hardware_address.as_str();
     let mine = under(inner, me);
-    let online = |address: &&String| inner.online.contains(*address);
+    let online = |address: &&String| inner.online.contains_key(*address);
     let address = |a: &String| bytes(a);
     let answering_at = |address: &str| inner.snmp.iter().map(|a| &a.answering).find(|a| a.hardware_address == address);
     let lldp = |other: &Answering| answering.lldp && other.lldp;
@@ -1031,21 +1044,28 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
     };
     // What each port is set to carry, where the switch tells its VLAN settings.
     let vlans = |port: u32| inner.item_vlans.get(me).map(|set| set.get(&port).cloned().unwrap_or_default());
+    // An access point on another's Wi-Fi reaches the network over its radio, not its uplink port.
+    let extender = answering.kind == "access_point" && inner.behind.get(me).is_some_and(|(_, at)| at.is_none());
+    let away = || {
+        let elsewhere = inner.online.keys().filter(|a| a.as_str() != me && !mine.contains(*a));
+        std::iter::once(THE_BOX.to_string()).chain(elsewhere.cloned()).filter_map(|a| bytes(&a)).collect::<Vec<_>>()
+    };
     let uplink = answering.uplink.unwrap_or(1);
     let mut ports: Vec<wrenway_snmp::Port> = (1..=answering.ports.unwrap_or(1))
         .map(|port| {
-            if port == uplink {
-                let elsewhere = inner.online.iter().filter(|a| a.as_str() != me && !mine.contains(*a));
-                let learned = std::iter::once(THE_BOX.to_string()).chain(elsewhere.cloned());
+            if port == uplink && !extender {
                 let parent = inner.behind.get(me).and_then(|(on, at)| Some((answering_at(on)?, *at)));
                 return wrenway_snmp::Port {
-                    learned: learned.filter_map(|a| bytes(&a)).collect(),
+                    learned: away(),
                     neighbour: parent.filter(|(p, _)| lldp(p)).and_then(|(p, at)| neighbour(p, at)),
                     vlans: vlans(port),
                     ..running(port, true)
                 };
             }
-            let here = plugged(Some(port));
+            // A port `speed --on` took the link of (disabled by hand) carries nothing: it learns
+            // nobody, and hears no LLDP neighbour.
+            let down = inner.item_speeds.get(&(me.to_string(), port)).is_some_and(|set| set.speed_mbps.is_none());
+            let here: Vec<&String> = if down { Vec::new() } else { plugged(Some(port)) };
             let child = here.iter().filter_map(|a| answering_at(a)).find(|a| lldp(a));
             wrenway_snmp::Port {
                 learned: behind_them(&here),
@@ -1060,11 +1080,11 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
         ports.push(wrenway_snmp::Port {
             speed_mbps: None,
             wifi: true,
-            learned: behind_them(&on_wifi),
+            learned: [behind_them(&on_wifi), if extender { away() } else { Vec::new() }].concat(),
             neighbour: None,
             stations: on_wifi
                 .iter()
-                .filter(|a| inner.online.contains(**a))
+                .filter(|a| inner.online.contains_key(**a))
                 .filter_map(|a| Some((bytes(a)?, inner.signals.get(a.as_str()).copied().unwrap_or(SIGNAL_DBM))))
                 .collect(),
             ..wrenway_snmp::Port::default()
@@ -1127,6 +1147,33 @@ mod tests {
 
     fn heard_on(world: &World, address: &str) -> Option<u32> {
         world.lock().heard.iter().find(|h| h.hardware_address == address).map(|h| h.port)
+    }
+
+    #[tokio::test]
+    async fn a_device_is_online_at_its_lease_and_a_switch_at_the_address_it_answers_snmp_at() {
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 9);
+        let (_, mut live) = world.observe();
+
+        let lease = world.lease(TABLET.into(), None, None, None);
+        world
+            .answer_snmp(wrenway_snmp::Kind::Switch, hall_at, switch(HALL, "hall-switch", 4, 4, None), None)
+            .await
+            .unwrap();
+        // A switch that asks for an address too is still heard where it answers SNMP.
+        world.lease(HALL.into(), None, None, None);
+
+        let mut presences = Vec::new();
+        while let Ok(observation) = live.try_recv() {
+            presences.extend(observation.presence);
+        }
+        assert_eq!(
+            presences,
+            [Presence::online(TABLET, Some(lease.ip_address)), Presence::online(HALL, Some(hall_at.to_string()))]
+        );
+        let (first, _) = world.observe();
+        let told: Vec<Presence> = first.into_iter().filter_map(|o| o.presence).collect();
+        assert_eq!(told, presences, "a core that connects later hears the same");
     }
 
     #[tokio::test]
@@ -1275,6 +1322,50 @@ mod tests {
         assert_eq!(read(&world, attic_at).await.stations, [station(PHONE, -55)]);
     }
 
+    #[tokio::test]
+    async fn an_access_point_on_anothers_wifi_is_its_wifi_client_and_reaches_the_network_over_its_radio() {
+        // The attic access point on the box's port 2, with the phone on its Wi-Fi; the landing
+        // extender on the attic's Wi-Fi at -67 dBm, with the tablet on its own Wi-Fi; the laptop on the
+        // box's port 3.
+        const LANDING: &str = "02:00:00:00:00:24";
+        let world = world();
+        let (attic_at, landing_at) = (Ipv4Addr::new(127, 0, 6, 7), Ipv4Addr::new(127, 0, 6, 8));
+        let access_point = |address: &str, on: Option<&str>| Answering {
+            hardware_address: address.into(),
+            on: on.map(Into::into),
+            lldp: true,
+            ports: Some(1),
+            uplink: Some(1),
+            ..Answering::default()
+        };
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, attic_at, access_point(ATTIC, None), Some(2)).await.unwrap();
+        world.set_signal(LANDING, -67);
+        let landing = access_point(LANDING, Some(ATTIC));
+        world.answer_snmp(wrenway_snmp::Kind::AccessPoint, landing_at, landing, None).await.unwrap();
+        world.lease(PHONE.into(), None, None, Some((ATTIC.into(), None)));
+        world.lease(TABLET.into(), None, None, Some((LANDING.into(), None)));
+        world.lease(LAPTOP.into(), None, Some(3), None);
+
+        let station = |address: &str, signal_dbm| Station { hardware_address: address.into(), signal_dbm };
+        let attic = read(&world, attic_at).await;
+        assert_eq!(attic.stations, [station(PHONE, SIGNAL_DBM), station(LANDING, -67)]);
+        let on_radio =
+            |r: &ItemReading| learned(r).into_iter().filter(|(_, p)| *p == 2).map(|(a, _)| a).collect::<Vec<_>>();
+        assert_eq!(on_radio(&attic), [TABLET, PHONE, LANDING], "the extender and everyone behind it");
+        assert_eq!(heard_on(&world, LANDING), Some(2), "heard on the box's port the attic is on");
+
+        let landing = read(&world, landing_at).await;
+        assert_eq!(landing.stations, [station(TABLET, SIGNAL_DBM)]);
+        assert_eq!(landing.ports[0].speed_mbps, None, "no cable in its Ethernet port");
+        assert!(landing.ports[1].wifi);
+        assert_eq!(
+            on_radio(&landing),
+            [TABLET, LAPTOP, PHONE, ATTIC, THE_BOX],
+            "its radio is its way up: everyone else is learned there, with its own Wi-Fi clients"
+        );
+        assert!(landing.neighbours.is_empty(), "no LLDP over Wi-Fi");
+    }
+
     #[test]
     fn nothing_is_plugged_in_behind_itself_or_where_there_is_no_port() {
         let world = world();
@@ -1292,8 +1383,16 @@ mod tests {
         assert_eq!(world.plug_check(LAPTOP, &(HALL.into(), None)), Err(PlugError::NoSuchPort), "a switch's port");
         assert_eq!(world.plug_check(LAPTOP, &(TABLET.into(), Some(1))), Err(PlugError::NoSuchItem));
         assert_eq!(world.plug_check(HALL, &(HALL.into(), Some(1))), Err(PlugError::BehindItself));
-        assert_eq!(world.plug_check(HALL, &(DESK.into(), Some(1))), Err(PlugError::BehindItself), "behind what is behind it");
-        assert_eq!(world.plug_check(TABLET, &(HALL.into(), Some(2))), Ok(()), "moved to another port of the same switch");
+        assert_eq!(
+            world.plug_check(HALL, &(DESK.into(), Some(1))),
+            Err(PlugError::BehindItself),
+            "behind what is behind it"
+        );
+        assert_eq!(
+            world.plug_check(TABLET, &(HALL.into(), Some(2))),
+            Ok(()),
+            "moved to another port of the same switch"
+        );
         assert_eq!(world.plug_check(TABLET, &(DESK.into(), Some(1))), Ok(()), "moved behind a switch further out");
     }
 }

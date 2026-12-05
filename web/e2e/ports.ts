@@ -1,42 +1,74 @@
 import dgram from 'node:dgram'
 import net from 'node:net'
 
-/** A TCP port that nothing listens on right now. */
-export function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
+// A test's programs listen on ports the testbed picks for them, and several tests run at once. So a
+// port is picked at random below the range the computer hands out to outgoing connections (from
+// 32768 on Linux, from 49152 on Windows and macOS), where no connection's own port can take it
+// between the pick and its program listening on it; and it is held, bound, until just before its
+// program starts (`Held.release`), so a test picking meanwhile sees it taken and picks another.
+const LOWEST = 20_000
+const HIGHEST = 32_767
+
+/** Ports picked and held, until `release` lets them go for the program that listens on them. */
+export interface Held {
+  ports: number[]
+  /** Lets the ports go. Again, it does nothing. */
+  release: () => Promise<void>
+}
+
+function randomPort(): number {
+  return LOWEST + Math.floor(Math.random() * (HIGHEST - LOWEST + 1))
+}
+
+/** Binds a TCP server on a random port of the range on 127.0.0.1, another until one is free. */
+async function holdTcp(): Promise<net.Server> {
+  for (;;) {
     const server = net.createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
+    const bound = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false))
+      server.listen(randomPort(), '127.0.0.1', () => resolve(true))
     })
-  })
+    if (bound) return server
+  }
 }
 
-/** `count` TCP ports that nothing listens on right now, each another. */
-export async function freePorts(count: number): Promise<number[]> {
-  const servers = await Promise.all(
-    Array.from({ length: count }, () => new Promise<net.Server>((resolve, reject) => {
-      const server = net.createServer()
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => resolve(server))
-    })),
-  )
-  const ports = servers.map((s) => (s.address() as net.AddressInfo).port)
-  await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))))
-  return ports
-}
-
-/** A UDP port that nothing listens on right now, on 127.0.0.1. */
-export function freeUdpPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
+/** Binds a UDP socket on a random port of the range on 127.0.0.1, another until one is free. */
+async function holdUdp(): Promise<dgram.Socket> {
+  for (;;) {
     const socket = dgram.createSocket('udp4')
-    socket.once('error', reject)
-    socket.bind(0, '127.0.0.1', () => {
-      const { port } = socket.address()
-      socket.close(() => resolve(port))
+    const bound = await new Promise<boolean>((resolve) => {
+      socket.once('error', () => resolve(false))
+      socket.bind(randomPort(), '127.0.0.1', () => resolve(true))
     })
-  })
+    if (bound) return socket
+  }
+}
+
+/** `count` TCP ports that nothing listens on, each another, held until `release`. */
+export async function holdPorts(count: number): Promise<Held> {
+  const servers = await Promise.all(Array.from({ length: count }, holdTcp))
+  let released: Promise<void> | undefined
+  return {
+    ports: servers.map((s) => (s.address() as net.AddressInfo).port),
+    release: () => (released ??= Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve)))).then(() => undefined)),
+  }
+}
+
+/** A UDP port that nothing has bound on 127.0.0.1, held until `release`. */
+export async function holdUdpPort(): Promise<Held> {
+  const socket = await holdUdp()
+  let released: Promise<void> | undefined
+  return {
+    ports: [socket.address().port],
+    release: () => (released ??= new Promise((resolve) => socket.close(() => resolve()))),
+  }
+}
+
+/** A TCP port that nothing listens on right now, for a program started at once. */
+export async function freePort(): Promise<number> {
+  const held = await holdPorts(1)
+  await held.release()
+  return held.ports[0]
 }
 
 /** Waits until `check` passes, or throws after `ms`. */

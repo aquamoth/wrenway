@@ -2,14 +2,14 @@ use crate::{
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     plan::{self, Plan, Reported},
     resources::{
-        Anomaly, AnomalySpec, AnomalyStatus, Check, Infrastructure, InfrastructureStatus, ItemSpec, Link, LinkStatus,
-        Port,
+        Anomaly, AnomalySpec, AnomalyStatus, Check, HandSetup, Infrastructure, InfrastructureStatus, ItemSpec, Link,
+        LinkStatus, Port,
     },
     state::{GroupId, InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, State},
     wiring::{self, Facts, InferredSwitch, WiredPort, Wiring},
 };
 
-/// A switch or an access point a scan found, as clients see it: what the scan found, what people set
+/// A switch or an access point found, as clients see it: what it answered, what people set
 /// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), whether it is
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
 /// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
@@ -61,7 +61,8 @@ fn item(
             // One whose ports by role aren't known gets every other step, but none in the Black hole.
             hand_setup: match planned {
                 Some(planned) => Some(planned.hand_setup.clone()),
-                None => (spec(state, seen).group != GroupId::black_hole()).then(|| plan.unwired.clone()),
+                None => (!spec(state, seen).black_hole)
+                    .then(|| HandSetup { extender: wiring.over_wifi(&seen.id), ..plan.unwired.clone() }),
             },
         },
     }
@@ -81,7 +82,7 @@ fn port(p: &WiredPort) -> Port {
     }
 }
 
-/// Every item of infrastructure: every switch and access point, in the order a scan first found them;
+/// Every item of infrastructure: every switch and access point, in the order they were first found;
 /// then the appliance, with its ports as `wiring` has them (`hal` says whether a HAL is connected,
 /// which it reaches its hardware through); then every inferred switch, in the order of the links to
 /// them.
@@ -105,8 +106,9 @@ pub fn infrastructure(
 
 /// The plan for the wiring ([`plan::plan`]): for each switch and access point the owner trusted
 /// (reported), but those in the Black hole, whether it has asked the appliance's RADIUS server, and
-/// whether a device connected on it while it never had; every access group's group VLAN, in order;
-/// the appliance's LAN address, where its RADIUS server answers, and the secret; and the anomalies
+/// whether a device connected on it while it never had; every access group's group VLAN and the
+/// Infrastructure network's, in order; the Infrastructure network; the appliance's address there
+/// (on the LAN until it is picked), where its RADIUS server answers, and the secret; and the anomalies
 /// the owner accepted.
 pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wiring) -> Plan {
     let infrastructure = super::known_infrastructure(state, infrastructure);
@@ -116,7 +118,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         .iter()
         .filter(|seen| {
             let spec = spec(state, seen);
-            spec.trusted && spec.group != GroupId::black_hole()
+            spec.trusted && !black_holed(state, seen)
         })
         .map(|seen| Reported {
             id: seen.id.clone(),
@@ -125,17 +127,27 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
             connected_unasked: seen.connected_unasked.is_some(),
         })
         .collect();
-    let mut vlans: Vec<u16> = super::groups(state, None).into_iter().filter_map(|group| group.spec.vlan).collect();
+    let network = state.infrastructure_network;
+    let groups = super::groups(state, None).into_iter().filter_map(|group| group.spec.vlan);
+    let mut vlans: Vec<u16> = groups.chain(network.map(|i| i.vlan)).collect();
     vlans.sort_unstable();
     vlans.dedup();
-    let radius_server = state.lan.map(|lan| lan.address().to_string());
+    let server = network.map(|i| i.subnet).or(state.lan);
+    let radius_server = server.map(|subnet| subnet.address().to_string());
+    let black_holed: Vec<(InfrastructureId, InfrastructureKind)> = infrastructure
+        .iter()
+        .filter(|seen| black_holed(state, seen))
+        .map(|seen| (seen.id.clone(), seen.kind))
+        .collect();
     plan::plan(plan::Facts {
         wiring,
         reported: &reported,
         vlans: &vlans,
+        infrastructure: network,
         radius_server: radius_server.as_deref(),
         radius_secret: state.radius_secret.as_deref(),
         accepted: &state.accepted_anomalies,
+        black_holed: &black_holed,
     })
 }
 
@@ -163,7 +175,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
     let ports = wiring.ports.iter().map(port).collect();
     Infrastructure {
         id: wiring::appliance(),
-        spec: ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), group: None, trusted: None },
+        spec: ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), black_hole: None, trusted: None },
         status: InfrastructureStatus {
             model: None,
             hardware_address: None,
@@ -179,7 +191,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
     }
 }
 
-/// The name people know the switch or access point `id` a scan found by.
+/// The name people know the found switch or access point `id` by.
 fn name_of(state: &State, seen: &[SeenInfrastructure], id: &InfrastructureId) -> Option<String> {
     seen.iter().find(|s| s.id == *id).map(|s| spec(state, s).name)
 }
@@ -202,7 +214,7 @@ fn inferred(
     };
     Infrastructure {
         id: inferred.id.clone(),
-        spec: ItemSpec { kind: InfrastructureKind::InferredSwitch, name, group: None, trusted: None },
+        spec: ItemSpec { kind: InfrastructureKind::InferredSwitch, name, black_hole: None, trusted: None },
         status: InfrastructureStatus {
             model: None,
             hardware_address: None,
@@ -220,9 +232,11 @@ fn inferred(
 
 /// The wiring: how the network is cabled, from what the HAL heard on the box's ports and what they
 /// run at (`ports`; nothing while no HAL is connected), the devices, the switches and access points
-/// the owner trusted (reported), but those in the Black hole, which are off the network, what each
-/// of those told of its wiring over SNMP lately (`readings`), and which of them have asked the
-/// appliance's RADIUS server, so put devices on their group's VLAN.
+/// found: those the owner trusted (reported), those nobody trusted yet, which are placed and relied on
+/// for nothing (#175), and those in the Black hole, placed as they were and cutting off what is behind
+/// them (#180); what each told of its wiring over SNMP lately, and the link the wiring last had to each
+/// in the Black hole (`readings`); and which reported ones have asked the appliance's RADIUS server, so
+/// put devices on their group's VLAN.
 pub fn wiring(
     state: &State,
     devices: &[SeenDevice],
@@ -234,14 +248,15 @@ pub fn wiring(
         (super::known_devices(state, devices), super::known_infrastructure(state, infrastructure));
     let (devices, infrastructure) = (devices.as_ref(), infrastructure.as_ref());
     let Some(ports) = ports else { return Wiring::default() };
-    let known: Vec<(InfrastructureId, String)> = infrastructure
-        .iter()
-        .filter(|seen| {
-            let spec = spec(state, seen);
-            spec.trusted && spec.group != GroupId::black_hole()
-        })
-        .map(|seen| (seen.id.clone(), seen.hardware_address.clone()))
-        .collect();
+    // Those in the Black hole are placed apart: relied on for nothing, and cutting off what is behind
+    // them (#180).
+    let (holed, rest): (Vec<&SeenInfrastructure>, Vec<&SeenInfrastructure>) =
+        infrastructure.iter().partition(|seen| black_holed(state, seen));
+    let item = |seen: &&SeenInfrastructure| (seen.id.clone(), seen.hardware_address.clone());
+    let (known, untrusted): (Vec<_>, Vec<_>) = rest.iter().partition(|seen| spec(state, seen).trusted);
+    let known: Vec<(InfrastructureId, String)> = known.iter().map(&item).collect();
+    let untrusted: Vec<(InfrastructureId, String)> = untrusted.iter().map(&item).collect();
+    let black_holed: Vec<(InfrastructureId, String)> = holed.iter().map(item).collect();
     let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
     let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
     wiring::wire(Facts {
@@ -251,9 +266,39 @@ pub fn wiring(
         speeds: &ports.speeds,
         devices,
         known: &known,
+        untrusted: &untrusted,
+        black_holed: &black_holed,
         readings,
         asked_radius: &asked_radius,
     })
+}
+
+/// The switch or access point nobody trusted yet that the found `id` waits behind (#175): the one
+/// nearest the box on its way up, as `wiring`'s links lead there from the box, which the owner trusts
+/// first, since trust goes outward one hop at a time; `None` when there is none, or the wiring doesn't
+/// know its way up. An inferred switch on the way is passed over: nobody trusts one.
+pub fn waits_behind<'a>(
+    state: &State,
+    infrastructure: &'a [SeenInfrastructure],
+    wiring: &Wiring,
+    id: &InfrastructureId,
+) -> Option<&'a SeenInfrastructure> {
+    let mut blocker = None;
+    let mut passed = vec![id.clone()];
+    let mut at = id.clone();
+    while let Some(up) = wiring.links.iter().find(|l| l.ends[1].item == at).map(|l| l.ends[0].item.clone()) {
+        if passed.contains(&up) {
+            break;
+        }
+        if let Some(seen) = infrastructure.iter().find(|seen| seen.id == up)
+            && !spec(state, seen).trusted
+        {
+            blocker = Some(seen);
+        }
+        passed.push(up.clone());
+        at = up;
+    }
+    blocker
 }
 
 /// Every link, as clients see it.
@@ -268,25 +313,46 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
                 source: link.source,
                 speed_mbps: link.speed_mbps,
                 both_can_mbps: link.both_can_mbps,
+                signal_dbm: link.signal_dbm,
             },
         })
         .collect()
 }
 
-/// A switch's or an access point's spec: its kind, as the scan told it, and what someone set for it,
-/// or else the default: the name it gave for itself (or one after its kind and the end of its
-/// hardware address when it gave none), in Untrusted, not trusted.
+/// A switch's or an access point's spec: its kind, as it answered over SNMP, and what someone set
+/// for it, or else the default: the name it gave for itself (or one after its kind and the end of
+/// its hardware address when it gave none), out of the Black hole, not trusted.
 pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
     InfrastructureSpec::of(seen.kind, intent)
 }
 
-/// The access group the HAL is to treat a switch or an access point as in, as a device is placed
-/// (see `devices::placed_in`): its own from Activate on, and the setup group until then, whatever
-/// its own group says. The appliance still reads it over SNMP before Activate, since the replies to
-/// the appliance's own traffic always pass.
+/// Whether someone put switch or access point `seen` in the Black hole: it is read no more, the
+/// router relies on nothing it told, and from Activate on it cuts off what is behind it (#180).
+pub fn black_holed(state: &State, seen: &SeenInfrastructure) -> bool {
+    spec(state, seen).black_hole
+}
+
+/// The group the HAL is to treat a switch or an access point as in, as a device is placed (see
+/// `devices::placed_in`). It is in no access group (#179):
+///
+/// - one trusted is in the Infrastructure network ([`GroupId::infrastructure`]), before Activate as
+///   after, so that its hand setup, which moves its management onto the Infrastructure VLAN, keeps
+///   it reachable during first boot;
+/// - one nobody trusted yet has Untrusted's rules for its own traffic from Activate on;
+/// - one in the Black hole is black-holed from Activate on, trusted or not;
+///
+/// and until Activate every one but a trusted one is in the setup group, the Black hole's
+/// included. The appliance reads each over SNMP all the same, since the replies to its own traffic
+/// always pass.
 pub(super) fn placed_in(state: &State, seen: &SeenInfrastructure) -> GroupId {
-    if state.activated { spec(state, seen).group } else { GroupId::setup() }
+    let spec = spec(state, seen);
+    match (state.activated, spec.black_hole, spec.trusted) {
+        (true, true, _) => GroupId::black_hole(),
+        (_, false, true) => GroupId::infrastructure(),
+        (true, false, false) => GroupId::untrusted(),
+        (false, _, _) => GroupId::setup(),
+    }
 }
 
 fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
@@ -298,7 +364,7 @@ fn default_intent(seen: &SeenInfrastructure) -> InfrastructureIntent {
         let address = &seen.hardware_address;
         format!("{kind} {}", address.get(address.len().saturating_sub(5)..).unwrap_or(address))
     });
-    InfrastructureIntent { name, group: GroupId::untrusted(), trusted: false }
+    InfrastructureIntent { name, black_hole: false, trusted: false }
 }
 
 #[cfg(test)]
@@ -326,11 +392,12 @@ mod tests {
             last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            generation: 0,
         }
     }
 
     #[test]
-    fn a_switch_nobody_touched_is_named_as_it_named_itself_in_untrusted_not_trusted_nor_adoptable() {
+    fn a_switch_nobody_touched_is_named_as_it_named_itself_out_of_the_black_hole_not_trusted_nor_adoptable() {
         let item = infrastructure_item(
             &State::default(),
             &seen(InfrastructureKind::Switch, Some("hall-switch")),
@@ -345,7 +412,7 @@ mod tests {
             ItemSpec {
                 kind: InfrastructureKind::Switch,
                 name: "hall-switch".into(),
-                group: Some(GroupId::untrusted()),
+                black_hole: Some(false),
                 trusted: Some(false),
             }
         );
@@ -364,9 +431,9 @@ mod tests {
     }
 
     #[test]
-    fn one_someone_set_something_for_has_that_with_the_kind_the_scan_tells() {
+    fn one_someone_set_something_for_has_that_with_the_kind_it_tells() {
         let mut state = State::default();
-        let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::black_hole(), trusted: true };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true };
         state.infrastructure.insert(InfrastructureId("1".into()), intent.clone());
 
         let spec = spec(&state, &seen(InfrastructureKind::AccessPoint, Some("hall-switch")));
@@ -386,7 +453,7 @@ mod tests {
         assert_eq!(steps.radius_secret.as_deref(), Some("an-example-secret"));
         assert_eq!((steps.radius_port, steps.disconnect_port), (1812, 3799));
 
-        let intent = InfrastructureIntent { name: "hall-switch".into(), group: GroupId::black_hole(), trusted: false };
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         assert_eq!(item(&state).status.hand_setup, None);
     }
@@ -453,11 +520,12 @@ mod tests {
             hostname: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
     fn trusted(state: &mut State) {
-        let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::untrusted(), trusted: true };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: true };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
     }
 
@@ -480,7 +548,7 @@ mod tests {
         let appliance = items.iter().find(|i| i.id.0 == "appliance").unwrap();
         assert_eq!(
             appliance.spec,
-            ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), group: None, trusted: None }
+            ItemSpec { kind: InfrastructureKind::Appliance, name: "Router".into(), black_hole: None, trusted: None }
         );
         assert!(appliance.status.online, "it reaches its hardware");
         assert_eq!(
@@ -542,27 +610,29 @@ mod tests {
         let inferred = items.iter().find(|i| i.spec.kind == InfrastructureKind::InferredSwitch).unwrap();
         assert_eq!(inferred.id, InfrastructureId("inferred-appliance-3".into()));
         assert_eq!(inferred.spec.name, "Inferred switch on port 3");
-        assert_eq!((inferred.spec.group.clone(), inferred.spec.trusted), (None, None));
+        assert_eq!((inferred.spec.black_hole, inferred.spec.trusted), (None, None));
         assert!(inferred.status.online);
         let link = &links(&wiring)[0];
         assert_eq!(link.status.source, LinkSource::SeveralAddresses);
     }
 
     #[test]
-    fn a_switch_in_the_black_hole_is_no_switch_the_wiring_knows() {
+    fn a_switch_in_the_black_hole_stays_where_it_is_heard_and_cuts_off_its_box_port() {
         let mut state = State::default();
-        let intent = InfrastructureIntent { name: "Hall switch".into(), group: GroupId::black_hole(), trusted: true };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: true };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
 
         let wiring = wiring(&state, &[], &[switch], Some(&ports(&[("02:00:00:00:00:21", 3)])), &Readings::new());
 
-        assert!(wiring.links.is_empty());
+        assert_eq!(links(&wiring)[0].status.ends[1].item, InfrastructureId("1".into()));
+        assert_eq!(wiring.cut_off.ports, [3]);
+        assert_eq!(wiring.trunks, Vec::<u32>::new(), "relied on for nothing");
     }
 
-    /// The household of #160: the hall switch on the box's port 4 by its port 8, the hall access point
-    /// on its port 1 by its own port 1, the TV on its port 2, and the phone on the access point's
-    /// Wi-Fi. A scan found the access point first. Each reads as the simulator's answer.
+    /// The household of #160: the hall switch on the box's port 4 by its port 8, the hall access
+    /// point on its port 1 by its own port 1, the TV on its port 2, and the phone on the access
+    /// point's Wi-Fi. The access point was found first. Each reads as the simulator's answer.
     fn hall(state: &State) -> Wiring {
         let item = |id: &str, kind, address: &str| SeenInfrastructure {
             id: InfrastructureId(id.into()),
@@ -615,8 +685,9 @@ mod tests {
             stations: vec![Station { hardware_address: "02:00:00:00:00:05".into(), signal_dbm: -48 }],
             ..ItemReading::default()
         };
-        let readings: Readings =
-            [(InfrastructureId("1".into()), access_point), (InfrastructureId("2".into()), switch)].into();
+        let readings: Readings = [(InfrastructureId("1".into()), access_point), (InfrastructureId("2".into()), switch)]
+            .into_iter()
+            .collect();
         let devices = [device("3", "02:00:00:00:00:03"), device("5", "02:00:00:00:00:05")];
         wiring(state, &devices, &seen, Some(&ports), &readings)
     }

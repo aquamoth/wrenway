@@ -66,6 +66,7 @@ pub fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
         groups: vec![group("home", home, &["home", "visitors"]), group("visitors", visitors, &[])],
         default_group: "visitors".into(),
         black_hole: vec![],
+        black_hole_ports: vec![],
         paused: vec![],
     }
 }

@@ -52,15 +52,11 @@ async function disconnected(testbed: Testbed) {
   return JSON.parse(await testbed.sim('show')).disconnected as { client: string; hardware_address: string }[]
 }
 
-/** Has the core scan the network, then checks and trusts the switch named `name`, as its sheet does. */
-async function scanAndTrust(testbed: Testbed, name: string) {
-  const { body: job } = await testbed.request('POST', '/api/v1/infrastructure/scan')
-  const path = `/api/v1/jobs/${(job as { id: string }).id}`
-  await expect.poll(async () => ((await testbed.get(path)).body as { status: { state: string } }).status.state).not.toBe('running')
-  const items = ((await testbed.get('/api/v1/infrastructure')).body as { items: { id: string; spec: { name: string } }[] }).items
-  const item = items.find((i) => i.spec.name === name)!
-  expect((await testbed.request('POST', `/api/v1/infrastructure/${item.id}/check`)).status).toBe(200)
+/** Once the core has found the switch named `name`, trusts and checks it, as its sheet does. */
+async function trustFound(testbed: Testbed, name: string) {
+  const item = await testbed.found(name)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${item.id}`, { spec: { trusted: true } })).status).toBe(200)
+  expect((await testbed.request('POST', `/api/v1/infrastructure/${item.id}/check`)).status).toBe(200)
   return item.id
 }
 
@@ -77,7 +73,7 @@ test('a desktop on a reported switch that asked RADIUS gets a RADIUS Disconnect 
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '4')
   await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--on', HALL_SWITCH, '--port', '1')
   await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--on', HALL_SWITCH, '--port', '2')
-  const hall = await scanAndTrust(testbed, 'hall-switch')
+  const hall = await trustFound(testbed, 'hall-switch')
   await expect.poll(() => attachedTo(testbed)).toMatchObject({ desktop: hall, laptop: hall })
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).radius?.clients).toEqual(['127.0.3.10'])
   const page = await testbed.phone({ signedIn: true })

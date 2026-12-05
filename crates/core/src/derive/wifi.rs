@@ -1,7 +1,7 @@
 use crate::{
     observations::SeenInfrastructure,
     resources::{Wifi, WifiStatus},
-    state::{GroupId, InfrastructureId, InfrastructureKind, State},
+    state::{InfrastructureId, InfrastructureKind, State},
 };
 
 /// The household's Wi-Fi as clients see it, or `None` while the appliance has none to configure.
@@ -10,16 +10,16 @@ pub fn wifi(state: &State, infrastructure: &[SeenInfrastructure]) -> Option<Wifi
     Some(Wifi { spec, status: WifiStatus { access_points: access_points(state, infrastructure) } })
 }
 
-/// The access points that serve the Wi-Fi, in the order a scan first found them: every trusted one
-/// that isn't in the Black hole. Trust and the Black hole are set apart, so one may be both: then it
-/// serves nobody.
+/// The access points that serve the Wi-Fi, in the order they were first found: every trusted one
+/// that isn't in the Black hole. Trust and the Black hole are set apart, so one may be both: then
+/// it serves nobody.
 pub fn access_points(state: &State, infrastructure: &[SeenInfrastructure]) -> Vec<InfrastructureId> {
     super::known_infrastructure(state, infrastructure)
         .iter()
         .filter(|seen| seen.kind == InfrastructureKind::AccessPoint)
         .filter(|seen| {
             let spec = super::infrastructure_spec(state, seen);
-            spec.trusted && spec.group != GroupId::black_hole()
+            spec.trusted && !spec.black_hole
         })
         .map(|seen| seen.id.clone())
         .collect()
@@ -42,11 +42,12 @@ mod tests {
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            generation: 0,
         }
     }
 
-    fn set(state: &mut State, id: &str, group: GroupId, trusted: bool) {
-        let intent = InfrastructureIntent { name: format!("ap-{id}"), group, trusted };
+    fn set(state: &mut State, id: &str, black_hole: bool, trusted: bool) {
+        let intent = InfrastructureIntent { name: format!("ap-{id}"), black_hole, trusted };
         state.infrastructure.insert(InfrastructureId(id.into()), intent);
     }
 
@@ -57,10 +58,10 @@ mod tests {
         let mut state = State::default();
         assert_eq!(access_points(&state, &found), [] as [InfrastructureId; 0], "nobody trusted any");
 
-        set(&mut state, "1", GroupId::untrusted(), true);
-        set(&mut state, "2", GroupId::untrusted(), true);
-        set(&mut state, "3", GroupId::black_hole(), true);
-        set(&mut state, "4", GroupId::untrusted(), false);
+        set(&mut state, "1", false, true);
+        set(&mut state, "2", false, true);
+        set(&mut state, "3", true, true);
+        set(&mut state, "4", false, false);
 
         assert_eq!(access_points(&state, &found), [InfrastructureId("1".into())]);
     }
@@ -69,7 +70,7 @@ mod tests {
     fn there_is_no_wifi_until_the_state_has_one_and_then_it_says_which_access_points_serve_it() {
         let found = [seen("1", InfrastructureKind::AccessPoint)];
         let mut state = State::default();
-        set(&mut state, "1", GroupId::untrusted(), true);
+        set(&mut state, "1", false, true);
         assert_eq!(wifi(&state, &found), None);
 
         let spec = WifiSpec { name: "Copper Den".into(), password: "otter-maple-canyon-ember-4172".into() };

@@ -13,7 +13,9 @@
 // nothing here: the revert notice says it instead, red, until someone taps OK (./RevertNotice.tsx),
 // on every page, those that load later too. The page tells a revert by the revision right after the
 // window's last, which nobody makes, or by a revert notice from after its last change; the appliance
-// sends both before it says the window is gone.
+// sends both before it says the window is gone. Each comes in a message of its own, so the banner
+// gives way as soon as the page hears either, not once it hears that the window is gone: the banner
+// and the revert notice never show together.
 //
 // It is a slim strip over the very top of the screen, over any open sheet's backdrop too, and takes
 // no room in the page: nothing under it moves when it comes or goes. It fits above every tab's
@@ -88,10 +90,12 @@ export function ConfirmBanner({ reach }: { reach: Lost }) {
   useEffect(() => void (said && settled()), [said, settled])
 
   const reverted = !!ended && endedAs(ended, revisions, notice) === 'reverted'
+  // A window the page heard revert is over, though the word that it closed may still be on its way.
+  const pending = open && endedAs(open, revisions, notice) === 'reverted' ? undefined : open
   // The status is always there, empty but for a note, so screen readers hear what comes into it.
   return (
     <>
-      {open && !lost && <Open window={open} />}
+      {pending && !lost && <Open window={pending} />}
       <div role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50">
         {lost && (
           <div className={`${STRIP} ${GRAY}`}>
@@ -150,7 +154,8 @@ function Open({ window }: { window: Window }) {
 /**
  * How a window that closed ended, as far as this page heard: reverted when the revision right after
  * its last is the appliance's own (a revert, which nobody makes), or when the revert notice is from
- * after its last change; else confirmed.
+ * after its last change; else confirmed. For a window the page still has open, 'reverted' means the
+ * page heard the revert before hearing that the window closed.
  */
 function endedAs(window: Window, revisions: Schemas['Revision'][] | undefined, notice: Schemas['RevertNotice'] | undefined): 'confirmed' | 'reverted' {
   const latest = window.status.revisions.at(-1)

@@ -11,8 +11,10 @@ use crate::{
 ///
 /// Devices, switches and access points are placed as the reachability area places them (see
 /// `placed_in`): until Activate every one is in the setup group but the device driving setup, which
-/// is in Home, so nobody is throttled; from Activate on, each is in its access group, and one moved
-/// out of Untrusted is no longer throttled.
+/// is in Home, and the trusted switches and access points, in the Infrastructure network, so nobody
+/// is throttled; from Activate on, each device is in its access group, and one moved out of Untrusted
+/// is no longer throttled, and a switch or an access point nobody trusted yet is throttled with
+/// Untrusted, until it is trusted (#179).
 pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> RateLimits {
     let (seen, infrastructure) =
         (super::known_devices(state, seen), super::known_infrastructure(state, infrastructure));
@@ -61,6 +63,7 @@ mod tests {
             hostname: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
@@ -137,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_or_access_point_in_untrusted_is_throttled_from_activate_on_and_one_moved_out_is_not() {
+    fn a_switch_or_access_point_nobody_trusted_is_throttled_from_activate_on_and_one_trusted_or_black_holed_is_not() {
         let access_point = SeenInfrastructure {
             id: crate::state::InfrastructureId("1".into()),
             kind: crate::state::InfrastructureKind::AccessPoint,
@@ -147,6 +150,7 @@ mod tests {
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
             radius_asked: None,
             connected_unasked: None,
         };
@@ -157,8 +161,11 @@ mod tests {
         state.activated = true;
         assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&["02:00:00:00:00:21"]));
 
-        let intent =
-            crate::state::InfrastructureIntent { name: "attic".into(), group: GroupId::black_hole(), trusted: false };
+        let trusted = crate::state::InfrastructureIntent { name: "attic".into(), black_hole: false, trusted: true };
+        state.infrastructure.insert(access_point.id.clone(), trusted);
+        assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&[]), "Infrastructure");
+
+        let intent = crate::state::InfrastructureIntent { name: "attic".into(), black_hole: true, trusted: false };
         state.infrastructure.insert(access_point.id.clone(), intent);
         assert_eq!(rate_limits(&state, &[], &[access_point]), untrusted(&[]));
     }

@@ -11,6 +11,11 @@
 //!   (`ether daddr @black_hole`) is dropped, from the box or from another device. Broadcast and
 //!   multicast still reach it, as they reach everyone, but it can't answer them.
 //!
+//! A port the core names in `black_hole_ports` (a switch or an access point in the Black hole is on
+//! it, #180) carries nothing: its ingress chain logs (rate-limited, with the same prefix) and drops
+//! every frame, whoever sent it, and its egress chain drops every frame. Its chains' rules change,
+//! so the rules are loaded again, in one transaction with the rest.
+//!
 //! The black hole outranks every other rule: a black-holed address in a group, or paused, is
 //! dropped here first. Who is black-holed is the set's elements, added and deleted like the
 //! groups', so black-holing a device changes nothing else.
@@ -49,8 +54,9 @@ pub const SET: &str = "black_hole";
 const FIRST: i32 = -500;
 
 /// The `netdev` table that black-holes `black_hole` on each served port (`served`, the interfaces
-/// of the served ports plugged in now). Refuses an address that isn't one.
-pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, String> {
+/// of the served ports plugged in now), and every frame on those of them in `cut`, which carry
+/// nothing. Refuses an address that isn't one.
+pub fn table(served: &BTreeSet<String>, black_hole: &[String], cut: &BTreeSet<String>) -> Result<Table, String> {
     let elements = black_hole
         .iter()
         .map(|a| hardware_address(a).map(|address| Element { address, data: None }))
@@ -59,12 +65,12 @@ pub fn table(served: &BTreeSet<String>, black_hole: &[String]) -> Result<Table, 
     let to = || is(ether("daddr"), json!(format!("@{SET}")));
     let mut chains = Vec::new();
     for port in served {
-        chains.push(Chain {
-            name: ingress(port),
-            hook: Some(on(port, "ingress")),
-            rules: vec![vec![from(), limit(), log()], vec![from(), drop()]],
-        });
-        chains.push(Chain { name: egress(port), hook: Some(on(port, "egress")), rules: vec![vec![to(), drop()]] });
+        let (ingress_rules, egress_rules) = match cut.contains(port) {
+            true => (vec![vec![limit(), log()], vec![drop()]], vec![vec![drop()]]),
+            false => (vec![vec![from(), limit(), log()], vec![from(), drop()]], vec![vec![to(), drop()]]),
+        };
+        chains.push(Chain { name: ingress(port), hook: Some(on(port, "ingress")), rules: ingress_rules });
+        chains.push(Chain { name: egress(port), hook: Some(on(port, "egress")), rules: egress_rules });
     }
     Ok(Table {
         family: Family::Netdev,
@@ -131,7 +137,7 @@ mod tests {
 
     #[test]
     fn each_served_port_drops_frames_from_a_black_holed_address_after_logging_them_and_frames_to_one() {
-        let table = table(&served(), &["02:00:00:00:00:66".into()]).unwrap();
+        let table = table(&served(), &["02:00:00:00:00:66".into()], &BTreeSet::new()).unwrap();
 
         let names: Vec<&str> = table.chains.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["ingress_wp2", "egress_wp2", "ingress_wp3", "egress_wp3"]);
@@ -154,7 +160,8 @@ mod tests {
 
     #[test]
     fn the_black_holed_addresses_are_the_sets_elements_lowercased() {
-        let table = table(&served(), &["02:00:00:00:00:AB".into(), "02:00:00:00:00:66".into()]).unwrap();
+        let table =
+            table(&served(), &["02:00:00:00:00:AB".into(), "02:00:00:00:00:66".into()], &BTreeSet::new()).unwrap();
 
         let elements: Vec<String> = table.sets[0].elements.iter().map(ToString::to_string).collect();
         assert_eq!(elements, ["02:00:00:00:00:66", "02:00:00:00:00:ab"]);
@@ -162,7 +169,7 @@ mod tests {
 
     #[test]
     fn with_no_served_port_plugged_in_there_is_the_set_and_no_chain() {
-        let table = table(&BTreeSet::new(), &[]).unwrap();
+        let table = table(&BTreeSet::new(), &[], &BTreeSet::new()).unwrap();
 
         assert!(table.chains.is_empty());
         assert_eq!(table.sets.len(), 1);
@@ -188,14 +195,65 @@ mod tests {
 
     #[test]
     fn an_address_that_isnt_one_is_refused() {
-        assert_eq!(table(&served(), &["tablet".into()]), Err("\"tablet\" isn't a hardware address".into()));
+        assert_eq!(
+            table(&served(), &["tablet".into()], &BTreeSet::new()),
+            Err("\"tablet\" isn't a hardware address".into())
+        );
+    }
+
+    #[test]
+    fn a_cut_port_logs_and_drops_every_frame_in_and_drops_every_frame_out_and_the_others_keep_the_black_hole() {
+        let table = table(&served(), &["02:00:00:00:00:66".into()], &["wp3".to_string()].into()).unwrap();
+
+        assert_eq!(
+            chain(&table, "ingress_wp3").rules,
+            [
+                vec![
+                    json!({"limit": {"rate": 10, "per": "minute", "burst": 5}}),
+                    json!({"log": {"prefix": "wrenway black_hole: "}}),
+                ],
+                vec![drop()],
+            ]
+        );
+        assert_eq!(chain(&table, "egress_wp3").rules, [vec![drop()]]);
+        assert_eq!(chain(&table, "ingress_wp2").rules[1], vec![is(ether("saddr"), json!("@black_hole")), drop()]);
+        assert_eq!(table.sets[0].elements.len(), 1, "the black-holed addresses stay the set's elements");
+    }
+
+    #[test]
+    fn the_firewall_cuts_the_served_ports_the_core_names_and_never_the_wan() {
+        let mut desired = crate::render::tests::desired(Some(1), &[1, 2, 3]);
+        desired.reachability = Some(wrenway_hal::Reachability {
+            black_hole_ports: vec![1, 3],
+            ..crate::render::nftables::tests::reachability()
+        });
+
+        let firewall = crate::render::render(&desired, &crate::render::tests::ports()).unwrap().firewall.unwrap();
+
+        let netdev = firewall.tables.iter().find(|t| t.family == Family::Netdev).expect("the netdev table");
+        assert_eq!(chain(netdev, "egress_wp3").rules, [vec![drop()]], "port 3 is cut");
+        assert_eq!(chain(netdev, "egress_wp2").rules[0][0], is(ether("daddr"), json!("@black_hole")), "port 2 isn't");
+        assert!(!netdev.chains.iter().any(|c| c.name.ends_with("wp1")), "port 1 is the WAN: no chain cuts it");
+    }
+
+    #[test]
+    fn cutting_a_port_loads_the_rules_again() {
+        let (seen, loaded) = recorded();
+        let cut = Ruleset {
+            tables: vec![table(&served(), &["02:00:00:00:00:66".into()], &["wp2".to_string()].into()).unwrap()],
+        };
+
+        assert!(must_load(&cut, Some(&loaded), &seen));
+        let kinds = kinds(&plan(&cut, true, &seen));
+        assert!(kinds.iter().any(|k| k.starts_with("add rule")), "{kinds:?}");
+        assert!(!kinds.iter().any(|k| k.starts_with("delete")), "the chains keep their hooks: {kinds:?}");
     }
 
     // The table as the readback and the converger see it.
 
     fn rendered(served: &BTreeSet<String>, black_hole: &[&str]) -> Ruleset {
         let black_hole: Vec<String> = black_hole.iter().map(|a| a.to_string()).collect();
-        Ruleset { tables: vec![table(served, &black_hole).unwrap()] }
+        Ruleset { tables: vec![table(served, &black_hole, &BTreeSet::new()).unwrap()] }
     }
 
     fn recorded() -> (Listing, Loaded) {
@@ -386,7 +444,8 @@ mod tests {
 
     #[test]
     fn a_chain_declares_the_interface_it_hooks_on() {
-        let ruleset = crate::render::nftables::Ruleset { tables: vec![table(&served(), &[]).unwrap()] };
+        let ruleset =
+            crate::render::nftables::Ruleset { tables: vec![table(&served(), &[], &BTreeSet::new()).unwrap()] };
 
         assert_eq!(
             ruleset.structure()[2],

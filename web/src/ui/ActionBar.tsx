@@ -4,7 +4,7 @@
 // that leave it, so the way out is always the lowest button; within each group the primary comes
 // first. A disabled primary says what it needs in its own label. The primary is filled blue, or
 // filled green (`tone: 'go'`) only for the final Activate, or filled red (`tone: 'danger'`) only for
-// the last step of a factory reset or a restore.
+// the last step of a factory reset or a restore, and for a confirmation dialog's action (ConfirmDialog).
 //
 // An action that sends a request (ui/send.ts) is grayed out and does nothing while the page can't
 // reach the router; once tapped, a spinner after its label says its request is pending, and the bar
@@ -32,7 +32,7 @@ export type Action = {
   ruledOut?: string
   /** It sends nothing to the appliance, so it works while the router can't be reached. */
   local?: boolean
-  /** `go`: filled green, which only the final Activate is; `danger`: filled red, which only the last step of a factory reset or a restore is. */
+  /** `go`: filled green, which only the final Activate is; `danger`: filled red, which only the last step of a factory reset or a restore is, and a confirmation dialog's action. */
   tone?: 'go' | 'danger'
 }
 

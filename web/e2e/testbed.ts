@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { chromium, devices, expect, test as base, type Browser, type Page } from '@playwright/test'
-import { canConnect, freePorts, freeUdpPort, until } from './ports'
+import { canConnect, holdPorts, holdUdpPort, until, type Held } from './ports'
 
 export const repo = path.resolve(import.meta.dirname, '../..')
 const bin = path.join(process.env.CARGO_TARGET_DIR ?? path.join(repo, 'target'), 'debug')
@@ -44,12 +44,15 @@ interface Sockets {
   controlAnswers: () => Promise<boolean>
   /** A temporary directory to remove at the end, for Unix sockets. */
   dir?: string
+  /** For TCP, its ports, held until the simulator listens on them. */
+  held?: Held
 }
 
 async function sockets(transport: Transport): Promise<Sockets> {
   if (transport === 'tcp') {
-    const [hal, control] = await freePorts(2)
-    return { hal: `tcp:127.0.0.1:${hal}`, control: `tcp:127.0.0.1:${control}`, controlAnswers: () => canConnect(control) }
+    const held = await holdPorts(2)
+    const [hal, control] = held.ports
+    return { hal: `tcp:127.0.0.1:${hal}`, control: `tcp:127.0.0.1:${control}`, controlAnswers: () => canConnect(control), held }
   }
   // In a short temporary directory: a socket path must be under 108 bytes.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrenway-e2e-'))
@@ -79,23 +82,35 @@ export class Testbed {
   private session?: string
 
   /**
-   * The core's ports, picked free once, so a restarted core is at the same address; and the port the
-   * simulator's switches, access points and printers answer SNMP on, and the core's scan reads, so
-   * that testbeds of several checkouts at once never meet on the loopback.
+   * The core's ports, picked free once, so a restarted core is at the same address, and held until
+   * the core first starts (`corePorts`); and the port the simulator's switches, access points and
+   * printers answer SNMP on, and the core reads them on, held on 127.0.0.1 for the testbed's life
+   * (`snmp`; they answer on 127.0.3.x), so that tests running at once, and the testbeds of several
+   * checkouts, never meet on the loopback.
    */
   private constructor(
     private readonly out: string,
     private readonly sockets: Sockets,
-    readonly httpsPort: number,
-    readonly httpPort: number,
-    readonly snmpPort: number,
+    private readonly corePorts: Held,
+    private readonly snmp: Held,
     readonly timeZone: string,
   ) {}
 
+  get httpsPort() {
+    return this.corePorts.ports[0]
+  }
+
+  get httpPort() {
+    return this.corePorts.ports[1]
+  }
+
+  get snmpPort() {
+    return this.snmp.ports[0]
+  }
+
   static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE) {
     fs.mkdirSync(out, { recursive: true })
-    const [https, http] = await freePorts(2)
-    return new Testbed(out, await sockets(transport), https, http, await freeUdpPort(), timeZone)
+    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), timeZone)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -121,6 +136,7 @@ export class Testbed {
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
     const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...options]
+    await this.sockets.held?.release()
     this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
     await until('the simulator', this.sockets.controlAnswers)
   }
@@ -147,12 +163,14 @@ export class Testbed {
    * without a session.
    */
   async startCore() {
+    await this.corePorts.release()
     this.core = this.spawnCore()
     await until('the core to answer', async () => [200, 401].includes((await this.get('/api/v1/setup')).status))
   }
 
   /** Starts the core and resolves with its exit code, for a core that is expected to stop. */
   async coreExitCode(): Promise<number | null> {
+    await this.corePorts.release()
     const core = this.spawnCore()
     return new Promise((resolve) => core.once('exit', (code) => resolve(code)))
   }
@@ -325,13 +343,24 @@ export class Testbed {
   /**
    * Something with a fixed address that answers SNMP from `ipAddress` on the computer's loopback, as
    * a `kind` of `model` named `name`, with the hardware address `hardwareAddress`, does
-   * (`wrenway-sim snmp`). It never asks for an address, so only a scan finds it, but the core hears it
-   * online until `testbed.sim('leave', hardwareAddress)` unplugs it. The testbed's core scans
-   * `127.0.3.0/24` (`--scan-range`) instead of the LAN subnet: `await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21',
-   * 'hall-switch', 'Example GS-8')`.
+   * (`wrenway-sim snmp`). It never asks for an address, but the core hears it online at `ipAddress`,
+   * and asks it there what it is, until `testbed.sim('leave', hardwareAddress)` unplugs it: a switch
+   * or an access point shows up by itself, untrusted. `await testbed.answering('switch', '127.0.3.10',
+   * '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')`.
    */
   async answering(kind: 'switch' | 'access-point' | 'printer', ipAddress: string, hardwareAddress: string, name: string, model: string) {
     await this.sim('snmp', kind, ipAddress, hardwareAddress, '--name', name, '--model', model)
+  }
+
+  /**
+   * The switch or access point named `name`, as the REST API lists it, once the core has heard it and
+   * asked it what it is. Needs a session once the password is saved.
+   */
+  async found(name: string): Promise<{ id: string; spec: { name: string } }> {
+    type Item = { id: string; spec: { name: string } }
+    const named = async () => ((await this.get('/api/v1/infrastructure')).body as { items?: Item[] }).items?.find((i) => i.spec.name === name)
+    await expect.poll(named, { message: `${name} is found` }).toBeTruthy()
+    return (await named())!
   }
 
   /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
@@ -455,6 +484,7 @@ export class Testbed {
     await this.stopCore()
     this.simulator?.kill('SIGTERM')
     if (this.sockets.dir) fs.rmSync(this.sockets.dir, { recursive: true, force: true })
+    await Promise.all([this.sockets.held?.release(), this.corePorts.release(), this.snmp.release()])
   }
 
   /**
@@ -464,9 +494,9 @@ export class Testbed {
   private spawnCore() {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
-    // The simulator's switches answer on the loopback, not in the LAN subnet the core picked.
-    const scan = ['--snmp-port', String(this.snmpPort), '--scan-range', '127.0.3.0/24']
-    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...scan], log)
+    // The simulator's switches answer SNMP on a port of the testbed's own.
+    const snmp = ['--snmp-port', String(this.snmpPort)]
+    const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp], log)
     core.once('exit', (code) => {
       if (code !== 4 || this.core !== core) return
       const start = () => void (this.core = this.spawnCore())
@@ -531,26 +561,29 @@ const GROUPS = ['home', 'visitors', 'untrusted', 'black_hole'] as const
 
 /**
  * The networks area as the core hands it to the simulator: the WAN port (`null` for none), the
- * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address, and
- * each access group's subnet, picked the same way, with its group VLAN (10, 20, 30 and 40, in the
- * groups' order). No port carries the group VLANs (`trunks`): no switch here is one the core knows on
- * a port of the box.
+ * LAN subnet the core picked, a random 192.168.x.0/24 with the appliance on its first address,
+ * each access group's subnet, picked the same way, with its group VLAN from Activate on (10, 20, 30
+ * and 40, in the groups' order; none before), and the Infrastructure network's subnet, picked the
+ * same way, with its VLAN, 99, before Activate too. No port is a trunk (`trunks`): no switch here is
+ * one the core knows on a port of the box.
  */
-export function networksArea(wan: number | null) {
+export function networksArea(wan: number | null, activated = false) {
   const appliance = () => expect.stringMatching(/^192\.168\.\d{1,3}\.1$/)
-  const groups = GROUPS.map((id, i) => ({ id, address: appliance(), prefix: 24, vlan: 10 * (i + 1) }))
-  return { wan, lan_address: appliance(), lan_prefix: 24, groups, trunks: [] }
+  const groups = GROUPS.map((id, i) => ({ id, address: appliance(), prefix: 24, vlan: activated ? 10 * (i + 1) : null }))
+  const infrastructure = { id: 'infrastructure', address: appliance(), prefix: 24, vlan: 99 }
+  return { wan, lan_address: appliance(), lan_prefix: 24, groups: [...groups, infrastructure], trunks: [] }
 }
 
 /**
  * The DHCP area as the core hands it to the simulator: the ports it serves, and from Activate on
  * (`served` given) the devices it serves from each access group's subnet, by hardware address,
  * and how long its leases last: 2 minutes on the LAN subnet, 10 on a group subnet. Before Activate
- * it serves every device from the LAN subnet.
+ * it serves every device from the LAN subnet. The trusted switches and access points (`trusted`,
+ * none unless given) it serves from the Infrastructure network's subnet, before Activate too.
  */
-export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>) {
+export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = []) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
-  return { ports, groups, lan_lease_seconds: 120, group_lease_seconds: 600 }
+  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 600 }
 }
 
 /**

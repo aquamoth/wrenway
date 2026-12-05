@@ -74,7 +74,7 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     let Some(device) = caller.filter(|_| !rollback) else { return Ok(()) };
     let (was, is) = (derive::device_spec(before, device), derive::device_spec(after, device));
     let name = &was.name;
-    if after.forgotten_devices.contains(&device.id) && !before.forgotten_devices.contains(&device.id) {
+    if derive::forgot_device(after, device) && !derive::forgot_device(before, device) {
         // Forgotten, it is heard again at once, as a new device: in Untrusted, with nothing set for it.
         let mut as_new = State { activated: true, ..after.clone() };
         as_new.forgotten_devices.remove(&device.id);
@@ -119,8 +119,10 @@ fn locked_out(message: String) -> Refusal {
 /// the core can tell which device the caller uses), the caller's own device moved to another group
 /// (whose network may differ, so the caller's client proves it still reaches the appliance), the
 /// WAN, which may be what the owner reaches the appliance through, an access group's management
-/// access, which may be the owner's, and the VLAN ID of a group with management access, which its
-/// devices behind a switch set up for the old one would lose. A change to a group's subnet is not
+/// access, which may be the owner's, the VLAN ID of a group with management access, which its
+/// devices behind a switch set up for the old one would lose, and a switch or an access point moved
+/// into the Black hole, which cuts off everything behind it, perhaps the caller too (#181): the
+/// appliance can't tell who is behind it for sure, so it is always risky. Taking one out is not. A change to a group's subnet is not
 /// risky by itself: its devices follow by themselves, but one behind a switch only at its next
 /// renewal, within 5 minutes, so a confirm window would revert it before they could confirm it. A
 /// preview shows them. None before Activate: nothing is routed then, so nothing can cut anyone off.
@@ -200,13 +202,28 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
             ));
         }
     }
+    // A switch or an access point moved into the Black hole cuts off everything behind it (#181).
+    for (id, intent) in &after.infrastructure {
+        if intent.black_hole && !before.infrastructure.get(id).is_some_and(|was| was.black_hole) {
+            let black_hole = derive::group(after, &GroupId::black_hole(), None)
+                .map_or_else(|| GroupId::black_hole().0, |group| group.spec.name);
+            warnings.push(warning(
+                "black_hole_infrastructure",
+                &format!(
+                    "Moves \"{}\" to \"{black_hole}\": everything behind it is cut off, perhaps the device you are \
+                     using too.",
+                    intent.name
+                ),
+            ));
+        }
+    }
     warnings
 }
 
 /// Whether `device` reaches the appliance's management in `state`, as the HAL would be handed it: in
 /// an access group with management access, and neither it nor its group paused.
 fn reaches_management(state: &State, device: &SeenDevice) -> bool {
-    let reachability = derive::reachability(state, std::slice::from_ref(device), &[]);
+    let reachability = derive::reachability(state, std::slice::from_ref(device), &[], &Default::default());
     reachability.paused.is_empty()
         && reachability.groups.iter().any(|group| group.management && !group.devices.is_empty())
 }
@@ -245,7 +262,9 @@ fn warning(code: &str, message: &str) -> Warning {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Account, AccountId, DeviceId, GroupSpec, LanSubnet, Role};
+    use crate::state::{
+        Account, AccountId, DeviceId, GroupSpec, InfrastructureId, InfrastructureIntent, LanSubnet, Role,
+    };
 
     fn activated() -> State {
         State { activated: true, wan_port: Some(2), ..State::default() }
@@ -342,6 +361,7 @@ mod tests {
             hostname: Some(format!("device-{id}")),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
@@ -465,7 +485,7 @@ mod tests {
     /// `state` with device `id` forgotten.
     fn forgot(mut state: State, id: &str) -> State {
         state.devices.remove(&DeviceId(id.into()));
-        state.forgotten_devices.insert(DeviceId(id.into()));
+        state.forgotten_devices.insert(DeviceId(id.into()), 0);
         state
     }
 
@@ -742,5 +762,35 @@ mod tests {
                  web UI and API."
             )]
         );
+    }
+
+    /// The activated state, with the switch `1` named `hall-switch`, in the Black hole or not.
+    fn with_a_switch(black_hole: bool) -> State {
+        let mut state = activated();
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole, trusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent);
+        state
+    }
+
+    #[test]
+    fn after_activate_moving_a_switch_or_an_access_point_into_the_black_hole_is_risky_and_out_of_it_is_not() {
+        let (out, inside) = (with_a_switch(false), with_a_switch(true));
+
+        assert_eq!(check(&change(&out, &inside)), Ok(Verdict::Risky));
+        assert_eq!(
+            warnings(&change(&out, &inside)),
+            [warning(
+                "black_hole_infrastructure",
+                "Moves \"hall-switch\" to \"Black hole\": everything behind it is cut off, perhaps the device you are \
+                 using too."
+            )]
+        );
+        assert_eq!(check(&change(&inside, &out)), Ok(Verdict::Safe));
+        // One the appliance found that nobody set anything for yet.
+        let found = State { infrastructure: Default::default(), ..out.clone() };
+        assert_eq!(check(&change(&found, &inside)), Ok(Verdict::Risky));
+        // Before Activate nothing is cut off.
+        let before = |state: &State| State { activated: false, ..state.clone() };
+        assert_eq!(check(&change(&before(&out), &before(&inside))), Ok(Verdict::Safe));
     }
 }

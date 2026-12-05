@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Done, GroupId, checked_name};
+use super::{Done, checked_name};
 use crate::refusal::Refusal;
 
 /// An item of infrastructure's id: the appliance's own, never a hardware address. It never changes.
@@ -30,8 +30,9 @@ pub struct ItemPort {
     pub port: Option<u32>,
 }
 
-/// What an item of infrastructure is. A scan tells a switch from an access point; the appliance is
-/// one too, and so is an inferred switch, which the appliance works out from what it hears.
+/// What an item of infrastructure is. What it answers over SNMP tells a switch from an access
+/// point; the appliance is one too, and so is an inferred switch, which the appliance works out
+/// from what it hears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InfrastructureKind {
@@ -76,29 +77,36 @@ impl InfrastructureKind {
     }
 }
 
-/// A switch or an access point as clients see what is set for it: what it is, as the scan told it,
-/// and what people set for it (see [`InfrastructureIntent`]).
+/// A switch or an access point as clients see what is set for it: what it is, as it answered over
+/// SNMP, and what people set for it (see [`InfrastructureIntent`]).
+///
+/// It is in no access group (#179): one nobody trusted yet has Untrusted's rules for its own traffic,
+/// one trusted is in the Infrastructure network, and one in the Black hole is black-holed, whether
+/// it is trusted or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfrastructureSpec {
-    /// What it is, as the scan told it from what it answered. Nobody sets it.
+    /// What it is, as it told from what it answered over SNMP. Nobody sets it.
     pub kind: InfrastructureKind,
     /// The name people know it by: the name it gave for itself, until people name it.
     pub name: String,
-    /// The access group it is in, by its id: `untrusted` until someone moves it. Nothing is adopted
-    /// in this build, so every switch and access point has one, and the Black hole (`black_hole`)
-    /// works for it as for a device: everything it sends is logged and dropped.
-    pub group: GroupId,
-    /// Whether it is trusted: set up by hand, checked by the appliance, and Reported. The appliance
-    /// shows it and reports what it can read from it, but never configures it.
+    /// Whether it is in the Black hole: everything it sends is logged and dropped, whatever its
+    /// trust, which it keeps for when it is taken out again. Nothing is adopted in this build.
+    pub black_hole: bool,
+    /// Whether it is trusted, and so Reported: the household's, so the appliance reads it, answers
+    /// its RADIUS requests and puts it in the Infrastructure network. The appliance shows it and
+    /// reports what it can read from it, but never configures it: the owner sets it up by hand.
     pub trusted: bool,
 }
 
 /// What people set for a switch or an access point, as the state document keeps it: everything in
-/// its spec but its kind, which the scan tells.
+/// its spec but its kind, which it tells over SNMP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfrastructureIntent {
     pub name: String,
-    pub group: GroupId,
+    // Documents from before #179 kept an access group, `group`, instead: migration 0011 turned the
+    // Black hole's into this and dropped the rest.
+    #[serde(default)]
+    pub black_hole: bool,
     #[serde(default)]
     pub trusted: bool,
 }
@@ -106,24 +114,32 @@ pub struct InfrastructureIntent {
 impl InfrastructureSpec {
     /// The spec of an item of `kind` whose intent is `intent`.
     pub fn of(kind: InfrastructureKind, intent: InfrastructureIntent) -> InfrastructureSpec {
-        InfrastructureSpec { kind, name: intent.name, group: intent.group, trusted: intent.trusted }
+        InfrastructureSpec { kind, name: intent.name, black_hole: intent.black_hole, trusted: intent.trusted }
     }
 
     /// What people set in it, for the state document.
     pub fn intent(&self) -> InfrastructureIntent {
-        InfrastructureIntent { name: self.name.clone(), group: self.group.clone(), trusted: self.trusted }
+        InfrastructureIntent { name: self.name.clone(), black_hole: self.black_hole, trusted: self.trusted }
     }
 
-    /// What changed from `before` to this spec, as a revision's summary says it. `group` is the name
-    /// of the access group it is in now.
-    pub fn summary_since(&self, before: &InfrastructureSpec, group: &str) -> String {
+    /// What changed from `before` to this spec, as a revision's summary says it. `black_hole` is the
+    /// Black hole's name, which the owner may change.
+    pub fn summary_since(&self, before: &InfrastructureSpec, black_hole: &str) -> String {
         let item = format!("{} \"{}\"", self.kind.word(), before.name);
         let mut done = Vec::new();
         if self.name != before.name {
             done.push(Done::renamed(&item, &self.name));
         }
-        if self.group != before.group {
-            done.push(Done { first: format!("Moved {item} to {group}"), then: format!("moved it to {group}") });
+        if self.black_hole != before.black_hole {
+            done.push(match self.black_hole {
+                true => {
+                    Done { first: format!("Moved {item} to {black_hole}"), then: format!("moved it to {black_hole}") }
+                }
+                false => Done {
+                    first: format!("Took {item} out of {black_hole}"),
+                    then: format!("took it out of {black_hole}"),
+                },
+            });
         }
         if self.trusted != before.trusted {
             done.push(match self.trusted {
@@ -146,27 +162,21 @@ pub struct InfrastructureSpecPatch {
     /// A new name: 1 to 64 characters, without leading or trailing spaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The access group to move it to, by its id: `black_hole` sends it to the Black hole, and
-    /// `untrusted` takes it out again.
+    /// `true` sends it to the Black hole: everything it sends is logged and dropped. `false` takes it
+    /// out again, trusted or not as it was. A switch or an access point is in no access group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>, example = "black_hole")]
-    pub group: Option<GroupId>,
-    /// `true` trusts it, which makes it Reported; refused until the appliance's check of it has
-    /// passed (`POST /infrastructure/{id}/check`). `false` stops trusting it.
+    pub black_hole: Option<bool>,
+    /// `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
+    /// over SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no
+    /// check first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand
+    /// setup. `false` stops trusting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
 }
 
 impl InfrastructureSpecPatch {
-    /// `spec` with this change made, or why it can't be. `groups` are the access groups there are,
-    /// and `checked` says whether the appliance's latest check of it passed: it is trusted only
-    /// then (422 `not_checked`).
-    pub fn apply_to(
-        &self,
-        spec: &InfrastructureSpec,
-        groups: &[GroupId],
-        checked: bool,
-    ) -> Result<InfrastructureSpec, Refusal> {
+    /// `spec` with this change made, or why it can't be.
+    pub fn apply_to(&self, spec: &InfrastructureSpec) -> Result<InfrastructureSpec, Refusal> {
         let mut changed = spec.clone();
         if let Some(name) = &self.name {
             let whose = match spec.kind {
@@ -175,23 +185,10 @@ impl InfrastructureSpecPatch {
             };
             changed.name = checked_name(name, whose)?;
         }
-        if let Some(group) = &self.group {
-            if !groups.contains(group) {
-                return Err(Refusal::invalid("no_such_group", format!("There is no access group {group}.")));
-            }
-            changed.group = group.clone();
+        if let Some(black_hole) = self.black_hole {
+            changed.black_hole = black_hole;
         }
         if let Some(trusted) = self.trusted {
-            if trusted && !spec.trusted && !checked {
-                return Err(Refusal::invalid(
-                    "not_checked",
-                    format!(
-                        "The appliance hasn't read \"{}\" over SNMP yet: set it up by hand and check it first, then \
-                         trust it.",
-                        spec.name
-                    ),
-                ));
-            }
             changed.trusted = trusted;
         }
         Ok(changed)
@@ -207,79 +204,83 @@ mod tests {
         InfrastructureSpec {
             kind: InfrastructureKind::Switch,
             name: "hall-switch".into(),
-            group: GroupId::untrusted(),
+            black_hole: false,
             trusted: false,
         }
     }
 
-    fn patch(name: Option<&str>, group: Option<GroupId>, trusted: Option<bool>) -> InfrastructureSpecPatch {
-        InfrastructureSpecPatch { name: name.map(Into::into), group, trusted }
+    fn patch(name: Option<&str>, black_hole: Option<bool>, trusted: Option<bool>) -> InfrastructureSpecPatch {
+        InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted }
     }
 
     #[test]
     fn a_new_name_is_trimmed_and_an_empty_or_too_long_one_is_refused_in_words_for_its_kind() {
-        let renamed = patch(Some("  Hall switch "), None, None).apply_to(&switch(), &GroupId::built_in(), false);
+        let renamed = patch(Some("  Hall switch "), None, None).apply_to(&switch());
         assert_eq!(renamed.unwrap().name, "Hall switch");
 
         for name in ["", "  ", &"x".repeat(MAX_NAME + 1)] {
-            let refusal = patch(Some(name), None, None).apply_to(&switch(), &GroupId::built_in(), false).unwrap_err();
+            let refusal = patch(Some(name), None, None).apply_to(&switch()).unwrap_err();
             assert_eq!(refusal.code(), "invalid_name");
             assert_eq!(refusal.message(), "A switch's name needs 1 to 64 characters.");
         }
         let access_point = InfrastructureSpec { kind: InfrastructureKind::AccessPoint, ..switch() };
-        let refusal = patch(Some(""), None, None).apply_to(&access_point, &GroupId::built_in(), false).unwrap_err();
+        let refusal = patch(Some(""), None, None).apply_to(&access_point).unwrap_err();
         assert_eq!(refusal.message(), "An access point's name needs 1 to 64 characters.");
     }
 
     #[test]
-    fn it_goes_to_the_black_hole_and_comes_out_of_it_by_its_access_group() {
-        let holed = patch(None, Some(GroupId::black_hole()), None).apply_to(&switch(), &GroupId::built_in(), false);
-        let holed = holed.unwrap();
-        assert_eq!(holed, InfrastructureSpec { group: GroupId::black_hole(), ..switch() });
+    fn it_goes_to_the_black_hole_and_comes_out_of_it_as_trusted_as_it_was() {
+        let trusted = InfrastructureSpec { trusted: true, ..switch() };
 
-        let out = patch(None, Some(GroupId::untrusted()), None).apply_to(&holed, &GroupId::built_in(), false);
-        assert_eq!(out.unwrap(), switch());
+        let holed = patch(None, Some(true), None).apply_to(&trusted).unwrap();
+        assert_eq!(holed, InfrastructureSpec { black_hole: true, ..trusted.clone() });
 
-        let refusal = patch(None, Some(GroupId("garage".into())), None)
-            .apply_to(&switch(), &GroupId::built_in(), false)
-            .unwrap_err();
-        assert_eq!(refusal.code(), "no_such_group");
+        let out = patch(None, Some(false), None).apply_to(&holed);
+        assert_eq!(out.unwrap(), trusted);
     }
 
     #[test]
-    fn it_is_trusted_only_once_its_check_has_passed() {
+    fn a_change_naming_an_access_group_is_refused_since_a_switch_is_in_none() {
+        let refused = serde_json::from_value::<InfrastructureSpecPatch>(serde_json::json!({ "group": "home" }));
+
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn a_document_from_before_keeps_reading_without_the_black_hole() {
+        let intent: InfrastructureIntent =
+            serde_json::from_value(serde_json::json!({ "name": "Hall switch" })).unwrap();
+
+        assert_eq!(intent, InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false });
+    }
+
+    #[test]
+    fn it_is_trusted_with_no_check_first_and_stops_being_trusted_on_request() {
         let trust = patch(None, None, Some(true));
 
-        let refusal = trust.apply_to(&switch(), &GroupId::built_in(), false).unwrap_err();
-        assert_eq!(refusal.code(), "not_checked");
-        assert_eq!(
-            refusal.message(),
-            "The appliance hasn't read \"hall-switch\" over SNMP yet: set it up by hand and check it first, then \
-             trust it."
-        );
-
-        let trusted = trust.apply_to(&switch(), &GroupId::built_in(), true).unwrap();
+        let trusted = trust.apply_to(&switch()).unwrap();
         assert_eq!(trusted, InfrastructureSpec { trusted: true, ..switch() });
-        assert_eq!(trust.apply_to(&trusted, &GroupId::built_in(), false), Ok(trusted.clone()), "trusted already");
-        assert_eq!(patch(None, None, Some(false)).apply_to(&trusted, &GroupId::built_in(), false), Ok(switch()));
+        assert_eq!(trust.apply_to(&trusted), Ok(trusted.clone()), "trusted already");
+        assert_eq!(patch(None, None, Some(false)).apply_to(&trusted), Ok(switch()));
     }
 
     #[test]
     fn a_revision_says_what_was_done_to_which_switch_or_access_point() {
         let item = switch();
         let renamed = InfrastructureSpec { name: "Hall switch".into(), ..item.clone() };
-        let holed = InfrastructureSpec { group: GroupId::black_hole(), ..item.clone() };
+        let holed = InfrastructureSpec { black_hole: true, ..item.clone() };
         let trusted = InfrastructureSpec { trusted: true, ..item.clone() };
         let access_point = InfrastructureSpec { kind: InfrastructureKind::AccessPoint, ..item.clone() };
 
-        assert_eq!(renamed.summary_since(&item, "Untrusted"), "Renamed switch \"hall-switch\" to \"Hall switch\"");
+        assert_eq!(renamed.summary_since(&item, "Black hole"), "Renamed switch \"hall-switch\" to \"Hall switch\"");
         assert_eq!(holed.summary_since(&item, "Black hole"), "Moved switch \"hall-switch\" to Black hole");
-        assert_eq!(trusted.summary_since(&item, "Untrusted"), "Trusted switch \"hall-switch\"");
-        assert_eq!(item.summary_since(&trusted, "Untrusted"), "Stopped trusting switch \"hall-switch\"");
+        assert_eq!(item.summary_since(&holed, "Black hole"), "Took switch \"hall-switch\" out of Black hole");
+        assert_eq!(trusted.summary_since(&item, "Black hole"), "Trusted switch \"hall-switch\"");
+        assert_eq!(item.summary_since(&trusted, "Black hole"), "Stopped trusting switch \"hall-switch\"");
         assert_eq!(
-            InfrastructureSpec { trusted: true, ..renamed.clone() }.summary_since(&item, "Untrusted"),
+            InfrastructureSpec { trusted: true, ..renamed.clone() }.summary_since(&item, "Black hole"),
             "Renamed switch \"hall-switch\" to \"Hall switch\" and trusted it"
         );
-        assert_eq!(access_point.summary_since(&access_point, "Untrusted"), "Named access point \"hall-switch\"");
+        assert_eq!(access_point.summary_since(&access_point, "Black hole"), "Named access point \"hall-switch\"");
     }
 }

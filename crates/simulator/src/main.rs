@@ -132,12 +132,12 @@ enum Command {
         state: UpOrDown,
     },
     /// Something with a fixed address answers SNMP from its own address on the computer's loopback,
-    /// as a switch, an access point or a printer does: a scan finds it. It never asks for an
-    /// address, but it is on the network, so the core hears it online, until it leaves (`leave`). It
-    /// prints what answers as JSON.
+    /// as a switch, an access point or a printer does. It never asks for an address, but it is on
+    /// the network, so the core hears it online at that address, and reads it there, until it
+    /// leaves (`leave`). It prints what answers as JSON.
     Snmp {
         kind: SnmpKind,
-        /// Its address on the computer's loopback, in the core's --scan-range, such as 127.0.3.10.
+        /// Its address on the computer's loopback, such as 127.0.3.10.
         ip_address: String,
         /// Its hardware address, such as 02:00:00:00:00:21.
         hardware_address: String,
@@ -152,9 +152,13 @@ enum Command {
         port: Option<u32>,
         /// The switch or access point it is plugged into instead, by its hardware address (one `snmp`
         /// runs already): --port is then that switch's port, and without --port it is on the access
-        /// point's Wi-Fi.
+        /// point's Wi-Fi, as an extender is.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+        /// On an access point's Wi-Fi, the signal it is heard at, in dBm, which the access point lists
+        /// with its Wi-Fi clients: -50 unless given.
+        #[arg(long, value_name = "DBM", allow_hyphen_values = true)]
+        signal: Option<i32>,
         /// How many Ethernet ports a switch has: 8 unless told.
         #[arg(long)]
         ports: Option<u32>,
@@ -320,7 +324,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let says = Says { contract_version, box_id, live };
             serve(cli.socket, cli.control, says, core_https, snmp_port, since_boot).await
         }
-        Command::Snmp { kind, ip_address, hardware_address, name, model, port, on, ports, uplink, no_lldp } => {
+        Command::Snmp { kind, ip_address, hardware_address, name, model, port, on, signal, ports, uplink, no_lldp } => {
             let kind = match kind {
                 SnmpKind::Switch => wrenway_snmp::Kind::Switch,
                 SnmpKind::AccessPoint => wrenway_snmp::Kind::AccessPoint,
@@ -341,6 +345,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     ports,
                     uplink,
                     Some(!no_lldp),
+                    signal,
                 )
                 .await
                 .map_err(|e| e.to_string())?

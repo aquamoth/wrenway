@@ -11,14 +11,14 @@ use crate::{
     state::{DeviceId, InfrastructureId, InfrastructureKind},
 };
 
-/// A device the HAL has reported, by the leases it got, or that a scan found at a fixed address.
+/// A device the HAL has reported, by the leases it got, or heard at a fixed address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenDevice {
     pub id: DeviceId,
     /// Every hardware address it has used, oldest first.
     pub hardware_addresses: Vec<String>,
-    /// Its latest leased address, or for a device that never asked for one, the address a scan found
-    /// it at.
+    /// Its latest leased address, or for a device that never asked for one, the address it was
+    /// heard it at.
     pub ip_address: Option<String>,
     /// The latest name it gave for itself.
     pub hostname: Option<String>,
@@ -26,26 +26,30 @@ pub struct SeenDevice {
     pub first_seen: jiff::Timestamp,
     /// When the appliance last saw it, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
+    /// How many times it was heard again once someone forgot it (#165): each time, it is a new device
+    /// under the same id, and what was set for it before is a rollback's to bring back
+    /// ([`crate::state::State::forgotten_devices`]). 0 for one never forgotten and heard again.
+    pub generation: u32,
 }
 
-/// A switch or an access point a scan found, by its hardware address.
+/// A switch or an access point found, by its hardware address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenInfrastructure {
     pub id: InfrastructureId,
-    /// What the scan told it is.
+    /// What it answered it is, over SNMP.
     pub kind: InfrastructureKind,
     /// Its hardware address, lowercase.
     pub hardware_address: String,
-    /// Where it was last found: by a scan, or by its latest lease since, for one that asks for an
-    /// address.
+    /// Where it was last found: where it answered over SNMP, or by its latest lease since, for one
+    /// that asks for an address.
     pub ip_address: String,
     /// The latest name it gave for itself (`sysName`).
     pub name: Option<String>,
     /// Its make and model, as it last described itself (`sysDescr`).
     pub model: Option<String>,
-    /// When a scan first found it, by the HAL's clock.
+    /// When it was first found, by the HAL's clock.
     pub first_seen: jiff::Timestamp,
-    /// When a scan last found it, by the HAL's clock.
+    /// When it last answered, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
     /// When it last asked the appliance's RADIUS server, by the HAL's clock: one that has does
     /// RADIUS. `None` while it never has.
@@ -54,6 +58,9 @@ pub struct SeenInfrastructure {
     /// had never asked the appliance's RADIUS server, by the HAL's clock: the evidence that it doesn't
     /// put devices on their group's VLAN (`no_group_vlan`). `None` while none has.
     pub connected_unasked: Option<jiff::Timestamp>,
+    /// How many times it was heard or found again once someone forgot it, as
+    /// [`SeenDevice::generation`] counts a device's.
+    pub generation: u32,
 }
 
 impl SeenDevice {
@@ -106,15 +113,42 @@ pub struct Ports {
 /// hasn't checked since the core started has no entry.
 ///
 /// This is live state, like [`Online`]: what the appliance read just now, kept in memory, never in
-/// the store. A check that passed lets the owner trust the item; once trusted, it stays trusted (that
-/// is in the state document), and after a restart it is simply not checked yet.
+/// the store. A check confirms the hand setup of an item the owner trusted; trust stays (that is in
+/// the state document), and after a restart the item is simply not checked yet.
 pub type Checks = BTreeMap<InfrastructureId, bool>;
 
-/// The latest reading over SNMP of each reported switch and access point that answered, by its id:
-/// its ports, LLDP neighbours and forwarding table ([`crate::readings`]), which the wiring is worked
-/// out from.
+/// What the appliance keeps in memory of the switches and access points' wiring: the latest reading
+/// over SNMP of each one that answered, reported or not trusted yet, by its id: its ports, LLDP
+/// neighbours and forwarding table ([`crate::readings`]), which the wiring is worked out from; and
+/// for each one in the Black hole, the link that last reached it (#180).
 ///
 /// This is live state, like [`Checks`]: what the appliance read lately, kept in memory, never in the
 /// store, and read afresh every few minutes. One that stops answering keeps its last reading for as
-/// long as it is reported, as the box keeps what it heard; one that is no longer reported has none.
-pub type Readings = BTreeMap<InfrastructureId, crate::readings::ItemReading>;
+/// long as it is known, as the box keeps what it heard; one forgotten has none. One in the Black hole
+/// isn't read: it keeps the reading it had when it went in, and the link the wiring last had to it,
+/// so that it and what is behind it stay where they were (#180) when the switch it hangs off stops
+/// telling of it, as when the owner disables the port to it. A core that starts again has neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Readings {
+    /// The latest reading of each, by its id.
+    pub items: BTreeMap<InfrastructureId, crate::readings::ItemReading>,
+    /// The link that last reached each one in the Black hole, by its id.
+    pub held: BTreeMap<InfrastructureId, crate::wiring::Link>,
+}
+
+impl Readings {
+    pub fn new() -> Readings {
+        Readings::default()
+    }
+
+    /// The latest reading of `id`.
+    pub fn get(&self, id: &InfrastructureId) -> Option<&crate::readings::ItemReading> {
+        self.items.get(id)
+    }
+}
+
+impl FromIterator<(InfrastructureId, crate::readings::ItemReading)> for Readings {
+    fn from_iter<T: IntoIterator<Item = (InfrastructureId, crate::readings::ItemReading)>>(iter: T) -> Readings {
+        Readings { items: iter.into_iter().collect(), held: BTreeMap::new() }
+    }
+}

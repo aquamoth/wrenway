@@ -4,6 +4,7 @@ use super::{devices, infrastructure};
 use crate::{
     observations::{SeenDevice, SeenInfrastructure},
     state::{GroupId, State},
+    wiring::Wiring,
 };
 
 /// The reachability area: every built-in group that routes (all but the Black hole), with its rules
@@ -19,13 +20,32 @@ use crate::{
 /// black-holed and nothing is paused, and a hardware address the core hasn't heard of yet gets the
 /// setup group's rules (`default_group`).
 ///
-/// **From Activate on** there is no setup group, and each device, switch and access point is in its
-/// access group: the one someone placed it in, or Untrusted, which an address the core hasn't heard
-/// of yet gets too. One in the Black hole, or in a group that doesn't exist, is black-holed. One in
-/// a group that routes is paused while it is paused on its own (devices only) or its group is: it
-/// stays in its group and is listed in `paused` too. A black-holed one is only black-holed, since
-/// it reaches nothing anyway.
-pub fn reachability(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInfrastructure]) -> Reachability {
+/// **From Activate on** there is no setup group, and each device is in its access group: the one
+/// someone placed it in, or Untrusted, which an address the core hasn't heard of yet gets too. One in
+/// the Black hole, or in a group that doesn't exist, is black-holed. One in a group that routes is
+/// paused while it is paused on its own or its group is: it stays in its group and is listed in
+/// `paused` too. A black-holed one is only black-holed, since it reaches nothing anyway.
+///
+/// **A switch or an access point** is in no access group (#179, see `infrastructure::placed_in`):
+/// one nobody trusted yet has Untrusted's rules for its own traffic from Activate on (and is paused
+/// with it), one in the Black hole is black-holed, and one trusted is in the **Infrastructure
+/// network** ([`GroupId::infrastructure`]), before Activate too, where it reaches the appliance
+/// (DHCP, DNS, RADIUS, and the appliance reads it over SNMP) and, from Activate on, the internet, but
+/// no device, nor the management. Every access group with management access reaches it, so the
+/// owner can open its own settings page; the setup and recovery groups, which reach nothing, don't.
+/// It is listed even with nobody in it, and is never paused.
+///
+/// **What a switch or an access point in the Black hole cuts off** (`wiring`'s [`crate::wiring::CutOff`],
+/// #180) is black-holed too, from Activate on: every hardware address behind it, in no group and not
+/// paused, though each device keeps its own group, which it is back in once the switch is out of the
+/// Black hole, or it turns up on another port; and the box's ports such a one is on carry nothing
+/// (`black_hole_ports`).
+pub fn reachability(
+    state: &State,
+    seen: &[SeenDevice],
+    infrastructure: &[SeenInfrastructure],
+    wiring: &Wiring,
+) -> Reachability {
     let (seen, infrastructure) =
         (super::known_devices(state, seen), super::known_infrastructure(state, infrastructure));
     let (seen, infrastructure) = (seen.as_ref(), infrastructure.as_ref());
@@ -45,6 +65,10 @@ pub fn reachability(state: &State, seen: &[SeenDevice], infrastructure: &[SeenIn
             })
         })
         .collect();
+    for group in groups.iter_mut().filter(|g| g.management) {
+        group.reaches.push(GroupId::infrastructure().0);
+    }
+    groups.push(infrastructure_network(state));
     if !state.activated {
         groups.push(setup_group());
     }
@@ -76,8 +100,21 @@ pub fn reachability(state: &State, seen: &[SeenDevice], infrastructure: &[SeenIn
         members.sort();
         members.dedup();
     }
+    let mut black_hole_ports = Vec::new();
+    if state.activated {
+        let cut = |address: &String| wiring.cut_off.addresses.contains(&address.to_ascii_lowercase());
+        for members in groups.iter_mut().map(|g| &mut g.devices).chain([&mut paused]) {
+            black_hole.extend(members.iter().filter(|a| cut(a)).cloned());
+            members.retain(|a| !cut(a));
+        }
+        let listed: std::collections::BTreeSet<String> = black_hole.iter().map(|a| a.to_ascii_lowercase()).collect();
+        black_hole.extend(wiring.cut_off.addresses.iter().filter(|a| !listed.contains(*a)).cloned());
+        black_hole.sort();
+        black_hole.dedup();
+        black_hole_ports = wiring.cut_off.ports.clone();
+    }
     let default_group = if state.activated { GroupId::untrusted() } else { GroupId::setup() };
-    Reachability { groups, default_group: default_group.0, black_hole, paused }
+    Reachability { groups, default_group: default_group.0, black_hole, black_hole_ports, paused }
 }
 
 /// The reachability area with `admitted`, the hardware address the recovery admits now
@@ -111,6 +148,19 @@ pub fn admitting(mut reach: Reachability, state: &State, admitted: Option<&str>)
     reach
 }
 
+/// The Infrastructure network's rules: the internet from Activate on, no management, reaching no
+/// group, itself included.
+fn infrastructure_network(state: &State) -> AccessGroup {
+    AccessGroup {
+        id: GroupId::infrastructure().0,
+        devices: vec![],
+        reaches: vec![],
+        internet: state.activated,
+        management: false,
+        captive: false,
+    }
+}
+
 /// The setup group's rules: captive, with management access, no internet, reaching no group.
 fn setup_group() -> AccessGroup {
     AccessGroup {
@@ -138,6 +188,7 @@ mod tests {
             hostname: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
@@ -152,19 +203,35 @@ mod tests {
         }
     }
 
-    /// The built-in groups that route, with these devices in each: every group from Activate on.
-    fn groups(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
+    /// The built-in groups that route, with these devices in each: Home, with management access,
+    /// reaches the Infrastructure network too.
+    fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
         vec![
-            group("home", home, &["home"], true),
+            group("home", home, &["home", "infrastructure"], true),
             group("visitors", visitors, &[], false),
             group("untrusted", untrusted, &[], false),
         ]
     }
 
+    /// The Infrastructure network with these switches and access points, with the internet or not.
+    fn infrastructure_network(items: &[&str], internet: bool) -> AccessGroup {
+        AccessGroup { internet, ..group("infrastructure", items, &[], false) }
+    }
+
+    /// Every group from Activate on: the built-in groups that route, with these devices in each,
+    /// and the Infrastructure network, empty.
+    fn groups(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
+        let mut all = routed(home, visitors, untrusted);
+        all.push(infrastructure_network(&[], true));
+        all
+    }
+
     /// Every group before Activate: the built-in groups that route, with only Home holding anyone
-    /// (the device driving setup), and then the setup group with these devices.
+    /// (the device driving setup), the Infrastructure network, empty and with no internet, and then
+    /// the setup group with these devices.
     fn before_activate(home: &[&str], setup: &[&str]) -> Vec<AccessGroup> {
-        let mut all = groups(home, &[], &[]);
+        let mut all = routed(home, &[], &[]);
+        all.push(infrastructure_network(&[], false));
         all.push(AccessGroup {
             id: "setup".into(),
             devices: setup.iter().map(|d| d.to_string()).collect(),
@@ -199,11 +266,12 @@ mod tests {
     #[test]
     fn before_activate_the_setup_group_is_captive_with_management_and_no_internet_and_reaches_no_group() {
         assert_eq!(
-            reachability(&State::default(), &[], &[]),
+            reachability(&State::default(), &[], &[], &Wiring::default()),
             Reachability {
                 groups: before_activate(&[], &[]),
                 default_group: "setup".into(),
                 black_hole: vec![],
+                black_hole_ports: vec![],
                 paused: vec![],
             }
         );
@@ -211,14 +279,17 @@ mod tests {
 
     #[test]
     fn before_activate_an_address_in_no_list_gets_the_setup_groups_rules() {
-        assert_eq!(reachability(&driven_by("1"), &[seen("1", &["02:00:00:00:00:01"])], &[]).default_group, "setup");
+        assert_eq!(
+            reachability(&driven_by("1"), &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default()).default_group,
+            "setup"
+        );
     }
 
     #[test]
     fn before_the_admin_password_is_saved_the_device_driving_setup_is_in_the_setup_group_like_every_other() {
         let state = State { driving_setup: Some(DeviceId("1".into())), ..State::default() };
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[]);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
 
         assert_eq!(reach.groups, before_activate(&[], &["02:00:00:00:00:01"]));
     }
@@ -238,7 +309,7 @@ mod tests {
         ];
 
         assert_eq!(
-            reachability(&state, &devices, &[]),
+            reachability(&state, &devices, &[], &Wiring::default()),
             Reachability {
                 groups: before_activate(
                     &[],
@@ -252,6 +323,7 @@ mod tests {
                 ),
                 default_group: "setup".into(),
                 black_hole: vec![],
+                black_hole_ports: vec![],
                 paused: vec![],
             }
         );
@@ -265,11 +337,12 @@ mod tests {
         let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:03", "02:00:00:00:00:02"])];
 
         assert_eq!(
-            reachability(&state, &devices, &[]),
+            reachability(&state, &devices, &[], &Wiring::default()),
             Reachability {
                 groups: before_activate(&["02:00:00:00:00:02", "02:00:00:00:00:03"], &["02:00:00:00:00:01"]),
                 default_group: "setup".into(),
                 black_hole: vec![],
+                black_hole_ports: vec![],
                 paused: vec![],
             }
         );
@@ -282,7 +355,7 @@ mod tests {
         pause_device(&mut state, "1", true);
         pause_group(&mut state, GroupId::home(), true);
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[]);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
 
         assert_eq!(reach.groups[0].devices, ["02:00:00:00:00:01"]);
         assert_eq!(reach.paused, Vec::<String>::new());
@@ -295,7 +368,7 @@ mod tests {
         pause_device(&mut state, "1", true);
         pause_group(&mut state, GroupId::home(), true);
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[]);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
 
         assert_eq!((reach.groups, reach.paused), (before_activate(&[], &["02:00:00:00:00:01"]), vec![]));
     }
@@ -307,11 +380,12 @@ mod tests {
         let state = State { activated: true, ..State::default() };
 
         assert_eq!(
-            reachability(&state, &[], &[]),
+            reachability(&state, &[], &[], &Wiring::default()),
             Reachability {
                 groups: groups(&[], &[], &[]),
                 default_group: "untrusted".into(),
                 black_hole: vec![],
+                black_hole_ports: vec![],
                 paused: vec![],
             }
         );
@@ -332,7 +406,7 @@ mod tests {
         ];
 
         assert_eq!(
-            reachability(&state, &devices, &[]),
+            reachability(&state, &devices, &[], &Wiring::default()),
             Reachability {
                 groups: groups(
                     &["02:00:00:00:00:11", "02:00:00:00:00:12"],
@@ -341,6 +415,7 @@ mod tests {
                 ),
                 default_group: "untrusted".into(),
                 black_hole: strings(&["02:00:00:00:00:31"]),
+                black_hole_ports: vec![],
                 paused: vec![],
             }
         );
@@ -351,24 +426,25 @@ mod tests {
         let mut state = State { activated: true, ..State::default() };
         placed(&mut state, "1", GroupId("gone".into()));
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[]);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
 
         assert_eq!(reach.black_hole, strings(&["02:00:00:00:00:01"]));
         assert_eq!(reach.groups, groups(&[], &[], &[]));
     }
 
     #[test]
-    fn home_with_its_management_access_turned_off_reaches_everything_else_it_did() {
+    fn home_with_its_management_access_turned_off_reaches_everything_else_it_did_but_the_infrastructure_network() {
         let mut state = State { activated: true, ..State::default() };
         placed(&mut state, "1", GroupId::home());
         state
             .groups
             .insert(GroupId::home(), GroupSpec { management: false, ..GroupId::home().default_spec().unwrap() });
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[]);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
 
         let mut expected = groups(&["02:00:00:00:00:01"], &[], &[]);
         expected[0].management = false;
+        expected[0].reaches = strings(&["home"]);
         assert_eq!(reach.groups, expected);
     }
 
@@ -404,7 +480,7 @@ mod tests {
 
         pause_group(&mut state, GroupId::home(), true);
 
-        let reach = reachability(&state, &devices, &[]);
+        let reach = reachability(&state, &devices, &[], &Wiring::default());
         assert_eq!(
             reach.groups,
             groups(&["02:00:00:00:00:11", "02:00:00:00:00:12", "02:00:00:00:00:21"], &["02:00:00:00:00:31"], &[])
@@ -418,11 +494,11 @@ mod tests {
 
         pause_device(&mut state, "1", true);
 
-        let reach = reachability(&state, &devices, &[]);
+        let reach = reachability(&state, &devices, &[], &Wiring::default());
         assert_eq!(reach.paused, strings(&["02:00:00:00:00:11", "02:00:00:00:00:12"]));
         assert_eq!(
             reach.groups,
-            reachability(&activated_with_home_and_visitors().0, &devices, &[]).groups,
+            reachability(&activated_with_home_and_visitors().0, &devices, &[], &Wiring::default()).groups,
             "its group is untouched"
         );
     }
@@ -430,15 +506,15 @@ mod tests {
     #[test]
     fn resuming_restores_the_earlier_reachability() {
         let (mut state, devices) = activated_with_home_and_visitors();
-        let before = reachability(&state, &devices, &[]);
+        let before = reachability(&state, &devices, &[], &Wiring::default());
         pause_group(&mut state, GroupId::visitors(), true);
         pause_device(&mut state, "2", true);
-        assert_ne!(reachability(&state, &devices, &[]), before);
+        assert_ne!(reachability(&state, &devices, &[], &Wiring::default()), before);
 
         pause_group(&mut state, GroupId::visitors(), false);
         pause_device(&mut state, "2", false);
 
-        assert_eq!(reachability(&state, &devices, &[]), before);
+        assert_eq!(reachability(&state, &devices, &[], &Wiring::default()), before);
     }
 
     #[test]
@@ -449,7 +525,7 @@ mod tests {
         pause_group(&mut state, GroupId::home(), true);
         pause_group(&mut state, GroupId::home(), false);
 
-        assert_eq!(reachability(&state, &devices, &[]).paused, strings(&["02:00:00:00:00:21"]));
+        assert_eq!(reachability(&state, &devices, &[], &Wiring::default()).paused, strings(&["02:00:00:00:00:21"]));
     }
 
     #[test]
@@ -457,7 +533,7 @@ mod tests {
         let mut state = State { activated: true, ..State::default() };
         pause_group(&mut state, GroupId::untrusted(), true);
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[]);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
 
         assert_eq!(reach.groups, groups(&[], &[], &["02:00:00:00:00:01"]));
         assert_eq!(reach.paused, strings(&["02:00:00:00:00:01"]));
@@ -470,7 +546,7 @@ mod tests {
         pause_device(&mut state, "1", true);
         pause_group(&mut state, GroupId::black_hole(), true);
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[]);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &[], &Wiring::default());
 
         assert_eq!((reach.black_hole, reach.paused), (strings(&["02:00:00:00:00:01"]), vec![]));
     }
@@ -489,69 +565,87 @@ mod tests {
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            generation: 0,
         }
     }
 
-    fn switch_in(state: &mut State, id: &str, group: GroupId) {
-        let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), group, trusted: false };
+    /// Sets switch `id` as trusted or not, in the Black hole or not.
+    fn switch_set(state: &mut State, id: &str, trusted: bool, black_hole: bool) {
+        let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), black_hole, trusted };
         state.infrastructure.insert(crate::state::InfrastructureId(id.into()), intent);
     }
 
+    /// Switch 1, nobody touched; 2, trusted; 3, in the Black hole; 4, trusted, in the Black hole.
+    fn four_switches(state: &mut State) -> [SeenInfrastructure; 4] {
+        switch_set(state, "2", true, false);
+        switch_set(state, "3", false, true);
+        switch_set(state, "4", true, true);
+        ["1", "2", "3", "4"].map(|n| switch(n, &format!("02:00:00:00:00:2{n}")))
+    }
+
     #[test]
-    fn before_activate_every_switch_and_access_point_is_in_the_setup_group_whatever_its_group() {
+    fn before_activate_a_trusted_switch_is_in_the_infrastructure_network_with_no_internet_and_every_other_in_setup() {
         let mut state = State::default();
-        switch_in(&mut state, "2", GroupId::home());
-        switch_in(&mut state, "3", GroupId::black_hole());
-        // Item 1 is one nobody touched: in Untrusted.
-        let switches =
-            [switch("1", "02:00:00:00:00:21"), switch("2", "02:00:00:00:00:22"), switch("3", "02:00:00:00:00:23")];
+        let switches = four_switches(&mut state);
 
-        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &switches);
+        let reach = reachability(&state, &[seen("1", &["02:00:00:00:00:01"])], &switches, &Wiring::default());
 
-        assert_eq!(
-            reach.groups,
-            before_activate(&[], &["02:00:00:00:00:01", "02:00:00:00:00:21", "02:00:00:00:00:22", "02:00:00:00:00:23"])
-        );
+        let mut expected = routed(&[], &[], &[]);
+        expected.push(infrastructure_network(&["02:00:00:00:00:22"], false));
+        expected.push(before_activate(&[], &[]).pop().unwrap());
+        expected.last_mut().unwrap().devices =
+            strings(&["02:00:00:00:00:01", "02:00:00:00:00:21", "02:00:00:00:00:23", "02:00:00:00:00:24"]);
+        assert_eq!(reach.groups, expected);
         assert_eq!(reach.black_hole, Vec::<String>::new());
     }
 
     #[test]
-    fn after_activate_a_switch_or_access_point_is_in_its_own_access_group() {
+    fn after_activate_a_trusted_switch_is_in_the_infrastructure_network_one_not_trusted_yet_in_untrusted() {
         let mut state = State { activated: true, ..State::default() };
-        switch_in(&mut state, "2", GroupId::home());
-        // Item 1 is one nobody touched: in Untrusted.
-        let switches = [switch("1", "02:00:00:00:00:21"), switch("2", "02:00:00:00:00:22")];
+        let switches = four_switches(&mut state);
 
-        assert_eq!(
-            reachability(&state, &[], &switches).groups,
-            groups(&["02:00:00:00:00:22"], &[], &["02:00:00:00:00:21"])
-        );
+        let reach = reachability(&state, &[], &switches, &Wiring::default());
+
+        let mut expected = routed(&[], &[], &["02:00:00:00:00:21"]);
+        expected.push(infrastructure_network(&["02:00:00:00:00:22"], true));
+        assert_eq!(reach.groups, expected);
+        assert_eq!(reach.black_hole, strings(&["02:00:00:00:00:23", "02:00:00:00:00:24"]), "trusted or not");
     }
 
     #[test]
-    fn after_activate_a_switch_or_access_point_in_the_black_hole_is_black_holed() {
-        let mut state = State { activated: true, ..State::default() };
-        switch_in(&mut state, "1", GroupId::black_hole());
-        switch_in(&mut state, "2", GroupId("gone".into()));
-        let switches = [switch("1", "02:00:00:00:00:21"), switch("2", "02:00:00:00:00:22")];
+    fn the_infrastructure_network_reaches_the_internet_and_no_device_and_only_groups_with_management_reach_it() {
+        let state = State { activated: true, ..State::default() };
 
-        let reach = reachability(&state, &[], &switches);
+        let reach = reachability(&state, &[], &[], &Wiring::default());
 
-        assert_eq!(reach.groups, groups(&[], &[], &[]));
-        assert_eq!(reach.black_hole, strings(&["02:00:00:00:00:21", "02:00:00:00:00:22"]));
+        let infrastructure = reach.groups.iter().find(|g| g.id == "infrastructure").unwrap();
+        assert_eq!((infrastructure.internet, infrastructure.management, infrastructure.captive), (true, false, false));
+        assert_eq!(infrastructure.reaches, Vec::<String>::new());
+        let reaching: Vec<&str> = reach
+            .groups
+            .iter()
+            .filter(|g| g.reaches.iter().any(|r| r == "infrastructure"))
+            .map(|g| g.id.as_str())
+            .collect();
+        assert_eq!(reaching, ["home"]);
     }
 
     #[test]
-    fn from_activate_a_switch_or_access_point_is_paused_while_its_group_is() {
+    fn from_activate_a_switch_nobody_trusted_yet_is_paused_while_untrusted_is_and_a_trusted_one_never() {
         let mut state = State::default();
         pause_group(&mut state, GroupId::untrusted(), true);
-        let switches = [switch("1", "02:00:00:00:00:21")];
-        assert_eq!(reachability(&state, &[], &switches).paused, Vec::<String>::new(), "before Activate");
+        switch_set(&mut state, "2", true, false);
+        let switches = [switch("1", "02:00:00:00:00:21"), switch("2", "02:00:00:00:00:22")];
+        assert_eq!(
+            reachability(&state, &[], &switches, &Wiring::default()).paused,
+            Vec::<String>::new(),
+            "before Activate"
+        );
 
         state.activated = true;
 
-        let reach = reachability(&state, &[], &switches);
-        assert_eq!(reach.groups, groups(&[], &[], &["02:00:00:00:00:21"]));
+        let reach = reachability(&state, &[], &switches, &Wiring::default());
+        assert_eq!(reach.groups[2].devices, strings(&["02:00:00:00:00:21"]));
         assert_eq!(reach.paused, strings(&["02:00:00:00:00:21"]));
     }
 
@@ -576,7 +670,7 @@ mod tests {
         placed(&mut state, "2", GroupId::visitors());
         state.devices.get_mut(&DeviceId("2".into())).unwrap().paused = true;
         let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"])];
-        let reach = || reachability(&state, &devices, &[]);
+        let reach = || reachability(&state, &devices, &[], &Wiring::default());
 
         let black_holed = admitting(reach(), &state, Some("02:00:00:00:00:01"));
         let paused = admitting(reach(), &state, Some("02:00:00:00:00:02"));
@@ -600,11 +694,61 @@ mod tests {
         let mut state = State { activated: true, ..State::default() };
         placed(&mut state, "1", GroupId::home());
         let devices = [seen("1", &["02:00:00:00:00:01"])];
-        let reach = reachability(&state, &devices, &[]);
+        let reach = reachability(&state, &devices, &[], &Wiring::default());
         assert_eq!(admitting(reach.clone(), &state, Some("02:00:00:00:00:01")), reach);
 
         let before = driven_by("2");
-        let reach = reachability(&before, &devices, &[]);
+        let reach = reachability(&before, &devices, &[], &Wiring::default());
         assert_eq!(admitting(reach.clone(), &before, Some("02:00:00:00:00:01")), reach, "the setup group has it");
+    }
+
+    // ---- what a switch or an access point in the Black hole cuts off (#180) ----
+
+    /// A wiring whose Black hole cuts off `addresses`, and the box's `ports`.
+    fn cutting(addresses: &[&str], ports: &[u32]) -> Wiring {
+        let cut_off = crate::wiring::CutOff {
+            ports: ports.to_vec(),
+            addresses: addresses.iter().map(|a| a.to_string()).collect(),
+            ..Default::default()
+        };
+        Wiring { cut_off, ..Wiring::default() }
+    }
+
+    #[test]
+    fn what_the_black_hole_cuts_off_is_black_holed_in_no_group_and_its_box_ports_carry_nothing() {
+        let (mut state, devices) = activated_with_home_and_visitors();
+        pause_group(&mut state, GroupId::visitors(), true);
+        // The laptop's older address, the visitor's, and one the core never heard of.
+        let wiring = cutting(&["02:00:00:00:00:12", "02:00:00:00:00:31", "02:00:00:00:00:77"], &[3]);
+
+        let reach = reachability(&state, &devices, &[], &wiring);
+
+        assert_eq!(reach.groups, groups(&["02:00:00:00:00:11", "02:00:00:00:00:21"], &[], &[]));
+        assert_eq!(reach.black_hole, strings(&["02:00:00:00:00:12", "02:00:00:00:00:31", "02:00:00:00:00:77"]));
+        assert_eq!(reach.paused, Vec::<String>::new(), "a black-holed one is only black-holed");
+        assert_eq!(reach.black_hole_ports, [3]);
+        assert_eq!(devices::spec(&state, &devices[2]).group, GroupId::visitors(), "it keeps its own group");
+    }
+
+    #[test]
+    fn once_nothing_cuts_them_off_they_are_back_in_their_groups() {
+        let (state, devices) = activated_with_home_and_visitors();
+        let before = reachability(&state, &devices, &[], &Wiring::default());
+
+        let cut = reachability(&state, &devices, &[], &cutting(&["02:00:00:00:00:31"], &[3]));
+        let back = reachability(&state, &devices, &[], &Wiring::default());
+
+        assert_ne!(cut, before);
+        assert_eq!(back, before);
+    }
+
+    #[test]
+    fn before_activate_the_black_hole_cuts_nothing_off() {
+        let state = driven_by("1");
+        let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"])];
+
+        let reach = reachability(&state, &devices, &[], &cutting(&["02:00:00:00:00:02"], &[3]));
+
+        assert_eq!(reach, reachability(&state, &devices, &[], &Wiring::default()));
     }
 }

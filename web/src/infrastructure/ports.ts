@@ -1,0 +1,88 @@
+// What is on each port of a hub, for its sheet's port panel (#172, as the #161 prototype settled):
+// plain logic, no drawing. The router's sheet has the panel, and so has a switch's or an access
+// point's with more than one port for a cable; an access point's radio is no port of the panel.
+//
+// On each port: the Internet (the router's WAN), the item at the other end of its link (at that end's
+// port, where the router can tell it), the one device alone on it, or nothing (free). An inferred
+// switch is named as the map names it, by how many devices are behind it. Links are only what the
+// router worked out (#160). What the web UI hides (devices/shown.ts) is on no port: a device in
+// Untrusted while it is offline. The map's filters don't count here: a port whose device the map
+// leaves out is still in use.
+//
+// The panel opens on the port of the link toward the router (the router's on the Internet), else on
+// the first port in use, so the line under it always says something and nothing moves. An anomaly the
+// owner hasn't accepted is on the port it is on, and on the link toward the router's port the far
+// end's too: its own cable's, as the sheet shows it.
+import type { Anomaly, Device, Infrastructure, Schemas } from '../api/client'
+import { isShown } from '../devices/shown'
+import { plural } from '../ui/plural'
+
+/** What the sheet reads live, to say what is on each port. */
+export type Live = { infrastructure: Infrastructure[]; links: Schemas['Link'][]; devices: Device[]; anomalies: Anomaly[] }
+
+/** What is at the other end of a port. */
+export type Far =
+  | { kind: 'internet' }
+  /** An item of infrastructure, the router included, at its port where the router can tell it. */
+  | { kind: 'item'; id: string; name: string; port?: number }
+  | { kind: 'device'; id: string; name: string }
+  /** Several devices on one port, where the router has no inferred switch for them. */
+  | { kind: 'devices'; count: number }
+
+export type PortView = {
+  port: number
+  wan: boolean
+  /** What is on it; none while it is free. */
+  far?: Far
+  /** The speed it runs at, in Mbit/s, where the router can tell. */
+  speed?: number
+  /** Whether its link leads toward the router. */
+  up: boolean
+  /** Why, of an anomaly on it that the owner hasn't accepted. */
+  anomaly?: string
+}
+
+/** Whether an item's sheet has a port panel: the router's, and a switch's or an access point's with more than one port for a cable. */
+export function hasPanel(item: Infrastructure): boolean {
+  if (item.spec.kind === 'inferred_switch') return false
+  return item.spec.kind === 'appliance' ? item.status.ports.some((p) => !p.wifi) : item.status.ports.filter((p) => !p.wifi).length > 1
+}
+
+/** Every port of a hub for a cable, in the order it lists them, and what is on each. */
+export function portsOf(item: Infrastructure, live: Live): PortView[] {
+  const shown = live.devices.filter(isShown)
+  const on = (id: string) => shown.filter((d) => d.status.attachment_point?.item === id)
+  const named = (id: string): string => {
+    const other = live.infrastructure.find((i) => i.id === id)
+    if (other?.spec.kind === 'inferred_switch') return plural(on(id).length, 'device')
+    return other?.spec.name ?? id
+  }
+  return item.status.ports
+    .filter((p) => !p.wifi)
+    .map(({ port, wan, speed_mbps }) => {
+      const view: PortView = { port, wan, up: false }
+      const link = live.links.find(({ status: { ends } }) => ends.some((e) => e.item === item.id && e.port === port))
+      const here = on(item.id).filter((d) => d.status.attachment_point?.port === port)
+      if (wan) view.far = { kind: 'internet' }
+      else if (link) {
+        const [near, far] = link.status.ends
+        const other = near.item === item.id && near.port === port ? far : near
+        view.up = other === near
+        view.far = { kind: 'item', id: other.item, name: named(other.item), ...(other.port != null && { port: other.port }) }
+      } else if (here.length === 1) view.far = { kind: 'device', id: here[0].id, name: here[0].spec.name }
+      else if (here.length > 1) view.far = { kind: 'devices', count: here.length }
+      const alone = !wan && !link && here.length === 1 ? here[0] : undefined
+      const speed = speed_mbps ?? link?.status.speed_mbps ?? alone?.status.link_speed_mbps
+      if (speed) view.speed = speed
+      // Its own port's, and on its link toward the router the far end's too: its own cable's, as its sheet shows it.
+      const ends = [{ item: item.id, port }, ...(view.up ? [link!.status.ends[0]] : [])]
+      const anomaly = live.anomalies.find(({ spec, status: { on } }) => !spec.accepted && on.port != null && ends.some((e) => e.item === on.item && e.port === on.port))
+      if (anomaly) view.anomaly = anomaly.status.why
+      return view
+    })
+}
+
+/** The port a hub's panel opens on: its link's toward the router, the Internet's, the first in use, or the first. */
+export function firstPort(ports: PortView[]): number | undefined {
+  return (ports.find((p) => p.up) ?? ports.find((p) => p.wan) ?? ports.find((p) => p.far) ?? ports[0])?.port
+}

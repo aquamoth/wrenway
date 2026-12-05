@@ -2,13 +2,15 @@ use serde::Serialize;
 
 pub use crate::state::ItemPort;
 
-/// A link: a cable between two ports, each on an item of infrastructure, the appliance included.
-/// The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
-/// what its reported switches tell it over SNMP; nobody sets or confirms one (#160).
+/// A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
+/// an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by
+/// itself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and
+/// access points tell it over SNMP; nobody sets or confirms one (#160).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Link {
     /// The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
-    /// one link at most. It stays while the link does.
+    /// one link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`
+    /// (`3:wifi:4`). It stays while the link does.
     #[schema(example = "appliance:3")]
     pub id: String,
     pub status: LinkStatus,
@@ -29,6 +31,10 @@ pub struct LinkStatus {
     /// port, where its NIC hears what the far end advertises; a switch doesn't over SNMP): what the
     /// cable could run at.
     pub both_can_mbps: Option<u32>,
+    /// Over Wi-Fi (source `wifi_client`), the signal the nearer access point hears the farther at, in
+    /// dBm; null on a cable.
+    #[schema(example = -67)]
+    pub signal_dbm: Option<i32>,
 }
 
 /// Where the appliance worked a link out from.
@@ -47,6 +53,9 @@ pub enum LinkSource {
     /// A reported switch learned the other on one of its ports, away from the appliance, in its
     /// forwarding table.
     ForwardingTable,
+    /// A reported access point lists the other among its Wi-Fi clients: the other joined its Wi-Fi as
+    /// an extender, with no cable, and no port at either end.
+    WifiClient,
 }
 
 /// How strongly a device's attachment point keeps its access group's devices apart from other

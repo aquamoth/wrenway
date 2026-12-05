@@ -344,34 +344,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List the switches and access points, in the order a scan first found them. */
+        /** List the switches and access points, in the order the appliance first found them. */
         get: operations["list_infrastructure"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/infrastructure/scan": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Scan the network for switches and access points, and for devices with a fixed address that never
-         *     ask for one. The appliance reads every address of its range over SNMP (v2c, community `public`).
-         * @description A scan is a job: this answers it at once, and the scan runs on. Follow it on the `jobs` topic of
-         *     the live updates, as it goes and until it is done; what it finds arrives on the `infrastructure`
-         *     and `devices` topics as it is found. While a scan runs, this answers that one instead of starting
-         *     another.
-         */
-        post: operations["scan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -418,10 +394,12 @@ export interface paths {
         put?: never;
         /**
          * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-         *     community `public`) at its address (where a scan found it, or its latest lease since), and it
-         *     passes when it answers as the same switch or access point. It takes a second or two at most, so it
-         *     answers when it is done, with the item and how the check went in `status.check`; live subscribers
-         *     hear it too. Once a check has passed, it can be trusted.
+         *     community `public`) at its address (where it was last heard, or its latest lease since), and it
+         *     passes when it answers as the same switch or access point. It takes a second or two at most, so
+         *     it answers when it is done, with the item and how the check went in `status.check`; live
+         *     subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
+         *     and then the check confirms it. Every switch and access point is read again at once
+         *     too, so the wiring follows what changed on it.
          */
         post: operations["check"];
         delete?: never;
@@ -1070,7 +1048,7 @@ export interface components {
          *     it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
          * @enum {string}
          */
-        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings";
+        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link";
         /** @description Every anomaly the appliance worked out. */
         AnomalyList: {
             items: components["schemas"]["Anomaly"][];
@@ -1319,7 +1297,7 @@ export interface components {
         } | {
             /**
              * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
-             *     switch or an access point a scan found, or an inferred switch the appliance works out from what it
+             *     switch or an access point found, or an inferred switch the appliance works out from what it
              *     hears on its ports.
              */
             item: {
@@ -1340,8 +1318,8 @@ export interface components {
             kind: "snapshot";
         } | {
             /**
-             * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
-             *     with the job, and followed on the `jobs` topic until it is done.
+             * @description A long action the appliance runs, such as an install: started with one request that answers
+             *     `202` with the job, and followed on the `jobs` topic until it is done.
              *
              *     It has no `spec`: nobody sets a job, the appliance runs it.
              */
@@ -1357,7 +1335,8 @@ export interface components {
             items: {
                 /**
                  * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
-                 *     one link at most. It stays while the link does.
+                 *     one link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`
+                 *     (`3:wifi:4`). It stays while the link does.
                  * @example appliance:3
                  */
                 id: string;
@@ -1367,14 +1346,16 @@ export interface components {
             kind: "snapshot";
         } | {
             /**
-             * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
-             *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
-             *     what its reported switches tell it over SNMP; nobody sets or confirms one (#160).
+             * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
+             *     an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by
+             *     itself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and
+             *     access points tell it over SNMP; nobody sets or confirms one (#160).
              */
             item: {
                 /**
                  * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
-                 *     one link at most. It stays while the link does.
+                 *     one link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`
+                 *     (`3:wifi:4`). It stays while the link does.
                  * @example appliance:3
                  */
                 id: string;
@@ -1837,6 +1818,8 @@ export interface components {
          *     empty while they aren't known.
          */
         HandSetup: {
+            /** @description The ports to disable: a switch or an access point in the Black hole is behind (#180). */
+            disabled: number[];
             /**
              * Format: int32
              * @description The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be
@@ -1844,6 +1827,25 @@ export interface components {
              * @example 3799
              */
             disconnect_port: number;
+            /**
+             * @description Whether it is an extender (#174): an access point that joins the network's Wi-Fi in extender
+             *     mode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in
+             *     place of a trunk port.
+             */
+            extender: boolean;
+            /**
+             * @description The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
+             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+             * @example 192.168.61.0/24
+             */
+            infrastructure_subnet?: string | null;
+            /**
+             * Format: int32
+             * @description The Infrastructure network's VLAN, which its management address goes on: the network of the
+             *     switches and access points the owner trusted. Null until the appliance has picked it.
+             * @example 99
+             */
+            infrastructure_vlan?: number | null;
             /**
              * @description The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
              *     them takes a VLAN per client from RADIUS.
@@ -1861,21 +1863,24 @@ export interface components {
              */
             radius_secret?: string | null;
             /**
-             * @description The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its
-             *     LAN subnet.
-             * @example 192.168.77.1
+             * @description The appliance's RADIUS server: its address in the Infrastructure network, or on the LAN while
+             *     that isn't picked yet. Null until the appliance has picked its LAN subnet.
+             * @example 192.168.61.1
              */
             radius_server?: string | null;
             /** @description The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged. */
             trunks: number[];
             /** @description The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind. */
             untagged: number[];
-            /** @description The group VLANs a trunk carries tagged, every access group's. */
+            /**
+             * @description The VLANs a trunk carries tagged: every access group's group VLAN and the Infrastructure
+             *     network's (`infrastructure_vlan`).
+             */
             vlans: number[];
         };
         /**
          * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
-         *     switch or an access point a scan found, or an inferred switch the appliance works out from what it
+         *     switch or an access point found, or an inferred switch the appliance works out from what it
          *     hears on its ports.
          */
         Infrastructure: {
@@ -1889,44 +1894,49 @@ export interface components {
          */
         InfrastructureId: string;
         /**
-         * @description What an item of infrastructure is. A scan tells a switch from an access point; the appliance is
-         *     one too, and so is an inferred switch, which the appliance works out from what it hears.
+         * @description What an item of infrastructure is. What it answers over SNMP tells a switch from an access
+         *     point; the appliance is one too, and so is an inferred switch, which the appliance works out
+         *     from what it hears.
          * @enum {string}
          */
         InfrastructureKind: "switch" | "access_point" | "appliance" | "inferred_switch";
-        /** @description Every switch and access point a scan has found. */
+        /** @description Every switch and access point the appliance has found. */
         InfrastructureList: {
             items: components["schemas"]["Infrastructure"][];
         };
         /**
          * @description What is set for an item of infrastructure: what it is, its name, and for a switch or an access
-         *     point a scan found, what people set for it (see [`state::InfrastructureSpec`]).
+         *     point found, what people set for it (see [`state::InfrastructureSpec`]).
          */
         InfrastructureSpec: {
             /**
-             * @description A switch's or an access point's access group, by its id: `untrusted` until someone moves it.
-             *     Nothing is adopted in this build, so every switch and access point has one, and the Black hole
-             *     (`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null
-             *     for the appliance and an inferred switch, which are in none.
-             * @example untrusted
+             * @description Whether a switch or an access point is in the Black hole: everything it sends is logged and
+             *     dropped, whatever its trust, which it keeps for when it is taken out again. A switch or an
+             *     access point is in no access group: one trusted is in the Infrastructure network, one nobody
+             *     trusted yet has Untrusted's rules for its own traffic. Null for the appliance and an inferred
+             *     switch.
              */
-            group?: string | null;
+            black_hole?: boolean | null;
             /**
-             * @description What it is: the appliance, an inferred switch, or what a scan told from what it answered.
+             * @description What it is: the appliance, an inferred switch, or what it answered over SNMP.
              *     Nobody sets it.
              */
             kind: components["schemas"]["InfrastructureKind"];
             /**
-             * @description The name people know it by. A switch or an access point a scan found gives its own until people
+             * @description The name people know it by. A switch or an access point found gives its own until people
              *     name it; the appliance is the Router, and an inferred switch is named after the port it is
              *     behind.
              * @example Hall switch
              */
             name: string;
             /**
-             * @description Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and
-             *     Reported. The appliance shows it and reports what it can read from it, but never configures
-             *     it. Null for the appliance and an inferred switch.
+             * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
+             *     appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
+             *     Infrastructure network, with an address in its subnet. It is trusted first, then set up by
+             *     hand, then checked. The appliance shows it and reports what it can read from it, but never
+             *     configures it. One nobody trusted yet is read too, but only to place it. Trust goes
+             *     outward from the appliance, one hop at a time: one behind a switch or an access point nobody
+             *     trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
              */
             trusted?: boolean | null;
         };
@@ -1936,16 +1946,17 @@ export interface components {
          */
         InfrastructureSpecPatch: {
             /**
-             * @description The access group to move it to, by its id: `black_hole` sends it to the Black hole, and
-             *     `untrusted` takes it out again.
-             * @example black_hole
+             * @description `true` sends it to the Black hole: everything it sends is logged and dropped. `false` takes it
+             *     out again, trusted or not as it was. A switch or an access point is in no access group.
              */
-            group?: string | null;
+            black_hole?: boolean | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
             /**
-             * @description `true` trusts it, which makes it Reported; refused until the appliance's check of it has
-             *     passed (`POST /infrastructure/{id}/check`). `false` stops trusting it.
+             * @description `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
+             *     over SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no
+             *     check first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand
+             *     setup. `false` stops trusting it.
              */
             trusted?: boolean | null;
         };
@@ -1960,7 +1971,7 @@ export interface components {
             check?: components["schemas"]["Check"] | null;
             /**
              * Format: date-time
-             * @description When a scan first found a switch or an access point.
+             * @description When a switch or an access point was first found.
              */
             first_seen?: string | null;
             hand_setup?: components["schemas"]["HandSetup"] | null;
@@ -1970,14 +1981,14 @@ export interface components {
              */
             hardware_address?: string | null;
             /**
-             * @description Its IPv4 address: a switch's or an access point's where a scan last found it, or its latest
+             * @description Its IPv4 address: a switch's or an access point's where it last answered, or its latest
              *     lease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.
              * @example 192.0.2.21
              */
             ip_address?: string | null;
             /**
              * Format: date-time
-             * @description When a scan last found a switch or an access point.
+             * @description When a switch or an access point last answered.
              */
             last_seen?: string | null;
             /**
@@ -1994,9 +2005,9 @@ export interface components {
             online: boolean;
             /**
              * @description Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
-             *     names (none while no HAL is connected); a reported switch's or access point's, as it last told
-             *     over SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's
-             *     can't be told.
+             *     names (none while no HAL is connected); a switch's or an access point's, reported or not
+             *     trusted yet, as it last told over SNMP (its bridge ports; none until it has answered). An
+             *     inferred switch's can't be told.
              */
             ports: components["schemas"]["Port"][];
         };
@@ -2078,8 +2089,8 @@ export interface components {
             port?: number | null;
         };
         /**
-         * @description A long action the appliance runs, such as a scan: started with one request that answers `202`
-         *     with the job, and followed on the `jobs` topic until it is done.
+         * @description A long action the appliance runs, such as an install: started with one request that answers
+         *     `202` with the job, and followed on the `jobs` topic until it is done.
          *
          *     It has no `spec`: nobody sets a job, the appliance runs it.
          */
@@ -2089,8 +2100,7 @@ export interface components {
         };
         /**
          * @description A job's id: 1 for the first job since the appliance started, then one more for each. Jobs are
-         *     kept only while the appliance runs; what a job did is kept where it belongs (a scan's finds are
-         *     in `infrastructure` and `devices`).
+         *     kept only while the appliance runs; what a job did is kept where it belongs.
          * @example 1
          */
         JobId: string;
@@ -2098,7 +2108,7 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "scan" | "install";
+        JobKind: "install";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
@@ -2113,7 +2123,6 @@ export interface components {
             phase?: components["schemas"]["InstallPhase"] | null;
             /** @description How far it has come. */
             progress: components["schemas"]["Progress"];
-            result?: components["schemas"]["ScanResult"] | null;
             /**
              * Format: date-time
              * @description When it started, by the appliance's clock.
@@ -2124,14 +2133,16 @@ export interface components {
             state: components["schemas"]["JobState"];
         };
         /**
-         * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included.
-         *     The appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and
-         *     what its reported switches tell it over SNMP; nobody sets or confirms one (#160).
+         * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
+         *     an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by
+         *     itself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and
+         *     access points tell it over SNMP; nobody sets or confirms one (#160).
          */
         Link: {
             /**
              * @description The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has
-             *     one link at most. It stays while the link does.
+             *     one link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`
+             *     (`3:wifi:4`). It stays while the link does.
              * @example appliance:3
              */
             id: string;
@@ -2145,7 +2156,7 @@ export interface components {
          * @description Where the appliance worked a link out from.
          * @enum {string}
          */
-        LinkSource: "box_port" | "several_addresses" | "lldp" | "forwarding_table";
+        LinkSource: "box_port" | "several_addresses" | "lldp" | "forwarding_table" | "wifi_client";
         /** @description What the appliance worked out about a link. Only the appliance writes it. */
         LinkStatus: {
             /**
@@ -2160,6 +2171,13 @@ export interface components {
              *     where the appliance can't tell it.
              */
             ends: components["schemas"]["ItemPort"][];
+            /**
+             * Format: int32
+             * @description Over Wi-Fi (source `wifi_client`), the signal the nearer access point hears the farther at, in
+             *     dBm; null on a cable.
+             * @example -67
+             */
+            signal_dbm?: number | null;
             /** @description Where the appliance worked it out from. */
             source: components["schemas"]["LinkSource"];
             /**
@@ -2333,7 +2351,7 @@ export interface components {
          * @description What the appliance's plan has a port of a reported switch or access point set to.
          * @enum {string}
          */
-        PortRole: "trunk" | "mab" | "untagged";
+        PortRole: "trunk" | "mab" | "untagged" | "disabled";
         /**
          * @description A preview: what applying a changeset would do now, worked out without saving anything. Its `spec`
          *     is the changeset with `base` filled in, ready to apply as it is.
@@ -2360,15 +2378,13 @@ export interface components {
             /**
              * @description Why it is risky, one warning per reason: it may cut the caller's own management access
              *     (`cuts_your_management_access`), it moves the caller's own device to another access group
-             *     (`moves_your_device`), it changes the WAN (`wan`), or it changes an access group's management
-             *     access (`management_access`). Empty when it is not risky.
+             *     (`moves_your_device`), it changes the WAN (`wan`), it changes an access group's management
+             *     access (`management_access`) or the VLAN ID of one with it (`group_vlan`), or it moves a switch or
+             *     an access point into the Black hole (`black_hole_infrastructure`). Empty when it is not risky.
              */
             warnings: components["schemas"]["Warning"][];
         };
-        /**
-         * @description How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. An
-         *     install's are its phases.
-         */
+        /** @description How far a job has come: `done` of `total` steps. An install's are its phases. */
         Progress: {
             /** Format: int32 */
             done: number;
@@ -2502,14 +2518,6 @@ export interface components {
          * @enum {string}
          */
         Role: "owner";
-        /**
-         * @description What a scan found: every switch and access point that answered, and every device that answered,
-         *     whether it was known already or not.
-         */
-        ScanResult: {
-            devices: components["schemas"]["DeviceId"][];
-            infrastructure: components["schemas"]["InfrastructureId"][];
-        };
         /** @description A schedule: recurring blocks of time during which its access groups' internet is off. */
         Schedule: {
             id: components["schemas"]["ScheduleId"];
@@ -2904,9 +2912,9 @@ export interface components {
         /** @description What the appliance knows about the Wi-Fi. Only the appliance writes it. */
         WifiStatus: {
             /**
-             * @description The access points that serve it, by their ids, in the order a scan first found them: every
-             *     trusted access point that isn't in the Black hole. Each is set up by hand, so the router can't
-             *     change its Wi-Fi: the owner sets this name and password on each of them.
+             * @description The access points that serve it, by their ids, in the order they were first found: every
+             *     trusted access point that isn't in the Black hole. Each is set up by hand, so the router
+             *     can't change its Wi-Fi: the owner sets this name and password on each of them.
              */
             access_points: components["schemas"]["InfrastructureId"][];
         };
@@ -3697,35 +3705,6 @@ export interface operations {
             };
         };
     };
-    scan: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The scan, running */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Job"];
-                };
-            };
-            /** @description The appliance can't reach its hardware, so it can't tell the time to stamp what it finds with (`no_hal`) */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-        };
-    };
     get_infrastructure: {
         parameters: {
             query?: never;
@@ -3827,7 +3806,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, or trusting it before its check has passed (`not_checked`) */
+            /** @description The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3860,6 +3839,15 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't trusted yet (`not_trusted`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

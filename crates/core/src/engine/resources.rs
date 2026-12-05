@@ -18,8 +18,8 @@ impl Engine {
         let store = self.store();
         let seen = store.seen_device_at(&address.to_canonical().to_string())?;
         // A forgotten device is nobody.
-        let forgotten = store.state()?.forgotten_devices;
-        Ok(seen.map(|d| d.id).filter(|id| !forgotten.contains(id)))
+        let state = store.state()?;
+        Ok(seen.filter(|seen| !derive::forgot_device(&state, seen)).map(|seen| seen.id))
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<Device, Error> {
@@ -82,7 +82,7 @@ impl Engine {
     pub(super) fn device_in(&self, state: &state::State, id: &DeviceId) -> Result<Device, Error> {
         let (seen, devices, infrastructure) = {
             let store = self.store();
-            let seen = store.seen_device(id)?.filter(|_| !state.forgotten_devices.contains(id));
+            let seen = store.seen_device(id)?.filter(|seen| !derive::forgot_device(state, seen));
             (seen.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
@@ -181,7 +181,7 @@ impl Engine {
         self.write(operation, by, None, |engine, _, state| engine.schedule_in(state, id)).await
     }
 
-    /// Every item of infrastructure: the appliance, every switch and access point a scan has found,
+    /// Every item of infrastructure: the appliance, every switch and access point found,
     /// in the order first found, and every inferred switch.
     pub fn infrastructure(&self) -> Result<Vec<Infrastructure>, Error> {
         Ok(self.shown()?.infrastructure)
@@ -232,11 +232,12 @@ impl Engine {
     }
 
     /// Changes what people set for a switch or an access point: its name, its access group (the Black
-    /// hole, or out of it), and whether it is trusted, which is refused until its latest check has
-    /// passed ([`Engine::check`]). The change is saved before this returns, the HAL is handed what
-    /// follows (from Activate on, a switch in the Black hole is black-holed), and clients hear the
-    /// item as it is now, and the Wi-Fi when its access points changed: the first access point
-    /// trusted brings it in, with the wizard's Wi-Fi step, which they hear in `setup`.
+    /// hole, or out of it), and whether it is trusted, which needs no check first: the check
+    /// ([`Engine::check`]) comes after, once it is trusted. The change is saved before this
+    /// returns, the HAL is handed what follows (from Activate on, a switch in the Black hole is
+    /// black-holed), and clients hear the item as it is now, and the Wi-Fi when its access points
+    /// changed: the first access point trusted brings it in, with the wizard's Wi-Fi step, which
+    /// they hear in `setup`.
     pub async fn update_infrastructure(
         &self,
         id: &InfrastructureId,
@@ -281,25 +282,33 @@ impl Engine {
     }
 
     /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
-    /// address (where a scan found it, or its latest lease since), as the scan reads each address,
-    /// waiting as briefly for each answer. It passes when it answers with the hardware address the scan
-    /// found it by, so that it is that item and not something else that took its address. How it went is kept in memory (see
-    /// [`Checks`]), and clients hear the item with it. It needs no HAL and changes no state, so it is
-    /// a short request rather than a job: one address, read in a second or two at most.
+    /// address (where it last answered, or its latest lease since), as it was asked what it is,
+    /// waiting as briefly for each answer. It passes when it answers with the hardware address it
+    /// was found by, so that it is that item and not something else that took its address. Refused
+    /// for one nobody trusted (422 `not_trusted`): trust comes first, then the hand setup, then the
+    /// check that confirms it. How it went is kept in memory (see [`Checks`]), and clients hear the
+    /// item with it. It needs no HAL and changes no state, so it is a short request rather than a
+    /// job: one address, read in a second or two at most.
     pub async fn check(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
         if let Some(refusal) = changeset::not_set_up_by_hand(id) {
             return Err(refusal.into());
         }
         let seen = {
             let store = self.store();
-            let forgotten = store.state()?.forgotten_infrastructure;
-            store.seen_infrastructure_item(id)?.filter(|_| !forgotten.contains(id))
-        };
-        let seen = seen.ok_or_else(|| no_infrastructure(id))?;
-        let passed = match (&self.scanner, seen.ip_address.parse()) {
-            (Some(scanner), Ok(address)) => {
-                scanner.read(address).await.is_some_and(|found| found.hardware_address == seen.hardware_address)
+            let state = store.state()?;
+            let seen = store.seen_infrastructure_item(id)?.filter(|seen| !derive::forgot_infrastructure(&state, seen));
+            let seen = seen.ok_or_else(|| no_infrastructure(id))?;
+            let spec = derive::infrastructure_spec(&state, &seen);
+            if !spec.trusted {
+                return Err(changeset::not_trusted(&spec).into());
             }
+            seen
+        };
+        let passed = match (&self.snmp, seen.ip_address.parse()) {
+            (Some(snmp), Ok(address)) => snmp
+                .read(address, Some(&seen.hardware_address))
+                .await
+                .is_some_and(|found| found.hardware_address == seen.hardware_address),
             _ => false,
         };
         // Kept and told under the connection lock (not held for the read itself, which may take a
@@ -311,6 +320,8 @@ impl Engine {
         let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
         let item = item.ok_or_else(|| no_infrastructure(id))?;
         self.announce(Changed::Infrastructure(item.clone()));
+        // A reported one is read again at once: what it tells of its wiring may have changed too.
+        self.read_soon();
         Ok(item)
     }
 }

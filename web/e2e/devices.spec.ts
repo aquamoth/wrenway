@@ -1,6 +1,7 @@
 // The Devices tab at phone width: every device, live. A device reported from the simulator's
 // command line shows up in Untrusted, a rename reaches every other open client and survives a
-// restart, and a device leaving the network shows as offline, with no reload.
+// restart, and a device leaving the network shows as offline, with no reload; one in Untrusted is
+// hidden while it is offline, and shows again, as it was, once it is back (#166).
 import type { Page } from '@playwright/test'
 import { expect, test } from './testbed'
 
@@ -13,7 +14,7 @@ async function onDevices(page: Page) {
 
 const row = (page: Page, name: string | RegExp) => page.getByRole('main').getByRole('button', { name })
 
-test('a reported device shows up live in Untrusted, and a rename reaches every client and survives a restart', async ({ testbed }) => {
+test('a reported device shows up live in Untrusted, and a rename reaches every client and survives a restart', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const [page, other] = [await testbed.phone({ signedIn: true }), await testbed.phone({ signedIn: true })]
@@ -50,10 +51,10 @@ test('a reported device shows up live in Untrusted, and a rename reaches every c
   await expect(row(other, /Kitchen tablet/)).toBeVisible()
 })
 
-test('a device leaving the network shows as offline live, and as online again once it asks for an address', async ({ testbed }) => {
+test('a device leaving the network shows as offline live, and as online again once it asks for an address', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
-  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
+  await testbed.device('02:00:00:00:00:01', 'tablet', 'home')
   const [page, other] = [await testbed.phone({ signedIn: true }), await testbed.phone({ signedIn: true })]
   await onDevices(page)
   await onDevices(other)
@@ -69,4 +70,33 @@ test('a device leaving the network shows as offline live, and as online again on
 
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await expect(row(page, /tablet/)).toContainText('Online', { timeout: 1_000 })
+})
+
+test('a device in Untrusted is hidden while it is offline, its open sheet stays, and it shows again as it was once it is back', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
+  await testbed.device('02:00:00:00:00:02', 'laptop', 'home')
+  const [page, other] = [await testbed.phone({ signedIn: true }), await testbed.phone({ signedIn: true })]
+  await onDevices(page)
+  await onDevices(other)
+  await row(other, /tablet/).click()
+  const details = other.getByRole('dialog', { name: 'tablet' })
+  await details.getByRole('textbox', { name: 'Name' }).fill('Kitchen tablet')
+  await details.getByRole('textbox', { name: 'Name' }).press('Enter')
+  await expect(row(page, /Kitchen tablet/)).toContainText('Untrusted')
+
+  await testbed.sim('leave', '02:00:00:00:00:01')
+  await testbed.sim('leave', '02:00:00:00:00:02')
+
+  await expect(row(page, /Kitchen tablet/)).toHaveCount(0)
+  await expect(row(page, /laptop/), 'in Home, so it stays').toContainText('Offline')
+  // The sheet open on it stays, and says it is offline.
+  await expect(details).toContainText('Offline')
+  await other.keyboard.press('Escape')
+  await expect(row(other, /Kitchen tablet/)).toHaveCount(0)
+
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
+  await expect(row(page, /Kitchen tablet/)).toContainText('Online')
+  await expect(row(page, /Kitchen tablet/)).toContainText('Untrusted')
 })

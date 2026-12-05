@@ -164,6 +164,7 @@ mod tests {
             hostname: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
@@ -209,6 +210,8 @@ mod tests {
             speeds: &BTreeMap::new(),
             devices,
             known: &known,
+            untrusted: &[],
+            black_holed: &[],
             readings: &readings,
             asked_radius: &Default::default(),
         })

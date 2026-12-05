@@ -6,7 +6,7 @@
 //! its link up lands on), so a step never cuts it off:
 //!
 //! - a port with a link to the box, another switch or an access point is a **trunk**: the LAN
-//!   untagged, every group VLAN tagged, no MAC authentication;
+//!   untagged, every group VLAN and the Infrastructure network's tagged, no MAC authentication;
 //! - a port with an inferred switch behind it stays on the LAN **untagged**, with no MAC
 //!   authentication: a VLAN per device on one port is unverified on hardware, so its devices are kept
 //!   apart by their group subnets only;
@@ -14,11 +14,16 @@
 //!   which puts the device on its group's VLAN; an access point's Wi-Fi gets a VLAN per client from
 //!   RADIUS, the same way.
 //!
-//! The **hand-setup steps** follow from the roles, with the group VLANs, the appliance's address as
-//! the RADIUS server, the RADIUS secret, and RADIUS Disconnect turned on, so a device that moves to
-//! another access group gets its new VLAN at once. One whose roles aren't known, such as one not
-//! trusted yet, which is set up by hand before it is trusted (#158), gets every step but its ports
-//! by role ([`Plan::unwired`]), which it sets by rule.
+//! An **extender**, an access point linked over another's Wi-Fi (#174), has no port as its way up: it
+//! joins the network's Wi-Fi in extender mode instead, carrying the LAN untagged and every VLAN a trunk
+//! carries tagged (`HandSetup::extender`), and every port of its own, its Wi-Fi included, gets MAB.
+//!
+//! The **hand-setup steps** follow from the roles, with the group VLANs, the Infrastructure network
+//! (#179: the item's management address goes on its VLAN, on DHCP or fixed in its subnet, and every
+//! trunk carries it), the appliance's address as the RADIUS server, the RADIUS secret, and RADIUS
+//! Disconnect turned on, so a device that moves to another access group gets its new VLAN at once.
+//! One whose roles aren't known, such as one not trusted yet, which is set up by hand before it is
+//! trusted (#158), gets every step but its ports by role ([`Plan::unwired`]), which it sets by rule.
 //!
 //! **Anomalies**: where the network doesn't carry out the plan, on a reported item or one of its
 //! ports, or on a port of the box a slow cable leaves, one of each kind (`KINDS`) per item or port it
@@ -39,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     readings::PortVlans,
     resources::{HandSetup, PortRole},
-    state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, ItemPort},
+    state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, InfrastructureNetwork, ItemPort},
     wiring::Wiring,
 };
 
@@ -54,14 +59,21 @@ pub struct Facts<'a> {
     pub wiring: &'a Wiring,
     /// The switches and access points the appliance knows (reported).
     pub reported: &'a [Reported],
-    /// Every access group's group VLAN, in order.
+    /// Every VLAN a trunk carries tagged, in order: every access group's group VLAN and the
+    /// Infrastructure network's.
     pub vlans: &'a [u16],
-    /// The appliance's address on the LAN, where its RADIUS server answers; `None` until it has one.
+    /// The Infrastructure network, where each reported item's management address goes; `None` until
+    /// the appliance has picked it.
+    pub infrastructure: Option<InfrastructureNetwork>,
+    /// The appliance's address where its RADIUS server answers: in the Infrastructure network, or on
+    /// the LAN until that is picked; `None` until it has one.
     pub radius_server: Option<&'a str>,
     /// The secret the appliance's RADIUS server shares; `None` until it is picked.
     pub radius_secret: Option<&'a str>,
     /// The anomalies the owner accepted.
     pub accepted: &'a [AnomalyKey],
+    /// What each switch and access point in the Black hole is, by its id (#180).
+    pub black_holed: &'a [(InfrastructureId, InfrastructureKind)],
 }
 
 /// A switch or an access point the appliance knows (reported).
@@ -123,6 +135,7 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
     (AnomalyKind::SharedPort, shared_port),
     (AnomalyKind::SlowCable, slow_cable),
     (AnomalyKind::VlanSettings, vlan_settings),
+    (AnomalyKind::BlackHoleLink, black_hole_link),
 ];
 
 /// The plan the facts say.
@@ -130,12 +143,16 @@ pub fn plan(facts: Facts) -> Plan {
     let unwired = HandSetup {
         trunks: Vec::new(),
         vlans: facts.vlans.to_vec(),
+        infrastructure_vlan: facts.infrastructure.map(|i| i.vlan),
+        infrastructure_subnet: facts.infrastructure.map(|i| i.subnet.to_string()),
         mab: Vec::new(),
         untagged: Vec::new(),
+        disabled: Vec::new(),
         radius_server: facts.radius_server.map(Into::into),
         radius_port: RADIUS_PORT,
         radius_secret: facts.radius_secret.map(Into::into),
         disconnect_port: DISCONNECT_PORT,
+        extender: false,
     };
     let mut plan = Plan { unwired, items: BTreeMap::new(), anomalies: Vec::new() };
     for reported in facts.reported {
@@ -145,6 +162,8 @@ pub fn plan(facts: Facts) -> Plan {
             trunks: with(PortRole::Trunk),
             mab: with(PortRole::Mab),
             untagged: with(PortRole::Untagged),
+            disabled: with(PortRole::Disabled),
+            extender: facts.wiring.over_wifi(&reported.id),
             ..plan.unwired.clone()
         };
         plan.items.insert(reported.id.clone(), ItemPlan { roles, hand_setup });
@@ -160,16 +179,22 @@ pub fn plan(facts: Facts) -> Plan {
 }
 
 /// Each port's role on the reported item `id`; `None` while the wiring doesn't know its way up, or
-/// has none of its ports.
+/// has none of its ports. An extender's way up is the Wi-Fi, no port of its.
 fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>> {
     let ports = facts.wiring.items.get(id)?;
-    let up = facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?;
+    let up = match facts.wiring.over_wifi(id) {
+        true => None,
+        false => Some(facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?),
+    };
     let inferred: BTreeSet<&InfrastructureId> = facts.wiring.inferred.iter().map(|i| &i.id).collect();
     let roles = ports
         .iter()
         .map(|p| {
+            let to_the_black_hole =
+                || facts.wiring.cut_off.through.iter().any(|t| t.on.item == *id && t.on.port == Some(p.port));
             let role = match &p.link {
-                _ if p.port == up => PortRole::Trunk,
+                _ if Some(p.port) == up => PortRole::Trunk,
+                Some(_) if to_the_black_hole() => PortRole::Disabled,
                 Some(item) if inferred.contains(item) => PortRole::Untagged,
                 Some(_) => PortRole::Trunk,
                 None => PortRole::Mab,
@@ -191,7 +216,8 @@ fn vlan_settings(facts: &Facts) -> Vec<Found> {
         };
         let ports = facts.wiring.items.get(&reported.id).map(Vec::as_slice).unwrap_or_default();
         for (port, role) in roles {
-            if ports.iter().any(|p| p.port == port && p.wifi) {
+            // A disabled port's settings don't matter: whether it is down is its own anomaly.
+            if role == PortRole::Disabled || ports.iter().any(|p| p.port == port && p.wifi) {
                 continue;
             }
             let Some(set) = read.get(&port) else { continue };
@@ -200,11 +226,16 @@ fn vlan_settings(facts: &Facts) -> Vec<Found> {
                 continue;
             }
             let fix = match role {
-                PortRole::Trunk => format!("Make port {port} a trunk: the LAN untagged, every group VLAN tagged."),
+                PortRole::Trunk => {
+                    format!(
+                        "Make port {port} a trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged."
+                    )
+                }
                 PortRole::Mab => {
                     format!("Leave port {port} on the LAN untagged, with MAC authentication (MAB) picking its VLAN.")
                 }
                 PortRole::Untagged => format!("Leave port {port} on the LAN untagged, with no group VLAN."),
+                PortRole::Disabled => format!("Disable port {port}."),
             };
             found.push(Found {
                 on: ItemPort { item: reported.id.clone(), port: Some(port) },
@@ -267,6 +298,8 @@ pub fn differences(role: PortRole, set: &PortVlans, groups: &[u16]) -> Vec<Strin
                 }
             }
         }
+        // Whether it is down is told by its link, not its VLANs ([`black_hole_link`]).
+        PortRole::Disabled => {}
     }
     differences
 }
@@ -338,11 +371,24 @@ fn shared_port(facts: &Facts) -> Vec<Found> {
 /// A cable that runs slower than both its ends can, where both tell what they can (the box's NIC of
 /// itself and its link partner, a reported switch over MAU-MIB): a link, on its port nearer the box,
 /// and a device's cable alone on a port of the box or of a reported switch, on that port. Where
-/// either end doesn't tell, there is none.
+/// either end doesn't tell, there is none, nor on a port of a switch or an access point nobody trusted
+/// yet, whose reading only places it.
 fn slow_cable(facts: &Facts) -> Vec<Found> {
-    let links = facts.wiring.links.iter().filter_map(|l| Some((l.ends[0].clone(), l.speed_mbps?, l.both_can_mbps?)));
+    let ours =
+        |item: &InfrastructureId| *item == crate::wiring::appliance() || facts.reported.iter().any(|r| r.id == *item);
+    let links = facts
+        .wiring
+        .links
+        .iter()
+        .filter(|l| ours(&l.ends[0].item))
+        .filter_map(|l| Some((l.ends[0].clone(), l.speed_mbps?, l.both_can_mbps?)));
     let box_ports = facts.wiring.ports.iter().map(|p| (crate::wiring::appliance(), p));
-    let item_ports = facts.wiring.items.iter().flat_map(|(id, ports)| ports.iter().map(move |p| (id.clone(), p)));
+    let item_ports = facts
+        .wiring
+        .items
+        .iter()
+        .filter(|(id, _)| ours(id))
+        .flat_map(|(id, ports)| ports.iter().map(move |p| (id.clone(), p)));
     let devices = box_ports
         .chain(item_ports)
         .filter(|(_, p)| p.device.is_some() && p.link.is_none())
@@ -364,6 +410,42 @@ fn slow_cable(facts: &Facts) -> Vec<Found> {
         });
     }
     found
+}
+
+/// A port of a reported switch that still carries a switch or an access point in the Black hole, its
+/// link up, or a reported access point that still lists one among its Wi-Fi clients, an extender
+/// (#180): the router drops what it can tell comes through it, but can't trust it to tell it all. A
+/// fault, which clears once the port is down, or the extender is off the Wi-Fi.
+fn black_hole_link(facts: &Facts) -> Vec<Found> {
+    let what = |id: &InfrastructureId| match facts.black_holed.iter().find(|(h, _)| h == id).map(|(_, kind)| kind) {
+        Some(InfrastructureKind::AccessPoint) => "an access point",
+        _ => "a switch",
+    };
+    let reported = |id: &InfrastructureId| facts.reported.iter().any(|r| r.id == *id);
+    facts
+        .wiring
+        .cut_off
+        .through
+        .iter()
+        .filter(|t| t.open && reported(&t.on.item))
+        .map(|t| match t.on.port {
+            Some(port) => Found {
+                on: t.on.clone(),
+                why: format!("Port {port} leads to {} in the Black hole, and its link is up.", what(&t.to)),
+                fix: Some(format!("Disable port {port}.")),
+            },
+            None => Found {
+                on: t.on.clone(),
+                why: format!("{} in the Black hole is still on this access point's Wi-Fi.", capitalised(what(&t.to))),
+                fix: Some("Block it from this access point's Wi-Fi.".into()),
+            },
+        })
+        .collect()
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// A speed in Mbit/s as people read it: `100 Mbit/s`, `1 Gbit/s`, `2.5 Gbit/s`.
@@ -400,7 +482,7 @@ mod tests {
     }
 
     fn link(near: ItemPort, far: ItemPort) -> Link {
-        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None }
+        Link { ends: [near, far], source: LinkSource::Lldp, speed_mbps: None, both_can_mbps: None, signal_dbm: None }
     }
 
     fn ports(count: u32, links: &[(u32, &InfrastructureId)], wifi: &[u32]) -> Vec<WiredPort> {
@@ -457,6 +539,8 @@ mod tests {
                 (device("6"), attached(at(&inferred_box, None), Separation::Weak)),
                 (device("7"), attached(at(&inferred_box, None), Separation::Weak)),
             ]),
+            trunks: vec![3],
+            cut_off: crate::wiring::CutOff::default(),
         }
     }
 
@@ -484,10 +568,15 @@ mod tests {
         plan(Facts {
             wiring,
             reported,
-            vlans: &[10, 20, 30, 40],
-            radius_server: Some("192.168.77.1"),
+            vlans: &[10, 20, 30, 40, 99],
+            infrastructure: Some(InfrastructureNetwork {
+                subnet: crate::state::LanSubnet::slash_24(192, 168, 61),
+                vlan: 99,
+            }),
+            radius_server: Some("192.168.61.1"),
             radius_secret: Some("abc23def45ghj67kmn89pqrs"),
             accepted,
+            black_holed: &[],
         })
     }
 
@@ -518,13 +607,17 @@ mod tests {
             plan.items[&hall()].hand_setup,
             HandSetup {
                 trunks: vec![2, 4, 8],
-                vlans: vec![10, 20, 30, 40],
+                vlans: vec![10, 20, 30, 40, 99],
+                infrastructure_vlan: Some(99),
+                infrastructure_subnet: Some("192.168.61.0/24".into()),
                 mab: vec![1, 3, 5, 7],
                 untagged: vec![6],
-                radius_server: Some("192.168.77.1".into()),
+                disabled: vec![],
+                radius_server: Some("192.168.61.1".into()),
                 radius_port: 1812,
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
+                extender: false,
             }
         );
     }
@@ -540,19 +633,55 @@ mod tests {
             plan.unwired,
             HandSetup {
                 trunks: vec![],
-                vlans: vec![10, 20, 30, 40],
+                vlans: vec![10, 20, 30, 40, 99],
+                infrastructure_vlan: Some(99),
+                infrastructure_subnet: Some("192.168.61.0/24".into()),
                 mab: vec![],
                 untagged: vec![],
-                radius_server: Some("192.168.77.1".into()),
+                disabled: vec![],
+                radius_server: Some("192.168.61.1".into()),
                 radius_port: 1812,
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
+                extender: false,
             }
         );
         assert_eq!(
             plan.items[&hall()].hand_setup,
             HandSetup { trunks: vec![2, 4, 8], mab: vec![1, 3, 5, 7], untagged: vec![6], ..plan.unwired.clone() }
         );
+    }
+
+    #[test]
+    fn an_extender_joins_the_wifi_in_extender_mode_with_no_trunk_and_its_own_ports_and_wifi_by_mab() {
+        // The landing extender on the attic's Wi-Fi: its Ethernet port 1 empty, its radio port 2.
+        let landing = InfrastructureId("4".into());
+        let mut wiring = household();
+        wiring.items.insert(landing.clone(), ports(2, &[], &[2]));
+        wiring.links.push(Link {
+            source: LinkSource::WifiClient,
+            signal_dbm: Some(-67),
+            ..link(at(&attic(), None), at(&landing, None))
+        });
+        let mut reported = none_asked();
+        reported.push(super::Reported {
+            id: landing.clone(),
+            kind: InfrastructureKind::AccessPoint,
+            asked_radius: false,
+            connected_unasked: false,
+        });
+
+        let plan = planned(&wiring, &reported, &[]);
+
+        let extender = &plan.items[&landing];
+        assert_eq!(extender.roles, BTreeMap::from([(1, PortRole::Mab), (2, PortRole::Mab)]));
+        assert_eq!(
+            extender.hand_setup,
+            HandSetup { mab: vec![1, 2], extender: true, ..plan.unwired.clone() },
+            "no port is its way up: it joins the network's Wi-Fi"
+        );
+        assert!(!plan.items[&attic()].hand_setup.extender, "the attic is cabled");
+        assert!(!plan.unwired.extender);
     }
 
     #[test]
@@ -713,6 +842,24 @@ mod tests {
     }
 
     #[test]
+    fn what_a_switch_nobody_trusted_yet_tells_of_its_cables_is_no_anomaly() {
+        // The hall switch isn't trusted: its slow link to the desk switch, and the laptop's slow cable
+        // on its port 5, are only what it tells, which places it and nothing else (#175).
+        let mut wiring = household();
+        let link = wiring.links.iter_mut().find(|l| l.ends[1].item == desk()).unwrap();
+        (link.speed_mbps, link.both_can_mbps) = (Some(1000), Some(2500));
+        let laptop = wiring.items.get_mut(&hall()).unwrap().iter_mut().find(|p| p.port == 5).unwrap();
+        (laptop.device, laptop.speed_mbps, laptop.both_can_mbps) = (Some(DeviceId("2".into())), Some(100), Some(1000));
+        let trusted = |reported: Vec<Reported>| reported.into_iter().filter(|r| r.id != hall()).collect::<Vec<_>>();
+
+        assert_eq!(slow(&planned(&wiring, &none_asked(), &[])).len(), 2, "both, once it is trusted");
+        let plan = planned(&wiring, &trusted(none_asked()), &[]);
+
+        assert!(slow(&plan).is_empty(), "{:?}", slow(&plan));
+        assert!(!plan.items.contains_key(&hall()), "no steps by port either");
+    }
+
+    #[test]
     fn a_slow_link_between_switches_is_an_anomaly_on_its_nearer_port() {
         let mut wiring = household();
         let link = wiring.links.iter_mut().find(|l| l.ends[1].item == desk()).unwrap();
@@ -761,7 +908,7 @@ mod tests {
         let set: BTreeMap<u32, PortVlans> = (1..=8)
             .map(|port| match wrong.iter().find(|(p, _)| *p == port) {
                 Some((_, vlans)) => (port, vlans.clone()),
-                None if [2, 4, 8].contains(&port) => (port, vlans(1, &[10, 20, 30, 40], &[1])),
+                None if [2, 4, 8].contains(&port) => (port, vlans(1, &[10, 20, 30, 40, 99], &[1])),
                 None => (port, vlans(1, &[], &[1])),
             })
             .collect();
@@ -800,10 +947,21 @@ mod tests {
             settings_anomalies(&plan),
             [(
                 "vlan_settings:1:2".to_string(),
-                "Port 2 isn't set up as the steps say: VLANs 20 and 30 aren't tagged on it.".to_string(),
-                Some("Make port 2 a trunk: the LAN untagged, every group VLAN tagged.".to_string()),
+                "Port 2 isn't set up as the steps say: VLANs 20, 30 and 99 aren't tagged on it.".to_string(),
+                Some(
+                    "Make port 2 a trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged."
+                        .to_string()
+                ),
             )]
         );
+    }
+
+    #[test]
+    fn a_trunk_missing_only_the_infrastructure_vlan_is_an_anomaly_too() {
+        let plan = planned(&read_back(&[(8, vlans(1, &[10, 20, 30, 40], &[1]))]), &none_asked(), &[]);
+
+        let why: Vec<String> = settings_anomalies(&plan).into_iter().map(|(_, why, _)| why).collect();
+        assert_eq!(why, ["Port 8 isn't set up as the steps say: VLAN 99 isn't tagged on it."]);
     }
 
     #[test]
@@ -847,7 +1005,7 @@ mod tests {
 
     #[test]
     fn a_mab_port_or_one_with_an_inferred_switch_set_up_wrong_is_an_anomaly_with_its_own_fix() {
-        let wiring = read_back(&[(5, vlans(1, &[10, 20, 30, 40], &[1])), (6, vlans(30, &[], &[30]))]);
+        let wiring = read_back(&[(5, vlans(1, &[10, 20, 30, 40, 99], &[1])), (6, vlans(30, &[], &[30]))]);
 
         let plan = planned(&wiring, &none_asked(), &[]);
 
@@ -856,7 +1014,7 @@ mod tests {
             [
                 (
                     "vlan_settings:1:5".to_string(),
-                    "Port 5 isn't set up as the steps say: VLANs 10, 20, 30 and 40 are tagged on it.".to_string(),
+                    "Port 5 isn't set up as the steps say: VLANs 10, 20, 30, 40 and 99 are tagged on it.".to_string(),
                     Some(
                         "Leave port 5 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.".to_string()
                     ),
@@ -875,7 +1033,7 @@ mod tests {
         let mut wiring = read_back(&[]);
         wiring
             .vlans
-            .insert(attic(), BTreeMap::from([(1, vlans(1, &[10, 20, 30, 40], &[1])), (2, vlans(77, &[], &[77]))]));
+            .insert(attic(), BTreeMap::from([(1, vlans(1, &[10, 20, 30, 40, 99], &[1])), (2, vlans(77, &[], &[77]))]));
         wiring.vlans.insert(desk(), BTreeMap::from([(3, vlans(77, &[], &[77]))]));
         wiring.links.retain(|l| l.ends[1].item != desk());
 
@@ -893,5 +1051,86 @@ mod tests {
 
         assert_eq!(open(&wrong), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6", "vlan_settings:1:2"]);
         assert_eq!(open(&fixed), ["no_group_vlan:1", "no_group_vlan:3", "shared_port:1:6"]);
+    }
+
+    // ---- a switch or an access point in the Black hole (#180) ----
+
+    /// The household with the attic access point in the Black hole on the hall switch's port 4, its
+    /// link up (`open`) or not.
+    fn attic_in_the_black_hole(open: bool) -> Wiring {
+        use crate::wiring::{CutOff, Through};
+        let through = vec![Through { on: at(&hall(), Some(4)), to: attic(), open }];
+        Wiring { cut_off: CutOff { through, ..CutOff::default() }, ..household() }
+    }
+
+    fn with_the_attic_in_the_black_hole(wiring: &Wiring) -> Plan {
+        let reported = [connected(reported(hall(), InfrastructureKind::Switch, true))];
+        plan(Facts {
+            wiring,
+            reported: &reported,
+            vlans: &[10, 20, 30, 40],
+            infrastructure: None,
+            radius_server: Some("192.168.77.1"),
+            radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            accepted: &[],
+            black_holed: &[(attic(), InfrastructureKind::AccessPoint)],
+        })
+    }
+
+    #[test]
+    fn the_port_to_one_in_the_black_hole_is_to_be_disabled_with_a_fault_while_its_link_is_up() {
+        let plan = with_the_attic_in_the_black_hole(&attic_in_the_black_hole(true));
+
+        let steps = &plan.items[&hall()];
+        assert_eq!(steps.roles[&4], PortRole::Disabled);
+        assert_eq!((steps.hand_setup.trunks.clone(), steps.hand_setup.disabled.clone()), (vec![2, 8], vec![4]));
+        let found = plan.anomalies.iter().find(|a| a.key.kind == AnomalyKind::BlackHoleLink).expect("the anomaly");
+        assert_eq!(found.key, AnomalyKey { kind: AnomalyKind::BlackHoleLink, on: at(&hall(), Some(4)) });
+        assert_eq!(found.why, "Port 4 leads to an access point in the Black hole, and its link is up.");
+        assert_eq!(found.fix.as_deref(), Some("Disable port 4."));
+        assert_eq!(AnomalyKind::BlackHoleLink.keep(), None, "a fault");
+    }
+
+    #[test]
+    fn once_the_port_is_down_the_fault_clears_and_the_step_stays() {
+        let plan = with_the_attic_in_the_black_hole(&attic_in_the_black_hole(false));
+
+        assert!(plan.anomalies.iter().all(|a| a.key.kind != AnomalyKind::BlackHoleLink));
+        assert_eq!(plan.items[&hall()].hand_setup.disabled, [4]);
+    }
+
+    #[test]
+    fn a_disabled_ports_vlan_settings_are_never_checked() {
+        let mut wiring = attic_in_the_black_hole(false);
+        wiring.vlans.insert(hall(), BTreeMap::from([(4, vlans(30, &[], &[30]))]));
+
+        let plan = with_the_attic_in_the_black_hole(&wiring);
+
+        assert!(plan.anomalies.iter().all(|a| a.key.kind != AnomalyKind::VlanSettings), "{:?}", plan.anomalies);
+    }
+
+    #[test]
+    fn an_extender_in_the_black_hole_on_a_reported_access_points_wifi_is_a_fault_on_the_access_point() {
+        use crate::wiring::{CutOff, Through};
+        let extender = InfrastructureId("4".into());
+        let through = vec![Through { on: at(&attic(), None), to: extender.clone(), open: true }];
+        let wiring = Wiring { cut_off: CutOff { through, ..CutOff::default() }, ..household() };
+        let reported = [reported(attic(), InfrastructureKind::AccessPoint, true)];
+
+        let plan = plan(Facts {
+            wiring: &wiring,
+            reported: &reported,
+            vlans: &[10, 20, 30, 40],
+            infrastructure: None,
+            radius_server: None,
+            radius_secret: None,
+            accepted: &[],
+            black_holed: &[(extender, InfrastructureKind::AccessPoint)],
+        });
+
+        let found = plan.anomalies.iter().find(|a| a.key.kind == AnomalyKind::BlackHoleLink).expect("the anomaly");
+        assert_eq!(found.key.on, at(&attic(), None));
+        assert_eq!(found.why, "An access point in the Black hole is still on this access point's Wi-Fi.");
+        assert_eq!(found.fix.as_deref(), Some("Block it from this access point's Wi-Fi."));
     }
 }

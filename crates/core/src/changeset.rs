@@ -114,12 +114,12 @@ pub struct Context<'a> {
     pub ports: Option<&'a Ports>,
     /// The HAL's clock, in the appliance's time zone; `None` while nobody can tell the time.
     pub now: Option<&'a Zoned>,
-    /// Every switch and access point a scan found: one that nobody changed has its default spec.
+    /// Every switch and access point found: one that nobody changed has its default spec.
     pub infrastructure: &'a [SeenInfrastructure],
-    /// How the appliance's latest check of each switch and access point went: one is trusted only
-    /// once its check has passed.
+    /// How the appliance's latest check of each switch and access point went, which clients see
+    /// with it.
     pub checks: Option<&'a Checks>,
-    /// What each reported switch and access point told of its wiring over SNMP lately.
+    /// What each switch and access point told of its wiring over SNMP lately.
     pub readings: Option<&'a Readings>,
 }
 
@@ -235,9 +235,11 @@ impl Operation {
                 summary
             }
             Operation::ForgetDevice { id } => {
-                let name = derive::device_spec(state, known_device(state, context, id)?).name;
+                let seen = known_device(state, context, id)?;
+                let name = derive::device_spec(state, seen).name;
                 after.devices.remove(id);
-                after.forgotten_devices.insert(id.clone());
+                // This generation of it: heard again, it is the next, a new device under the same id.
+                after.forgotten_devices.insert(id.clone(), seen.generation);
                 // Before Activate it may be the device driving setup: then nobody does.
                 if after.driving_setup.as_ref() == Some(id) {
                     after.driving_setup = None;
@@ -248,9 +250,10 @@ impl Operation {
                 if let Some(refusal) = not_set_up_by_hand(id) {
                     return Err(refusal);
                 }
-                let spec = derive::infrastructure_spec(state, known_infrastructure(state, context, id)?);
+                let seen = known_infrastructure(state, context, id)?;
+                let spec = derive::infrastructure_spec(state, seen);
                 after.infrastructure.remove(id);
-                after.forgotten_infrastructure.insert(id.clone());
+                after.forgotten_infrastructure.insert(id.clone(), seen.generation);
                 // The anomalies accepted on it, or on its ports, go with it.
                 after.accepted_anomalies.retain(|key| key.on.item != *id);
                 format!("Forgot {} \"{}\"", spec.kind.word(), spec.name)
@@ -261,15 +264,22 @@ impl Operation {
                 }
                 let seen = known_infrastructure(state, context, id)?;
                 let current = derive::infrastructure_spec(state, seen);
-                let checked = context.checks.and_then(|checks| checks.get(id)).copied().unwrap_or(false);
-                let spec = patch.apply_to(&current, &state.group_ids(), checked)?;
+                let spec = patch.apply_to(&current)?;
                 // A name given to one still on its default spec is saved, as a device's is, so that it
                 // stays when it names itself otherwise.
                 let named = patch.name.is_some() && !state.infrastructure.contains_key(id);
                 if spec == current && !named {
                     return Ok(None);
                 }
-                let summary = spec.summary_since(&current, &group_name(state, &spec.group));
+                // Trust goes outward, one hop at a time (#175): not behind one nobody trusted yet.
+                if spec.trusted && !current.trusted {
+                    let readings = context.readings.cloned().unwrap_or_default();
+                    let wiring = derive::wiring(state, context.seen, context.infrastructure, context.ports, &readings);
+                    if let Some(blocker) = derive::waits_behind(state, context.infrastructure, &wiring, id) {
+                        return Err(behind_untrusted(&spec, &derive::infrastructure_spec(state, blocker)));
+                    }
+                }
+                let summary = spec.summary_since(&current, &group_name(state, &GroupId::black_hole()));
                 after.infrastructure.insert(id.clone(), spec.intent());
                 // The first access point trusted, out of the Black hole, gives the appliance Wi-Fi to
                 // configure: it comes in with a suggestion, saved once, so every client shows the same.
@@ -495,8 +505,7 @@ impl Touched {
         };
         match self {
             Touched::Device(id) => {
-                a.devices.get(id) == b.devices.get(id)
-                    && a.forgotten_devices.contains(id) == b.forgotten_devices.contains(id)
+                a.devices.get(id) == b.devices.get(id) && a.forgotten_devices.get(id) == b.forgotten_devices.get(id)
             }
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
             Touched::Wan => a.wan_port == b.wan_port,
@@ -504,7 +513,7 @@ impl Touched {
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
             Touched::Infrastructure(id) => {
                 a.infrastructure.get(id) == b.infrastructure.get(id)
-                    && a.forgotten_infrastructure.contains(id) == b.forgotten_infrastructure.contains(id)
+                    && a.forgotten_infrastructure.get(id) == b.forgotten_infrastructure.get(id)
             }
             Touched::Wifi => a.wifi == b.wifi,
             Touched::Anomalies => a.accepted_anomalies == b.accepted_anomalies,
@@ -539,18 +548,17 @@ pub(crate) fn find_wan(wans: Vec<Wan>, id: &WanId) -> Result<Wan, Refusal> {
 
 /// Device `id` as the appliance has seen it, unless someone forgot it in `state`.
 fn known_device<'a>(state: &State, context: &Context<'a>, id: &DeviceId) -> Result<&'a SeenDevice, Refusal> {
-    let seen = context.seen.iter().find(|seen| seen.id == *id && !state.forgotten_devices.contains(id));
+    let seen = context.seen.iter().find(|seen| seen.id == *id && !derive::forgot_device(state, seen));
     seen.ok_or_else(|| no_device(id))
 }
 
-/// Switch or access point `id` as a scan found it, unless someone forgot it in `state`.
+/// Switch or access point `id` as it was found, unless someone forgot it in `state`.
 fn known_infrastructure<'a>(
     state: &State,
     context: &Context<'a>,
     id: &InfrastructureId,
 ) -> Result<&'a SeenInfrastructure, Refusal> {
-    let seen =
-        context.infrastructure.iter().find(|seen| seen.id == *id && !state.forgotten_infrastructure.contains(id));
+    let seen = context.infrastructure.iter().find(|seen| seen.id == *id && !derive::forgot_infrastructure(state, seen));
     seen.ok_or_else(|| no_infrastructure(id))
 }
 
@@ -567,7 +575,7 @@ pub(crate) fn no_schedule(id: &ScheduleId) -> Refusal {
 }
 
 /// Refused, with 422 `not_set_up_by_hand`, for the appliance and an inferred switch, which the
-/// appliance works out by itself: only a switch or an access point a scan found is set up by hand,
+/// appliance works out by itself: only a switch or an access point found is set up by hand,
 /// so only one can be changed, checked or forgotten.
 pub(crate) fn not_set_up_by_hand(id: &InfrastructureId) -> Option<Refusal> {
     (id.0 == crate::wiring::APPLIANCE || id.0.starts_with("inferred-")).then(|| {
@@ -580,6 +588,30 @@ pub(crate) fn not_set_up_by_hand(id: &InfrastructureId) -> Option<Refusal> {
 
 pub(crate) fn no_infrastructure(id: &InfrastructureId) -> Refusal {
     Refusal::not_found("no_such_infrastructure", format!("There is no item of infrastructure {id}."))
+}
+
+/// Why a switch or an access point nobody trusted isn't checked: it is trusted first (it is the
+/// household's), then set up by hand, and then the check confirms that setup.
+pub(crate) fn not_trusted(spec: &crate::state::InfrastructureSpec) -> Refusal {
+    Refusal::invalid(
+        "not_trusted",
+        format!("\"{}\" isn't trusted yet: trust it first, then check its settings.", spec.name),
+    )
+}
+
+/// Trusting `spec`'s item, which is behind `blocker`, nobody trusted yet: trust goes outward from the
+/// box, one hop at a time (#175).
+pub(crate) fn behind_untrusted(
+    spec: &crate::state::InfrastructureSpec,
+    blocker: &crate::state::InfrastructureSpec,
+) -> Refusal {
+    Refusal::invalid(
+        "behind_untrusted",
+        format!(
+            "\"{}\" is behind \"{}\", which isn't trusted yet: trust \"{}\" first.",
+            spec.name, blocker.name, blocker.name
+        ),
+    )
 }
 
 pub(crate) fn no_link(id: &str) -> Refusal {
@@ -599,6 +631,7 @@ fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
         AnomalyKind::SharedPort => format!("several devices share {on}"),
         AnomalyKind::SlowCable => format!("the cable on {on} runs slower than both its ends can"),
         AnomalyKind::VlanSettings => format!("{on} isn't set up as the steps say"),
+        AnomalyKind::BlackHoleLink => format!("{on} still carries what is in the Black hole"),
     }
 }
 
@@ -646,6 +679,7 @@ mod tests {
             hostname: Some("tablet".into()),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            generation: 0,
         }
     }
 
@@ -667,7 +701,7 @@ mod tests {
 
         assert_eq!(summary, "Forgot device \"Kitchen tablet\"");
         assert_eq!(forgotten.devices.get(&id), None);
-        assert_eq!(forgotten.forgotten_devices, [id.clone()].into());
+        assert_eq!(forgotten.forgotten_devices, [(id.clone(), 0)].into());
         for later in
             [Operation::ForgetDevice { id: id.clone() }, Operation::UpdateDevice { id: id.clone(), spec: named }]
         {
@@ -679,7 +713,7 @@ mod tests {
     fn a_device_forgotten_since_a_preview_that_names_it_has_changed_since_the_preview() {
         let id = DeviceId("1".into());
         let mut current = State::default();
-        current.forgotten_devices.insert(id.clone());
+        current.forgotten_devices.insert(id.clone(), 0);
         let operations = [Operation::UpdateDevice { id, spec: DeviceSpecPatch::default() }];
 
         let refusal = check_unchanged(&operations, RevisionId(3), &State::default(), &current).unwrap_err();

@@ -45,7 +45,7 @@ async fn household(vlans: Option<[Vlans; 5]>) -> (TestCore, String) {
         }
     }
     core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &ports).await;
-    core.scanned().await;
+    core.heard_answering().await;
     let hall = reported(&core, "hall-switch").await;
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
     core.get_until("/api/v1/anomalies", |list| !list["items"].as_array().unwrap().is_empty()).await;
@@ -58,7 +58,7 @@ fn ids(list: &Value) -> Vec<String> {
 
 /// The device with hardware address `mac` comes online, as the HAL sees it.
 fn came_online(mac: &str) -> Observation {
-    Observation::presence(Presence { hardware_address: mac.into(), online: true })
+    Observation::presence(Presence::online(mac, None))
 }
 
 /// The household, where the desktop has come online since the hall switch was trusted, which never
@@ -95,23 +95,30 @@ async fn a_reported_switch_has_hand_setup_steps_with_the_routers_address_and_the
     let mut vlans: Vec<u64> =
         groups["items"].as_array().unwrap().iter().filter_map(|g| g["spec"]["vlan"].as_u64()).collect();
     vlans.sort_unstable();
+    vlans.push(99);
     let steps = &switch["status"]["hand_setup"];
+    let infrastructure = steps["infrastructure_subnet"].as_str().unwrap();
+    let appliance = infrastructure.replace(".0/24", ".1");
     assert_eq!(
         steps,
         &json!({
             "trunks": [4],
             "vlans": vlans,
+            "infrastructure_vlan": 99,
+            "infrastructure_subnet": infrastructure,
             "mab": [1, 3, 5],
             "untagged": [2],
-            "radius_server": router["status"]["ip_address"],
+            "disabled": [],
+            "radius_server": appliance,
             "radius_port": 1812,
             "radius_secret": steps["radius_secret"],
             "disconnect_port": 3799,
+            "extender": false,
         })
     );
-    assert!(router["status"]["ip_address"].is_string());
+    assert_ne!(router["status"]["ip_address"], json!(appliance), "the router's address in the Infrastructure network");
     assert_eq!(steps["radius_secret"].as_str().map(str::len), Some(24), "the secret the appliance picked");
-    assert!(vlans.len() >= 3, "every access group's VLAN: {vlans:?}");
+    assert!(vlans.len() >= 3, "every access group's VLAN and the Infrastructure network's: {vlans:?}");
     assert_eq!(router["status"]["hand_setup"], Value::Null, "the router sets up its own ports");
     assert!(router["status"]["ports"].as_array().unwrap().iter().all(|p| p["role"].is_null()));
 }
@@ -315,7 +322,8 @@ fn set(pvid: u16, tagged: &[u16], untagged: &[u16]) -> Vlans {
     Vlans { pvid, tagged: tagged.to_vec(), untagged: untagged.to_vec() }
 }
 
-/// The hall switch's ports as its hand-setup steps say, with every group VLAN (`vlans`): its uplink,
+/// The hall switch's ports as its hand-setup steps say, with every group VLAN and the Infrastructure
+/// VLAN (`vlans`): its uplink,
 /// port 4, a trunk; port 2, with an unmanaged switch behind it, on the LAN untagged; the others as
 /// switches come, for MAC authentication.
 fn as_the_steps_say(vlans: &[u16]) -> [Vlans; 5] {
@@ -327,7 +335,7 @@ fn as_the_steps_say(vlans: &[u16]) -> [Vlans; 5] {
 async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_and_one_with_a_port_wrong_has_one() {
     // The appliance's group VLANs, 10, 20, 30 and 40 as it picks them for the four built-in groups.
     let groups = [10, 20, 30, 40];
-    let (core, _) = household(Some(as_the_steps_say(&groups))).await;
+    let (core, _) = household(Some(as_the_steps_say(&[10, 20, 30, 40, 99]))).await;
     let (_, list) = core.get("/api/v1/groups").await;
     let mut vlans: Vec<u16> =
         list["items"].as_array().unwrap().iter().filter_map(|g| g["spec"]["vlan"].as_u64()).map(|v| v as u16).collect();
@@ -337,9 +345,9 @@ async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_a
     let (_, list) = core.get("/api/v1/anomalies").await;
     assert!(ids(&list).iter().all(|id| !id.starts_with("vlan_settings")), "set up as the steps say: {list}");
 
-    // The trunk misses VLAN 30, and port 1 was put on VLAN 99 by hand.
-    let mut wrong = as_the_steps_say(&[10, 20, 40]);
-    wrong[0] = set(99, &[], &[99]);
+    // The trunk misses VLAN 30, and port 1 was put on VLAN 77 by hand.
+    let mut wrong = as_the_steps_say(&[10, 20, 40, 99]);
+    wrong[0] = set(77, &[], &[77]);
     let (core, hall) = household(Some(wrong)).await;
     let list = core.get_until("/api/v1/anomalies", |list| list["items"].as_array().unwrap().len() == 3).await;
     let settings: Vec<&Value> =
@@ -353,7 +361,7 @@ async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_a
                 "status": {
                     "kind": "vlan_settings",
                     "on": { "item": hall, "port": 1 },
-                    "why": "Port 1 isn't set up as the steps say: its PVID is 99, not 1.",
+                    "why": "Port 1 isn't set up as the steps say: its PVID is 77, not 1.",
                     "fix": "Leave port 1 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.",
                     "keep": null,
                 }
@@ -365,7 +373,7 @@ async fn a_switch_set_up_as_its_steps_say_has_no_anomaly_for_its_vlan_settings_a
                     "kind": "vlan_settings",
                     "on": { "item": hall, "port": 4 },
                     "why": "Port 4 isn't set up as the steps say: VLAN 30 isn't tagged on it.",
-                    "fix": "Make port 4 a trunk: the LAN untagged, every group VLAN tagged.",
+                    "fix": "Make port 4 a trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged.",
                     "keep": null,
                 }
             }),

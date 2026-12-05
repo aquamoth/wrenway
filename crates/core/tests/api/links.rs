@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use wrenway_hal::{Heard, HeardAddress, Observation, PortSpeed, Presence};
 
+use wrenway_core::engine::SETTLE;
+use wrenway_snmp::Agent;
+
 use crate::support::{Kind, Neighbour, Port, TestCore, bytes};
 
 const TABLET: &str = "02:00:00:00:00:01";
@@ -42,11 +45,10 @@ pub(crate) async fn the_household() -> (TestCore, Value) {
     core.report_lease(LAPTOP, "laptop").await;
     core.report_lease(DESKTOP, "desktop").await;
     core.answering("127.0.5.2", Kind::Switch, HALL_SWITCH, "hall-switch", "Example GS-8").await;
-    core.scanned().await;
+    core.heard_answering().await;
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let switch = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == "hall-switch").unwrap();
     let path = format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap());
-    core.post(&format!("{path}/check"), json!({})).await;
     let (status, _) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200, "trusting the hall switch");
     core.mock.report(running(2, 1000, 1000));
@@ -66,7 +68,7 @@ async fn the_router_lists_its_ports_with_their_speeds_and_what_is_on_each() {
 
     assert_eq!(status, 200);
     let switch_id = item(&core.get("/api/v1/infrastructure").await.1, "1")["id"].clone();
-    assert_eq!(router["spec"], json!({ "kind": "appliance", "name": "Router", "group": null, "trusted": null }));
+    assert_eq!(router["spec"], json!({ "kind": "appliance", "name": "Router", "black_hole": null, "trusted": null }));
     assert_eq!(router["status"]["online"], true);
     assert_eq!(
         router["status"]["ports"],
@@ -97,7 +99,7 @@ async fn several_addresses_behind_a_port_are_an_inferred_switch_of_its_own_kind(
     assert_eq!(status, 200);
     assert_eq!(
         inferred["spec"],
-        json!({ "kind": "inferred_switch", "name": "Inferred switch on port 3", "group": null, "trusted": null })
+        json!({ "kind": "inferred_switch", "name": "Inferred switch on port 3", "black_hole": null, "trusted": null })
     );
     assert_eq!(inferred["status"]["ports"], json!([]), "nobody can tell its ports");
     let (status, refusal) =
@@ -124,6 +126,7 @@ async fn the_links_are_listed_with_their_ends_their_source_and_their_speed() {
                     "source": "several_addresses",
                     "speed_mbps": 100,
                     "both_can_mbps": 1000,
+                    "signal_dbm": null,
                 },
             },
             {
@@ -133,6 +136,7 @@ async fn the_links_are_listed_with_their_ends_their_source_and_their_speed() {
                     "source": "box_port",
                     "speed_mbps": null,
                     "both_can_mbps": null,
+                    "signal_dbm": null,
                 },
             },
         ]})
@@ -204,13 +208,12 @@ pub(crate) fn switch_port(speed: Option<u32>, learned: &[&str], neighbour: Optio
     }
 }
 
-/// Scans, checks and trusts the switch or access point named `name`, and gives its id.
+/// Trusts the switch or access point named `name`, and gives its id.
 pub(crate) async fn reported(core: &TestCore, name: &str) -> String {
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
     let id = item["id"].as_str().unwrap().to_string();
     let path = format!("/api/v1/infrastructure/{id}");
-    core.post(&format!("{path}/check"), json!({})).await;
     let (status, _) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200, "trusting {name}");
     id
@@ -239,7 +242,7 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
     ];
     core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &hall_ports).await;
     core.answering_wired("127.0.5.3", Kind::Switch, DESK_SWITCH, ("desk-switch", "Example GS-2"), &desk_ports).await;
-    core.scanned().await;
+    core.heard_answering().await;
     let hall = reported(&core, "hall-switch").await;
     let desk = reported(&core, "desk-switch").await;
     core.mock.report(running(4, 1000, 1000));
@@ -284,21 +287,21 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
         status("appliance:4".into()),
         json!({
             "ends": [{ "item": "appliance", "port": 4 }, { "item": hall, "port": 4 }],
-            "source": "box_port", "speed_mbps": 1000, "both_can_mbps": 1000,
+            "source": "box_port", "speed_mbps": 1000, "both_can_mbps": 1000, "signal_dbm": null,
         })
     );
     assert_eq!(
         status(format!("{hall}:3")),
         json!({
             "ends": [{ "item": hall, "port": 3 }, { "item": desk, "port": 1 }],
-            "source": "lldp", "speed_mbps": 1000, "both_can_mbps": null,
+            "source": "lldp", "speed_mbps": 1000, "both_can_mbps": null, "signal_dbm": null,
         })
     );
     assert_eq!(
         status(format!("{hall}:2")),
         json!({
             "ends": [{ "item": hall, "port": 2 }, { "item": inferred, "port": null }],
-            "source": "several_addresses", "speed_mbps": 1000, "both_can_mbps": null,
+            "source": "several_addresses", "speed_mbps": 1000, "both_can_mbps": null, "signal_dbm": null,
         })
     );
     let (_, item) = core.get(&format!("/api/v1/infrastructure/{inferred}")).await;
@@ -336,11 +339,11 @@ async fn a_device_on_an_access_points_wifi_has_the_signal_the_access_point_lists
     };
     let attic_ports = [switch_port(Some(1000), &[THE_APPLIANCE], None), radio];
     core.answering_wired("127.0.5.2", Kind::AccessPoint, ATTIC_AP, ("attic-ap", "Example AP-2"), &attic_ports).await;
-    core.scanned().await;
+    core.heard_answering().await;
     let id = reported(&core, "attic-ap").await;
     core.mock.report(heard(&[(ATTIC_AP, 4), (PHONE, 4), (TABLET, 4)]));
     for address in [PHONE, TABLET] {
-        core.mock.report(Observation::presence(Presence { hardware_address: address.into(), online: true }));
+        core.mock.report(Observation::presence(Presence::online(address, None)));
     }
     let path = |device: &Value| format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
 
@@ -351,7 +354,7 @@ async fn a_device_on_an_access_points_wifi_has_the_signal_the_access_point_lists
     assert_eq!(core.get(&path(&tablet)).await.1["status"]["signal_dbm"], -41);
 
     // The phone leaves: offline, it has no signal, whatever the access point last told.
-    core.mock.report(Observation::presence(Presence { hardware_address: PHONE.into(), online: false }));
+    core.mock.report(Observation::presence(Presence::offline(PHONE)));
     core.get_until(&path(&phone), |phone| phone["status"]["online"] == false).await;
     assert_eq!(core.get(&path(&phone)).await.1["status"]["signal_dbm"], json!(null));
 }
@@ -380,4 +383,160 @@ async fn nobody_sets_or_confirms_a_link() {
         )
         .await;
     assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_request")), "nor in a changeset");
+}
+
+// ---- trust goes outward, one hop at a time (#175) ----
+
+#[tokio::test]
+async fn an_access_point_behind_a_switch_nobody_trusted_is_placed_behind_it_and_trusted_only_after_it() {
+    // The hall switch on the box's port 4 by its port 4, the attic access point on its port 2, each
+    // naming the other over LLDP; nobody trusted either. The router reads both all the same, to place
+    // them.
+    let mut core = TestCore::signed_in().await;
+    let hall_ports = [
+        switch_port(None, &[], None),
+        switch_port(Some(1000), &[ATTIC_AP], Some((ATTIC_AP, 1, "attic-ap"))),
+        switch_port(None, &[], None),
+        switch_port(Some(1000), &[THE_APPLIANCE], None),
+    ];
+    core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-4"), &hall_ports).await;
+    core.answering("127.0.5.3", Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
+    core.heard_answering().await;
+    core.mock.report(heard(&[(HALL_SWITCH, 4), (ATTIC_AP, 4)]));
+    let (_, list) = core.get("/api/v1/infrastructure").await;
+    let id = |name: &str| {
+        let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
+        item["id"].as_str().unwrap().to_string()
+    };
+    let (hall, attic) = (id("hall-switch"), id("attic-ap"));
+
+    let links = core.get_until("/api/v1/links", |links| links["items"].as_array().unwrap().len() == 2).await;
+    let ends: Vec<&Value> = links["items"].as_array().unwrap().iter().map(|l| &l["status"]["ends"]).collect();
+    assert_eq!(
+        ends,
+        [
+            &json!([{ "item": "appliance", "port": 4 }, { "item": hall, "port": 4 }]),
+            &json!([{ "item": hall, "port": 2 }, { "item": attic, "port": 1 }]),
+        ],
+        "behind the switch, not off the router"
+    );
+
+    let (status, refusal) =
+        core.patch(&format!("/api/v1/infrastructure/{attic}"), json!({ "spec": { "trusted": true } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("behind_untrusted")));
+    assert_eq!(
+        refusal["message"],
+        "\"attic-ap\" is behind \"hall-switch\", which isn't trusted yet: trust \"hall-switch\" first."
+    );
+
+    reported(&core, "hall-switch").await;
+    reported(&core, "attic-ap").await;
+}
+
+// ---- a device that turns up or moves behind a switch is placed within seconds (#182) ----
+
+const TV: &str = "02:00:00:00:00:31";
+const E_READER: &str = "02:00:00:00:00:32";
+
+/// The hall switch's four ports, trusted, on the box's port 4 by its port 4, with `on` learned on
+/// the ports given; the appliance and the tablet, on the box's port 2, on its uplink.
+fn hall_ports(on: &[(&str, u32)]) -> Vec<Port> {
+    (1..=4)
+        .map(|port| match port {
+            4 => switch_port(Some(1000), &[THE_APPLIANCE, TABLET], None),
+            _ => {
+                let here: Vec<&str> = on.iter().filter(|(_, p)| *p == port).map(|(a, _)| *a).collect();
+                switch_port(if here.is_empty() { None } else { Some(1000) }, &here, None)
+            }
+        })
+        .collect()
+}
+
+/// Lets the readings the setup started end: one a second after someone turned up behind the switch
+/// ([`SETTLE`]), and the router reads a local agent in milliseconds.
+async fn reads_settled() {
+    tokio::time::sleep(SETTLE * 2).await;
+}
+
+/// The device's attachment point, once it is `point`, within a few seconds; it fails otherwise.
+async fn attached_within_seconds(core: &TestCore, id: &str, point: Value) {
+    let path = format!("/api/v1/devices/{id}");
+    for _ in 0..60 {
+        let (_, device) = core.get(&path).await;
+        if device["status"]["attachment_point"] == point {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let (_, device) = core.get(&path).await;
+    panic!("{id} is at {}, not at {point}, three seconds on", device["status"]["attachment_point"]);
+}
+
+#[tokio::test]
+async fn a_device_moved_to_another_port_of_a_trusted_switch_is_at_its_new_port_within_seconds() {
+    // The TV on the hall switch's port 1. Plugged into its port 3, it asks for its address again, as
+    // a device does whose link went down and up; the router hears nothing new on its own ports.
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    let tv = core.report_lease_at(TV, "tv", "192.0.2.31").await;
+    let tv = tv["id"].as_str().unwrap().to_string();
+    let hall = core
+        .answering_wired(
+            "127.0.5.2",
+            Kind::Switch,
+            HALL_SWITCH,
+            ("hall-switch", "Example GS-4"),
+            &hall_ports(&[(TV, 1)]),
+        )
+        .await;
+    core.heard_answering().await;
+    let hall_id = reported(&core, "hall-switch").await;
+    core.mock.report(heard(&[(TABLET, 2), (HALL_SWITCH, 4), (TV, 4)]));
+    attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 1 })).await;
+
+    reads_settled().await;
+    hall.replace(&Agent::wired(
+        Kind::Switch,
+        bytes(HALL_SWITCH),
+        "hall-switch",
+        "Example GS-4",
+        &hall_ports(&[(TV, 3)]),
+    ));
+    // Its switch's table changed, and nothing else tells the router yet.
+    reads_settled().await;
+    attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 1 })).await;
+    core.report_lease_at(TV, "tv", "192.0.2.31").await;
+
+    attached_within_seconds(&core, &tv, json!({ "item": hall_id, "port": 3 })).await;
+    let (_, switch) = core.get(&format!("/api/v1/infrastructure/{hall_id}")).await;
+    let devices: Vec<&Value> = switch["status"]["ports"].as_array().unwrap().iter().map(|p| &p["device"]).collect();
+    assert_eq!(devices, [&Value::Null, &Value::Null, &json!(tv), &Value::Null]);
+}
+
+#[tokio::test]
+async fn a_device_first_heard_behind_a_trusted_switch_is_at_its_port_within_seconds() {
+    // The e-reader joins the hall switch's port 2 after its last reading: the router hears it on its
+    // own port 4 for the first time.
+    let mut core = TestCore::signed_in().await;
+    core.report_upstream(1, true);
+    let hall = core
+        .answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-4"), &hall_ports(&[]))
+        .await;
+    core.heard_answering().await;
+    let hall_id = reported(&core, "hall-switch").await;
+    core.mock.report(heard(&[(TABLET, 2), (HALL_SWITCH, 4)]));
+    core.get_until("/api/v1/links", |links| links["items"].as_array().unwrap().len() == 1).await;
+    reads_settled().await;
+
+    hall.replace(&Agent::wired(
+        Kind::Switch,
+        bytes(HALL_SWITCH),
+        "hall-switch",
+        "Example GS-4",
+        &hall_ports(&[(E_READER, 2)]),
+    ));
+    let e_reader = core.report_lease_at(E_READER, "e-reader", "192.0.2.32").await;
+    core.mock.report(heard(&[(TABLET, 2), (HALL_SWITCH, 4), (E_READER, 4)]));
+
+    attached_within_seconds(&core, e_reader["id"].as_str().unwrap(), json!({ "item": hall_id, "port": 2 })).await;
 }

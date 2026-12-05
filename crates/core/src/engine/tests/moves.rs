@@ -112,7 +112,6 @@ fn disconnected(mock: &MockHal) -> Vec<(String, String)> {
 pub(super) async fn a_tablet_behind_a_reported_switch() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
     use super::infrastructure::{infrastructure_patch, with_a_switch};
     let (engine, mock, switch) = with_a_switch().await;
-    engine.check(&switch.id).await.unwrap();
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
     engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
@@ -155,7 +154,9 @@ pub(super) async fn a_tablet_on_a_switch_that_never_asked_radius_is_left_to_its_
 
     engine.update_device(&tablet, &move_to(GroupId::home()), root(), None).await.unwrap();
 
-    assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &[], &[])));
+    let mut served = served_from(&["02:00:00:00:00:01"], &[], &[]);
+    served.groups[4].devices = vec!["02:00:00:00:00:15".into()];
+    assert_eq!(mock.dhcp(), Some(served), "the trusted switch from the Infrastructure network's subnet");
     assert_eq!(disconnected(&mock), vec![]);
 }
 

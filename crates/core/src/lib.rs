@@ -10,8 +10,9 @@
 //! - [`changeset`]: every change people make as an operation, defined once, and several of them
 //!   applied together, with their preview's diff (pure).
 //! - [`rules`]: whether a change may be made, and whether it is risky (pure).
-//! - [`scan`]: finds switches, access points and devices with a fixed address, over SNMP.
-//! - [`readings`]: what the appliance reads over SNMP from each reported switch and access point to
+//! - [`snmp`]: reads what answers at an address over SNMP, and tells a switch, an access point and
+//!   a device apart.
+//! - [`readings`]: what the appliance reads over SNMP from each switch and access point found to
 //!   work out the wiring: its ports, LLDP neighbours and forwarding table.
 //! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
 //!   what changed, announces it live.
@@ -64,8 +65,8 @@ pub mod refusal;
 pub mod resources;
 pub mod revert_notice;
 pub mod rules;
-pub mod scan;
 pub mod snapshot;
+pub mod snmp;
 pub mod state;
 pub mod store;
 pub mod wan_pick;

@@ -12,8 +12,8 @@ async function toReady(page: Page, password?: string) {
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   if (password) await page.getByLabel('Admin password').fill(password)
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
-  await page.getByRole('button', { name: 'Skip' }).click()
+  await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
@@ -29,25 +29,30 @@ async function areas(testbed: Testbed) {
   return shown
 }
 
-/** The built-in groups that route, as the simulator is handed them, with these devices in each. */
+/** The built-in groups that route, as the simulator is handed them, with these devices in each. Home, which has
+ *  management access, reaches the Infrastructure network too. */
 function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[]; visitors?: string[]; untrusted?: string[] }) {
   return [
-    { id: 'home', devices: home, reaches: ['home'], internet: true, management: true, captive: false },
+    { id: 'home', devices: home, reaches: ['home', 'infrastructure'], internet: true, management: true, captive: false },
     { id: 'visitors', devices: visitors, reaches: [], internet: true, management: false, captive: false },
     { id: 'untrusted', devices: untrusted, reaches: [], internet: true, management: false, captive: false },
   ]
 }
 
+/** The Infrastructure network, as the simulator is handed it: nobody trusted a switch or an access point here, and
+ *  it has the internet from Activate on. */
+const infrastructure = (internet: boolean) => ({ id: 'infrastructure', devices: [], reaches: [], internet, management: false, captive: false })
+
 /** The reachability area before Activate, with nobody driving setup: every device in the setup group, which is
  *  captive, reaches the management and nothing else, and is the default group. Nobody is black-holed. */
 function inSetup(devices: string[]) {
   const setup = { id: 'setup', devices, reaches: [], internet: false, management: true, captive: true }
-  return { groups: [...routed({}), setup], default_group: 'setup', black_hole: [], paused: [] }
+  return { groups: [...routed({}), infrastructure(false), setup], default_group: 'setup', black_hole: [], black_hole_ports: [], paused: [] }
 }
 
 /** The reachability area from Activate on: no setup group, and Untrusted the default group. */
 function afterActivate(groups: ReturnType<typeof routed>, black_hole: string[] = []) {
-  return { groups, default_group: 'untrusted', black_hole, paused: [] }
+  return { groups: [...groups, infrastructure(true)], default_group: 'untrusted', black_hole, black_hole_ports: [], paused: [] }
 }
 
 /** The rate limits as the simulator is handed them: Untrusted's throttle, with these devices in it. */
@@ -113,8 +118,8 @@ test('devices placed on the Devices step are routed by their groups once Activat
   await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Scan your network' })).toBeVisible()
-  await page.getByRole('button', { name: 'Skip' }).click()
+  await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 
   // One goes to each group, the phone into Untrusted by way of Home, and the laptop stays where it
@@ -153,7 +158,7 @@ test('after Activate a lease on another port does not move the WAN, and that por
 
   // Port 2 is another router now, which the core has heard once DHCP leaves it out.
   await expect.poll(async () => (await areas(testbed)).dhcp).toEqual(dhcpArea([3, 4], {}))
-  expect((await areas(testbed)).networks).toEqual(networksArea(1))
+  expect((await areas(testbed)).networks).toEqual(networksArea(1, true))
 })
 
 test('after a restart of the core the appliance is still activated, and the simulator is handed the same state', async ({ testbed }) => {
@@ -162,7 +167,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.activate()
   const activated = {
-    networks: networksArea(1),
+    networks: networksArea(1, true),
     reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01'] })),
     rate_limits: throttled(['02:00:00:00:00:01']),
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01'] }),
@@ -187,7 +192,7 @@ test('after a restart of the core the appliance is still activated, and the simu
   // Still activated: the new device is routed in Untrusted, and the WAN stays on port 1 with no
   // lease there (a core that wasn't activated would have no WAN, and serve DHCP on port 1).
   await expect.poll(() => areas(testbed)).toEqual({
-    networks: networksArea(1),
+    networks: networksArea(1, true),
     reachability: afterActivate(routed({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] })),
     rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),

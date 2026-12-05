@@ -131,6 +131,8 @@ impl Engine {
                 self.device_connected(&address, now)?;
             }
             changed.extend(before.changes(self.shown()?));
+            // It may have just been plugged into another port of a switch (#182).
+            self.read_if_behind_a_switch(&address);
         }
         if let Some(presence) = observation.presence {
             // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
@@ -143,14 +145,20 @@ impl Engine {
                     online.remove(&address);
                 }
             })?);
-            // A forgotten one that comes online is a new one.
+            // A forgotten one that comes online is a new one, and one never heard before is a new
+            // device; either is asked what it is when it is heard at a new address.
             if presence.online {
                 changed.extend(self.come_back_as_new(&conn, |heard| heard == address).await?);
+                let at = presence.ip_address.as_deref().and_then(|a| a.parse().ok());
+                changed.extend(self.heard_online(&hal, &address, at).await?);
             }
             if came && self.on_a_switch_unasked(&address)?.is_some() {
                 let before = self.shown()?;
                 self.device_connected(&address, hal.now().await?.now.0)?;
                 changed.extend(before.changes(self.shown()?));
+            }
+            if came {
+                self.read_if_behind_a_switch(&address);
             }
         }
         if let Some(speed) = observation.port_speed {
@@ -166,9 +174,26 @@ impl Engine {
                 Some(since) => since,
                 None => hal.now().await?.since_boot(),
             };
+            // Who is heard for the first time, or on another port than before: they moved.
+            let before: std::collections::BTreeMap<String, u32> = self
+                .ports()
+                .as_ref()
+                .and_then(|p| p.hearing.as_ref())
+                .map(|h| h.addresses.iter().map(|a| (a.hardware_address.clone(), a.port)).collect())
+                .unwrap_or_default();
+            let news: Vec<String> = heard
+                .addresses
+                .iter()
+                .map(|a| (a.hardware_address.to_ascii_lowercase(), a.port))
+                .filter(|(address, port)| before.get(address) != Some(port))
+                .map(|(address, _)| address)
+                .collect();
             changed.extend(self.change_ports(|known| {
                 known.get_or_insert_with(Ports::default).hearing = Some(Hearing::new(since, heard.addresses));
             })?);
+            for address in news {
+                self.read_if_behind_a_switch(&address);
+            }
         }
         let mut settled = Ok(());
         if let Some(upstream) = observation.upstream {
@@ -196,14 +221,14 @@ impl Engine {
     }
 
     /// Every forgotten device, switch and access point that is heard again (any of its hardware
-    /// addresses passes `heard`) comes back as a new one (#163): what was observed of it is dropped,
-    /// and it is recorded anew, first seen now by the HAL's clock, with nothing set for it, in
-    /// Untrusted. Gives what clients must hear of it. A rollback to before it was forgotten no longer
-    /// brings the old one back then: it is the new one from now on.
+    /// addresses passes `heard`) comes back as a new one (#163): the next generation of it, under the
+    /// same id (#165), first seen now by the HAL's clock, with nothing set for it, in Untrusted. Gives
+    /// what clients must hear of it. A rollback to before it was forgotten still brings back what was
+    /// set for it then, onto the one id: never two items for one hardware address.
     ///
-    /// Called with what the HAL sees on the network once a change is made (a device online when it is
-    /// forgotten comes back at once), and with each hardware address the HAL reports or a scan finds,
-    /// before it is recorded. Under the connection lock.
+    /// Called with what the HAL sees on the network once a change is made (a device online when it
+    /// is forgotten comes back at once), and with each hardware address the HAL reports or SNMP
+    /// finds, before it is recorded. Under the connection lock.
     pub(super) async fn come_back_as_new(
         &self,
         conn: &HalConnection,
@@ -215,14 +240,14 @@ impl Engine {
             let devices: Vec<DeviceId> = store
                 .seen_devices()?
                 .into_iter()
-                .filter(|seen| state.forgotten_devices.contains(&seen.id))
+                .filter(|seen| derive::forgot_device(&state, seen))
                 .filter(|seen| seen.hardware_addresses.iter().any(|address| heard(address)))
                 .map(|seen| seen.id)
                 .collect();
             let items: Vec<InfrastructureId> = store
                 .seen_infrastructure()?
                 .into_iter()
-                .filter(|seen| state.forgotten_infrastructure.contains(&seen.id) && heard(&seen.hardware_address))
+                .filter(|seen| derive::forgot_infrastructure(&state, seen) && heard(&seen.hardware_address))
                 .map(|seen| seen.id)
                 .collect();
             (devices, items)
@@ -243,19 +268,19 @@ impl Engine {
             let mut store = self.store();
             for id in &devices {
                 let new = store.record_device_anew(id, at)?;
-                tracing::info!("forgotten device {id} was heard again: it is device {} now", new.id);
+                tracing::info!("forgotten device {id} was heard again: it is new, generation {}", new.generation);
             }
             for id in &items {
                 let new = store.record_infrastructure_anew(id, at)?;
-                tracing::info!("forgotten item {id} was heard again: it is item {} now", new.id);
+                tracing::info!("forgotten item {id} was heard again: it is new, generation {}", new.generation);
             }
         }
         Ok(before.changes(self.shown()?))
     }
 
-    /// Keeps that the switch or access point `request` came from does RADIUS: the store records when it
-    /// asked. A store that can't take it, or a client no scan found, is only logged; the next request
-    /// tries again.
+    /// Keeps that the switch or access point `request` came from does RADIUS: the store records
+    /// when it asked. A store that can't take it, or a client never found, is only logged; the next
+    /// request tries again.
     fn record_radius(&self, request: &RadiusRequest) {
         match self.store().record_radius_request(&request.client, request.seen.0) {
             Ok(found) if found.is_empty() => {
@@ -295,8 +320,12 @@ impl Engine {
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
         let Some(attachment) = wiring.attachments.get(&device.id) else { return Ok(None) };
         let asked = derive::doing_radius(&state, &infrastructure);
+        // Only a reported one: what is on one nobody trusted yet only places it (#175).
         let unasked = infrastructure.iter().find(|seen| {
-            seen.id == attachment.point.item && seen.connected_unasked.is_none() && !asked.contains_key(&seen.id)
+            seen.id == attachment.point.item
+                && seen.connected_unasked.is_none()
+                && !asked.contains_key(&seen.id)
+                && derive::infrastructure_spec(&state, seen).trusted
         });
         Ok(unasked.map(|seen| seen.id.clone()))
     }
@@ -362,22 +391,24 @@ impl Engine {
         Ok(shown(&before).changes(shown(&after)))
     }
 
-    /// Runs the LAN subnet pick ([`lan_pick::pick`]) and then the group addressing
-    /// ([`group_addressing::pick`]) on what the ports see upstream now, picks the RADIUS secret
-    /// ([`radius::secret`]) once, and saves whatever is new:
-    /// at first start, before Activate when an upstream lease landed in a subnet, and once for every
-    /// access group that has no subnet or VLAN yet (every group of a store from before group
-    /// subnets). It is saved as the state, not as a revision: the appliance sets it for itself, and
-    /// from Activate on it only stays (a rollback to a revision from before keeps it,
-    /// [`group_addressing::kept_from`]). The HAL gets the subnets with the networks area, and the
-    /// scan reads the LAN subnet. Gives what clients must hear: each group whose subnet or VLAN is
-    /// new.
+    /// Runs the LAN subnet pick ([`lan_pick::pick`]), then the group addressing
+    /// ([`group_addressing::pick`]) and the Infrastructure network's ([`group_addressing::infrastructure`])
+    /// on what the ports see upstream now, picks the RADIUS secret
+    /// ([`radius::secret`]) once, and saves whatever is new: at first start, before Activate when
+    /// an upstream lease landed in a subnet, and once for every access group that has no subnet or
+    /// VLAN yet (every group of a store from before group subnets). It is saved as the state, not
+    /// as a revision: the appliance sets it for itself, and from Activate on it only stays (a
+    /// rollback to a revision from before keeps it, [`group_addressing::kept_from`]). The HAL gets
+    /// the subnets with the networks area. Gives what clients must hear: each group whose subnet or
+    /// VLAN is new.
     pub(super) fn pick_for_itself(&self) -> Result<Vec<Changed>, Error> {
         let mut store = self.store();
         let before = store.state()?;
         let mut state = before.clone();
         let leases = self.ports().as_ref().map(|p| p.leases.clone()).unwrap_or_default();
-        let groups: Vec<state::LanSubnet> = state.groups.values().filter_map(|g| g.subnet).collect();
+        let infrastructure = state.infrastructure_network.map(|i| i.subnet);
+        let groups: Vec<state::LanSubnet> =
+            state.groups.values().filter_map(|g| g.subnet).chain(infrastructure).collect();
         let lan = lan_pick::pick(state.lan, &leases, state.activated, &groups, random::below);
         match state.lan {
             Some(before) if before == lan => {}
@@ -389,6 +420,15 @@ impl Engine {
         state.lan = Some(lan);
         let picked = group_addressing::pick(&state, &leases, random::below);
         group_addressing::apply(&mut state, &picked);
+        let infrastructure = group_addressing::infrastructure(&state, &leases, random::below);
+        if let Some(network) = infrastructure.filter(|n| Some(*n) != before.infrastructure_network) {
+            tracing::info!(
+                "the Infrastructure network has the subnet {} and the VLAN {}",
+                network.subnet,
+                network.vlan
+            );
+        }
+        state.infrastructure_network = infrastructure.or(state.infrastructure_network);
         if state.radius_secret.is_none() {
             tracing::info!("the RADIUS secret is picked");
             state.radius_secret = Some(radius::secret(random::below));

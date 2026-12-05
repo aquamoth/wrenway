@@ -28,7 +28,7 @@ These hold for the first plugin, from [Prototype: how plugins, the core, the HAL
 
 - **Official plugins are downloaded, never part of the image**, so a low-memory platform carries only what it uses.
 - **They release on their own schedule.** The project signs each one and lists it in a signed **plugin index** next to the image releases: its versions, the switch and access point models it adopts, and the hook versions it needs.
-- **A scan finds a unit's plugin** by looking up the unit's model in the index, then downloads it. Without internet nothing is adoptable; the unit is set up by hand or skipped, and adopted once the appliance is online (see [`first-boot.md`](first-boot.md)).
+- **Finding a unit finds its plugin** by looking up the unit's model in the index, then downloads it. Without internet nothing is adoptable; the unit is set up by hand or skipped, and adopted once the appliance is online (see [`first-boot.md`](first-boot.md)).
 - **Plugin hooks are versioned one interface at a time**, such as `Adoption1`, with the major version in the name and only additive changes within a major, as in `/api/v1`. A plugin runs on a core that offers every hook version it needs.
 - **The HAL keeps one contract version**, because it ships with the core (see [`hal.md`](hal.md)).
 

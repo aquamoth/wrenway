@@ -1,5 +1,6 @@
 //! The black hole: a black-holed device gets no answer of any kind, not even ARP, from the box or
-//! from anyone else, and nobody else notices. Taken out again, it is answered at once.
+//! from anyone else, and nobody else notices. Taken out again, it is answered at once. A cut port
+//! (`black_hole_ports`, #180) carries nothing, whoever is behind it, until it is no longer cut.
 //!
 //! What it sends is logged too, but the suite checks nothing of that: the log is checked by hand in
 //! the lab (the PRD's "Settled at the owner's review", item 1).
@@ -71,4 +72,54 @@ async fn a_black_holed_device_gets_no_answer_of_any_kind_and_nobody_else_notices
         ],
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_cut_port_carries_nothing_whoever_sends_and_the_other_ports_carry_on() {
+    // A switch in the Black hole alone on port 2 (#180): the core cuts the port, so nothing behind
+    // it gets through, a device it lists in a group or one it never heard of.
+    let bed = Testbed::start().await;
+    let core = bed.core();
+    let (tablet_address, behind_address) = ("02:00:00:00:00:01", "02:00:00:00:00:31");
+    let at_home = household(&[tablet_address, behind_address], &[], &[], &[]);
+    the_box(&bed, &core, at_home.clone()).await;
+    let behind = bed.plug_client(2, "behind", behind_address, &format!("{}/24", at(31)), LAN).await;
+    let tablet = bed.plug_client(3, "tablet", tablet_address, &format!("{}/24", at(10)), LAN).await;
+    let mut tablets_download = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
+    assert!(tablets_download.exchange("before").await.is_ok());
+    expect(&bed, vec![(&behind, "behind port 2, at home, to management", tcp(format!("{LAN}:443")), true)]).await;
+
+    let cut = wrenway_hal::Reachability { black_hole_ports: vec![2], ..at_home.clone() };
+    core.apply_reachability(cut).await.expect("port 2 cut");
+
+    assert!(tablets_download.exchange("after").await.is_ok(), "the tablet's open connections stay");
+    assert!(!bed.answers_arp(&behind, LAN).await, "the box doesn't answer ARP behind port 2");
+    assert!(!bed.answers_arp(&tablet, &at(31)).await, "nothing behind port 2 answers the tablet's ARP");
+    assert!(bed.answers_arp(&tablet, LAN).await, "the box answers the tablet's ARP");
+    bed.pin_neighbour(&behind, LAN, &bed.lan_hardware_address().await).await;
+    bed.pin_neighbour(&behind, &at(10), tablet_address).await;
+    bed.pin_neighbour(&tablet, &at(31), behind_address).await;
+    expect(
+        &bed,
+        vec![
+            (&behind, "behind port 2 to management", tcp(format!("{LAN}:443")), false),
+            (&behind, "behind port 2 to DNS", Probe::Dns(LAN.into()), false),
+            (&behind, "behind port 2 to the internet", tcp(format!("{INTERNET}:7")), false),
+            (&behind, "behind port 2 to the tablet", tcp(format!("{}:7", at(10))), false),
+            (&tablet, "the tablet to behind port 2", tcp(format!("{}:7", at(31))), false),
+            (&tablet, "the tablet to the internet", tcp(format!("{INTERNET}:7")), true),
+            (&tablet, "the tablet to management", tcp(format!("{LAN}:443")), true),
+        ],
+    )
+    .await;
+    assert!(!bed.datagram_arrives(&tablet, &behind, &at(31)).await, "the tablet's datagram goes out on port 2");
+    assert!(!bed.datagram_arrives(&behind, &tablet, &at(10)).await, "a datagram from behind port 2 gets in");
+    assert_eq!(bed.ask_for_address(&behind).await, None, "nothing behind port 2 gets a lease");
+
+    core.apply_reachability(at_home).await.expect("port 2 carries again");
+
+    let leased = bed.ask_for_address(&behind).await.expect("a lease, port 2 no longer cut");
+    assert!(bed.answers_arp(&behind, LAN).await, "the box answers ARP behind port 2 again");
+    assert!(bed.datagram_arrives(&tablet, &behind, &leased).await, "the tablet's datagram goes out on port 2 again");
+    expect(&bed, vec![(&behind, "behind port 2, carried again, to management", tcp(format!("{LAN}:443")), true)]).await;
 }

@@ -17,14 +17,15 @@ async function onDevicesStep(testbed: Testbed): Promise<Page> {
 
 const row = (page: Page, name: string | RegExp) => page.getByRole('button', { name })
 
-test('the scan step goes on to the Devices step, and the Devices step on to Ready', async ({ testbed }) => {
+test('the Your network step goes on to the Devices step, and the Devices step on to Ready', async ({ testbed }) => {
   await testbed.start()
   const page = await testbed.phone()
   await page.goto('/')
   await page.getByRole('button', { name: 'Set up' }).click()
   await page.getByRole('button', { name: 'Continue without internet' }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await page.getByRole('button', { name: 'Skip' }).click()
+  await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
 
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
@@ -45,7 +46,7 @@ test('the step lists every device that asked for an address, in Untrusted, and o
   await expect(row(page, /laptop/)).toContainText('Untrusted')
 })
 
-test('a device is renamed in place and moved to each access group, and another signed-in phone sees it at once', async ({ testbed }) => {
+test('a device is renamed in place and moved to each access group, and another signed-in phone sees it at once', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   const page = await onDevicesStep(testbed)

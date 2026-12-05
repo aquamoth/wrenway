@@ -910,7 +910,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "List the switches and access points, in the order a scan first found them.",
+        "summary": "List the switches and access points, in the order the appliance first found them.",
         "operationId": "list_infrastructure",
         "responses": {
           "200": {
@@ -918,38 +918,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/InfrastructureList"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/infrastructure/scan": {
-      "post": {
-        "tags": [
-          "infrastructure"
-        ],
-        "summary": "Scan the network for switches and access points, and for devices with a fixed address that never\nask for one. The appliance reads every address of its range over SNMP (v2c, community `public`).",
-        "description": "A scan is a job: this answers it at once, and the scan runs on. Follow it on the `jobs` topic of\nthe live updates, as it goes and until it is done; what it finds arrives on the `infrastructure`\nand `devices` topics as it is found. While a scan runs, this answers that one instead of starting\nanother.",
-        "operationId": "scan",
-        "responses": {
-          "202": {
-            "description": "The scan, running",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Job"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The appliance can't reach its hardware, so it can't tell the time to stamp what it finds with (`no_hal`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1086,7 +1054,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, or trusting it before its check has passed (`not_checked`)",
+            "description": "The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time",
             "content": {
               "application/json": {
                 "schema": {
@@ -1103,7 +1071,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where a scan found it, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so it\nanswers when it is done, with the item and how the check went in `status.check`; live subscribers\nhear it too. Once a check has passed, it can be trusted.",
+        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,\nand then the check confirms it. Every switch and access point is read again at once\ntoo, so the wiring follows what changed on it.",
         "operationId": "check",
         "parameters": [
           {
@@ -1128,6 +1096,16 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It isn't trusted yet (`not_trusted`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2461,7 +2439,8 @@
           "no_group_vlan",
           "shared_port",
           "slow_cable",
-          "vlan_settings"
+          "vlan_settings",
+          "black_hole_link"
         ]
       },
       "AnomalyList": {
@@ -3087,7 +3066,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point a scan found, or an inferred switch the appliance works out from what it\nhears on its ports.",
+                  "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point found, or an inferred switch the appliance works out from what it\nhears on its ports.",
                   "required": [
                     "id",
                     "spec",
@@ -3124,7 +3103,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point a scan found, or an inferred switch the appliance works out from what it\nhears on its ports.",
+                "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point found, or an inferred switch the appliance works out from what it\nhears on its ports.",
                 "required": [
                   "id",
                   "spec",
@@ -3167,7 +3146,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "A long action the appliance runs, such as a scan: started with one request that answers `202`\nwith the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
+                  "description": "A long action the appliance runs, such as an install: started with one request that answers\n`202` with the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
                   "required": [
                     "id",
                     "status"
@@ -3200,7 +3179,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "A long action the appliance runs, such as a scan: started with one request that answers `202`\nwith the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
+                "description": "A long action the appliance runs, such as an install: started with one request that answers\n`202` with the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
                 "required": [
                   "id",
                   "status"
@@ -3239,7 +3218,7 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
+                  "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
                   "required": [
                     "id",
                     "status"
@@ -3247,7 +3226,7 @@
                   "properties": {
                     "id": {
                       "type": "string",
-                      "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+                      "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`\n(`3:wifi:4`). It stays while the link does.",
                       "example": "appliance:3"
                     },
                     "status": {
@@ -3274,7 +3253,7 @@
             "properties": {
               "item": {
                 "type": "object",
-                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
+                "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
                 "required": [
                   "id",
                   "status"
@@ -3282,7 +3261,7 @@
                 "properties": {
                   "id": {
                     "type": "string",
-                    "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+                    "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`\n(`3:wifi:4`). It stays while the link does.",
                     "example": "appliance:3"
                   },
                   "status": {
@@ -4525,15 +4504,48 @@
           "vlans",
           "mab",
           "untagged",
+          "disabled",
           "radius_port",
-          "disconnect_port"
+          "disconnect_port",
+          "extender"
         ],
         "properties": {
+          "disabled": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "The ports to disable: a switch or an access point in the Black hole is behind (#180)."
+          },
           "disconnect_port": {
             "type": "integer",
             "format": "int32",
             "description": "The port it takes a RADIUS Disconnect (dynamic authorization) on from the appliance (UDP), to be\nturned on.",
             "example": 3799,
+            "minimum": 0
+          },
+          "extender": {
+            "type": "boolean",
+            "description": "Whether it is an extender (#174): an access point that joins the network's Wi-Fi in extender\nmode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in\nplace of a trunk port."
+          },
+          "infrastructure_subnet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Infrastructure network's subnet, which the appliance's DHCP server hands it an address\nfrom (recommended), or which a fixed address is in. Null until the appliance has picked it.",
+            "example": "192.168.61.0/24"
+          },
+          "infrastructure_vlan": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The Infrastructure network's VLAN, which its management address goes on: the network of the\nswitches and access points the owner trusted. Null until the appliance has picked it.",
+            "example": 99,
             "minimum": 0
           },
           "mab": {
@@ -4564,8 +4576,8 @@
               "string",
               "null"
             ],
-            "description": "The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its\nLAN subnet.",
-            "example": "192.168.77.1"
+            "description": "The appliance's RADIUS server: its address in the Infrastructure network, or on the LAN while\nthat isn't picked yet. Null until the appliance has picked its LAN subnet.",
+            "example": "192.168.61.1"
           },
           "trunks": {
             "type": "array",
@@ -4592,13 +4604,13 @@
               "format": "int32",
               "minimum": 0
             },
-            "description": "The group VLANs a trunk carries tagged, every access group's."
+            "description": "The VLANs a trunk carries tagged: every access group's group VLAN and the Infrastructure\nnetwork's (`infrastructure_vlan`)."
           }
         }
       },
       "Infrastructure": {
         "type": "object",
-        "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point a scan found, or an inferred switch the appliance works out from what it\nhears on its ports.",
+        "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point found, or an inferred switch the appliance works out from what it\nhears on its ports.",
         "required": [
           "id",
           "spec",
@@ -4623,7 +4635,7 @@
       },
       "InfrastructureKind": {
         "type": "string",
-        "description": "What an item of infrastructure is. A scan tells a switch from an access point; the appliance is\none too, and so is an inferred switch, which the appliance works out from what it hears.",
+        "description": "What an item of infrastructure is. What it answers over SNMP tells a switch from an access\npoint; the appliance is one too, and so is an inferred switch, which the appliance works out\nfrom what it hears.",
         "enum": [
           "switch",
           "access_point",
@@ -4633,7 +4645,7 @@
       },
       "InfrastructureList": {
         "type": "object",
-        "description": "Every switch and access point a scan has found.",
+        "description": "Every switch and access point the appliance has found.",
         "required": [
           "items"
         ],
@@ -4648,27 +4660,26 @@
       },
       "InfrastructureSpec": {
         "type": "object",
-        "description": "What is set for an item of infrastructure: what it is, its name, and for a switch or an access\npoint a scan found, what people set for it (see [`state::InfrastructureSpec`]).",
+        "description": "What is set for an item of infrastructure: what it is, its name, and for a switch or an access\npoint found, what people set for it (see [`state::InfrastructureSpec`]).",
         "required": [
           "kind",
           "name"
         ],
         "properties": {
-          "group": {
+          "black_hole": {
             "type": [
-              "string",
+              "boolean",
               "null"
             ],
-            "description": "A switch's or an access point's access group, by its id: `untrusted` until someone moves it.\nNothing is adopted in this build, so every switch and access point has one, and the Black hole\n(`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null\nfor the appliance and an inferred switch, which are in none.",
-            "example": "untrusted"
+            "description": "Whether a switch or an access point is in the Black hole: everything it sends is logged and\ndropped, whatever its trust, which it keeps for when it is taken out again. A switch or an\naccess point is in no access group: one trusted is in the Infrastructure network, one nobody\ntrusted yet has Untrusted's rules for its own traffic. Null for the appliance and an inferred\nswitch."
           },
           "kind": {
             "$ref": "#/components/schemas/InfrastructureKind",
-            "description": "What it is: the appliance, an inferred switch, or what a scan told from what it answered.\nNobody sets it."
+            "description": "What it is: the appliance, an inferred switch, or what it answered over SNMP.\nNobody sets it."
           },
           "name": {
             "type": "string",
-            "description": "The name people know it by. A switch or an access point a scan found gives its own until people\nname it; the appliance is the Router, and an inferred switch is named after the port it is\nbehind.",
+            "description": "The name people know it by. A switch or an access point found gives its own until people\nname it; the appliance is the Router, and an inferred switch is named after the port it is\nbehind.",
             "example": "Hall switch"
           },
           "trusted": {
@@ -4676,7 +4687,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether a switch or an access point is trusted: set up by hand, checked by the appliance, and\nReported. The appliance shows it and reports what it can read from it, but never configures\nit. Null for the appliance and an inferred switch."
+            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it, answers its RADIUS requests and puts it in the\nInfrastructure network, with an address in its subnet. It is trusted first, then set up by\nhand, then checked. The appliance shows it and reports what it can read from it, but never\nconfigures it. One nobody trusted yet is read too, but only to place it. Trust goes\noutward from the appliance, one hop at a time: one behind a switch or an access point nobody\ntrusted yet can't be trusted until that one is. Null for the appliance and an inferred switch."
           }
         }
       },
@@ -4684,13 +4695,12 @@
         "type": "object",
         "description": "A change to a switch's or an access point's spec, as a client writes it. A field left out stays\nas it is.",
         "properties": {
-          "group": {
+          "black_hole": {
             "type": [
-              "string",
+              "boolean",
               "null"
             ],
-            "description": "The access group to move it to, by its id: `black_hole` sends it to the Black hole, and\n`untrusted` takes it out again.",
-            "example": "black_hole"
+            "description": "`true` sends it to the Black hole: everything it sends is logged and dropped. `false` takes it\nout again, trusted or not as it was. A switch or an access point is in no access group."
           },
           "name": {
             "type": [
@@ -4704,7 +4714,7 @@
               "boolean",
               "null"
             ],
-            "description": "`true` trusts it, which makes it Reported; refused until the appliance's check of it has\npassed (`POST /infrastructure/{id}/check`). `false` stops trusting it."
+            "description": "`true` trusts it, which makes it Reported: it is the household's, so the appliance reads it\nover SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no\ncheck first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand\nsetup. `false` stops trusting it."
           }
         },
         "additionalProperties": false
@@ -4726,7 +4736,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Check",
-                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`): whether it read it over SNMP at its address. It is trusted\nonly once a check has passed. Null for the appliance and an inferred switch."
+                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at\nits address, which confirms its hand setup. Null for the appliance and an inferred switch."
               },
               {
                 "type": "null"
@@ -4739,7 +4749,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When a scan first found a switch or an access point."
+            "description": "When a switch or an access point was first found."
           },
           "hand_setup": {
             "oneOf": [
@@ -4765,7 +4775,7 @@
               "string",
               "null"
             ],
-            "description": "Its IPv4 address: a switch's or an access point's where a scan last found it, or its latest\nlease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.",
+            "description": "Its IPv4 address: a switch's or an access point's where it last answered, or its latest\nlease when it asks for one since; the appliance's on the LAN. Null for an inferred switch.",
             "example": "192.0.2.21"
           },
           "last_seen": {
@@ -4774,7 +4784,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When a scan last found a switch or an access point."
+            "description": "When a switch or an access point last answered."
           },
           "model": {
             "type": [
@@ -4793,7 +4803,7 @@
             "items": {
               "$ref": "#/components/schemas/Port"
             },
-            "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected); a reported switch's or access point's, as it last told\nover SNMP (its bridge ports; none until it is reported and has answered). An inferred switch's\ncan't be told."
+            "description": "Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL\nnames (none while no HAL is connected); a switch's or an access point's, reported or not\ntrusted yet, as it last told over SNMP (its bridge ports; none until it has answered). An\ninferred switch's can't be told."
           }
         }
       },
@@ -4916,7 +4926,7 @@
       },
       "Job": {
         "type": "object",
-        "description": "A long action the appliance runs, such as a scan: started with one request that answers `202`\nwith the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
+        "description": "A long action the appliance runs, such as an install: started with one request that answers\n`202` with the job, and followed on the `jobs` topic until it is done.\n\nIt has no `spec`: nobody sets a job, the appliance runs it.",
         "required": [
           "id",
           "status"
@@ -4932,14 +4942,13 @@
       },
       "JobId": {
         "type": "string",
-        "description": "A job's id: 1 for the first job since the appliance started, then one more for each. Jobs are\nkept only while the appliance runs; what a job did is kept where it belongs (a scan's finds are\nin `infrastructure` and `devices`).",
+        "description": "A job's id: 1 for the first job since the appliance started, then one more for each. Jobs are\nkept only while the appliance runs; what a job did is kept where it belongs.",
         "example": "1"
       },
       "JobKind": {
         "type": "string",
         "description": "What a job does.",
         "enum": [
-          "scan",
           "install"
         ]
       },
@@ -5001,17 +5010,6 @@
             "$ref": "#/components/schemas/Progress",
             "description": "How far it has come."
           },
-          "result": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ScanResult",
-                "description": "What a scan found, once it is done."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "started_at": {
             "type": "string",
             "format": "date-time",
@@ -5036,7 +5034,7 @@
       },
       "Link": {
         "type": "object",
-        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included.\nThe appliance works links out by itself ([`crate::wiring`]), from what it hears on its ports and\nwhat its reported switches tell it over SNMP; nobody sets or confirms one (#160).",
+        "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
         "required": [
           "id",
           "status"
@@ -5044,7 +5042,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most. It stays while the link does.",
+            "description": "The link's id: the end nearer the appliance, as `item:port` (`appliance:3`), since a port has\none link at most; over an access point's Wi-Fi, which carries several, `item:wifi:far`\n(`3:wifi:4`). It stays while the link does.",
             "example": "appliance:3"
           },
           "status": {
@@ -5074,7 +5072,8 @@
           "box_port",
           "several_addresses",
           "lldp",
-          "forwarding_table"
+          "forwarding_table",
+          "wifi_client"
         ]
       },
       "LinkStatus": {
@@ -5100,6 +5099,15 @@
               "$ref": "#/components/schemas/ItemPort"
             },
             "description": "Its two ends: first the one nearer the appliance, then the other. An end's port is absent\nwhere the appliance can't tell it."
+          },
+          "signal_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Over Wi-Fi (source `wifi_client`), the signal the nearer access point hears the farther at, in\ndBm; null on a cable.",
+            "example": -67
           },
           "source": {
             "$ref": "#/components/schemas/LinkSource",
@@ -5564,7 +5572,8 @@
         "enum": [
           "trunk",
           "mab",
-          "untagged"
+          "untagged",
+          "disabled"
         ]
       },
       "Preview": {
@@ -5625,13 +5634,13 @@
             "items": {
               "$ref": "#/components/schemas/Warning"
             },
-            "description": "Why it is risky, one warning per reason: it may cut the caller's own management access\n(`cuts_your_management_access`), it moves the caller's own device to another access group\n(`moves_your_device`), it changes the WAN (`wan`), or it changes an access group's management\naccess (`management_access`). Empty when it is not risky."
+            "description": "Why it is risky, one warning per reason: it may cut the caller's own management access\n(`cuts_your_management_access`), it moves the caller's own device to another access group\n(`moves_your_device`), it changes the WAN (`wan`), it changes an access group's management\naccess (`management_access`) or the VLAN ID of one with it (`group_vlan`), or it moves a switch or\nan access point into the Black hole (`black_hole_infrastructure`). Empty when it is not risky."
           }
         }
       },
       "Progress": {
         "type": "object",
-        "description": "How far a job has come: `done` of `total` steps. A scan's steps are the addresses it reads. An\ninstall's are its phases.",
+        "description": "How far a job has come: `done` of `total` steps. An install's are its phases.",
         "required": [
           "done",
           "total"
@@ -5843,28 +5852,6 @@
         "enum": [
           "owner"
         ]
-      },
-      "ScanResult": {
-        "type": "object",
-        "description": "What a scan found: every switch and access point that answered, and every device that answered,\nwhether it was known already or not.",
-        "required": [
-          "infrastructure",
-          "devices"
-        ],
-        "properties": {
-          "devices": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DeviceId"
-            }
-          },
-          "infrastructure": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/InfrastructureId"
-            }
-          }
-        }
       },
       "Schedule": {
         "type": "object",
@@ -6875,7 +6862,7 @@
             "items": {
               "$ref": "#/components/schemas/InfrastructureId"
             },
-            "description": "The access points that serve it, by their ids, in the order a scan first found them: every\ntrusted access point that isn't in the Black hole. Each is set up by hand, so the router can't\nchange its Wi-Fi: the owner sets this name and password on each of them."
+            "description": "The access points that serve it, by their ids, in the order they were first found: every\ntrusted access point that isn't in the Black hole. Each is set up by hand, so the router\ncan't change its Wi-Fi: the owner sets this name and password on each of them."
           }
         }
       },

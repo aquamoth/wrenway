@@ -7,7 +7,7 @@
 //! [`Engine::make`] says.
 //!
 //! **The confirm window.** A risky change (the rules decide which: a rollback, the WAN, a group's
-//! management access) is applied at once and stays pending for [`CONFIRM_WITHIN`], by the HAL's
+//! management access, a switch or an access point moved into the Black hole) is applied at once and stays pending for [`CONFIRM_WITHIN`], by the HAL's
 //! clock. The client that made it confirms it ([`Engine::confirm`]) once it reaches the appliance
 //! under the new state; otherwise it reverts, and the revert is a revision of its own. Every change
 //! made while the window is open joins it, risky or not, and restarts the 90 seconds: the changes
@@ -16,19 +16,21 @@
 //! before the HAL is handed anything. Its deadline joins the alarm (below): the core keeps no timer
 //! of its own for it either.
 //!
-//! **Its parts**, each an `impl Engine` of its own: `write` (the one way every change people make is
-//! written, which every other part goes through), `resources` (the single writes and reads, one
-//! resource at a time), `changesets`, `window` (rollback, the confirm window and the revert notice),
-//! `setup` (first boot and Activate), `accounts` (sessions and passwords), `system` (restart, the
-//! factory reset, the recovery, install, and the configuration file), `jobs` (the scan), `readings`
-//! (reading the reported switches and access points over SNMP) and `hal`
-//! (the HAL connecting, going away, and what it observes). This file keeps the engine's fields and
-//! locks, and what every part shares: the store, the clock, handing the HAL its areas, and telling
+//! **Its parts**, each an `impl Engine` of its own: `write` (the one way every change people make
+//! is written, which every other part goes through), `resources` (the single writes and reads, one
+//! resource at a time), `changesets`, `window` (rollback, the confirm window and the revert
+//! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
+//! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
+//! install's), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
+//! `readings` (reading the switches and access points over SNMP) and `hal` (the HAL
+//! connecting, going away, and what it observes). This file keeps the engine's fields and locks,
+//! and what every part shares: the store, the clock, handing the HAL its areas, and telling
 //! clients.
 //!
-//! **The scan** ([`Engine::scan`]) is a job: it runs on by itself, and clients follow it on the
-//! `jobs` topic. What it finds is observed, not set: the switches and access points, and the devices
-//! with a fixed address, go in the store as observations, like a lease.
+//! **What is heard shows up by itself** ([`Engine::observed`]): a hardware address the HAL reports
+//! online is a device, and is asked over SNMP what it is. What answers is observed, not set: the
+//! switches and access points, and the devices with a fixed address, go in the store as
+//! observations, like a lease.
 //!
 //! Its locks, each for its own purpose:
 //! - `connection` (an async lock) is held for a whole change, HAL calls included, so changes happen one
@@ -43,7 +45,7 @@
 //! - `checks` (a plain lock) guards how the latest check of each switch and access point went, live
 //!   state kept in memory (see [`Checks`]). When `store` is needed too, it is taken first; it is never
 //!   held with `ports`, `online`, `clock` or `jobs`;
-//! - `readings` (a plain lock) guards the latest reading over SNMP of each reported switch and access
+//! - `readings` (a plain lock) guards the latest reading over SNMP of each switch and access
 //!   point, live state kept in memory (see [`Readings`]), held only to read or change it, never with
 //!   another;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
@@ -72,6 +74,7 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observa
 mod accounts;
 mod changesets;
 mod hal;
+mod heard;
 mod jobs;
 mod readings;
 mod resources;
@@ -82,7 +85,7 @@ mod tests;
 mod window;
 mod write;
 
-pub use readings::READ_EVERY;
+pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
@@ -103,12 +106,12 @@ use crate::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, ChangesetSpec, ConfirmWindow,
         Device, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Link,
         Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId,
-        RevisionStatus, ScanResult, Schedule, Setup, System, Via, Wan, WanId, Wifi,
+        RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
-    scan::{Found, Range, Scanner},
     snapshot::{self, Snapshot},
+    snmp::{Found, SnmpReader},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
@@ -131,7 +134,7 @@ pub enum Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changed {
     Device(Device),
-    /// Every device, as they are now: after one is gone, so that clients drop it (a scan found it as a
+    /// Every device, as they are now: after one is gone, so that clients drop it (it answered as a
     /// switch or an access point, which is no device).
     Devices(Vec<Device>),
     Group(Group),
@@ -146,8 +149,8 @@ pub enum Changed {
     /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
     /// appliance was activated.
     Setup(Setup),
-    /// An item of infrastructure as it is now: a scan found a switch or an access point, people changed
-    /// it, the appliance checked it, or the appliance heard something new on its ports.
+    /// An item of infrastructure as it is now: a switch or an access point was found, people
+    /// changed it, the appliance checked it, or the appliance heard something new on its ports.
     Infrastructure(Infrastructure),
     /// Every item of infrastructure, as they are now: after one is gone (an inferred switch), so that
     /// clients drop it.
@@ -191,20 +194,30 @@ pub struct Engine {
     live: broadcast::Sender<Changed>,
     /// How many password hashes may be worked out at once (see [`HASHES_AT_ONCE`]).
     hashing: tokio::sync::Semaphore,
-    /// How a scan reads the network; `None` for a core that scans no address.
-    scanner: Option<Scanner>,
+    /// How the core reads an address over SNMP; `None` for a core that reads none.
+    snmp: Option<SnmpReader>,
+    /// The address each hardware address was last asked what it is at, since the core started (see
+    /// [`Engine::to_ask`]).
+    asked: Mutex<std::collections::HashMap<String, std::net::Ipv4Addr>>,
+    /// How many asks run now: tests wait for them.
+    asking: tokio::sync::watch::Sender<usize>,
+    /// The engine itself, so a task it starts holds it.
+    me: std::sync::Weak<Engine>,
     /// The jobs since the core started: kept in memory only, since what a job did is kept where it
     /// belongs (see [`MOST_JOBS`]).
     jobs: Mutex<Jobs>,
     /// How the latest check of each switch and access point went, since the core started: live state,
     /// in memory only (see [`Checks`]).
     checks: Mutex<Checks>,
-    /// The latest reading over SNMP of each reported switch and access point, since the core started:
+    /// The latest reading over SNMP of each switch and access point found, since the core started:
     /// live state, in memory only (see [`Readings`]).
     readings: Mutex<Readings>,
-    /// Told when the reported switches and access points may have changed, so they are read again at
+    /// Told when the switches and access points may have changed, so they are read again at
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
+    /// Told when someone was heard where a switch or an access point may have just learned them, so
+    /// they are read again once a burst of such news has settled ([`Engine::keep_reading`], #182).
+    read_shortly: tokio::sync::Notify,
     /// The core's files that a factory reset erases, once the core named them ([`Engine::erases`]);
     /// a core that names none, as in a test, only stops to finish one.
     files: std::sync::OnceLock<factory_reset::Files>,
@@ -250,18 +263,21 @@ struct HalConnection {
 }
 
 impl Engine {
-    /// An engine on `store` whose scan reads no address: for tests that don't scan.
+    /// An engine on `store` that reads no address over SNMP: for tests that need none.
     pub fn new(store: impl Store + 'static) -> Arc<Self> {
         Self::build(store, None)
     }
 
-    /// An engine on `store` whose scan reads the network with `scanner`.
-    pub fn with_scanner(store: impl Store + 'static, scanner: Scanner) -> Arc<Self> {
-        Self::build(store, Some(scanner))
+    /// An engine on `store` that reads addresses over SNMP with `snmp`.
+    pub fn with_snmp(store: impl Store + 'static, snmp: SnmpReader) -> Arc<Self> {
+        Self::build(store, Some(snmp))
     }
 
-    fn build(store: impl Store + 'static, scanner: Option<Scanner>) -> Arc<Self> {
-        Arc::new(Engine {
+    fn build(store: impl Store + 'static, snmp: Option<SnmpReader>) -> Arc<Self> {
+        Arc::new_cyclic(|me| Engine {
+            me: me.clone(),
+            asked: Mutex::new(std::collections::HashMap::new()),
+            asking: tokio::sync::watch::channel(0).0,
             store: Mutex::new(Box::new(store)),
             connection: tokio::sync::Mutex::new(HalConnection {
                 hal: None,
@@ -273,11 +289,12 @@ impl Engine {
             clock: Mutex::new(None),
             live: broadcast::channel(256).0,
             hashing: tokio::sync::Semaphore::new(HASHES_AT_ONCE),
-            scanner,
+            snmp,
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
             readings: Mutex::new(Readings::new()),
             read_soon: tokio::sync::Notify::new(),
+            read_shortly: tokio::sync::Notify::new(),
             files: std::sync::OnceLock::new(),
             factory_reset: tokio::sync::watch::channel(false).0,
             restore: tokio::sync::watch::channel(false).0,
@@ -314,8 +331,10 @@ impl Engine {
     }
 
     /// What the HAL is handed now: every area's desired state, and where each device is, which says
-    /// what follows a move.
+    /// what follows a move. The link to each switch or access point in the Black hole is kept first
+    /// ([`Engine::hold_black_holed`]), so the wiring keeps it from then on.
     fn handing(&self) -> Result<Handing, Error> {
+        self.hold_black_holed()?;
         // Copied before the store is locked: the readings' lock is never held with another.
         let readings = self.readings().clone();
         let store = self.store();
@@ -327,6 +346,7 @@ impl Engine {
             &devices,
             &infrastructure,
             &ports.clone().unwrap_or_default(),
+            &readings,
             self.now().as_ref(),
             self.since_boot(),
             deadline,

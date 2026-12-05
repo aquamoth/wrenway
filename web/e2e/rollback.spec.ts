@@ -81,7 +81,7 @@ async function rollBackByScript(testbed: Testbed, id: string): Promise<Window> {
   return body as Window
 }
 
-test('rolling back from History hands the simulator that revision in every area, and the page confirms it by itself', async ({ testbed }) => {
+test('rolling back from History hands the simulator that revision in every area, and the page confirms it by itself', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
@@ -115,7 +115,7 @@ test('rolling back from History hands the simulator that revision in every area,
   expect(await groupOf(testbed, TABLET)).toBe('untrusted')
 })
 
-test('once the page confirms a rollback the banner says so for a few seconds, and stays while the pointer is over it', async ({ testbed }) => {
+test('once the page confirms a rollback the banner says so for a few seconds, and stays while the pointer is over it', { tag: '@timing' }, async ({ testbed }) => {
   test.setTimeout(60_000)
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
@@ -145,6 +145,8 @@ test('with reduced motion the confirm window\'s outcome goes by itself, without 
   await testbed.activate()
   await testbed.device(TABLET, 'tablet', 'home')
   const page = await onHome(testbed)
+  // The browser's pointer rests mid-screen, not at the top left, over the outcome, where it would keep it.
+  await page.mouse.move(200, 400)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const card = page.getByRole('main').getByRole('button', { name: /^1 device/ })
   const before = await card.boundingBox()
@@ -208,6 +210,41 @@ test('while a change is pending every signed-in page shows the banner without mo
   await expect(later.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
   await later.waitForTimeout(1_000)
   await expect(notice(later), 'it doesn\'t come back on a reload').toHaveCount(0)
+})
+
+test('the banner gives way to the revert notice as soon as the page hears of the revert, before it hears that the window closed', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  await testbed.device(TABLET, 'tablet', 'home')
+  // The page's live socket, whose word that the window is gone waits in `held` while `holding` says
+  // so; no other connection gets through, so the page confirms nothing.
+  const page = await testbed.phone({ signedIn: true })
+  const link = { socket: undefined as WebSocketRoute | undefined, holding: false, held: [] as string[] }
+  await page.routeWebSocket(/\/api\/v1\/events$/, (socket) => {
+    if (link.socket) return void socket.close()
+    link.socket = socket
+    socket.connectToServer().onMessage((message) => {
+      const closed = typeof message === 'string' && /^\{"topic":"confirm_window","kind":"snapshot","items":\[\]/.test(message)
+      if (link.holding && closed) link.held.push(message)
+      else socket.send(message)
+    })
+  })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Home', level: 1 })).toBeVisible()
+  const { status: { deadline } } = await rollBackByScript(testbed, '1')
+  await expect(page.getByRole('alert')).toContainText('Rolled back to revision 1')
+
+  link.holding = true
+  await testbed.sim('clock', deadline)
+
+  // The appliance says the window is gone after the revert and its notice.
+  await expect.poll(() => link.held.length).toBe(1)
+  const reverted = "Reverted: Rolled back to revision 1. It wasn't confirmed within 90 seconds.OK"
+  await expect(page.getByRole('alert'), 'the notice alone, no banner beside it').toHaveText([reverted])
+  for (const message of link.held) link.socket?.send(message)
+  await expect(page.getByRole('alert')).toHaveText([reverted])
+  await expect(page.getByRole('status'), 'no outcome beside it').toBeEmpty()
 })
 
 test('a change pending when the core stops is reverted when it starts, and the revert notice stays across restarts until OK', async ({ testbed }) => {

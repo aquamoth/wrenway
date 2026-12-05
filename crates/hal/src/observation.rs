@@ -101,17 +101,37 @@ pub struct Drift {
 }
 
 /// Whether a hardware address is on the network now, as the HAL sees it (on Linux, its neighbour
-/// table): a device's, or a switch's or an access point's, which the HAL tells apart no more than the
-/// network does. The HAL reports it when it changes, and at the start of the stream for every address
-/// it sees now; one it has never reported is not on the network. A lease alone says nothing about it:
-/// a device keeps its lease for hours after it leaves, and a switch with a fixed address never asks
-/// for one.
+/// table): a device's, or a switch's or an access point's, which the HAL tells apart no more than
+/// the network does. The HAL reports it when it changes, and at the start of the stream for every
+/// address it sees now; one it has never reported is not on the network. A lease alone says nothing
+/// about it: a device keeps its lease for hours after it leaves, and a switch with a fixed address
+/// never asks for one.
+///
+/// While it is online, the report carries the IPv4 address it answered at, so the core can tell a
+/// device with a fixed address, which never asks for a lease, and read it over SNMP. Heard at
+/// another address while online, it is reported again, with that one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Presence {
     // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
     pub hardware_address: String,
     // Whether it is on the network now.
     pub online: bool,
+    // The IPv4 address it answered at, dotted (`192.0.2.10`), while it is online and the HAL knows
+    // one; none when it is offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_address: Option<String>,
+}
+
+impl Presence {
+    /// `hardware_address` is on the network now, heard at `ip_address`.
+    pub fn online(hardware_address: impl Into<String>, ip_address: Option<String>) -> Self {
+        Presence { hardware_address: hardware_address.into(), online: true, ip_address }
+    }
+
+    /// `hardware_address` is no longer on the network.
+    pub fn offline(hardware_address: impl Into<String>) -> Self {
+        Presence { hardware_address: hardware_address.into(), online: false, ip_address: None }
+    }
 }
 
 /// What one port sees upstream, as it is now. Every port of the appliance listens for an upstream

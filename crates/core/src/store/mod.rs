@@ -15,7 +15,7 @@ use wrenway_hal::Lease;
 use crate::{
     observations::{SeenDevice, SeenInfrastructure},
     resources::{Revision, RevisionId, RevisionStatus},
-    scan::Found,
+    snmp::Found,
     state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, State, WizardPlace},
 };
 
@@ -134,40 +134,49 @@ pub trait Store: Send {
 
     // ---- observations: devices ----
 
-    /// Every device the HAL has reported, or a scan found, in the order they were first seen. A switch
-    /// or an access point is no device: one that asked for an address is left out once a scan has
-    /// found it as one (any of its hardware addresses is in [`Store::seen_infrastructure`]), here and in
-    /// every other read of devices, so it is placed and named as infrastructure alone.
+    /// Every device the HAL has reported, in the order they were first seen. A switch or an access
+    /// point is no device: one heard or leased as a device is left out once it has answered as one
+    /// (any of its hardware addresses is in [`Store::seen_infrastructure`]), here and in every
+    /// other read of devices, so it is placed and named as infrastructure alone.
     fn seen_devices(&self) -> Result<Vec<SeenDevice>, StoreError>;
     fn seen_device(&self, id: &DeviceId) -> Result<Option<SeenDevice>, StoreError>;
     /// The device whose latest lease has the IP address `ip_address`, as the HAL reported it. When
     /// several still have it (a device left, and its address went to another), the one that got it
     /// last; `None` when no device's latest lease has it.
     fn seen_device_at(&self, ip_address: &str) -> Result<Option<SeenDevice>, StoreError>;
-    /// Records a lease seen at `at`, which is also where a switch or an access point with that hardware
-    /// address is now. A hardware address the store doesn't know is a new device,
-    /// first seen then; a known one is the same device, seen again. Answers the device as recorded,
-    /// even when a scan found it as a switch or an access point, which reads of devices leave out.
+    /// Records a lease seen at `at`, which is also where a switch or an access point with that
+    /// hardware address is now. A hardware address the store doesn't know is a new device, first
+    /// seen then; a known one is the same device, seen again. Answers the device as recorded, even
+    /// when it answered as a switch or an access point, which reads of devices leave out.
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
-    /// Records a device a scan found at `at`, at a fixed address: one that answers but never asked
-    /// for an address. A hardware address the store doesn't know is a new device, first seen then,
-    /// at the address the scan found it at and named as it named itself; a known one is that device,
-    /// left as it is, since its lease says more than a scan. Answers the device, and whether it is
-    /// new.
+    /// Records a hardware address the HAL heard online at `at`, at `ip_address` when it said: one
+    /// no device and no switch or access point has is a new device, first seen then, at that
+    /// address, with no name. Answers the new device, or `None` when the hardware address is known.
+    fn record_heard_device(
+        &mut self,
+        hardware_address: &str,
+        ip_address: Option<&str>,
+        at: jiff::Timestamp,
+    ) -> Result<Option<SeenDevice>, StoreError>;
+    /// Records what answered as a device over SNMP at `at`, at a fixed address. A hardware address
+    /// the store doesn't know is a new device, first seen then, at the address it answered at and
+    /// named as it named itself; a known one is that device, named so only when nothing named it
+    /// yet, since its lease says more. Answers the device, and whether it is new.
     fn record_found_device(&mut self, found: &Found, at: jiff::Timestamp) -> Result<(SeenDevice, bool), StoreError>;
-    /// Records device `id` as a new device, heard again at `at` once someone forgot it: what was
-    /// observed of it is dropped, and a new device, under an id of its own, is first seen then, with its
+    /// Records device `id` as a new device, heard again at `at` once someone forgot it (#165): under
+    /// the same id, the next generation of it ([`SeenDevice::generation`]) is first seen then, with its
     /// hardware addresses and its latest lease. Answers the new device.
     fn record_device_anew(&mut self, id: &DeviceId, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
 
     // ---- observations: switches and access points ----
 
-    /// Every switch and access point a scan has found, in the order they were first found.
+    /// Every switch and access point found, in the order they were first found.
     fn seen_infrastructure(&self) -> Result<Vec<SeenInfrastructure>, StoreError>;
     fn seen_infrastructure_item(&self, id: &InfrastructureId) -> Result<Option<SeenInfrastructure>, StoreError>;
-    /// Records a switch or access point (`kind`) a scan found at `at`. A hardware address the store
-    /// doesn't know as one is a new item, first seen then; a known one is the same item, found again,
-    /// with what it answered now (a name or a model it no longer gives is kept).
+    /// Records a switch or access point (`kind`) found at `at`, as it answered over SNMP. A
+    /// hardware address the store doesn't know as one is a new item, first seen then; a known one
+    /// is the same item, found again, with what it answered now (a name or a model it no longer
+    /// gives is kept).
     fn record_infrastructure(
         &mut self,
         found: &Found,
@@ -175,16 +184,16 @@ pub trait Store: Send {
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError>;
     /// Records switch or access point `id` as a new one, heard or found again at `at` once someone
-    /// forgot it, as [`Store::record_device_anew`] records a device: a new item, under an id of its own,
-    /// with its hardware address, kind, address, name and model, first found then.
+    /// forgot it, as [`Store::record_device_anew`] records a device: the next generation of it, under
+    /// the same id, with all it last answered, first found then.
     fn record_infrastructure_anew(
         &mut self,
         id: &InfrastructureId,
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError>;
-    /// Records that the switch or access point at `ip_address` asked the appliance's RADIUS server at
-    /// `at`, by the HAL's clock: it does RADIUS. Answers the items found at that address (none when
-    /// no scan found one there).
+    /// Records that the switch or access point at `ip_address` asked the appliance's RADIUS server
+    /// at `at`, by the HAL's clock: it does RADIUS. Answers the items found at that address (none
+    /// when none was found there).
     fn record_radius_request(
         &mut self,
         ip_address: &str,
