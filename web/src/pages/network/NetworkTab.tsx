@@ -3,6 +3,10 @@
 // (WifiTile). There is no scan (#168): a switch or an access point plugged in shows up by itself once
 // the router hears it.
 //
+// A sheet opened from the map can follow to another item (infrastructure/follow.ts): a Wi-Fi client
+// in its access point's list, the item at the other end of its cable. The map's focus moves there and
+// the sheet switches to that item's.
+//
 // The map (NetworkMap.tsx) is drawn from the tree of what hangs off what (tree.ts). Filters above it
 // (Filters.tsx) pick which known devices it draws; what the web UI hides (devices/shown.ts) it never
 // draws. Where the network doesn't carry out the router's plan, an anomaly the owner hasn't accepted
@@ -19,12 +23,13 @@ import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
 import { useGroups } from '../../groups/live'
 import { lookOf } from '../../groups/look'
+import type { Target } from '../../infrastructure/follow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
-import { useOpenSheet } from '../../ui/sheets'
+import { useOpenSheet, type SheetProps } from '../../ui/sheets'
 import type { Reach } from './art'
 import { Filters } from './Filters'
 import { NetworkMap } from './NetworkMap'
-import { EVERY_DEVICE, ROUTER, tree, type Filter, type Node } from './tree'
+import { EVERY_DEVICE, keyOf, ROUTER, tree, type Filter, type Node } from './tree'
 
 export function NetworkTab({ go }: TabProps) {
   const wan = useLive('wans')?.[0]
@@ -36,6 +41,7 @@ export function NetworkTab({ go }: TabProps) {
   const reached = useReachable()
   const openSheet = useOpenSheet()
   const [filter, setFilter] = useState<Filter>(EVERY_DEVICE)
+  const [focus, setFocus] = useState<{ key: string }>()
 
   const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies])
 
@@ -46,10 +52,16 @@ export function NetworkTab({ go }: TabProps) {
     if (!id) return undefined
     return `${lookOf(id).icon} ${groups?.find((g) => g.id === id)?.spec.name ?? id}`
   }
-  const onOpen = (node: Node) =>
-    openSheet((sheet) =>
-      node.kind === 'device' ? <DeviceSheet id={node.id} {...sheet} /> : <InfrastructureSheet id={node.id} onSettings={node.id === ROUTER ? () => go('settings') : undefined} {...sheet} />,
-    )
+  /** The sheet of a device or an item of infrastructure, which follows from itself to another item. */
+  const draw = ({ kind, id }: Target, sheet: SheetProps) => {
+    const follow = (to: Target) => {
+      sheet.onClose()
+      setFocus({ key: keyOf(to.kind, to.id) })
+      openSheet((next) => draw(to, next))
+    }
+    return kind === 'device' ? <DeviceSheet id={id} {...sheet} /> : <InfrastructureSheet id={id} onSettings={id === ROUTER ? () => go('settings') : undefined} follow={follow} {...sheet} />
+  }
+  const onOpen = (node: Node) => openSheet((sheet) => draw({ kind: node.kind === 'device' ? 'device' : 'item', id: node.id }, sheet))
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -60,7 +72,7 @@ export function NetworkTab({ go }: TabProps) {
       {/* From edge to edge of the window, whatever the column's width. */}
       <div className="relative min-h-64 flex-1" style={{ marginInline: 'calc(50% - 50vw)' }}>
         {/* Nothing until the appliance has said. */}
-        {wan && root && <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} />}
+        {wan && root && <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} focus={focus} />}
       </div>
     </div>
   )
