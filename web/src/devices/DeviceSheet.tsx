@@ -11,7 +11,7 @@
 // On first boot's Devices step (`firstBoot`, grown from the device sheet on
 // prototype/first-boot-journey) nothing is routed until Activate, so the sheet only renames the device
 // and places it in a group, with Done to dismiss it.
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api, MAX_NAME, type Device, type Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
@@ -29,8 +29,10 @@ import { GroupChooser } from './GroupChooser'
 import { forgetRuledOut } from './lockout'
 import { dbmText } from './signal'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
+import type { Follow } from '../infrastructure/follow'
+import { FollowLink } from '../infrastructure/FollowLink'
 
-export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps & { id: string; firstBoot?: boolean }) {
+export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
   const device = useLive('devices')?.find((d) => d.id === id)
   const untrusted = useGroups()?.find((g) => g.id === 'untrusted')
   const [forgetting, setForgetting] = useState(false)
@@ -63,7 +65,7 @@ export function DeviceSheet({ id, firstBoot = false, open, onClose }: SheetProps
       <GroupChooser device={device} />
       <DeviceNotice group={device.spec.group} />
       <DeviceAnomalies device={device} />
-      <DeviceDetails device={device} />
+      <DeviceDetails device={device} follow={follow} />
     </BottomSheet>
   )
 }
@@ -86,14 +88,14 @@ function DeviceNotice({ group }: { group: string }) {
   return <p className={cx('mt-4 rounded-2xl p-4 text-sm', forDevice.note)}>{forDevice.text}</p>
 }
 
-/** What the appliance knows about the device: where it joins the network (its attachment point), its Wi-Fi signal there where its access point tells, and how strongly it is kept apart there (its separation). */
-function DeviceDetails({ device }: { device: Device }) {
+/** What the appliance knows about the device: where it joins the network (its attachment point, "Connected to", whose item follows the cable there on the Network tab), its Wi-Fi signal there where its access point tells, and how strongly it is kept apart there (its separation). */
+function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) {
   const infrastructure = useLive('infrastructure')
   const signal = device.status.signal_dbm
-  const rows: [string, string][] = [
+  const rows: [string, ReactNode][] = [
     ['Right now', device.status.online ? 'Online' : 'Offline'],
-    ['Attachment point', attachment(device, infrastructure ?? [])],
-    ...(signal != null ? [['Signal', dbmText(signal)] as [string, string]] : []),
+    ['Connected to', attachment(device, infrastructure ?? [], follow)],
+    ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
     ['Address', device.status.ip_address ?? '—'],
     ['Hardware address', device.status.hardware_addresses.join(', ')],
@@ -114,12 +116,16 @@ function DeviceDetails({ device }: { device: Device }) {
 
 const SEPARATION = { strong: 'Strong', weak: 'Weak', unknown: '—' }
 
-/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told. */
-function attachment(device: Device, infrastructure: Infrastructure[]): string {
+/** Where the device joins the network, in words: an item's port, an access point's Wi-Fi, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
+function attachment(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
   const point = device.status.attachment_point
   if (!point) return '—'
   const item = infrastructure.find((i) => i.id === point.item)
-  const name = item?.spec.name ?? point.item
-  if (point.port) return `${name}, port ${point.port}`
-  return item?.spec.kind === 'access_point' ? `${name}, Wi-Fi` : name
+  const name = (
+    <FollowLink to={{ kind: 'item', id: point.item, port: point.port ?? undefined }} follow={follow}>
+      {item?.spec.name ?? point.item}
+    </FollowLink>
+  )
+  if (point.port) return <>{name}, port {point.port}</>
+  return item?.spec.kind === 'access_point' ? <>{name}, Wi-Fi</> : name
 }

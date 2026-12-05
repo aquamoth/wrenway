@@ -5,6 +5,7 @@
 // is no blue, since the lines show the way to the internet. An item with one port shows no number on
 // it. An inferred switch, which nobody has seen, is a hollow ring with a fork in it, and how
 // many devices are behind it in grey italics. A switch's own anomaly is an orange outline round its disc.
+// A hub's sheet shows the same disc beside its name, without its interfaces (`HubDisc`, #176).
 //
 // A label sits over the lines running under it on a halo of the page's grey. A device's name is
 // semibold, with its access group under it as a quiet mark (its icon and name, small and grey); a
@@ -14,7 +15,7 @@ import { BAR_COLOUR, bars, dbmText } from '../../devices/signal'
 import { DEVICE_ICON } from '../../devices/icon'
 import { discOf } from './models'
 import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, textWidth, type Iface } from './scene'
-import { ATTENTION, cablePorts, ICON, IFACE, WIFI, type Shape } from './shapes'
+import { ATTENTION, cablePorts, ICON, IFACE, shapeOf, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
 
@@ -124,6 +125,25 @@ export function HubArt({ node, shape, selected, ifaces }: { node: Node; shape: S
         </g>
       ))}
     </>
+  )
+}
+
+/** How something nobody trusted yet is greyed, its colour taken away and faded (as the #161 prototype settled). */
+export const GREYED = { opacity: 0.4, filter: 'grayscale(1)' } as const
+
+/**
+ * A hub as its sheet shows it, beside its name (#176): the map's disc and what is drawn on it, with its
+ * own anomaly's orange outline, but without its interfaces; greyed while nobody trusted it. `label`
+ * says what it is, as the picture does, and that it isn't trusted yet, as the greying does.
+ */
+export function HubDisc({ node, label, greyed, size = 48 }: { node: Node; label: string; greyed?: boolean; size?: number }) {
+  const shape = shapeOf(node)
+  // Room round the disc for the outline an anomaly draws.
+  const half = shape.w / 2 + 2
+  return (
+    <svg role="img" aria-label={label} width={size} height={size} viewBox={`${-half} ${-half} ${2 * half} ${2 * half}`} className="shrink-0" style={greyed ? GREYED : undefined}>
+      <HubArt node={node} shape={shape} selected={false} ifaces={[]} />
+    </svg>
   )
 }
 

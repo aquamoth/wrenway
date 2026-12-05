@@ -4,8 +4,9 @@
 // the router hears it.
 //
 // A sheet opened from the map can follow to another item (infrastructure/follow.ts): a Wi-Fi client
-// in its access point's list, the item at the other end of its cable. The map's focus moves there and
-// the sheet switches to that item's.
+// in its access point's list, the item at the other end of its cable (a hub's port panel, a
+// "Connected to" row). The map's focus moves there and the sheet switches to that item's, a hub's
+// opening on the port the cable arrives on (#172).
 //
 // The map (NetworkMap.tsx) is drawn from the tree of what hangs off what (tree.ts). The funnel right
 // of the heading opens the filters (Filters.tsx), which pick which known devices it draws, online ones
@@ -55,13 +56,13 @@ export function NetworkTab({ go }: TabProps) {
     return `${lookOf(id).icon} ${groups?.find((g) => g.id === id)?.spec.name ?? id}`
   }
   /** The sheet of a device or an item of infrastructure, which follows from itself to another item. */
-  const draw = ({ kind, id }: Target, sheet: SheetProps) => {
+  const draw = ({ kind, id, port }: Target, sheet: SheetProps) => {
     const follow = (to: Target) => {
       sheet.onClose()
       setFocus({ key: keyOf(to.kind, to.id) })
       openSheet((next) => draw(to, next))
     }
-    return kind === 'device' ? <DeviceSheet id={id} {...sheet} /> : <InfrastructureSheet id={id} onSettings={id === ROUTER ? () => go('settings') : undefined} follow={follow} {...sheet} />
+    return kind === 'device' ? <DeviceSheet id={id} follow={follow} {...sheet} /> : <InfrastructureSheet id={id} port={port} onSettings={id === ROUTER ? () => go('settings') : undefined} follow={follow} {...sheet} />
   }
   const onOpen = (node: Node) => openSheet((sheet) => draw({ kind: node.kind === 'device' ? 'device' : 'item', id: node.id }, sheet))
 

@@ -110,28 +110,31 @@ export function isDrawn(filter: Filter, item: Infrastructure): boolean {
   return isShown(item) && !(apart && filter.hidden.has(apart))
 }
 
+/** An item of infrastructure as the map draws it, with nothing hanging off it yet: its sheet's disc too. Marked by the anomalies the owner hasn't accepted. */
+export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node {
+  const open = anomalies.filter((a) => !a.spec.accepted && a.status.on.item === item.id)
+  return {
+    key: keyOf('item', item.id),
+    id: item.id,
+    kind: item.spec.kind,
+    name: item.spec.name,
+    model: item.status.model ?? undefined,
+    online: item.status.online,
+    apart: apartIn(item),
+    ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: open.some(({ status: { on } }) => on.port === port) })),
+    attention: open.some(({ status: { on } }) => on.port == null),
+    children: [],
+  }
+}
+
 /** The map's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
 export function tree(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter, anomalies: Anomaly[] = []): Node | undefined {
   const open = anomalies.filter((a) => !a.spec.accepted)
-  const onItem = (id: string) => open.some(({ status: { on } }) => on.item === id && on.port == null)
   const onPort = (id: string, port?: number | null, kind?: Anomaly['status']['kind']) =>
     port != null && open.some(({ status }) => status.on.item === id && status.on.port === port && (!kind || status.kind === kind))
   const slow = (id: string, port?: number | null) => onPort(id, port, 'slow_cable')
   const nodes = new Map<string, Node>()
-  for (const item of infrastructure.filter((i) => isDrawn(filter, i))) {
-    nodes.set(item.id, {
-      key: keyOf('item', item.id),
-      id: item.id,
-      kind: item.spec.kind,
-      name: item.spec.name,
-      model: item.status.model ?? undefined,
-      online: item.status.online,
-      apart: apartIn(item),
-      ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: onPort(item.id, port) })),
-      attention: onItem(item.id),
-      children: [],
-    })
-  }
+  for (const item of infrastructure.filter((i) => isDrawn(filter, i))) nodes.set(item.id, itemNode(item, open))
   const root = nodes.get(ROUTER)
   if (!root) return undefined
 
