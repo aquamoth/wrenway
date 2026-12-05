@@ -1,7 +1,9 @@
-// An item of infrastructure's links, in its sheet: one row per cable to another item, in port order,
+// The links of an item of infrastructure that has no port panel (PortPanel.tsx: an inferred switch, an
+// access point with one port for a cable), in its sheet: one row per cable to another item, in port order,
 // each with the item and port at the other end, and under it where the appliance worked it out from
 // and the speed it runs at. The router's WAN port is the Internet's. Under them, how many devices are
-// directly on it. Nothing shows while it has neither.
+// directly on it. Nothing shows while it has neither. On the Network tab the name at the other end
+// follows the cable there (follow.tsx).
 //
 // Links are only what the appliance worked out (#160): nobody confirms or changes one here. Where it
 // can't tell this item's port, the row names none; where it can't tell the other end's, that end is
@@ -11,6 +13,7 @@ import type { Infrastructure, Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { plural } from '../ui/plural'
 import { Section } from '../ui/Section'
+import { Go, type Follow, type Target } from './follow'
 
 const SOURCE: Record<Schemas['LinkSource'], string> = {
   box_port: "Heard on the router's own port",
@@ -22,21 +25,20 @@ const SOURCE: Record<Schemas['LinkSource'], string> = {
 /** A speed in Mbit/s, as people say it. */
 export const speedText = (mbps: number) => (mbps >= 1000 ? `${mbps / 1000} Gbit/s` : `${mbps} Mbit/s`)
 
-type Row = { key: string; port?: number | null; other: string; about?: string }
+type Row = { key: string; port?: number | null; other: string; to?: Target; at?: number | null; about?: string }
 
-export function ItemLinks({ item }: { item: Infrastructure }) {
+export function ItemLinks({ item, follow }: { item: Infrastructure; follow?: Follow }) {
   const links = useLive('links') ?? []
   const infrastructure = useLive('infrastructure') ?? []
   const devices = useLive('devices') ?? []
   const name = (id: string) => infrastructure.find((i) => i.id === id)?.spec.name ?? id
-  const at = (id: string, port?: number | null) => (port ? `${name(id)}, port ${port}` : name(id))
 
   const rows: Row[] = item.status.ports.filter((p) => p.wan).map((p) => ({ key: 'wan', port: p.port, other: 'Internet' }))
   for (const { id, status } of links) {
     const [near, far] = status.ends
     const about = [SOURCE[status.source], status.speed_mbps ? speedText(status.speed_mbps) : undefined].filter(Boolean).join(' · ')
-    if (near.item === item.id) rows.push({ key: id, port: near.port, other: at(far.item, far.port), about })
-    else if (far.item === item.id) rows.push({ key: id, port: far.port, other: at(near.item, near.port), about })
+    if (near.item === item.id) rows.push({ key: id, port: near.port, other: name(far.item), to: { kind: 'item', id: far.item, port: far.port ?? undefined }, at: far.port, about })
+    else if (far.item === item.id) rows.push({ key: id, port: far.port, other: name(near.item), to: { kind: 'item', id: near.item, port: near.port ?? undefined }, at: near.port, about })
   }
   rows.sort((a, b) => (a.port ?? Infinity) - (b.port ?? Infinity))
   const direct = devices.filter((d) => d.status.attachment_point?.item === item.id).length
@@ -50,7 +52,10 @@ export function ItemLinks({ item }: { item: Infrastructure }) {
             <div className="min-w-0 flex-1">
               <p className="flex gap-2">
                 {r.port ? <span className="shrink-0 text-slate-500">Port {r.port}</span> : null}
-                <span className="truncate font-medium">{r.other}</span>
+                <span className="truncate font-medium">
+                  {r.to ? <Go to={r.to} follow={follow}>{r.other}</Go> : r.other}
+                  {r.at ? `, port ${r.at}` : null}
+                </span>
               </p>
               {r.about && <p className="text-xs text-slate-500">{r.about}</p>}
             </div>

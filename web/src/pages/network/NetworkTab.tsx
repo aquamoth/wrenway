@@ -15,15 +15,15 @@
 import { useMemo, useState } from 'react'
 import type { Wan } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
-import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
 import { useGroups } from '../../groups/live'
 import { lookOf } from '../../groups/look'
-import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
+import type { Target } from '../../infrastructure/follow'
 import { useOpenSheet } from '../../ui/sheets'
 import type { Reach } from './art'
 import { Filters } from './Filters'
 import { NetworkMap } from './NetworkMap'
+import { NetworkSheet } from './NetworkSheet'
 import { EVERY_DEVICE, ROUTER, tree, type Filter, type Node } from './tree'
 
 export function NetworkTab({ go }: TabProps) {
@@ -46,10 +46,11 @@ export function NetworkTab({ go }: TabProps) {
     if (!id) return undefined
     return `${lookOf(id).icon} ${groups?.find((g) => g.id === id)?.spec.name ?? id}`
   }
+  // Following a cable from a sheet moves the map's focus to its other end.
+  const [focus, setFocus] = useState<{ key: string }>()
+  const onFollow = (to: Target) => setFocus({ key: `${to.kind === 'device' ? 'device' : 'item'}:${to.id}` })
   const onOpen = (node: Node) =>
-    openSheet((sheet) =>
-      node.kind === 'device' ? <DeviceSheet id={node.id} {...sheet} /> : <InfrastructureSheet id={node.id} onSettings={node.id === ROUTER ? () => go('settings') : undefined} {...sheet} />,
-    )
+    openSheet((sheet) => <NetworkSheet start={{ kind: node.kind === 'device' ? 'device' : 'item', id: node.id }} onFollow={onFollow} onSettings={() => go('settings')} {...sheet} />)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -60,7 +61,7 @@ export function NetworkTab({ go }: TabProps) {
       {/* From edge to edge of the window, whatever the column's width. */}
       <div className="relative min-h-64 flex-1" style={{ marginInline: 'calc(50% - 50vw)' }}>
         {/* Nothing until the appliance has said. */}
-        {wan && root && <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} />}
+        {wan && root && <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} focus={focus} />}
       </div>
     </div>
   )

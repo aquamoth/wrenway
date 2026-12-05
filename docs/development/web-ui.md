@@ -8,7 +8,7 @@ A tab of the daily view is a folder in `web/src/pages/` with its page, which get
 
 ## Bottom sheets
 
-are opened with `useOpenSheet()` (`web/src/ui/sheets.tsx`), in the daily view and on every step of the wizard (each holds a `SheetHost`, so its sheets go with it), handing over how to draw one: `openSheet((sheet) => <GroupSheet id={id} {...sheet} />)`. A sheet component takes `SheetProps` and the id of its item, reads the item live by that id, and puts a `<BottomSheet>` around its content. Sheets stack: a device opened from its group's sheet slides up over it, and Esc dismisses only the top one. A new kind of sheet needs no registry: a component, opened where it is needed.
+are opened with `useOpenSheet()` (`web/src/ui/sheets.tsx`), in the daily view and on every step of the wizard (each holds a `SheetHost`, so its sheets go with it), handing over how to draw one: `openSheet((sheet) => <GroupSheet id={id} {...sheet} />)`. A sheet component takes `SheetProps` and the id of its item, reads the item live by that id, and puts a `<BottomSheet>` around its content. Sheets stack: a device opened from its group's sheet slides up over it, and Esc dismisses only the top one. One can also switch to another in its place, as following a cable on the Network tab does (`NetworkSheet`): a sheet drawn inside `SwitchedSheet` (`ui/BottomSheet.tsx`) is up at once, with no slide. A new kind of sheet needs no registry: a component, opened where it is needed.
 
 ## Writes in the web UI
 

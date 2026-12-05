@@ -9,7 +9,8 @@
 // nobody trusted yet, or in the Black hole) has nothing on it to look at, so a tap selects it and
 // opens its sheet at once. Pinching, or Ctrl and the wheel (a trackpad's pinch too), zooms in fine
 // steps scaled by the wheel's own movement; the wheel pans, up and down, and sideways with Shift or a
-// trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide.
+// trackpad's sideways swipe. There is no folding: with the focus there is nothing to hide. Following a
+// cable from a sheet (#172) moves the focus to what is at its other end (`focus`), a device too.
 //
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
@@ -30,12 +31,14 @@ export type NetworkMapProps = {
   mark: (node: Node) => string | undefined
   /** Opens an item's sheet. */
   onOpen: (node: Node) => void
+  /** Moves the focus to the item with this key, as a tap on it would (following a cable, #172); a new object each time, to move it again. */
+  focus?: { key: string }
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
 const clampZoom = (z: number) => Math.min(2.4, Math.max(0.5, z))
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen }: NetworkMapProps) {
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -81,6 +84,13 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen 
     setOffset(from)
     settle(from)
   }
+  const goRef = useRef(go)
+  useEffect(() => {
+    goRef.current = go
+  })
+  useEffect(() => {
+    if (focus) goRef.current(focus.key)
+  }, [focus])
   /** After a drag or the wheel: the hub nearest the centre becomes the selected one. */
   const snap = () => {
     const c = live.current.centre
