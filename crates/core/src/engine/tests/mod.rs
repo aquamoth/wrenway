@@ -104,7 +104,7 @@ pub(super) fn in_setup(setup: &[&str]) -> Reachability {
         management: true,
         captive: true,
     });
-    Reachability { groups, default_group: "setup".into(), black_hole: vec![], paused: vec![] }
+    Reachability { groups, default_group: "setup".into(), black_hole: vec![], black_hole_ports: vec![], paused: vec![] }
 }
 
 /// The reachability area from Activate on: these groups (see [`routed`]), these addresses
@@ -114,6 +114,7 @@ pub(super) fn activated_area(groups: Vec<AccessGroup>, black_hole: &[&str]) -> R
         groups,
         default_group: "untrusted".into(),
         black_hole: black_hole.iter().map(|a| a.to_string()).collect(),
+        black_hole_ports: vec![],
         paused: vec![],
     }
 }

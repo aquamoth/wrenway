@@ -238,7 +238,8 @@ impl Hal for DebianHal {
     /// convergence: the rules are loaded again in one transaction, with no restart of anything.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         render::nftables::ruleset(None, &Default::default(), &desired).map_err(HalError::Failed)?;
-        render::black_hole::table(&Default::default(), &desired.black_hole).map_err(HalError::Failed)?;
+        render::black_hole::table(&Default::default(), &desired.black_hole, &Default::default())
+            .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
         areas.reachability = Some(desired);
         self.converge(&mut areas, &TRAFFIC).await

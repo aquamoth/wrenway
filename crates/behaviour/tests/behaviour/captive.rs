@@ -54,7 +54,7 @@ fn built_in(home: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
 fn before_activate(driving: &[&str], setup: &[&str]) -> Reachability {
     let mut groups = built_in(driving, &[]);
     groups.push(AccessGroup { captive: true, ..group("setup", setup, &[], false, true) });
-    Reachability { groups, default_group: "setup".into(), black_hole: vec![], paused: vec![] }
+    Reachability { groups, default_group: "setup".into(), black_hole: vec![], black_hole_ports: vec![], paused: vec![] }
 }
 
 /// From Activate on: no setup group, and Untrusted is the default group.
@@ -63,6 +63,7 @@ fn activated(home: &[&str], untrusted: &[&str]) -> Reachability {
         groups: built_in(home, untrusted),
         default_group: "untrusted".into(),
         black_hole: vec![],
+        black_hole_ports: vec![],
         paused: vec![],
     }
 }
