@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Anomaly, Device, Infrastructure } from '../../api/client'
-import { EVERY_DEVICE, tree, type Attach, type Link, type Node } from './tree'
+import { EVERY_DEVICE, filtersOn, ONLINE_ONLY, tree, type Attach, type Link, type Node } from './tree'
 
 // A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
 // (reported) on port 3, an inferred switch on port 4 with a laptop behind it, the attic access point
@@ -96,11 +96,19 @@ describe('the map’s tree', () => {
     expect(all.get('item:1')?.node.name).toBe('Hall switch')
   })
 
-  it('draws only online or only offline devices, and hides an access group’s, but keeps every switch and access point', () => {
-    const online = tree(infrastructure, links, devices, { show: 'online', hidden: new Set() })!
+  it('draws only online devices, as it does at first, and hides an access group’s, but keeps every switch and access point', () => {
+    const online = tree(infrastructure, links, devices, ONLINE_ONLY)!
     expect(shape(online)).toEqual({ Router: ['desktop@2', 'Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
-    const offline = tree(infrastructure, links, devices, { show: 'offline', hidden: new Set(['home']) })!
-    expect(shape(offline)).toEqual({ Router: ['Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['Attic AP@5'] })
+    const noHome = tree(infrastructure, links, devices, { show: 'all', hidden: new Set(['home']) })!
+    expect(shape(noHome)).toEqual({ Router: ['Hall switch@3', 'Inferred switch on port 4@4', 'Shed switch', 'Spare switch'], 'Hall switch': ['printer@2', 'Attic AP@5'], 'Attic AP': ['phone~'] })
+  })
+
+  it('says a filter is on once it draws more than the online devices or hides a group, and not once it is back', () => {
+    expect(filtersOn(ONLINE_ONLY)).toBe(false)
+    expect(filtersOn({ show: 'online', hidden: new Set() })).toBe(false)
+    expect(filtersOn(EVERY_DEVICE)).toBe(true)
+    expect(filtersOn({ show: 'online', hidden: new Set(['visitors']) })).toBe(true)
+    expect(filtersOn({ show: 'all', hidden: new Set(['visitors']) })).toBe(true)
   })
 
   it('hangs an item whose link ends on no port the appliance can tell off its parent with no port', () => {
@@ -189,18 +197,16 @@ describe('the map’s tree', () => {
     expect(noUntrusted.get('device:4'), 'the printer, in Untrusted').toBeUndefined()
   })
 
-  it('leaves out a device in Untrusted while it is offline, and a switch or an access point nobody trusted, even when the filter asks for offline ones', () => {
+  it('leaves out a device in Untrusted while it is offline, and a switch or an access point nobody trusted, even with every device drawn', () => {
     const found = [...infrastructure, infra('7', 'switch', 'Unplugged switch', { trusted: false, group: 'untrusted' }), infra('8', 'switch', 'Old switch', { trusted: false, group: 'black_hole' })]
     const offline = (i: Infrastructure) => (['7', '8', '3'].includes(i.id) ? { ...i, status: { ...i.status, online: false } } : i)
     const heard = [...devices, device('6', 'stranger', 'untrusted', false, ['1', 4]), device('7', 'old phone', 'black_hole', false)]
-    for (const show of ['all', 'offline'] as const) {
-      const all = index(tree(found.map(offline), links, heard, { show, hidden: new Set() })!)
-      expect(all.get('device:6'), show).toBeUndefined()
-      expect(all.get('item:7'), show).toBeUndefined()
-      expect(all.get('device:7'), `${show}: in the Black hole`).toBeDefined()
-      expect(all.get('item:8'), `${show}: in the Black hole`).toBeDefined()
-      expect(all.get('item:3'), `${show}: trusted`).toBeDefined()
-    }
+    const all = index(tree(found.map(offline), links, heard, EVERY_DEVICE)!)
+    expect(all.get('device:6')).toBeUndefined()
+    expect(all.get('item:7')).toBeUndefined()
+    expect(all.get('device:7'), 'in the Black hole').toBeDefined()
+    expect(all.get('item:8'), 'in the Black hole').toBeDefined()
+    expect(all.get('item:3'), 'trusted').toBeDefined()
     // Online again, each shows as it was.
     const back = index(tree(found, links, heard.map((d) => (d.id === '6' ? { ...d, status: { ...d.status, online: true } } : d)), EVERY_DEVICE)!)
     expect(back.get('device:6')?.up?.parent.name).toBe('Hall switch')

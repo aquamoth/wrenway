@@ -20,9 +20,9 @@
 // it, and its sheet sets it up and trusts it, or takes it out of the Black hole.
 //
 // What the web UI hides (devices/shown.ts, #166) is left out: a device in Untrusted while it is
-// offline, and a switch or an access point nobody trusted while it is offline. The filter (`Filter`)
-// takes out devices, and with an access group a switch or an access point apart in it: a trusted one
-// always stays.
+// offline, and a switch or an access point nobody trusted while it is offline. The filter (`Filter`,
+// online devices only at first) takes out devices, and with an access group a switch or an access
+// point apart in it: a trusted one always stays.
 import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
 import { isShown } from '../../devices/shown'
 
@@ -73,10 +73,16 @@ export type Attach = {
   item: Node
 }
 
-/** Which known devices the map draws: all, only those online, or only those offline; and the access groups whose devices it hides. */
-export type Filter = { show: 'all' | 'online' | 'offline'; hidden: ReadonlySet<string> }
+/** Which known devices the map draws: those online, or all of them; and the access groups whose devices it hides. */
+export type Filter = { show: 'online' | 'all'; hidden: ReadonlySet<string> }
+
+/** What the map draws at first: the devices online, of every group (#171). */
+export const ONLINE_ONLY: Filter = { show: 'online', hidden: new Set() }
 
 export const EVERY_DEVICE: Filter = { show: 'all', hidden: new Set() }
+
+/** Whether the filter differs from what the map draws at first: the dot on the funnel. */
+export const filtersOn = (filter: Filter): boolean => filter.show !== ONLINE_ONLY.show || filter.hidden.size > 0
 
 /** The router's id as an item of infrastructure (`APPLIANCE` in crates/core/src/wiring.rs). */
 export const ROUTER = 'appliance'
@@ -84,9 +90,7 @@ export const ROUTER = 'appliance'
 /** Whether the map draws a device: one the web UI shows, as the filter says. */
 export function shows(filter: Filter, device: Device): boolean {
   if (!isShown(device) || filter.hidden.has(device.spec.group)) return false
-  if (filter.show === 'online') return device.status.online
-  if (filter.show === 'offline') return !device.status.online
-  return true
+  return filter.show === 'all' || device.status.online
 }
 
 /** Why a switch or an access point is apart (`Node.apart`): in the Black hole, or nobody trusted it yet. */
