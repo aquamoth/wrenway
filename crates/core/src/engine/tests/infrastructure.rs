@@ -14,17 +14,18 @@ pub(super) async fn with_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infrastructur
 
 pub(super) fn infrastructure_patch(
     name: Option<&str>,
-    group: Option<GroupId>,
+    black_hole: Option<bool>,
     trusted: Option<bool>,
 ) -> InfrastructureSpecPatch {
-    InfrastructureSpecPatch { name: name.map(Into::into), group, trusted }
+    InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted }
 }
 
 #[tokio::test]
-pub(super) async fn a_switch_heard_is_in_untrusted_and_in_the_setup_group_at_the_hal_until_activate() {
+pub(super) async fn a_switch_heard_is_not_trusted_yet_and_in_the_setup_group_at_the_hal_until_activate_then_untrusted()
+{
     let (engine, mock, switch) = with_a_switch().await;
 
-    assert_eq!(switch.spec.group, Some(GroupId::untrusted()));
+    assert_eq!(switch.spec.black_hole, Some(false));
     assert_eq!(switch.spec.trusted, Some(false));
     assert_eq!(switch.status.check, Some(crate::resources::Check::Unchecked));
     assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:15"])));
@@ -146,17 +147,17 @@ pub(super) async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_which_
 
     let named = infrastructure_patch(Some("Hall switch"), None, None);
     assert_eq!(engine.update_infrastructure(&switch.id, &named, None).await.unwrap().spec.name, "Hall switch");
-    let holed = infrastructure_patch(None, Some(GroupId::black_hole()), None);
+    let holed = infrastructure_patch(None, Some(true), None);
     let holed = engine.update_infrastructure(&switch.id, &holed, None).await.unwrap();
 
-    assert_eq!(holed.spec.group, Some(GroupId::black_hole()));
+    assert_eq!(holed.spec.black_hole, Some(true));
     assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:15"])), "nobody is black-holed before Activate");
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.activate(root()).await.unwrap();
     assert_eq!(mock.reachability(), Some(activated_area(routed(&[], &[], &[]), &["02:00:00:00:00:15"])));
     assert_eq!(mock.rate_limits(), Some(throttled(&[])));
 
-    let out = infrastructure_patch(None, Some(GroupId::untrusted()), None);
+    let out = infrastructure_patch(None, Some(false), None);
     engine.update_infrastructure(&switch.id, &out, root()).await.unwrap();
     assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:15"]));
     assert_eq!(engine.infrastructure_item(&switch.id).unwrap().spec.name, "Hall switch");

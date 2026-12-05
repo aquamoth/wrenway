@@ -15,10 +15,17 @@
 //! A group that has neither yet (every group at first start, every group of a store from before
 //! group subnets, and a group created later) gets them here.
 //!
+//! **The Infrastructure network** ([`infrastructure`]), the trusted switches' and access points',
+//! gets its subnet the same way, after the groups and apart from each of theirs, and a VLAN that is
+//! no group's and no multiple of 10, so a group created later never wants it: 99
+//! ([`INFRASTRUCTURE_VLAN`]) unless a group has that. A group's new pick never takes the
+//! Infrastructure network's subnet or VLAN either. Nobody changes them.
+//!
 //! **People may change either**, to fit a network or a switch already set up (`PATCH /groups/{id}`,
 //! [`crate::state::GroupSpecPatch`]): any private subnet, and any VLAN ID from 2 to 4094, but not one
-//! that clashes ([`clash`]): a subnet that overlaps the LAN subnet, another group's or a network
-//! upstream, or another group's VLAN.
+//! that clashes ([`clash`]): a subnet that overlaps the LAN subnet, another group's, the
+//! Infrastructure network's or a network upstream, or another group's VLAN or the Infrastructure
+//! network's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,8 +33,12 @@ use crate::{
     lan_pick,
     observations::PortLeases,
     refusal::Refusal,
-    state::{GroupId, GroupSpec, LanSubnet, State},
+    state::{GroupId, GroupSpec, InfrastructureNetwork, LanSubnet, State},
 };
+
+/// The Infrastructure network's VLAN, unless a group has it: a common choice for switches'
+/// management, and no multiple of [`VLAN_STEP`].
+pub const INFRASTRUCTURE_VLAN: u16 = 99;
 
 /// One access group's group subnet and group VLAN.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +69,8 @@ pub fn pick(state: &State, leases: &PortLeases, mut draw: impl FnMut(usize) -> u
         .collect();
 
     // Subnets, in order: the LAN subnet and the groups before this one are taken, and so is every
-    // later group's own, so a group never takes one another keeps.
+    // later group's own and the Infrastructure network's, so a group never takes one another keeps.
+    let infrastructure = state.infrastructure_network;
     let mut subnets: Vec<Option<LanSubnet>> = Vec::new();
     for (at, (_, own, _)) in groups.iter().enumerate() {
         let earlier = subnets.iter().flatten().copied();
@@ -70,7 +82,8 @@ pub fn pick(state: &State, leases: &PortLeases, mut draw: impl FnMut(usize) -> u
             Some(subnet) if keeps(subnet) => Some(*subnet),
             _ => {
                 let later = groups[at + 1..].iter().filter_map(|(_, subnet, _)| *subnet);
-                let taken: Vec<LanSubnet> = taken.iter().copied().chain(later).collect();
+                let infrastructure = infrastructure.map(|i| i.subnet);
+                let taken: Vec<LanSubnet> = taken.iter().copied().chain(later).chain(infrastructure).collect();
                 let free = lan_pick::free(leases, &taken);
                 (!free.is_empty()).then(|| free[draw(free.len())])
             }
@@ -78,13 +91,15 @@ pub fn pick(state: &State, leases: &PortLeases, mut draw: impl FnMut(usize) -> u
         subnets.push(subnet);
     }
 
-    // VLANs: each keeps its own, the first to have an ID keeping it; the rest get the lowest free.
+    // VLANs: each keeps its own, the first to have an ID keeping it; the rest get the lowest free,
+    // never the Infrastructure network's.
     let mut kept: Vec<Option<u16>> = Vec::new();
     let mut used = BTreeSet::new();
     for (_, _, own) in &groups {
         let vlan = own.filter(|id| (2..=LAST_VLAN).contains(id) && used.insert(*id));
         kept.push(vlan);
     }
+    used.extend(infrastructure.map(|i| i.vlan));
     let vlans: Vec<Option<u16>> = kept
         .into_iter()
         .map(|vlan| {
@@ -114,9 +129,42 @@ pub fn apply(state: &mut State, picked: &BTreeMap<GroupId, Addressing>) {
     }
 }
 
+/// The Infrastructure network's subnet and VLAN, from `state` (its own, the LAN subnet, each group's
+/// as [`apply`] left them, whether the appliance is activated), the upstream leases and `draw`, as
+/// [`pick`] picks a group's: it keeps its own subnet, except that before Activate one an upstream
+/// lease, the LAN subnet or a group's subnet clashes with is picked again; and its own VLAN while no
+/// group has it, or else [`INFRASTRUCTURE_VLAN`], or the lowest that is neither a group's nor a
+/// multiple of 10. `None` only when no subnet is free.
+pub fn infrastructure(
+    state: &State,
+    leases: &PortLeases,
+    draw: impl FnOnce(usize) -> usize,
+) -> Option<InfrastructureNetwork> {
+    let groups: Vec<GroupSpec> =
+        state.group_ids().iter().filter_map(|id| state.groups.get(id).cloned().or_else(|| id.default_spec())).collect();
+    let taken: Vec<LanSubnet> = state.lan.into_iter().chain(groups.iter().filter_map(|g| g.subnet)).collect();
+    let own = state.infrastructure_network;
+    let keeps = |subnet: &LanSubnet| {
+        state.activated || !(lan_pick::clashes(subnet, leases) || taken.iter().any(|t| t.overlaps(subnet)))
+    };
+    let subnet = match own.map(|o| o.subnet) {
+        Some(subnet) if keeps(&subnet) => subnet,
+        _ => {
+            let free = lan_pick::free(leases, &taken);
+            *free.get(draw(free.len().max(1)))?
+        }
+    };
+    let used: BTreeSet<u16> = groups.iter().filter_map(|g| g.vlan).collect();
+    let vlan = own.map(|o| o.vlan).filter(|id| (2..=LAST_VLAN).contains(id) && !used.contains(id)).or_else(|| {
+        std::iter::once(INFRASTRUCTURE_VLAN).chain(2..=LAST_VLAN).find(|id| id % VLAN_STEP != 0 && !used.contains(id))
+    })?;
+    Some(InfrastructureNetwork { subnet, vlan })
+}
+
 /// Why group `id` can't have the subnet and VLAN in `spec`, which people set (`None` when it can):
-/// its subnet overlaps the LAN subnet, another group's, or a network upstream (one an upstream
-/// lease in `leases` is in), or its VLAN is another group's. Each is checked only when it differs
+/// its subnet overlaps the LAN subnet, another group's, the Infrastructure network's, or a network
+/// upstream (one an upstream lease in `leases` is in), or its VLAN is another group's or the
+/// Infrastructure network's. Each is checked only when it differs
 /// from what the group has in `state`, so a change to anything else never fails on them. The rest
 /// of what makes a subnet or a VLAN ID (written right, private, from 2 to 4094) is
 /// [`crate::state::GroupSpecPatch::apply_to`]'s.
@@ -140,22 +188,30 @@ pub fn clash(state: &State, id: &GroupId, spec: &GroupSpec, leases: &PortLeases)
         if let Some((_, other)) = others.iter().find(|(_, o)| o.subnet.is_some_and(|s| s.overlaps(&subnet))) {
             return taken("subnet_taken", format!("{subnet} overlaps the subnet of access group \"{}\".", other.name));
         }
+        if state.infrastructure_network.is_some_and(|i| i.subnet.overlaps(&subnet)) {
+            return taken("subnet_taken", format!("{subnet} overlaps the Infrastructure network's subnet."));
+        }
         if lan_pick::clashes(&subnet, leases) {
             return taken("subnet_taken", format!("{subnet} overlaps the network upstream."));
         }
     }
-    if let Some(vlan) = spec.vlan.filter(|vlan| was_vlan != Some(*vlan))
-        && let Some((_, other)) = others.iter().find(|(_, o)| o.vlan == Some(vlan))
-    {
-        return taken("vlan_taken", format!("VLAN {vlan} is in use by access group \"{}\".", other.name));
+    if let Some(vlan) = spec.vlan.filter(|vlan| was_vlan != Some(*vlan)) {
+        if let Some((_, other)) = others.iter().find(|(_, o)| o.vlan == Some(vlan)) {
+            return taken("vlan_taken", format!("VLAN {vlan} is in use by access group \"{}\".", other.name));
+        }
+        if state.infrastructure_network.is_some_and(|i| i.vlan == vlan) {
+            return taken("vlan_taken", format!("VLAN {vlan} is in use by the Infrastructure network."));
+        }
     }
     None
 }
 
-/// `state` with every group that has no subnet or VLAN in it given the one it has in `current`: a
-/// rollback, a revert or a restore to a state from before group subnets keeps the groups' subnets
-/// as they are, rather than leaving them to be picked again at random.
+/// `state` with every group that has no subnet or VLAN in it given the one it has in `current`, and
+/// the Infrastructure network too: a rollback, a revert or a restore to a state from before group
+/// subnets, or from before the Infrastructure network, keeps them as they are, rather than leaving
+/// them to be picked again at random.
 pub fn kept_from(mut state: State, current: &State) -> State {
+    state.infrastructure_network = state.infrastructure_network.or(current.infrastructure_network);
     for id in state.group_ids() {
         let Some(now) = current.groups.get(&id) else { continue };
         let Some(mut spec) = state.groups.get(&id).cloned().or_else(|| id.default_spec()) else { continue };
@@ -349,6 +405,82 @@ mod tests {
         assert_eq!((visitors.subnet, visitors.vlan), (Some(LanSubnet::slash_24(192, 168, 99)), Some(70)), "its own");
     }
 
+    /// `state` with the groups' addressing picked and applied, as the engine does first.
+    fn grouped(state: State) -> State {
+        let picked = pick(&state, &PortLeases::new(), counting());
+        with(state, &picked)
+    }
+
+    #[test]
+    fn the_infrastructure_network_gets_a_192_168_x_0_24_apart_from_every_other_and_vlan_99() {
+        for random in 0..300 {
+            let state = grouped(lan(37));
+            let upstream = lease_at(2, "192.168.77.20");
+
+            let network = infrastructure(&state, &upstream, drawn(random)).unwrap();
+
+            let subnet = network.subnet;
+            assert_eq!((subnet.network.octets()[..2].to_vec(), subnet.prefix), (vec![192, 168], 24));
+            assert!(!subnet.overlaps(&state.lan.unwrap()), "{subnet} is the LAN's");
+            assert!(!lan_pick::clashes(&subnet, &upstream), "{subnet} is upstream");
+            assert!(!lan_pick::SKIPPED.contains(&subnet.network.octets()[2]), "{subnet} is a common default");
+            assert!(state.groups.values().all(|g| !g.subnet.unwrap().overlaps(&subnet)), "{subnet} is a group's");
+            assert_eq!(network.vlan, 99);
+        }
+    }
+
+    #[test]
+    fn the_infrastructure_network_keeps_what_it_has_and_from_activate_on_whatever_lands_in_it() {
+        let state = grouped(lan(37));
+        let first = infrastructure(&state, &PortLeases::new(), drawn(3)).unwrap();
+        let kept = State { infrastructure_network: Some(first), ..state.clone() };
+
+        assert_eq!(infrastructure(&kept, &lease_at(1, "198.51.100.102"), drawn(99)), Some(first));
+        let [a, b, c, _] = first.subnet.network.octets();
+        let inside = lease_at(2, &format!("{a}.{b}.{c}.20"));
+        let moved = infrastructure(&kept, &inside, drawn(99)).unwrap();
+        assert_ne!(moved.subnet, first.subnet, "before Activate an upstream lease in it makes it pick again");
+        assert_eq!(moved.vlan, first.vlan, "its VLAN stays");
+        let activated = State { activated: true, ..kept };
+        assert_eq!(infrastructure(&activated, &inside, drawn(99)), Some(first), "from Activate on it stays");
+    }
+
+    #[test]
+    fn the_infrastructure_vlan_is_no_groups_nor_a_multiple_of_10() {
+        let mut state = grouped(lan(37));
+        state.groups.get_mut(&GroupId::visitors()).unwrap().vlan = Some(99);
+
+        assert_eq!(infrastructure(&state, &PortLeases::new(), drawn(0)).unwrap().vlan, 2);
+
+        let own = InfrastructureNetwork { subnet: LanSubnet::slash_24(192, 168, 61), vlan: 20 };
+        let clashing = State { infrastructure_network: Some(own), ..grouped(lan(37)) };
+        assert_eq!(infrastructure(&clashing, &PortLeases::new(), drawn(0)).unwrap().vlan, 99, "20 is a group's");
+    }
+
+    #[test]
+    fn a_groups_new_pick_never_takes_the_infrastructure_networks_subnet_or_vlan() {
+        let free = lan_pick::free(&PortLeases::new(), &[LanSubnet::slash_24(192, 168, 37)]);
+        let own = InfrastructureNetwork { subnet: free[0], vlan: 10 };
+        let state = State { infrastructure_network: Some(own), ..lan(37) };
+
+        for random in 0..300 {
+            let picked = pick(&state, &PortLeases::new(), drawn(random));
+            assert!(picked.values().all(|a| a.subnet != free[0]));
+            assert!(picked.values().all(|a| a.vlan != 10));
+        }
+    }
+
+    #[test]
+    fn a_state_from_before_the_infrastructure_network_keeps_the_one_there_is_now() {
+        let own = InfrastructureNetwork { subnet: LanSubnet::slash_24(192, 168, 61), vlan: 99 };
+        let now = State { infrastructure_network: Some(own), ..lan(37) };
+
+        assert_eq!(kept_from(lan(37), &now).infrastructure_network, Some(own));
+        let other = InfrastructureNetwork { subnet: LanSubnet::slash_24(192, 168, 62), vlan: 98 };
+        let older = State { infrastructure_network: Some(other), ..lan(37) };
+        assert_eq!(kept_from(older, &now).infrastructure_network, Some(other), "its own");
+    }
+
     /// The LAN on `192.168.37.0/24`, Home on `.42` with VLAN 10 and Visitors on `.43` with VLAN 20.
     fn addressed() -> State {
         let mut state = lan(37);
@@ -389,6 +521,21 @@ mod tests {
 
         assert_eq!(refused, Some(("vlan_taken", "VLAN 20 is in use by access group \"Visitors\".".to_string())));
         assert_eq!(home_clash(&state, LanSubnet::slash_24(192, 168, 42), 70, &PortLeases::new()), None);
+    }
+
+    #[test]
+    fn the_infrastructure_networks_subnet_or_vlan_is_refused_to_a_group() {
+        let own = InfrastructureNetwork { subnet: LanSubnet::slash_24(192, 168, 61), vlan: 99 };
+        let state = State { infrastructure_network: Some(own), ..addressed() };
+
+        let subnet = home_clash(&state, LanSubnet::slash_24(192, 168, 61), 10, &PortLeases::new());
+        let vlan = home_clash(&state, LanSubnet::slash_24(192, 168, 42), 99, &PortLeases::new());
+
+        assert_eq!(
+            subnet,
+            Some(("subnet_taken", "192.168.61.0/24 overlaps the Infrastructure network's subnet.".into()))
+        );
+        assert_eq!(vlan, Some(("vlan_taken", "VLAN 99 is in use by the Infrastructure network.".into())));
     }
 
     #[test]

@@ -85,7 +85,7 @@ pub fn desired(
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     let deadline = [deadline, recovery].into_iter().flatten().min();
-    let dhcp = dhcp(state, ports, seen, admitted.as_deref());
+    let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     Desired {
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.

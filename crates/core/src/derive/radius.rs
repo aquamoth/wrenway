@@ -15,16 +15,20 @@ use crate::{
 ///
 /// **Each device's VLAN is that of the subnet the DHCP server serves it from** (`dhcp`, as
 /// [`super::dhcp`] works it out): a device served from its access group's subnet gets that group's
-/// VLAN, so it lands on the same subnet wherever it is plugged in. From Activate on, the switches and
-/// access points themselves and the one device the recovery admits (`admitted`), which the DHCP
-/// server serves from the LAN subnet, are accepted with no VLAN, on the LAN untagged; any other
-/// hardware address gets Untrusted's VLAN, as it gets Untrusted's rules. Before Activate everyone is
-/// accepted with no VLAN: every device is on the LAN subnet then, and no port of the box carries a
-/// group VLAN ([`super::networks`]).
+/// VLAN, so it lands on the same subnet wherever it is plugged in, and a switch or an access point the
+/// owner trusted, served from the Infrastructure network's (#179), gets that network's VLAN. From
+/// Activate on, the other switches and access points and the one device the recovery admits
+/// (`admitted`), which the DHCP server serves from the LAN subnet, are accepted with no VLAN, on the
+/// LAN untagged; any other hardware address gets Untrusted's VLAN, as it gets Untrusted's rules.
+/// Before Activate everyone is accepted with no VLAN: every device is on the LAN subnet then, and no
+/// port of the box carries a group VLAN ([`super::networks`]).
 pub fn radius(state: &State, dhcp: &Dhcp, infrastructure: &[SeenInfrastructure], admitted: Option<&str>) -> Radius {
     let infrastructure = super::known_infrastructure(state, infrastructure);
     let infrastructure = infrastructure.as_ref();
-    let vlan_of = |id: &GroupId| super::group(state, id, None).and_then(|group| group.spec.vlan);
+    let vlan_of = |id: &GroupId| match *id == GroupId::infrastructure() {
+        true => state.infrastructure_network.map(|network| network.vlan),
+        false => super::group(state, id, None).and_then(|group| group.spec.vlan),
+    };
     let clients = clients(state, infrastructure).map(|(_, address)| address).collect();
     let mut devices = Vec::new();
     let mut default_vlan = None;
@@ -66,7 +70,7 @@ fn clients<'a>(
         .iter()
         .filter(|seen| {
             let spec = spec(state, seen);
-            spec.trusted && spec.group != GroupId::black_hole()
+            spec.trusted && !spec.black_hole
         })
         .filter_map(|seen| Some((seen, seen.ip_address.parse::<Ipv4Addr>().ok()?.to_string())))
 }
@@ -118,8 +122,8 @@ mod tests {
         }
     }
 
-    fn set(state: &mut State, id: u64, group: GroupId, trusted: bool) {
-        let intent = InfrastructureIntent { name: "Hall switch".into(), group, trusted };
+    fn set(state: &mut State, id: u64, black_hole: bool, trusted: bool) {
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole, trusted };
         state.infrastructure.insert(InfrastructureId(id.to_string()), intent);
     }
 
@@ -147,7 +151,19 @@ mod tests {
     }
 
     #[test]
-    fn the_switches_and_access_points_and_the_device_the_recovery_admits_stay_on_the_lan_untagged() {
+    fn a_trusted_switch_served_from_the_infrastructure_network_gets_its_vlan() {
+        let mut state = activated();
+        let subnet = crate::state::LanSubnet::slash_24(192, 168, 61);
+        state.infrastructure_network = Some(crate::state::InfrastructureNetwork { subnet, vlan: 99 });
+
+        let radius =
+            radius(&state, &serving(&[("infrastructure", &[SWITCH])]), &[switch(1, SWITCH, "192.168.61.20")], None);
+
+        assert_eq!(radius.devices, vec![device(SWITCH, Some(99))]);
+    }
+
+    #[test]
+    fn the_switches_and_access_points_nobody_trusted_and_the_device_the_recovery_admits_stay_on_the_lan_untagged() {
         let radius = radius(&activated(), &serving(&[]), &[switch(1, SWITCH, "192.168.37.20")], Some(TABLET));
 
         assert_eq!(radius.devices, vec![device(TABLET, None), device(SWITCH, None)]);
@@ -156,8 +172,8 @@ mod tests {
     #[test]
     fn only_switches_and_access_points_the_owner_trusted_out_of_the_black_hole_may_ask() {
         let mut state = activated();
-        set(&mut state, 1, GroupId::untrusted(), true);
-        set(&mut state, 3, GroupId::black_hole(), true);
+        set(&mut state, 1, false, true);
+        set(&mut state, 3, true, true);
         let seen = [
             switch(1, SWITCH, "192.168.37.20"),
             switch(2, "02:00:00:00:00:22", "192.168.37.21"),
@@ -171,7 +187,7 @@ mod tests {
     fn before_activate_everyone_is_accepted_with_no_vlan_and_the_trusted_switches_may_ask_already() {
         let mut state = State { radius_secret: Some("an-example-secret".into()), ..activated() };
         state.activated = false;
-        set(&mut state, 1, GroupId::untrusted(), true);
+        set(&mut state, 1, false, true);
 
         let radius = radius(&state, &Dhcp::default(), &[switch(1, SWITCH, "192.168.37.20")], None);
 
@@ -194,9 +210,9 @@ mod tests {
     #[test]
     fn a_reported_switch_does_radius_once_it_has_asked_and_one_in_the_black_hole_or_untrusted_never() {
         let mut state = activated();
-        set(&mut state, 1, GroupId::untrusted(), true);
-        set(&mut state, 2, GroupId::untrusted(), true);
-        set(&mut state, 3, GroupId::black_hole(), true);
+        set(&mut state, 1, false, true);
+        set(&mut state, 2, false, true);
+        set(&mut state, 3, true, true);
         let asked = |seen: SeenInfrastructure| SeenInfrastructure { radius_asked: Some(seen.last_seen), ..seen };
         let seen = [
             asked(switch(1, SWITCH, "192.168.37.20")),

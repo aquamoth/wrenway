@@ -1832,6 +1832,19 @@ export interface components {
              */
             extender: boolean;
             /**
+             * @description The Infrastructure network's subnet, which the appliance's DHCP server hands it an address
+             *     from (recommended), or which a fixed address is in. Null until the appliance has picked it.
+             * @example 192.168.61.0/24
+             */
+            infrastructure_subnet?: string | null;
+            /**
+             * Format: int32
+             * @description The Infrastructure network's VLAN, which its management address goes on: the network of the
+             *     switches and access points the owner trusted. Null until the appliance has picked it.
+             * @example 99
+             */
+            infrastructure_vlan?: number | null;
+            /**
              * @description The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among
              *     them takes a VLAN per client from RADIUS.
              */
@@ -1848,16 +1861,19 @@ export interface components {
              */
             radius_secret?: string | null;
             /**
-             * @description The appliance's RADIUS server: its address on the LAN. Null until the appliance has picked its
-             *     LAN subnet.
-             * @example 192.168.77.1
+             * @description The appliance's RADIUS server: its address in the Infrastructure network, or on the LAN while
+             *     that isn't picked yet. Null until the appliance has picked its LAN subnet.
+             * @example 192.168.61.1
              */
             radius_server?: string | null;
             /** @description The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged. */
             trunks: number[];
             /** @description The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind. */
             untagged: number[];
-            /** @description The group VLANs a trunk carries tagged, every access group's. */
+            /**
+             * @description The VLANs a trunk carries tagged: every access group's group VLAN and the Infrastructure
+             *     network's (`infrastructure_vlan`).
+             */
             vlans: number[];
         };
         /**
@@ -1892,13 +1908,13 @@ export interface components {
          */
         InfrastructureSpec: {
             /**
-             * @description A switch's or an access point's access group, by its id: `untrusted` until someone moves it.
-             *     Nothing is adopted in this build, so every switch and access point has one, and the Black hole
-             *     (`black_hole`) works for it as for a device: everything it sends is logged and dropped. Null
-             *     for the appliance and an inferred switch, which are in none.
-             * @example untrusted
+             * @description Whether a switch or an access point is in the Black hole: everything it sends is logged and
+             *     dropped, whatever its trust, which it keeps for when it is taken out again. A switch or an
+             *     access point is in no access group: one trusted is in the Infrastructure network, one nobody
+             *     trusted yet has Untrusted's rules for its own traffic. Null for the appliance and an inferred
+             *     switch.
              */
-            group?: string | null;
+            black_hole?: boolean | null;
             /**
              * @description What it is: the appliance, an inferred switch, or what it answered over SNMP.
              *     Nobody sets it.
@@ -1913,9 +1929,10 @@ export interface components {
             name: string;
             /**
              * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
-             *     appliance relies on what it reads from it and answers its RADIUS requests. It is trusted first,
-             *     then set up by hand, then checked. The appliance shows it and reports what it can read from it,
-             *     but never configures it. One nobody trusted yet is read too, but only to place it. Trust goes
+             *     appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
+             *     Infrastructure network, with an address in its subnet. It is trusted first, then set up by
+             *     hand, then checked. The appliance shows it and reports what it can read from it, but never
+             *     configures it. One nobody trusted yet is read too, but only to place it. Trust goes
              *     outward from the appliance, one hop at a time: one behind a switch or an access point nobody
              *     trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
              */
@@ -1927,18 +1944,17 @@ export interface components {
          */
         InfrastructureSpecPatch: {
             /**
-             * @description The access group to move it to, by its id: `black_hole` sends it to the Black hole, and
-             *     `untrusted` takes it out again.
-             * @example black_hole
+             * @description `true` sends it to the Black hole: everything it sends is logged and dropped. `false` takes it
+             *     out again, trusted or not as it was. A switch or an access point is in no access group.
              */
-            group?: string | null;
+            black_hole?: boolean | null;
             /** @description A new name: 1 to 64 characters, without leading or trailing spaces. */
             name?: string | null;
             /**
              * @description `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
-             *     over SNMP and answers its RADIUS requests. It needs no check first: the check
-             *     (`POST /infrastructure/{id}/check`) comes after, and confirms the hand setup. `false` stops
-             *     trusting it.
+             *     over SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no
+             *     check first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand
+             *     setup. `false` stops trusting it.
              */
             trusted?: boolean | null;
         };

@@ -25,8 +25,13 @@ fn found(list: &Value) -> Vec<Value> {
 
 /// The hardware addresses the HAL was last handed in the setup group (none once it is gone).
 fn in_setup(core: &TestCore) -> Vec<String> {
+    in_group(core, "setup")
+}
+
+/// The hardware addresses the HAL was last handed in group `id` (none while it has no such group).
+fn in_group(core: &TestCore, id: &str) -> Vec<String> {
     let reachability = core.mock.reachability().unwrap();
-    reachability.groups.into_iter().find(|g| g.id == "setup").map(|g| g.devices).unwrap_or_default()
+    reachability.groups.into_iter().find(|g| g.id == id).map(|g| g.devices).unwrap_or_default()
 }
 
 #[tokio::test]
@@ -44,7 +49,7 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_untrusted_
         switch,
         &json!({
             "id": switch["id"],
-            "spec": { "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": false },
+            "spec": { "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": false },
             "status": {
                 "model": "Example GS-8",
                 "hardware_address": "02:00:00:00:00:21",
@@ -202,13 +207,42 @@ async fn trust_needs_no_check_and_makes_it_reported_and_a_check_is_refused_until
     assert_eq!(status, 200);
     assert_eq!(
         trusted["spec"],
-        json!({ "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": true })
+        json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true })
     );
     assert_eq!(trusted["status"]["check"], "unchecked");
 
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));
     assert_eq!(core.get(&path).await.1, checked);
+}
+
+#[tokio::test]
+async fn a_trusted_switch_is_served_from_the_infrastructure_network_which_home_reaches_and_one_not_trusted_stays_in_untrusted()
+ {
+    let mut core = TestCore::activated().await;
+    let (_, path) = found_switch(&mut core).await;
+    let switch = vec!["02:00:00:00:00:21".to_string()];
+    let group = |id: &str| core.mock.reachability().unwrap().groups.into_iter().find(|g| g.id == id).unwrap();
+    assert_eq!(group("untrusted").devices, switch, "its own traffic gets Untrusted's rules until it is trusted");
+    assert_eq!(group("infrastructure").devices, Vec::<String>::new());
+
+    core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+
+    let infrastructure = group("infrastructure");
+    assert_eq!(infrastructure.devices, switch);
+    assert!(infrastructure.internet && !infrastructure.management, "{infrastructure:?}");
+    assert_eq!(infrastructure.reaches, Vec::<String>::new(), "it reaches none of the household's devices");
+    assert!(group("home").reaches.contains(&"infrastructure".to_string()), "Home has management access");
+    assert!(!group("visitors").reaches.contains(&"infrastructure".to_string()));
+    assert!(!group("untrusted").devices.contains(&switch[0]));
+    let served = core.mock.dhcp().unwrap().groups.into_iter().find(|g| g.id == "infrastructure").unwrap();
+    assert_eq!(served.devices, switch, "its address comes from the Infrastructure subnet");
+    let networks = core.mock.networks().unwrap();
+    let network = networks.groups.iter().find(|g| g.id == "infrastructure").unwrap();
+    assert_eq!(network.vlan, Some(99));
+    let steps = &core.get(&path).await.1["status"]["hand_setup"];
+    let subnet = format!("{}.0/{}", network.address.rsplit_once('.').unwrap().0, network.prefix);
+    assert_eq!((&steps["infrastructure_vlan"], &steps["infrastructure_subnet"]), (&json!(99), &json!(subnet)));
 }
 
 #[tokio::test]
@@ -254,8 +288,8 @@ async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_and_stays_in_the_
 
     let (status, named) = core.patch(&path, json!({ "spec": { "name": "Hall switch" } })).await;
     assert_eq!((status, &named["spec"]["name"]), (200, &json!("Hall switch")));
-    let (status, holed) = core.patch(&path, json!({ "spec": { "group": "black_hole" } })).await;
-    assert_eq!((status, &holed["spec"]["group"]), (200, &json!("black_hole")));
+    let (status, holed) = core.patch(&path, json!({ "spec": { "black_hole": true } })).await;
+    assert_eq!((status, &holed["spec"]["black_hole"]), (200, &json!(true)));
 
     // Nobody is black-holed before Activate: the Black hole takes effect then.
     assert_eq!(core.mock.reachability().unwrap().black_hole, Vec::<String>::new());
@@ -282,7 +316,7 @@ async fn names_trust_and_the_black_hole_survive_a_restart_of_the_core() {
         };
         let (switch, access_point) = (path("hall-switch"), path("attic-ap"));
         core.patch(&access_point, json!({ "spec": { "name": "Attic", "trusted": true } })).await;
-        core.patch(&switch, json!({ "spec": { "group": "black_hole" } })).await;
+        core.patch(&switch, json!({ "spec": { "black_hole": true } })).await;
         (core.get(&switch).await.1, core.get(&access_point).await.1)
     };
 
@@ -292,14 +326,19 @@ async fn names_trust_and_the_black_hole_survive_a_restart_of_the_core() {
     assert_eq!(core.get(&path(&switch)).await.1["spec"], switch["spec"]);
     assert_eq!(
         core.get(&path(&access_point)).await.1["spec"],
-        json!({ "kind": "access_point", "name": "Attic", "group": "untrusted", "trusted": true })
+        json!({ "kind": "access_point", "name": "Attic", "black_hole": false, "trusted": true })
     );
     assert_eq!(
         core.get(&path(&access_point)).await.1["status"]["check"],
         "unchecked",
         "checks are kept only while it runs"
     );
-    assert_eq!(in_setup(&core), ["02:00:00:00:00:21", "02:00:00:00:00:22"], "both in the setup group until Activate");
+    assert_eq!(in_setup(&core), ["02:00:00:00:00:21"], "one nobody trusted is in the setup group until Activate");
+    assert_eq!(
+        in_group(&core, "infrastructure"),
+        ["02:00:00:00:00:22"],
+        "a trusted one is in the Infrastructure network"
+    );
 }
 
 #[tokio::test]
@@ -307,7 +346,7 @@ async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_changeset_previ
     let mut core = TestCore::activated().await;
     let (switch, path) = found_switch(&mut core).await;
     let id = switch["id"].as_str().unwrap();
-    let operations = json!([{ "op": "update_infrastructure", "id": id, "spec": { "group": "black_hole" } }]);
+    let operations = json!([{ "op": "update_infrastructure", "id": id, "spec": { "black_hole": true } }]);
 
     let (status, preview) =
         core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
@@ -316,12 +355,12 @@ async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_changeset_previ
     let diff = &preview["status"]["diff"];
     assert_eq!(diff.as_array().unwrap().len(), 1);
     assert_eq!((&diff[0]["resource"], &diff[0]["id"]), (&json!("infrastructure"), &json!(id)));
-    assert_eq!(diff[0]["after"]["spec"]["group"], "black_hole");
+    assert_eq!(diff[0]["after"]["spec"]["black_hole"], true);
     assert_eq!(core.get(&path).await.1, switch, "a preview changes nothing");
 
     let (status, applied) = core.post("/api/v1/changesets", json!({ "spec": preview["spec"] })).await;
     assert_eq!(status, 201, "{applied}");
-    assert_eq!(core.get(&path).await.1["spec"]["group"], "black_hole");
+    assert_eq!(core.get(&path).await.1["spec"]["black_hole"], true);
     assert_eq!(core.mock.reachability().unwrap().black_hole, ["02:00:00:00:00:21"]);
 
     core.patch(&path, json!({ "spec": { "name": "Hall switch" } })).await;

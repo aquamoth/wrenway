@@ -6,7 +6,7 @@
 //! its link up lands on), so a step never cuts it off:
 //!
 //! - a port with a link to the box, another switch or an access point is a **trunk**: the LAN
-//!   untagged, every group VLAN tagged, no MAC authentication;
+//!   untagged, every group VLAN and the Infrastructure network's tagged, no MAC authentication;
 //! - a port with an inferred switch behind it stays on the LAN **untagged**, with no MAC
 //!   authentication: a VLAN per device on one port is unverified on hardware, so its devices are kept
 //!   apart by their group subnets only;
@@ -15,14 +15,15 @@
 //!   RADIUS, the same way.
 //!
 //! An **extender**, an access point linked over another's Wi-Fi (#174), has no port as its way up: it
-//! joins the network's Wi-Fi in extender mode instead, carrying the LAN untagged and every group VLAN
-//! tagged (`HandSetup::extender`), and every port of its own, its Wi-Fi included, gets MAB.
+//! joins the network's Wi-Fi in extender mode instead, carrying the LAN untagged and every VLAN a trunk
+//! carries tagged (`HandSetup::extender`), and every port of its own, its Wi-Fi included, gets MAB.
 //!
-//! The **hand-setup steps** follow from the roles, with the group VLANs, the appliance's address as
-//! the RADIUS server, the RADIUS secret, and RADIUS Disconnect turned on, so a device that moves to
-//! another access group gets its new VLAN at once. One whose roles aren't known, such as one not
-//! trusted yet, which is set up by hand before it is trusted (#158), gets every step but its ports
-//! by role ([`Plan::unwired`]), which it sets by rule.
+//! The **hand-setup steps** follow from the roles, with the group VLANs, the Infrastructure network
+//! (#179: the item's management address goes on its VLAN, on DHCP or fixed in its subnet, and every
+//! trunk carries it), the appliance's address as the RADIUS server, the RADIUS secret, and RADIUS
+//! Disconnect turned on, so a device that moves to another access group gets its new VLAN at once.
+//! One whose roles aren't known, such as one not trusted yet, which is set up by hand before it is
+//! trusted (#158), gets every step but its ports by role ([`Plan::unwired`]), which it sets by rule.
 //!
 //! **Anomalies**: where the network doesn't carry out the plan, on a reported item or one of its
 //! ports, or on a port of the box a slow cable leaves, one of each kind (`KINDS`) per item or port it
@@ -43,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     readings::PortVlans,
     resources::{HandSetup, PortRole},
-    state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, ItemPort},
+    state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, InfrastructureNetwork, ItemPort},
     wiring::Wiring,
 };
 
@@ -58,9 +59,14 @@ pub struct Facts<'a> {
     pub wiring: &'a Wiring,
     /// The switches and access points the appliance knows (reported).
     pub reported: &'a [Reported],
-    /// Every access group's group VLAN, in order.
+    /// Every VLAN a trunk carries tagged, in order: every access group's group VLAN and the
+    /// Infrastructure network's.
     pub vlans: &'a [u16],
-    /// The appliance's address on the LAN, where its RADIUS server answers; `None` until it has one.
+    /// The Infrastructure network, where each reported item's management address goes; `None` until
+    /// the appliance has picked it.
+    pub infrastructure: Option<InfrastructureNetwork>,
+    /// The appliance's address where its RADIUS server answers: in the Infrastructure network, or on
+    /// the LAN until that is picked; `None` until it has one.
     pub radius_server: Option<&'a str>,
     /// The secret the appliance's RADIUS server shares; `None` until it is picked.
     pub radius_secret: Option<&'a str>,
@@ -134,6 +140,8 @@ pub fn plan(facts: Facts) -> Plan {
     let unwired = HandSetup {
         trunks: Vec::new(),
         vlans: facts.vlans.to_vec(),
+        infrastructure_vlan: facts.infrastructure.map(|i| i.vlan),
+        infrastructure_subnet: facts.infrastructure.map(|i| i.subnet.to_string()),
         mab: Vec::new(),
         untagged: Vec::new(),
         radius_server: facts.radius_server.map(Into::into),
@@ -209,7 +217,11 @@ fn vlan_settings(facts: &Facts) -> Vec<Found> {
                 continue;
             }
             let fix = match role {
-                PortRole::Trunk => format!("Make port {port} a trunk: the LAN untagged, every group VLAN tagged."),
+                PortRole::Trunk => {
+                    format!(
+                        "Make port {port} a trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged."
+                    )
+                }
                 PortRole::Mab => {
                     format!("Leave port {port} on the LAN untagged, with MAC authentication (MAB) picking its VLAN.")
                 }
@@ -507,8 +519,12 @@ mod tests {
         plan(Facts {
             wiring,
             reported,
-            vlans: &[10, 20, 30, 40],
-            radius_server: Some("192.168.77.1"),
+            vlans: &[10, 20, 30, 40, 99],
+            infrastructure: Some(InfrastructureNetwork {
+                subnet: crate::state::LanSubnet::slash_24(192, 168, 61),
+                vlan: 99,
+            }),
+            radius_server: Some("192.168.61.1"),
             radius_secret: Some("abc23def45ghj67kmn89pqrs"),
             accepted,
         })
@@ -541,10 +557,12 @@ mod tests {
             plan.items[&hall()].hand_setup,
             HandSetup {
                 trunks: vec![2, 4, 8],
-                vlans: vec![10, 20, 30, 40],
+                vlans: vec![10, 20, 30, 40, 99],
+                infrastructure_vlan: Some(99),
+                infrastructure_subnet: Some("192.168.61.0/24".into()),
                 mab: vec![1, 3, 5, 7],
                 untagged: vec![6],
-                radius_server: Some("192.168.77.1".into()),
+                radius_server: Some("192.168.61.1".into()),
                 radius_port: 1812,
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
@@ -564,10 +582,12 @@ mod tests {
             plan.unwired,
             HandSetup {
                 trunks: vec![],
-                vlans: vec![10, 20, 30, 40],
+                vlans: vec![10, 20, 30, 40, 99],
+                infrastructure_vlan: Some(99),
+                infrastructure_subnet: Some("192.168.61.0/24".into()),
                 mab: vec![],
                 untagged: vec![],
-                radius_server: Some("192.168.77.1".into()),
+                radius_server: Some("192.168.61.1".into()),
                 radius_port: 1812,
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
@@ -836,7 +856,7 @@ mod tests {
         let set: BTreeMap<u32, PortVlans> = (1..=8)
             .map(|port| match wrong.iter().find(|(p, _)| *p == port) {
                 Some((_, vlans)) => (port, vlans.clone()),
-                None if [2, 4, 8].contains(&port) => (port, vlans(1, &[10, 20, 30, 40], &[1])),
+                None if [2, 4, 8].contains(&port) => (port, vlans(1, &[10, 20, 30, 40, 99], &[1])),
                 None => (port, vlans(1, &[], &[1])),
             })
             .collect();
@@ -875,10 +895,21 @@ mod tests {
             settings_anomalies(&plan),
             [(
                 "vlan_settings:1:2".to_string(),
-                "Port 2 isn't set up as the steps say: VLANs 20 and 30 aren't tagged on it.".to_string(),
-                Some("Make port 2 a trunk: the LAN untagged, every group VLAN tagged.".to_string()),
+                "Port 2 isn't set up as the steps say: VLANs 20, 30 and 99 aren't tagged on it.".to_string(),
+                Some(
+                    "Make port 2 a trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged."
+                        .to_string()
+                ),
             )]
         );
+    }
+
+    #[test]
+    fn a_trunk_missing_only_the_infrastructure_vlan_is_an_anomaly_too() {
+        let plan = planned(&read_back(&[(8, vlans(1, &[10, 20, 30, 40], &[1]))]), &none_asked(), &[]);
+
+        let why: Vec<String> = settings_anomalies(&plan).into_iter().map(|(_, why, _)| why).collect();
+        assert_eq!(why, ["Port 8 isn't set up as the steps say: VLAN 99 isn't tagged on it."]);
     }
 
     #[test]
@@ -922,7 +953,7 @@ mod tests {
 
     #[test]
     fn a_mab_port_or_one_with_an_inferred_switch_set_up_wrong_is_an_anomaly_with_its_own_fix() {
-        let wiring = read_back(&[(5, vlans(1, &[10, 20, 30, 40], &[1])), (6, vlans(30, &[], &[30]))]);
+        let wiring = read_back(&[(5, vlans(1, &[10, 20, 30, 40, 99], &[1])), (6, vlans(30, &[], &[30]))]);
 
         let plan = planned(&wiring, &none_asked(), &[]);
 
@@ -931,7 +962,7 @@ mod tests {
             [
                 (
                     "vlan_settings:1:5".to_string(),
-                    "Port 5 isn't set up as the steps say: VLANs 10, 20, 30 and 40 are tagged on it.".to_string(),
+                    "Port 5 isn't set up as the steps say: VLANs 10, 20, 30, 40 and 99 are tagged on it.".to_string(),
                     Some(
                         "Leave port 5 on the LAN untagged, with MAC authentication (MAB) picking its VLAN.".to_string()
                     ),
@@ -950,7 +981,7 @@ mod tests {
         let mut wiring = read_back(&[]);
         wiring
             .vlans
-            .insert(attic(), BTreeMap::from([(1, vlans(1, &[10, 20, 30, 40], &[1])), (2, vlans(77, &[], &[77]))]));
+            .insert(attic(), BTreeMap::from([(1, vlans(1, &[10, 20, 30, 40, 99], &[1])), (2, vlans(77, &[], &[77]))]));
         wiring.vlans.insert(desk(), BTreeMap::from([(3, vlans(77, &[], &[77]))]));
         wiring.links.retain(|l| l.ends[1].item != desk());
 

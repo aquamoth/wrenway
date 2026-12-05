@@ -1,10 +1,10 @@
 use wrenway_hal::{Dhcp, DhcpGroup};
 
-use super::{devices, other_routers, wan_port};
+use super::{devices, infrastructure, other_routers, wan_port};
 use crate::{
     moves,
-    observations::{Ports, SeenDevice},
-    state::State,
+    observations::{Ports, SeenDevice, SeenInfrastructure},
+    state::{GroupId, State},
 };
 
 /// The DHCP area: the appliance's DHCP server serves every port of the box except the WAN, where the
@@ -20,23 +20,33 @@ use crate::{
 ///
 /// **From Activate on, each device is served from its access group's subnet** (`groups`), by its
 /// hardware address: the group it is placed in, as every area places it, if that group has a
-/// subnet. Every access group is listed, even with no devices. Everything else stays on the LAN
-/// subnet: every device before Activate (so the device driving setup keeps its address as it moves
-/// into Home), the switches and access points (infrastructure, which the core reads in the LAN
-/// subnet), the one device the recovery admits (`admitted`), and any device the core hasn't heard of
-/// yet.
+/// subnet. Every access group is listed, even with no devices.
+///
+/// **Each switch and access point the owner trusted is served from the Infrastructure network's
+/// subnet** (`infrastructure`, #179), before Activate as after, as soon as the appliance has picked
+/// it: one in the Black hole isn't, until Activate is in the setup group.
+///
+/// Everything else stays on the LAN subnet: every device before Activate (so the device driving setup
+/// keeps its address as it moves into Home), the switches and access points nobody trusted yet, the
+/// one device the recovery admits (`admitted`), and any device the core hasn't heard of yet.
 ///
 /// **Leases are short**, so an address follows a move by itself: 2 minutes on the LAN subnet
 /// ([`moves::LAN_LEASE_SECONDS`]) and 10 on a group subnet ([`moves::GROUP_LEASE_SECONDS`]), before
 /// Activate and after alike.
-pub fn dhcp(state: &State, ports: &Ports, seen: &[SeenDevice], admitted: Option<&str>) -> Dhcp {
-    let seen = super::known_devices(state, seen);
-    let seen = seen.as_ref();
+pub fn dhcp(
+    state: &State,
+    ports: &Ports,
+    seen: &[SeenDevice],
+    items: &[SeenInfrastructure],
+    admitted: Option<&str>,
+) -> Dhcp {
+    let (seen, items) = (super::known_devices(state, seen), super::known_infrastructure(state, items));
+    let (seen, items) = (seen.as_ref(), items.as_ref());
     let wan = wan_port(state, Some(&ports.leases));
     let others = other_routers(state, Some(&ports.leases));
     let heard = |port: &u32| state.activated || ports.listened.contains(port);
     let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && !others.contains(p) && heard(p));
-    let groups = match state.activated {
+    let mut groups = match state.activated {
         false => Vec::new(),
         true => super::groups(state, None)
             .into_iter()
@@ -53,6 +63,16 @@ pub fn dhcp(state: &State, ports: &Ports, seen: &[SeenDevice], admitted: Option<
             })
             .collect(),
     };
+    if state.infrastructure_network.is_some() {
+        let trusted = items.iter().filter(|item| infrastructure::placed_in(state, item) == GroupId::infrastructure());
+        let mut addresses: Vec<String> = trusted
+            .map(|item| item.hardware_address.clone())
+            .filter(|address| Some(address.as_str()) != admitted)
+            .collect();
+        addresses.sort();
+        addresses.dedup();
+        groups.push(DhcpGroup { id: GroupId::infrastructure().0, devices: addresses });
+    }
     Dhcp {
         ports: served.collect(),
         groups,
@@ -102,40 +122,44 @@ mod tests {
 
     #[test]
     fn with_nothing_upstream_every_port_is_served() {
-        assert_eq!(dhcp(&State::default(), &ports(&[]), &[], None).ports, vec![1, 2, 3, 4]);
+        assert_eq!(dhcp(&State::default(), &ports(&[]), &[], &[], None).ports, vec![1, 2, 3, 4]);
     }
 
     #[test]
     fn neither_the_wan_nor_a_port_where_another_router_hands_out_addresses_is_served() {
         // Port 2 got its lease first, so it is the WAN; port 3 is another router.
-        assert_eq!(dhcp(&State::default(), &ports(&[2, 3]), &[], None).ports, vec![1, 4]);
+        assert_eq!(dhcp(&State::default(), &ports(&[2, 3]), &[], &[], None).ports, vec![1, 4]);
     }
 
     #[test]
     fn a_wan_set_by_hand_is_not_served_even_with_no_lease() {
-        assert_eq!(dhcp(&by_hand(4), &ports(&[2]), &[], None).ports, vec![1, 3]);
+        assert_eq!(dhcp(&by_hand(4), &ports(&[2]), &[], &[], None).ports, vec![1, 3]);
     }
 
     #[test]
     fn with_no_ports_known_nothing_is_served() {
-        assert_eq!(dhcp(&State::default(), &Ports::default(), &[], None).ports, Vec::<u32>::new());
+        assert_eq!(dhcp(&State::default(), &Ports::default(), &[], &[], None).ports, Vec::<u32>::new());
     }
 
     #[test]
     fn before_activate_a_port_the_hal_has_not_listened_on_yet_is_not_served() {
         // At first boot: nothing listened yet, then ports 1 and 2, the household's router heard on 1.
-        assert_eq!(dhcp(&State::default(), &listened_on(&[], &[]), &[], None).ports, Vec::<u32>::new());
-        assert_eq!(dhcp(&State::default(), &listened_on(&[], &[1]), &[], None).ports, Vec::<u32>::new());
-        assert_eq!(dhcp(&State::default(), &listened_on(&[1, 2], &[1]), &[], None).ports, vec![2]);
-        assert_eq!(dhcp(&by_hand(4), &listened_on(&[2], &[]), &[], None).ports, vec![2]);
+        assert_eq!(dhcp(&State::default(), &listened_on(&[], &[]), &[], &[], None).ports, Vec::<u32>::new());
+        assert_eq!(dhcp(&State::default(), &listened_on(&[], &[1]), &[], &[], None).ports, Vec::<u32>::new());
+        assert_eq!(dhcp(&State::default(), &listened_on(&[1, 2], &[1]), &[], &[], None).ports, vec![2]);
+        assert_eq!(dhcp(&by_hand(4), &listened_on(&[2], &[]), &[], &[], None).ports, vec![2]);
     }
 
     #[test]
     fn from_activate_on_a_port_is_served_whether_listened_on_or_not() {
         let fixed = State { wan_port: Some(1), ..activated() };
 
-        assert_eq!(dhcp(&fixed, &listened_on(&[], &[]), &[], None).ports, vec![2, 3, 4]);
-        assert_eq!(dhcp(&fixed, &listened_on(&[2], &[3]), &[], None).ports, vec![2, 4], "another router on port 3");
+        assert_eq!(dhcp(&fixed, &listened_on(&[], &[]), &[], &[], None).ports, vec![2, 3, 4]);
+        assert_eq!(
+            dhcp(&fixed, &listened_on(&[2], &[3]), &[], &[], None).ports,
+            vec![2, 4],
+            "another router on port 3"
+        );
     }
 
     fn seen(id: &str, address: &str) -> SeenDevice {
@@ -171,14 +195,14 @@ mod tests {
     fn before_activate_every_device_stays_on_the_lan_subnet() {
         let (state, seen) = with_group_subnets(false);
 
-        assert!(dhcp(&state, &ports(&[]), &seen, None).groups.is_empty());
+        assert!(dhcp(&state, &ports(&[]), &seen, &[], None).groups.is_empty());
     }
 
     #[test]
     fn from_activate_on_each_device_is_served_from_its_groups_subnet_and_every_group_is_listed() {
         let (state, seen) = with_group_subnets(true);
 
-        let area = dhcp(&state, &ports(&[]), &seen, None);
+        let area = dhcp(&state, &ports(&[]), &seen, &[], None);
 
         assert_eq!(
             served_from(&area),
@@ -195,7 +219,7 @@ mod tests {
     fn the_device_the_recovery_admits_stays_on_the_lan_subnet() {
         let (state, seen) = with_group_subnets(true);
 
-        let area = dhcp(&state, &ports(&[]), &seen, Some("02:00:00:00:00:02"));
+        let area = dhcp(&state, &ports(&[]), &seen, &[], Some("02:00:00:00:00:02"));
 
         assert_eq!(area.groups[2], DhcpGroup { id: "untrusted".into(), devices: vec![] });
     }
@@ -205,7 +229,7 @@ mod tests {
         for activated in [false, true] {
             let (state, seen) = with_group_subnets(activated);
 
-            let area = dhcp(&state, &ports(&[]), &seen, None);
+            let area = dhcp(&state, &ports(&[]), &seen, &[], None);
 
             assert_eq!((area.lan_lease_seconds, area.group_lease_seconds), (Some(120), Some(600)), "{activated}");
         }
@@ -216,8 +240,64 @@ mod tests {
         let (mut state, seen) = with_group_subnets(true);
         state.groups.get_mut(&GroupId::home()).unwrap().subnet = None;
 
-        let ids: Vec<String> = dhcp(&state, &ports(&[]), &seen, None).groups.into_iter().map(|g| g.id).collect();
+        let ids: Vec<String> = dhcp(&state, &ports(&[]), &seen, &[], None).groups.into_iter().map(|g| g.id).collect();
 
         assert_eq!(ids, ["visitors", "untrusted", "black_hole"]);
+    }
+
+    fn item(id: &str, address: &str) -> SeenInfrastructure {
+        let at = "2030-01-01T10:00:00Z".parse().unwrap();
+        SeenInfrastructure {
+            id: crate::state::InfrastructureId(id.into()),
+            kind: crate::state::InfrastructureKind::Switch,
+            hardware_address: address.into(),
+            ip_address: "192.168.37.21".into(),
+            name: None,
+            model: None,
+            first_seen: at,
+            last_seen: at,
+            radius_asked: None,
+            connected_unasked: None,
+            generation: 0,
+        }
+    }
+
+    /// Switch 1, nobody touched; 2, trusted; 3, trusted, in the Black hole; with the Infrastructure
+    /// network picked.
+    fn with_switches(activated: bool) -> (State, Vec<SeenInfrastructure>) {
+        let (mut state, _) = with_group_subnets(activated);
+        let subnet = LanSubnet::slash_24(192, 168, 61);
+        state.infrastructure_network = Some(crate::state::InfrastructureNetwork { subnet, vlan: 99 });
+        for (id, black_hole) in [("2", false), ("3", true)] {
+            let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), black_hole, trusted: true };
+            state.infrastructure.insert(crate::state::InfrastructureId(id.into()), intent);
+        }
+        let items = ["1", "2", "3"].map(|n| item(n, &format!("02:00:00:00:00:2{n}")));
+        (state, items.to_vec())
+    }
+
+    #[test]
+    fn a_trusted_switch_is_served_from_the_infrastructure_network_before_activate_and_after() {
+        for activated in [false, true] {
+            let (state, items) = with_switches(activated);
+
+            let area = dhcp(&state, &ports(&[]), &[], &items, None);
+
+            let infrastructure = area.groups.last().unwrap();
+            assert_eq!(infrastructure.id, "infrastructure", "{activated}");
+            assert_eq!(infrastructure.devices, ["02:00:00:00:00:22"], "neither one untrusted nor the Black hole's");
+        }
+        let (state, items) = with_switches(false);
+        assert_eq!(dhcp(&state, &ports(&[]), &[], &items, None).groups.len(), 1, "before Activate it alone serves");
+    }
+
+    #[test]
+    fn with_no_infrastructure_network_picked_yet_a_trusted_switch_stays_on_the_lan_subnet() {
+        let (mut state, items) = with_switches(true);
+        state.infrastructure_network = None;
+
+        let area = dhcp(&state, &ports(&[]), &[], &items, None);
+
+        assert!(area.groups.iter().all(|g| g.id != "infrastructure"));
     }
 }

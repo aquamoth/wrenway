@@ -425,6 +425,37 @@ fn the_ids_once_forgotten_are_kept_as_forgotten_in_their_first_generation_in_the
 }
 
 #[test]
+fn a_switch_keeps_no_access_group_only_the_black_hole_in_the_state_and_every_revision() {
+    // A store at its tenth migration, whose state and revision kept each switch's access group (#179).
+    let mut older = Connection::open_in_memory().unwrap();
+    for migration in &MIGRATIONS[..10] {
+        older.execute_batch(migration).unwrap();
+    }
+    older.pragma_update(None, "user_version", 10).unwrap();
+    let document = r#"{"activated":true,"infrastructure":{"1":{"name":"Hall switch","group":"home","trusted":true},"2":{"name":"Attic AP","group":"black_hole","trusted":false},"3":{"name":"Desk switch","group":"untrusted","trusted":false}}}"#;
+    older.execute("INSERT INTO state (id, document) VALUES (1, ?1)", [document]).unwrap();
+    older
+        .execute(
+            "INSERT INTO revisions (made_at, account, via, summary, document) VALUES (?1, 'root', 'web', 'Moved', ?2)",
+            ["2030-01-01T10:00:00Z", document],
+        )
+        .unwrap();
+    let older = older.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
+
+    let store = SqliteStore::from_image(&older).unwrap();
+
+    let migrated = r#"{"activated":true,"infrastructure":{"1":{"name":"Hall switch","trusted":true},"2":{"name":"Attic AP","trusted":false,"black_hole":true},"3":{"name":"Desk switch","trusted":false}}}"#;
+    assert_eq!(
+        stored_rows(&store, "SELECT document FROM state UNION ALL SELECT document FROM revisions"),
+        [migrated, migrated]
+    );
+    let state = store.state().unwrap();
+    let holed: Vec<(&str, bool, bool)> =
+        state.infrastructure.iter().map(|(id, i)| (id.0.as_str(), i.black_hole, i.trusted)).collect();
+    assert_eq!(holed, [("1", false, true), ("2", true, false), ("3", false, false)]);
+}
+
+#[test]
 fn when_a_device_first_connected_on_a_switch_that_never_asked_radius_is_kept() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let found = found("02:00:00:00:00:21", "192.0.2.21", Some("hall-switch"), None);

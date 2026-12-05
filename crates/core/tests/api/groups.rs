@@ -107,7 +107,7 @@ async fn each_group_shows_its_own_subnet_a_192_168_x_0_24_apart_from_the_lan_and
 
 #[tokio::test]
 async fn a_groups_subnet_and_vlan_are_changed_and_the_hal_is_handed_them() {
-    let core = TestCore::start().await;
+    let core = TestCore::activated().await;
 
     let (status, home) =
         core.patch("/api/v1/groups/home", json!({ "spec": { "subnet": "10.20.30.0/24", "vlan": 70 } })).await;

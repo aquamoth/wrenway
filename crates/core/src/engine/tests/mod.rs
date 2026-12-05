@@ -73,8 +73,8 @@ pub(super) fn rename(name: &str) -> DeviceSpecPatch {
 }
 
 /// The built-in groups that route, each with these hardware addresses in it, as the HAL gets
-/// them: Home reaches itself, the management and the internet; Visitors and Untrusted only the
-/// internet.
+/// them: Home reaches itself, the management, the internet and the Infrastructure network; Visitors
+/// and Untrusted only the internet; then the Infrastructure network, empty, with the internet.
 pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
     let group = |id: &str, devices: &[&str], reaches: &[&str], management| AccessGroup {
         id: id.into(),
@@ -85,9 +85,10 @@ pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Ve
         captive: false,
     };
     vec![
-        group("home", home, &["home"], true),
+        group("home", home, &["home", "infrastructure"], true),
         group("visitors", visitors, &[], false),
         group("untrusted", untrusted, &[], false),
+        group("infrastructure", &[], &[], false),
     ]
 }
 
@@ -96,6 +97,8 @@ pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Ve
 /// group; nobody routed and nobody black-holed.
 pub(super) fn in_setup(setup: &[&str]) -> Reachability {
     let mut groups = routed(&[], &[], &[]);
+    // The Infrastructure network has no internet before Activate.
+    groups[3].internet = false;
     groups.push(AccessGroup {
         id: "setup".into(),
         devices: setup.iter().map(|d| d.to_string()).collect(),
@@ -118,15 +121,15 @@ pub(super) fn activated_area(groups: Vec<AccessGroup>, black_hole: &[&str]) -> R
     }
 }
 
-/// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
-/// hardware addresses served from Home's, Visitors' and Untrusted's subnets, and nobody from the
-/// Black hole's.
 /// The DHCP area's lease times, as the core hands them: 2 minutes on the LAN subnet, 10 on a group
 /// subnet.
 pub(super) fn leasing() -> Dhcp {
     Dhcp { lan_lease_seconds: Some(120), group_lease_seconds: Some(600), ..Dhcp::default() }
 }
 
+/// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
+/// hardware addresses served from Home's, Visitors' and Untrusted's subnets, and nobody from the
+/// Black hole's or the Infrastructure network's.
 pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Dhcp {
     let group = |id: &str, devices: &[&str]| DhcpGroup {
         id: id.into(),
@@ -139,6 +142,7 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
             group("visitors", visitors),
             group("untrusted", untrusted),
             group("black_hole", &[]),
+            group("infrastructure", &[]),
         ],
         ..leasing()
     }
@@ -147,8 +151,9 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
 #[tokio::test]
 pub(super) async fn a_hal_that_connects_is_handed_every_area() {
     let (engine, first) = connected_engine().await;
-    // Before Activate, no port is served until the HAL has listened on it.
-    let no_port = leasing();
+    // Before Activate, no port is served until the HAL has listened on it, and nobody is served from
+    // a group subnet: only the trusted switches and access points from the Infrastructure network's.
+    let no_port = Dhcp { groups: vec![DhcpGroup { id: "infrastructure".into(), devices: vec![] }], ..leasing() };
     let networks = first.networks().expect("the HAL was handed the networks");
     assert_eq!(
         first.calls(),

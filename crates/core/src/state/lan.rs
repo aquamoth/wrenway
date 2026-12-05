@@ -69,6 +69,32 @@ impl LanSubnet {
     }
 }
 
+/// The Infrastructure network: the network of the switches and access points the owner trusted,
+/// with a subnet and a VLAN of its own, apart from every access group's, which the appliance picks
+/// for itself ([`crate::group_addressing`]) and takes the subnet's first address in. Saved as `{
+/// "subnet": "192.168.61.0/24", "vlan": 99 }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InfrastructureNetwork {
+    #[serde(with = "required_text")]
+    pub subnet: LanSubnet,
+    pub vlan: u16,
+}
+
+/// A subnet that is always there, saved as text, as [`as_text`] saves one that may not be.
+mod required_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::LanSubnet;
+
+    pub fn serialize<S: Serializer>(subnet: &LanSubnet, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&subnet.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<LanSubnet, D::Error> {
+        String::deserialize(from)?.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// A subnet saved and served as text, `"192.168.42.0/24"`, as a group's spec holds it: the form
 /// people read and write. (The LAN subnet itself is saved as its network and prefix.)
 pub mod as_text {

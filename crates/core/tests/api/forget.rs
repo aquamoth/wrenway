@@ -215,7 +215,7 @@ async fn a_forgotten_switch_heard_again_is_a_new_one_and_a_rollback_before_bring
     assert_eq!(found["id"], switch["id"], "new, under the id it had");
     assert_eq!(
         found["spec"],
-        json!({ "kind": "switch", "name": "hall-switch", "group": "untrusted", "trusted": false })
+        json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": false })
     );
     // Rolled back to before the Forget once more, it is Hall again, under the one id.
     assert_eq!(core.post("/api/v1/revisions/2/rollback", json!({})).await.0, 201);

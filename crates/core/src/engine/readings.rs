@@ -43,7 +43,7 @@ impl Engine {
                 .into_iter()
                 .filter(|seen| {
                     !derive::forgot_infrastructure(&state, seen)
-                        && derive::infrastructure_spec(&state, seen).group != GroupId::black_hole()
+                        && !derive::infrastructure_spec(&state, seen).black_hole
                 })
                 .map(|seen| (seen.id, seen.ip_address.parse().ok()))
                 .collect()
