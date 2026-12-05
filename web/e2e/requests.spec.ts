@@ -60,7 +60,7 @@ test('while the banner says the router can\'t be reached, Next is grayed out, do
   await expect(page.getByRole('heading', { name: STEP })).toBeVisible()
 })
 
-test('a request the core doesn\'t answer in time is given up with a message, and once the core has it, it is refused as too late and changes nothing', async ({ testbed }) => {
+test('a request the core doesn\'t answer in time is given up with a message, and once the core has it, it is refused as too late and changes nothing', { tag: '@timing' }, async ({ testbed }) => {
   test.skip(process.platform === 'win32', 'the core is frozen with SIGSTOP, which Windows has not')
   await testbed.start()
   const page = await onTheStep(testbed)

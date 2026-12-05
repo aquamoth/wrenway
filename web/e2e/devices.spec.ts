@@ -14,7 +14,7 @@ async function onDevices(page: Page) {
 
 const row = (page: Page, name: string | RegExp) => page.getByRole('main').getByRole('button', { name })
 
-test('a reported device shows up live in Untrusted, and a rename reaches every client and survives a restart', async ({ testbed }) => {
+test('a reported device shows up live in Untrusted, and a rename reaches every client and survives a restart', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const [page, other] = [await testbed.phone({ signedIn: true }), await testbed.phone({ signedIn: true })]
@@ -51,7 +51,7 @@ test('a reported device shows up live in Untrusted, and a rename reaches every c
   await expect(row(other, /Kitchen tablet/)).toBeVisible()
 })
 
-test('a device leaving the network shows as offline live, and as online again once it asks for an address', async ({ testbed }) => {
+test('a device leaving the network shows as offline live, and as online again once it asks for an address', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device('02:00:00:00:00:01', 'tablet', 'home')

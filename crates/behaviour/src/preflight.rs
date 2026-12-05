@@ -22,6 +22,20 @@ pub struct Prepared {
     pub results: PathBuf,
     /// How many containers may run at once (see [`containers_at_once`]).
     pub containers: usize,
+    /// While something else that runs meanwhile holds inotify instances of its own: how many may
+    /// run at once once it is done.
+    pub reserve: Option<Reserve>,
+}
+
+/// Inotify instances left for something else that runs meanwhile, such as the e2e tests' browsers
+/// when `cargo xtask test --full` runs both suites at once: `WRENWAY_BEHAVIOUR_INOTIFY_RESERVE`
+/// instances, while the file `WRENWAY_BEHAVIOUR_RESERVE_WHILE` names is there.
+#[derive(Debug)]
+pub struct Reserve {
+    /// The file that is there while the other holds its instances.
+    pub while_there: PathBuf,
+    /// How many containers may run at once once it is gone.
+    pub containers: usize,
 }
 
 /// The inotify instances one container takes at most: systemd as PID 1 and its daemons take
@@ -61,6 +75,12 @@ fn prepare() -> Result<Prepared, String> {
     let root = root();
     prerequisites()?;
     remove_left_behind();
+    // Before the builds, which take a while: what runs meanwhile, such as the e2e tests, waits for
+    // the count (`WRENWAY_BEHAVIOUR_COUNTED`), so its own instances aren't counted as well as left to it.
+    let (containers, reserve) = containers();
+    if let Some(counted) = std::env::var_os("WRENWAY_BEHAVIOUR_COUNTED") {
+        std::fs::write(&counted, "").map_err(|e| format!("{}: {e}", Path::new(&counted).display()))?;
+    }
     let hal = build_hal(&root)?;
     let recipe = Recipe::read(&root)?;
     let image = recipe.tag();
@@ -70,12 +90,12 @@ fn prepare() -> Result<Prepared, String> {
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    let containers = containers();
-    Ok(Prepared { image, hal, results, containers })
+    Ok(Prepared { image, hal, results, containers, reserve })
 }
 
-/// How many containers may run at once on this host now, written to the run's output.
-fn containers() -> usize {
+/// How many containers may run at once on this host now, and once a reserve is given back,
+/// written to the run's output.
+fn containers() -> (usize, Option<Reserve>) {
     let max = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_instances")
         .ok()
         .and_then(|text| text.trim().parse().ok())
@@ -89,12 +109,22 @@ fn containers() -> usize {
         .flat_map(|fds| fds.flatten())
         .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == "anon_inode:inotify"))
         .count();
+    let mut out = std::io::stderr().lock();
+    let reserved = std::env::var("WRENWAY_BEHAVIOUR_INOTIFY_RESERVE").ok().and_then(|n| n.parse::<usize>().ok());
+    let while_there = std::env::var_os("WRENWAY_BEHAVIOUR_RESERVE_WHILE").map(PathBuf::from);
+    if let (Some(reserved), Some(while_there)) = (reserved, while_there) {
+        let containers = containers_at_once(max, in_use + reserved);
+        let after = containers_at_once(max, in_use);
+        let _ = writeln!(
+            out,
+            "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use, {reserved} left to others while {} is there), {after} once it is gone",
+            while_there.display()
+        );
+        return (containers, Some(Reserve { while_there, containers: after }));
+    }
     let containers = containers_at_once(max, in_use);
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use)"
-    );
-    containers
+    let _ = writeln!(out, "behaviour: {containers} containers at a time ({in_use} of {max} inotify instances in use)");
+    (containers, None)
 }
 
 /// Rootless podman, with `newuidmap`, a subordinate ID range and cgroup v2 delegated to the user.

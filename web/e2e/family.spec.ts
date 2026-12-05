@@ -57,7 +57,7 @@ test('each group counts its own devices, and its sheet lists them, live as one m
   await expect(card(page, /Visitors/)).toContainText('2 devices')
 })
 
-test('Home is renamed in place, another signed-in phone has it within a second, and it survives a restart', async ({ testbed }) => {
+test('Home is renamed in place, another signed-in phone has it within a second, and it survives a restart', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   const [page, other] = [await onFamily(testbed), await onFamily(testbed)]

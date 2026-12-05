@@ -112,7 +112,7 @@ test('a deactivated schedule turns nothing off until it is activated again from 
   await expect.poll(async () => (await internetOff(testbed)).map((g) => g.id)).toEqual(['home', 'visitors'])
 })
 
-test('a schedule is changed in place from its sheet, and Delete asks again before its internet comes back on', async ({ testbed }) => {
+test('a schedule is changed in place from its sheet, and Delete asks again before its internet comes back on', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T22:00:00Z')
   await testbed.activate()

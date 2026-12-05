@@ -8,9 +8,8 @@ import { defineConfig } from '@playwright/test'
 export default defineConfig({
   testDir: 'e2e',
   globalSetup: './e2e/global-setup.ts',
-  // One test at a time: some check timings, such as a change reaching another page within a second.
-  workers: 1,
-  fullyParallel: false,
+  // Several tests at once, each on a testbed of its own.
+  workers: 8,
   forbidOnly: true,
   timeout: 30_000,
   outputDir: '../test-results/e2e/artifacts',
@@ -22,4 +21,10 @@ export default defineConfig({
   use: {
     trace: 'retain-on-failure',
   },
+  projects: [
+    { name: 'parallel', grepInvert: /@timing/, fullyParallel: true },
+    // The tests tagged @timing check timings, such as a change reaching another page within a
+    // second: one at a time, once the rest are done, so nothing else loads the computer meanwhile.
+    { name: 'timing', grep: /@timing/, workers: 1, dependencies: ['parallel'] },
+  ],
 })

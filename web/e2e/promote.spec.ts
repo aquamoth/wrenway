@@ -57,7 +57,7 @@ test('a device in Untrusted is promoted to Home from the phone, and the simulato
   await expect.poll(() => throttledNow(testbed)).toEqual({ untrusted: [] })
 })
 
-test('the move shows on another signed-in phone within a second, and survives a restart of the core', async ({ testbed }) => {
+test('the move shows on another signed-in phone within a second, and survives a restart of the core', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.activate()
   await testbed.device(TABLET, 'tablet')

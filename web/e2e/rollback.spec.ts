@@ -81,7 +81,7 @@ async function rollBackByScript(testbed: Testbed, id: string): Promise<Window> {
   return body as Window
 }
 
-test('rolling back from History hands the simulator that revision in every area, and the page confirms it by itself', async ({ testbed }) => {
+test('rolling back from History hands the simulator that revision in every area, and the page confirms it by itself', { tag: '@timing' }, async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
@@ -115,7 +115,7 @@ test('rolling back from History hands the simulator that revision in every area,
   expect(await groupOf(testbed, TABLET)).toBe('untrusted')
 })
 
-test('once the page confirms a rollback the banner says so for a few seconds, and stays while the pointer is over it', async ({ testbed }) => {
+test('once the page confirms a rollback the banner says so for a few seconds, and stays while the pointer is over it', { tag: '@timing' }, async ({ testbed }) => {
   test.setTimeout(60_000)
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
