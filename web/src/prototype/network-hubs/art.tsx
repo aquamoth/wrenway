@@ -1,14 +1,15 @@
 // PROTOTYPE (#161), throwaway: how each item is drawn on the star-of-hubs map, centred on 0,0 at full
-// size (the map scales it). A known model has a look of its own; anything else is drawn plainly.
-// Ports with something on them are coloured: the internet's blue, the uplink's light blue, any other
-// green, one with an open anomaly orange. An inferred switch, which nobody has seen, is a hollow ring
-// with a fork in it and its name in grey italics: no dashed outline. Two variants (layout.ts, `Variant`):
-// `ports`, a panel with its port squares, each line drawn from its own square; `interfaces`, every
-// hub round, with a numbered circle on its rim for each port in use, turned towards what it leads to.
-// Unused ports get no circle: they lead nowhere, so they have no direction to sit in, and sixteen of
-// them would crowd the rim.
+// size (the map scales it). Every router, switch and access point is round, with what it is drawn on
+// its disc (a known model in its own colours) and a numbered circle on its rim for each port in use,
+// turned towards what it leads to. Unused ports get no circle on the map: they lead nowhere, so they
+// have no direction to sit in, and sixteen of them would crowd the rim; the hub's sheet shows every
+// port on its front panel (`PortPanel`). A port's colour is its link's state, nothing else: dark free,
+// green in use, orange with an anomaly (a slow cable, say). The way to the internet needs no colour: the
+// lines show it, and the internet's port has a globe on the front panel. Speed is the line's thickness.
+// An item with one port only shows no number on it. An inferred switch, which nobody has seen, is a
+// hollow ring with a fork in it and its name in grey italics: no dashed outline.
 import { GROUPS, type Attach, type Item } from './data'
-import { IFACE, PORT, shapeOf, type Shape, type Variant } from './layout'
+import { IFACE, panelOf, PORT, shapeOf, type Shape } from './layout'
 
 export const ATTENTION = '#f97316'
 
@@ -20,7 +21,8 @@ const LOOK: Record<string, Look> = {
   generic: { body: '#f1f5f9', stroke: '#94a3b8', port: '#475569', label: '#0f172a', rounded: 6 },
 }
 
-const FILL = { wan: '#3b82f6', uplink: '#38bdf8', linked: '#10b981', attention: ATTENTION }
+// A port's colour says one thing, its link's state: green in use as it should be, orange with an anomaly.
+const FILL = { linked: '#10b981', attention: ATTENTION }
 
 /** Text's rough width, for centring what sits next to it. */
 export const textWidth = (text: string, size: number, bold = false) => text.length * size * (bold ? 0.6 : 0.55)
@@ -32,100 +34,171 @@ const HALO = { paintOrder: 'stroke', stroke: '#f1f5f9', strokeWidth: 4, strokeLi
 export function portStates(item: Item, uplink?: number): Map<number, keyof typeof FILL> {
   const used = new Map<number, keyof typeof FILL>()
   for (const a of item.children) if (a.port !== undefined) used.set(a.port, a.anomaly ? 'attention' : 'linked')
-  if (uplink !== undefined) used.set(uplink, 'uplink')
-  if (item.wan !== undefined) used.set(item.wan, 'wan')
+  for (const port of [uplink, item.wan]) if (port !== undefined) used.set(port, 'linked')
   return used
 }
 
 /** An interface circle: a port in use, on a round hub's rim, from its centre at full size. */
 export type Iface = { port: number; x: number; y: number }
 
+/** A hub's disc and pictogram: its model's colours where we know the model, a plain look otherwise. */
+type Disc = { fill: string; stroke: string; ink: string; box: string; dots: string }
+const DISC: Record<string, Disc> = {
+  'wrenway-box': { fill: '#4c1d95', stroke: '#2e1065', ink: '#ede9fe', box: '#2e1065', dots: '#a78bfa' },
+  'example-gs16': { fill: '#1f2937', stroke: '#111827', ink: '#9ca3af', box: '#0b1220', dots: '#9ca3af' },
+  'example-gs8': { fill: '#e5e7eb', stroke: '#9ca3af', ink: '#6b7280', box: '#f8fafc', dots: '#374151' },
+  generic: { fill: '#f1f5f9', stroke: '#94a3b8', ink: '#64748b', box: '#ffffff', dots: '#64748b' },
+}
+
 /**
- * A hub, in two layers round its lines: `body` under them, `top` over them. With `ports`, a panel's
- * body is its case and its top the port squares, so each line shows from its own port across the case;
- * an access point or an inferred switch is all top, so lines end under it. With `interfaces`, every
- * hub is all top, its lines ending at its rim on the interface circles.
+ * What a hub is, drawn inside its disc, bold enough to read when the focus shrinks it: a router as a
+ * box with two aerials and its ports; a switch as a wide box with a row (or two) of ports, as many as
+ * its model has across, under two arrows, one each way; an access point as radio waves, or for the example puck its own look, a white
+ * puck with its blue ring. The glyph keeps within the inner two thirds, clear of the interfaces.
  */
-export function HubArt({ item, uplink, selected, variant, upright, layer, ifaces = [] }: { item: Item; uplink?: number; selected: boolean; variant: Variant; upright: boolean; layer: "body" | "top"; ifaces?: Iface[] }) {
-  const shape = shapeOf(item, variant, upright)
-  const { w, h } = shape
-  const stroke = item.anomaly ? ATTENTION : undefined
-  const look = LOOK[item.model ?? 'generic'] ?? LOOK.generic
-  const used = portStates(item, uplink)
-
-  if (shape.round !== undefined) {
-    if (layer === 'body') return null
-    const r = shape.round
-    const puck = item.model === 'example-ap-puck'
-    const fill = item.kind === 'ap' ? (puck ? 'white' : LOOK.generic.body) : look.body
-    return (
-      <>
-        {selected && <circle r={r + IFACE + 4} fill="none" stroke="#2563eb" strokeWidth={2.5} />}
-        <circle r={r} fill={fill} stroke={stroke ?? (item.kind === 'ap' ? '#94a3b8' : look.stroke)} strokeWidth={stroke ? 2.5 : 1} />
-        {item.kind === 'ap' && puck && <circle r={r - 8} fill="none" stroke="#38bdf8" strokeWidth={3} />}
-        {item.kind === 'ap' && !puck && <text y={5} textAnchor="middle" fontSize={14}>📶</text>}
-        {ifaces.map((f) => {
-          const state = used.get(f.port) ?? 'linked'
-          return (
-            <g key={f.port} transform={`translate(${f.x},${f.y})`}>
-              <circle r={IFACE} fill={FILL[state]} stroke="white" strokeWidth={1.2} />
-              <text y={2.9} textAnchor="middle" fontSize={8} fontWeight={700} fill="white">{f.port}</text>
-            </g>
-          )
-        })}
-      </>
-    )
-  }
-
-  const ring = selected ? <rect x={-w / 2 - 5} y={-h / 2 - 5} width={w + 10} height={h + 10} rx={item.kind === 'ap' || item.kind === 'inferred' ? (h + 10) / 2 : 9} fill="none" stroke="#2563eb" strokeWidth={2.5} /> : null
-  if (item.kind === 'router' || item.kind === 'switch') {
-    if (layer === 'body') return <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={look.rounded} fill={look.body} stroke={stroke ?? look.stroke} strokeWidth={stroke ? 2.5 : 1} />
-    return (
-      <>
-        {ring}
-        {[...shape.ports].map(([port, p]) => {
-          const state = used.get(port)
-          return (
-            <g key={port}>
-              <rect x={p.x - PORT / 2} y={p.y - PORT / 2} width={PORT} height={PORT} rx={2} fill={state ? FILL[state] : look.port} />
-              <text x={p.x} y={p.y + 3} textAnchor="middle" fontSize={8} fill={state ? 'white' : look.label} fillOpacity={state ? 1 : 0.6}>
-                {port}
-              </text>
-            </g>
-          )
-        })}
-      </>
-    )
-  }
-  if (layer === 'body') return null
+function Pictogram({ item, r }: { item: Item; r: number }) {
+  const d = DISC[item.model ?? 'generic'] ?? DISC.generic
   if (item.kind === 'ap') {
     if (item.model === 'example-ap-puck')
       return (
         <>
-          {ring}
-          <circle r={w / 2} fill="white" stroke={stroke ?? '#94a3b8'} strokeWidth={stroke ? 2.5 : 1} />
-          <circle r={w / 2 - 8} fill="none" stroke="#38bdf8" strokeWidth={3} />
+          <circle r={r * 0.52} fill="none" stroke="#38bdf8" strokeWidth={3} />
+          <circle r={2.6} fill="#38bdf8" />
         </>
       )
+    // Radio waves rising from a dot.
+    const wave = (k: number) => `M${-k},${2 - k * 0.15} A${k},${k} 0 0 1 ${k},${2 - k * 0.15}`
+    return (
+      <g stroke="#0ea5e9" strokeWidth={2.4} fill="none" strokeLinecap="round">
+        <path d={wave(r * 0.26)} />
+        <path d={wave(r * 0.44)} />
+        <path d={wave(r * 0.62)} />
+        <circle cy={4} r={2.2} fill="#0ea5e9" stroke="none" />
+      </g>
+    )
+  }
+  if (item.kind === 'router') {
+    const w = r * 1.1
+    const h = r * 0.42
+    const n = item.ports ?? 4
     return (
       <>
-        {ring}
-        <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={6} fill={LOOK.generic.body} stroke={stroke ?? LOOK.generic.stroke} strokeWidth={stroke ? 2.5 : 1} />
-        <text y={5} textAnchor="middle" fontSize={14}>📶</text>
+        <g stroke={d.ink} strokeWidth={2} strokeLinecap="round">
+          <line x1={-w * 0.32} y1={-h / 2 + 2} x2={-w * 0.42} y2={-h / 2 - r * 0.34} />
+          <line x1={w * 0.32} y1={-h / 2 + 2} x2={w * 0.42} y2={-h / 2 - r * 0.34} />
+        </g>
+        <rect x={-w / 2} y={-h / 2 + 3} width={w} height={h} rx={3} fill={d.box} stroke={d.ink} strokeWidth={1.6} />
+        {Array.from({ length: n }, (_, i) => (
+          <rect key={i} x={-w / 2 + 4 + i * ((w - 8) / n) + 0.8} y={3 - 1.6} width={(w - 8) / n - 1.6} height={3.4} rx={0.6} fill={d.dots} />
+        ))}
       </>
     )
   }
-  // An inferred switch: a hollow ring with a fork, nothing anybody has seen.
+  // A switch: a wide box of ports, in its model's rows.
+  const n = item.ports ?? 8
+  const rows = n > 8 ? 2 : 1
+  const cols = Math.min(8, Math.ceil(n / rows))
+  const w = r * 1.3
+  const h = rows === 2 ? r * 0.55 : r * 0.38
+  const cell = (w - 6) / cols
+  // Two arrows over the box, one each way, so it doesn't read as a keyboard: traffic passes through.
+  const top = -h / 2 + r * 0.16
+  const ay = top - r * 0.16
+  const ax = w * 0.3
   return (
     <>
-      {ring}
-      <circle r={w / 2} fill="#f8fafc" stroke={stroke ?? '#94a3b8'} strokeWidth={1.5} />
-      <path d="M0,7 V0 M0,0 L-6,-6 M0,0 L6,-6 M0,0 V-7" fill="none" stroke="#64748b" strokeWidth={1.8} strokeLinecap="round" />
+      <g stroke={d.ink} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" fill="none">
+        <path d={`M${-ax},${ay - 4} H${ax} M${ax - 4},${ay - 8} L${ax},${ay - 4} L${ax - 4},${ay}`} />
+        <path d={`M${ax},${ay - r * 0.22 - 4} H${-ax} M${-ax + 4},${ay - r * 0.22 - 8} L${-ax},${ay - r * 0.22 - 4} L${-ax + 4},${ay - r * 0.22}`} />
+      </g>
+      <rect x={-w / 2} y={top} width={w} height={h} rx={3} fill={d.box} stroke={d.ink} strokeWidth={1.6} />
+      {Array.from({ length: rows * cols }, (_, i) => (
+        <rect key={i} x={-w / 2 + 3 + (i % cols) * cell + 0.7} y={top + 3 + Math.floor(i / cols) * ((h - 6) / rows) + 0.6} width={cell - 1.4} height={(h - 6) / rows - 1.2} rx={0.5} fill={d.dots} />
+      ))}
     </>
   )
 }
 
-/** How far below a hub's centre its name goes: under its case, or under its interfaces. */
+/**
+ * A hub, round: its disc with what it is drawn on it, and a numbered circle on its rim for each port
+ * in use, turned towards what it leads to (`ifaces`); an inferred switch is a hollow ring with a fork.
+ */
+export function HubArt({ item, uplink, selected, ifaces = [] }: { item: Item; uplink?: number; selected: boolean; ifaces?: Iface[] }) {
+  const shape = shapeOf(item)
+  const stroke = item.anomaly ? ATTENTION : undefined
+  const used = portStates(item, uplink)
+  if (shape.round === undefined) {
+    // An inferred switch: a hollow ring with a fork, nothing anybody has seen.
+    const r = shape.w / 2
+    return (
+      <>
+        {selected && <circle r={r + 5} fill="none" stroke="#2563eb" strokeWidth={2.5} />}
+        <circle r={r} fill="#f8fafc" stroke={stroke ?? '#94a3b8'} strokeWidth={1.5} />
+        <path d="M0,7 V0 M0,0 L-6,-6 M0,0 L6,-6 M0,0 V-7" fill="none" stroke="#64748b" strokeWidth={1.8} strokeLinecap="round" />
+      </>
+    )
+  }
+  const r = shape.round
+  // With one port only, its number says nothing.
+  const single = (item.ports ?? 1) === 1
+  const d = item.model === 'example-ap-puck' ? { ...DISC.generic, fill: 'white' } : (DISC[item.model ?? 'generic'] ?? DISC.generic)
+  return (
+    <>
+      {selected && <circle r={r + IFACE + 4} fill="none" stroke="#2563eb" strokeWidth={2.5} />}
+      <circle r={r} fill={d.fill} stroke={stroke ?? d.stroke} strokeWidth={stroke ? 2.5 : 1} />
+      <Pictogram item={item} r={r} />
+      {ifaces.map((f) => {
+        const state = used.get(f.port) ?? 'linked'
+        return (
+          <g key={f.port} transform={`translate(${f.x},${f.y})`}>
+            <circle r={IFACE} fill={FILL[state]} stroke="white" strokeWidth={1.2} />
+            {!single && <text y={2.9} textAnchor="middle" fontSize={8} fontWeight={700} fill="white">{f.port}</text>}
+          </g>
+        )
+      })}
+    </>
+  )
+}
+
+/**
+ * A router's, switch's or access point's front panel, for its sheet: every port in numerical order,
+ * free ones dark, used ones coloured as on the map (green, or orange with an anomaly), the internet's
+ * with a globe in place of its number. A tap on a port selects it, ringed.
+ */
+export function PortPanel({ item, uplink, selected, onSelect }: { item: Item; uplink?: number; selected?: number; onSelect: (port: number) => void }) {
+  const panel = panelOf(item)
+  const look = LOOK[item.model ?? 'generic'] ?? LOOK.generic
+  const used = portStates(item, uplink)
+  // Shown large enough to tap: a 16-port switch fills the sheet's width.
+  const scale = Math.min(2.4, 340 / panel.w)
+  return (
+    <svg width={panel.w * scale} height={panel.h * scale} viewBox={`-2 -2 ${panel.w + 4} ${panel.h + 4}`} className="mx-auto block max-w-full" role="group" aria-label={`${item.name}'s ports`}>
+      <rect width={panel.w} height={panel.h} rx={look.rounded} fill={look.body} stroke={item.anomaly ? ATTENTION : look.stroke} strokeWidth={item.anomaly ? 1.5 : 0.8} />
+      {[...panel.ports].map(([port, p]) => {
+        const state = used.get(port)
+        return (
+          <g key={port} transform={`translate(${p.x},${p.y})`} onClick={() => onSelect(port)} style={{ cursor: 'pointer' }} role="button" aria-pressed={port === selected} aria-label={`Port ${port}`}>
+            {port === selected && <rect x={-PORT / 2 - 2.2} y={-PORT / 2 - 2.2} width={PORT + 4.4} height={PORT + 4.4} rx={3} fill="none" stroke="#2563eb" strokeWidth={1.6} />}
+            <rect x={-PORT / 2} y={-PORT / 2} width={PORT} height={PORT} rx={2} fill={state ? FILL[state] : look.port} />
+            {port === item.wan ? (
+              <g fill="none" stroke="white" strokeWidth={0.9} aria-label="Internet">
+                <circle r={4.4} />
+                <ellipse rx={1.9} ry={4.4} />
+                <path d="M-4.4,0 H4.4 M-3.7,-2.3 H3.7 M-3.7,2.3 H3.7" />
+              </g>
+            ) : (
+              <text y={3} textAnchor="middle" fontSize={8} fill={state ? 'white' : look.label} fillOpacity={state ? 1 : 0.6}>
+                {panel.ports.size > 1 && port}
+              </text>
+            )}
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
+/** How far below a hub's centre its name goes: under its interfaces. */
 export const labelDrop = (shape: Shape) => shape.h / 2 + (shape.round !== undefined ? IFACE : 0)
 
 /** A hub's name under it, bold; an inferred switch's in grey italics. */
@@ -143,29 +216,6 @@ export function HubLabel({ item, shape, caption }: { item: Item; shape: Shape; c
         </text>
       )}
     </>
-  )
-}
-
-/** The +N or − beside a hub's name: shows or folds away what hangs off it. */
-export function FoldButton({ item, shape, folded, onToggle }: { item: Item; shape: Shape; folded: boolean; onToggle: () => void }) {
-  const x = textWidth(item.name, 12, true) / 2 + 16
-  return (
-    <g
-      transform={`translate(${x},${labelDrop(shape) + 13})`}
-      onClick={(e) => {
-        e.stopPropagation()
-        onToggle()
-      }}
-      style={{ cursor: 'pointer' }}
-      role="button"
-      aria-label={`${folded ? 'Show' : 'Hide'} what's on ${item.name}`}
-    >
-      <circle r={16} fill="transparent" />
-      <circle r={11} fill="white" stroke="#94a3b8" />
-      <text textAnchor="middle" y={folded ? 3.5 : 4.5} fontSize={folded ? 10 : 14} fill="#334155">
-        {folded ? `+${item.children.length}` : '−'}
-      </text>
-    </g>
   )
 }
 

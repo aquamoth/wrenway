@@ -6,41 +6,37 @@
 // pinch) zooms, in fine steps; the wheel pans, up and down, and sideways with Shift or a trackpad.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isHub, type Attach, type Item } from './data'
-import { ATTENTION, cableWidth, DeviceArt, FoldButton, HubArt, HubLabel, InternetArt, labelDrop, SignalBadge, SpeedBadge, type Iface } from './art'
-import { IFACE, layout, lens, shapeOf, type Placed, type Pt, type Variant } from './layout'
+import { ATTENTION, cableWidth, DeviceArt, HubArt, HubLabel, InternetArt, labelDrop, SignalBadge, SpeedBadge, type Iface } from './art'
+import { IFACE, layout, lens, shapeOf, type Placed, type Pt } from './layout'
 
-/** How the Scan step marks an item: greyed, with a word on why; or trusted. */
+/** How first boot marks an item: greyed, with a word on why; or trusted. */
 export type Mark = { dim?: boolean; caption?: string; trusted?: boolean }
 
 export type StarMapProps = {
   root: Item
-  folded: ReadonlySet<string>
-  onFold: (id: string) => void
   onOpen: (item: Item, parent?: Item, attach?: Attach) => void
   initial?: string
   mark?: (item: Item) => Mark | undefined
   /** A tap on any hub opens its sheet, as well as selecting it. */
   tapOpens?: boolean
-  /** Where a hub's lines leave it: its port squares, or interface circles on its rim. */
-  variant: Variant
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
 
-export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens, variant }: StarMapProps) {
+export function StarMap({ root, onOpen, initial, mark, tapOpens }: StarMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
   const wide = size.w > size.h * 1.15
   const base = size.w >= 900 ? 1.2 : 1
-  const target = useMemo(() => layout(root, folded, wide ? 0 : Math.PI / 2, variant), [root, folded, wide, variant])
+  const target = useMemo(() => layout(root, wide ? 0 : Math.PI / 2), [root, wide])
   const pos = useTweened(target)
 
   // The camera: the selected hub, how far the view is off it, and the zoom.
   const [anchor, setAnchor] = useState(initial ?? root.id)
   const [offset, setOffset] = useState<Pt>({ x: 0, y: 0 })
   const [zoom, setZoom] = useState(1)
-  const shownAnchor = pos.has(anchor) ? anchor : nearestShownAncestor(anchor, target) ?? root.id
+  const shownAnchor = pos.has(anchor) ? anchor : root.id
   const at = pos.get(shownAnchor) ?? { x: 0, y: 0 }
   const centre = { x: at.x + offset.x, y: at.y + offset.y }
   const view = { w: size.w, h: size.h, centre, zoom: zoom * base }
@@ -166,7 +162,7 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens,
   const placedList = [...target.values()].filter((p) => pos.has(p.item.id))
   const at2 = (p: Placed) => pos.get(p.item.id) ?? p
   const screen = (p: Pt) => lens(view, p)
-  const shapeFor = (p: Placed) => shapeOf(p.item, variant, p.upright)
+  const shapeFor = (p: Placed) => shapeOf(p.item)
 
   const internetPlaced = target.get('internet')
   const internet = internetPlaced ? screen(at2(internetPlaced)) : undefined
@@ -174,35 +170,31 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens,
   // Interfaces: each round hub's ports in use, each on the rim in the direction of what it leads to
   // (as the screen draws it), nudged apart where two would overlap.
   const ifaceAngles = new Map<string, Map<number, number>>()
-  if (variant === 'interfaces')
-    for (const p of placedList) {
-      const r = shapeFor(p).round
-      if (r === undefined) continue
-      const c = screen(at2(p))
-      const towards = (q: Placed | undefined) => {
-        if (!q || !pos.has(q.item.id)) return undefined
-        const t = screen(at2(q))
-        return Math.atan2(t.y - c.y, t.x - c.x)
-      }
-      const wants: { port: number; angle: number }[] = []
-      const want = (port: number | undefined, angle: number | undefined) => port !== undefined && angle !== undefined && wants.push({ port, angle })
-      for (const a of p.item.children) want(a.port, towards(target.get(a.item.id)))
-      if (p.item.wan !== undefined) want(p.item.wan, towards(internetPlaced))
-      if (p.parent) want(p.attach?.uplink, towards(target.get(p.parent.id)))
-      ifaceAngles.set(p.item.id, spread(wants, 2 * Math.asin(Math.min(1, (IFACE + 1.5) / r))))
+  for (const p of placedList) {
+    const r = shapeFor(p).round
+    if (r === undefined) continue
+    const c = screen(at2(p))
+    const towards = (q: Placed | undefined) => {
+      if (!q || !pos.has(q.item.id)) return undefined
+      const t = screen(at2(q))
+      return Math.atan2(t.y - c.y, t.x - c.x)
     }
+    const wants: { port: number; angle: number }[] = []
+    const want = (port: number | undefined, angle: number | undefined) => port !== undefined && angle !== undefined && wants.push({ port, angle })
+    for (const a of p.item.children) want(a.port, towards(target.get(a.item.id)))
+    if (p.item.wan !== undefined) want(p.item.wan, towards(internetPlaced))
+    if (p.parent) want(p.attach?.uplink, towards(target.get(p.parent.id)))
+    ifaceAngles.set(p.item.id, spread(wants, 2 * Math.asin(Math.min(1, (IFACE + 1.5) / r))))
+  }
 
-  /** Where a line ends at an item: its port square, its interface, its rim, or its centre. */
+  /** Where a line ends at an item: a hub's interface (or its rim, facing the line), a device's centre. */
   const end = (p: Placed, port: number | undefined, towards: Pt) => {
     const s = screen(at2(p))
+    if (!isHub(p.item)) return s
     const shape = shapeFor(p)
-    if (variant === 'interfaces' && isHub(p.item)) {
-      const r = shape.round ?? shape.w / 2
-      const a = (port !== undefined ? ifaceAngles.get(p.item.id)?.get(port) : undefined) ?? Math.atan2(towards.y - s.y, towards.x - s.x)
-      return { x: s.x + Math.cos(a) * r * s.scale, y: s.y + Math.sin(a) * r * s.scale, scale: s.scale }
-    }
-    const off = port !== undefined ? shape.ports.get(port) : undefined
-    return off ? { x: s.x + off.x * s.scale, y: s.y + off.y * s.scale, scale: s.scale } : s
+    const r = shape.round ?? shape.w / 2
+    const a = (port !== undefined ? ifaceAngles.get(p.item.id)?.get(port) : undefined) ?? Math.atan2(towards.y - s.y, towards.x - s.x)
+    return { x: s.x + Math.cos(a) * r * s.scale, y: s.y + Math.sin(a) * r * s.scale, scale: s.scale }
   }
 
   const lines = placedList.flatMap((p) => {
@@ -244,12 +236,6 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens,
     >
       {size.w > 0 && (
         <svg width={size.w} height={size.h} className="absolute inset-0" role="img" aria-label="Network map">
-          {/* The hubs' cases, under the lines, so each line shows from its own port square. */}
-          {hubs.map(({ p, s, selected, m }) => (
-            <g key={`body-${p.item.id}`} transform={`translate(${s.x},${s.y}) scale(${s.scale})`} opacity={m?.dim ? 0.4 : 1} filter={m?.dim ? 'grayscale(1)' : undefined} pointerEvents="none">
-              <HubArt item={p.item} uplink={p.attach?.uplink} selected={selected} variant={variant} upright={p.upright} layer="body" />
-            </g>
-          ))}
           {lines.map((l) => (
             <line key={l.id} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" opacity={l.opacity} />
           ))}
@@ -293,7 +279,7 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens,
             })}
           {hubs.map(({ p, s, ifaces, selected, m }) => (
             <g key={p.item.id} transform={`translate(${s.x},${s.y}) scale(${s.scale})`} opacity={m?.dim ? 0.4 : 1} filter={m?.dim ? 'grayscale(1)' : undefined} pointerEvents="none">
-              <HubArt item={p.item} uplink={p.attach?.uplink} selected={selected} variant={variant} upright={p.upright} layer="top" ifaces={ifaces} />
+              <HubArt item={p.item} uplink={p.attach?.uplink} selected={selected} ifaces={ifaces} />
             </g>
           ))}
           {hubs.map(({ p, s, shape, selected, m }) => {
@@ -311,7 +297,6 @@ export function StarMap({ root, folded, onFold, onOpen, initial, mark, tapOpens,
                 <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + 36} fill="transparent" />
                 {m?.trusted && <TrustedTick x={shape.round !== undefined ? shape.round * 0.72 : shape.w / 2} y={shape.round !== undefined ? -shape.round * 0.72 : -shape.h / 2} />}
                 {labels && <HubLabel item={p.item} shape={shape} caption={m?.caption} />}
-                {labels && p.item.children.length > 0 && !m?.dim && <FoldButton item={p.item} shape={shape} folded={p.folded} onToggle={() => onFold(p.item.id)} />}
               </g>
             )
           })}
@@ -352,16 +337,6 @@ function spread(wants: { port: number; angle: number }[], gap: number): Map<numb
     if (!moved) break
   }
   return new Map(list.map((w) => [w.port, w.angle]))
-}
-
-function nearestShownAncestor(id: string, target: Map<string, Placed>): string | undefined {
-  // A hub folded away under another: the camera stays with the nearest one still drawn.
-  for (const p of target.values()) if (containsId(p.item, id) && p.folded) return p.item.id
-  return undefined
-}
-
-function containsId(item: Item, id: string): boolean {
-  return item.children.some((a) => a.item.id === id || containsId(a.item, id))
 }
 
 /** The positions, gliding to each new layout instead of jumping: a new item comes out of its parent. */

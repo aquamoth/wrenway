@@ -12,7 +12,6 @@ import { InlineField } from '../../ui/InlineField'
 import { cx } from '../../ui/cx'
 import { FIRST_BOOT, HEARD_AFTER, heardSoFar, index, portSteps, type Attach, type Item } from './data'
 import { StarMap, type Mark } from './StarMap'
-import type { Variant } from './layout'
 
 type Setup = { address: 'dhcp' | 'fixed'; fixed: string; checked: boolean; trusted: boolean }
 
@@ -25,10 +24,9 @@ function renamed(item: Item, names: Record<string, string>): Item {
 
 const EVERYTHING = [...index(FIRST_BOOT).all.keys()]
 
-export function FirstBootScreen({ variant }: { variant: Variant }) {
+export function FirstBootScreen() {
   const [names, setNames] = useState<Record<string, string>>({})
   const [setups, setSetups] = useState<Record<string, Setup>>({})
-  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [sheet, setSheet] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   // What the router has heard so far: the rest arrives by itself.
@@ -78,14 +76,6 @@ export function FirstBootScreen({ variant }: { variant: Variant }) {
       <div className="min-h-0 flex-1">
         <StarMap
           root={root}
-          folded={folded}
-          onFold={(id) =>
-            setFolded((f) => {
-              const next = new Set(f)
-              if (!next.delete(id)) next.add(id)
-              return next
-            })
-          }
           onOpen={(i) => {
             if (i.id === root.id) return
             setSheet(i.id)
@@ -94,7 +84,6 @@ export function FirstBootScreen({ variant }: { variant: Variant }) {
           mark={mark}
           tapOpens
           initial="office"
-          variant={variant}
         />
       </div>
       <div className="pb-safe mx-auto w-full max-w-md shrink-0 px-5 pt-3 pb-5">
