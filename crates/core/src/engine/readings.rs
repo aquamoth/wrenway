@@ -1,7 +1,8 @@
 //! Reading the switches and access points found over SNMP: what each tells of its wiring (its
-//! ports, LLDP neighbours and forwarding table, [`crate::readings`]), read every few minutes and
-//! kept in memory, which the wiring is worked out from. A reported one's reading is relied on; one
-//! nobody trusted yet is read too, but only to place it and what is behind it (#175).
+//! ports, LLDP neighbours and forwarding table, [`crate::readings`]), read every few minutes, and a
+//! second after a device turns up or moves behind one (#182), and kept in memory, which the wiring is
+//! worked out from. A reported one's reading is relied on; one nobody trusted yet is read too, but
+//! only to place it and what is behind it (#175).
 
 use std::time::Duration;
 

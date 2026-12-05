@@ -47,7 +47,8 @@
 //! that learned it, but its uplink: behind a link there, it is attached to the item at the link's far
 //! end; on an access point's radio, to the access point; with others there that no link leads to, to
 //! the inferred switch on that port (source `several_addresses`); alone there, to the port itself. A
-//! device no switch learned is attached to the root. Its separation is weak, since it is on the LAN
+//! device no switch learned is attached to the root, with no port, until a reading tells where it is:
+//! the engine reads the switches a second after it hears one turn up or ask for an address (#182). Its separation is weak, since it is on the LAN
 //! untagged behind a switch, but alone on a port of a switch, or on the Wi-Fi of an access point, that
 //! has asked the appliance's RADIUS server (`asked_radius`, only ever a reported one): the plan has
 //! MAB there, or a VLAN per Wi-Fi client, so it is on its group's VLAN, strongly separated.

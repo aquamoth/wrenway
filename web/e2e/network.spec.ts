@@ -6,7 +6,8 @@
 // hub nearest the centre; the funnel's filters pick which devices it draws, online ones at first
 // (#171). The Internet, the router and each switch and access point keep the dot that says whether
 // they are reachable. The owner walks the network along the links the router worked out, which
-// nobody confirms or changes (#160). A Wi-Fi device's line, solid light blue, carries its signal, as
+// nobody confirms or changes (#160); a device moved to another port of a switch, or onto one, is at
+// its new port within seconds (#182). A Wi-Fi device's line, solid light blue, carries its signal, as
 // its access point tells (#155, #166). A switch nobody trusted yet hangs where it was heard, greyed
 // (#175), and trust goes outward from the router. A switch
 // in the Black hole stays on the map where it was, greyed, with its group under its name, and its sheet
