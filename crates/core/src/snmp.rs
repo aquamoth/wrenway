@@ -13,8 +13,10 @@
 //!   is a **switch**;
 //! - anything else that answers, such as a printer or a NAS, is neither: a device.
 //!
-//! Its hardware address is the one it was heard by, when its interface table has it, and otherwise
-//! the first real one there. LLDP, which says outright whether a neighbour is a bridge or a Wi-Fi
+//! Its hardware address is the one it was heard by, whether its interface table lists it or not: a
+//! switch may answer from a management address its table leaves out, and the address heard answering
+//! is the one the appliance places it by (#189). Read with no address heard, it is the first real one
+//! in its interface table. LLDP, which says outright whether a neighbour is a bridge or a Wi-Fi
 //! access point, is layer 2 and waits for real hardware.
 
 use std::{net::Ipv4Addr, sync::Arc, time::Duration};
@@ -68,18 +70,30 @@ pub struct Found {
     pub model: Option<String>,
 }
 
+/// The real hardware addresses in a reading's interface table, in its order, lowercase: six bytes,
+/// not all zero.
+fn real_addresses(reading: &Reading) -> impl Iterator<Item = String> + '_ {
+    reading
+        .interfaces
+        .iter()
+        .map(|i| &i.hardware_address)
+        .filter(|a| a.len() == 6 && a.iter().any(|b| *b != 0))
+        .map(|a| a.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"))
+}
+
+/// Whether a reading's interface table lists `hardware_address` (any case).
+pub fn lists(reading: &Reading, hardware_address: &str) -> bool {
+    real_addresses(reading).any(|a| a.eq_ignore_ascii_case(hardware_address))
+}
+
 /// What a reading from `ip_address` is: an access point, a switch, or a device (see the module's
-/// documentation). Its hardware address is `heard_by` (the one the appliance heard it by) when its
-/// interface table has it, and otherwise the first real one there. `None` when it gave no hardware
-/// address, since nothing is known by anything else.
+/// documentation). Its hardware address is `heard_by` (the one the appliance heard answering at
+/// `ip_address`), whether its interface table lists it or not (#189), and with none heard the first
+/// real one there. `None` when there is neither, since nothing is known by anything else.
 pub fn classify(ip_address: Ipv4Addr, reading: &Reading, heard_by: Option<&str>) -> Option<Found> {
-    let written = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
-    let real =
-        reading.interfaces.iter().map(|i| &i.hardware_address).filter(|a| a.len() == 6 && a.iter().any(|b| *b != 0));
-    let heard = heard_by.map(str::to_ascii_lowercase);
-    let hardware_address = match real.clone().map(|a| written(a)).find(|a| Some(a) == heard.as_ref()) {
+    let hardware_address = match heard_by.map(str::to_ascii_lowercase) {
         Some(heard) => heard,
-        None => written(real.clone().next()?),
+        None => real_addresses(reading).next()?,
     };
     let bridges = reading.services.is_some_and(|s| s & BRIDGES != 0);
     let wifi = reading.interfaces.iter().any(|i| i.kind == Some(WIFI));
@@ -203,6 +217,12 @@ impl SnmpReader {
     pub async fn read(&self, address: Ipv4Addr, heard_by: Option<&str>) -> Option<Found> {
         self.reader.read(address).await.and_then(|reading| classify(address, &reading, heard_by))
     }
+
+    /// Whether something answers at `address`, and whether its interface table lists
+    /// `hardware_address`: `None` when nothing answers.
+    pub async fn answers_listing(&self, address: Ipv4Addr, hardware_address: &str) -> Option<bool> {
+        self.reader.read(address).await.map(|reading| lists(&reading, hardware_address))
+    }
 }
 
 #[cfg(test)]
@@ -296,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hardware_address_it_was_heard_by_is_its_own_when_its_interface_table_has_it() {
+    fn the_hardware_address_it_was_heard_by_is_its_own_whether_its_interface_table_has_it_or_not() {
         // A switch whose ports come first, and the address it talks from on a VLAN interface last.
         let reading = Reading {
             services: Some(2),
@@ -308,7 +328,12 @@ mod tests {
         };
 
         assert_eq!(classify(AT, &reading, Some("02:00:00:00:00:2F")).unwrap().hardware_address, "02:00:00:00:00:2f");
-        assert_eq!(classify(AT, &reading, Some("02:00:00:00:00:99")).unwrap().hardware_address, "02:00:00:00:00:21");
+        // One whose table leaves out the management address it answers from, as a switch did on the
+        // box (#189), and one with no interface table at all.
+        assert_eq!(classify(AT, &reading, Some("02:00:00:00:00:99")).unwrap().hardware_address, "02:00:00:00:00:99");
+        let no_table = Reading { services: Some(2), ..Reading::default() };
+        assert_eq!(classify(AT, &no_table, Some("02:00:00:00:00:99")).unwrap().hardware_address, "02:00:00:00:00:99");
+        assert!(lists(&reading, "02:00:00:00:00:2F") && !lists(&reading, "02:00:00:00:00:99"));
     }
 
     #[test]

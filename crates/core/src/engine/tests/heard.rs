@@ -198,3 +198,25 @@ pub(super) async fn an_engine_that_reads_nothing_over_snmp_asks_nothing() {
     assert_eq!(engine.devices().unwrap().len(), 1);
     assert_eq!(found_items(&engine), vec![]);
 }
+
+#[tokio::test]
+pub(super) async fn a_switch_whose_interface_table_leaves_out_the_address_it_answers_from_is_known_by_that_one() {
+    // As a switch did on the box (#189): it takes a lease and answers from its management address,
+    // and its interface table lists only its ports' addresses, the first one higher.
+    let (at, mut reading) = answering(21, 2, false, "hall-switch");
+    reading.interfaces[0].hardware_address = vec![2, 0, 0, 0, 0, 0x16];
+    let (engine, _mock, _) = hearing(vec![(at, reading)]).await;
+    engine.observed(lease("02:00:00:00:00:15", "hall-switch")).await.unwrap();
+
+    hear(&engine, 21).await;
+
+    let found = found_items(&engine);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].status.hardware_address.as_deref(), Some("02:00:00:00:00:15"), "the address heard answering");
+    assert_eq!(engine.devices().unwrap(), vec![], "it isn't a device besides");
+
+    let trust = infrastructure_patch(None, None, Some(true));
+    engine.update_infrastructure(&found[0].id, &trust, None).await.unwrap();
+    let checked = engine.check(&found[0].id).await.unwrap();
+    assert_eq!(checked.status.check, Some(crate::resources::Check::Passed), "nothing else holds its address");
+}

@@ -281,10 +281,24 @@ impl Engine {
         .await
     }
 
+    /// Whether a device or another switch or access point holds `seen`'s address now, by another
+    /// hardware address.
+    fn held_by_another(&self, seen: &SeenInfrastructure) -> Result<bool, Error> {
+        let store = self.store();
+        let other = |address: &str| !address.eq_ignore_ascii_case(&seen.hardware_address);
+        let device = store
+            .seen_device_at(&seen.ip_address)?
+            .is_some_and(|d| d.hardware_addresses.iter().all(|a| other(a)));
+        let item = store.seen_infrastructure()?.iter().any(|i| i.ip_address == seen.ip_address && other(&i.hardware_address));
+        Ok(device || item)
+    }
+
     /// Checks a switch or an access point set up by hand: the appliance reads it over SNMP at its
     /// address (where it last answered, or its latest lease since), as it was asked what it is,
     /// waiting as briefly for each answer. It passes when it answers with the hardware address it
-    /// was found by, so that it is that item and not something else that took its address. Refused
+    /// was found by in its interface table, or, for one whose table leaves that out (#189), when
+    /// nothing else holds its address, so that it is that item and not something else that took its
+    /// address. Refused
     /// for one nobody trusted (422 `not_trusted`): trust comes first, then the hand setup, then the
     /// check that confirms it. How it went is kept in memory (see [`Checks`]), and clients hear the
     /// item with it. It needs no HAL and changes no state, so it is a short request rather than a
@@ -305,10 +319,13 @@ impl Engine {
             seen
         };
         let passed = match (&self.snmp, seen.ip_address.parse()) {
-            (Some(snmp), Ok(address)) => snmp
-                .read(address, Some(&seen.hardware_address))
-                .await
-                .is_some_and(|found| found.hardware_address == seen.hardware_address),
+            (Some(snmp), Ok(address)) => match snmp.answers_listing(address, &seen.hardware_address).await {
+                Some(true) => true,
+                // Its interface table may leave out the management address it answers from (#189):
+                // then it is that item while nothing else holds its address.
+                Some(false) => !self.held_by_another(&seen)?,
+                None => false,
+            },
             _ => false,
         };
         // Kept and told under the connection lock (not held for the read itself, which may take a
