@@ -18,6 +18,8 @@ pub struct Prepared {
     pub image: String,
     /// The HAL's program, built for this run.
     pub hal: PathBuf,
+    /// The HAL's mDNS responder, built with it.
+    pub mdns: PathBuf,
     /// `test-results/behaviour/`: where a failing test leaves its evidence.
     pub results: PathBuf,
     /// How many containers may run at once (see [`containers_at_once`]).
@@ -81,7 +83,7 @@ fn prepare() -> Result<Prepared, String> {
     if let Some(counted) = std::env::var_os("WRENWAY_BEHAVIOUR_COUNTED") {
         std::fs::write(&counted, "").map_err(|e| format!("{}: {e}", Path::new(&counted).display()))?;
     }
-    let hal = build_hal(&root)?;
+    let (hal, mdns) = build_hal(&root)?;
     let recipe = Recipe::read(&root)?;
     let image = recipe.tag();
     recipe.build(&image)?;
@@ -90,7 +92,7 @@ fn prepare() -> Result<Prepared, String> {
     let results = root.join("test-results/behaviour");
     let _ = std::fs::remove_dir_all(&results);
     std::fs::create_dir_all(&results).map_err(|e| format!("{}: {e}", results.display()))?;
-    Ok(Prepared { image, hal, results, containers, reserve })
+    Ok(Prepared { image, hal, mdns, results, containers, reserve })
 }
 
 /// How many containers may run at once on this host now, and once a reserve is given back,
@@ -201,11 +203,11 @@ fn remove_left_behind() {
     }
 }
 
-/// Builds the HAL's program for this run, and gives its path.
-fn build_hal(root: &Path) -> Result<PathBuf, String> {
+/// Builds the HAL's programs for this run, the HAL and its mDNS responder, and gives their paths.
+fn build_hal(root: &Path) -> Result<(PathBuf, PathBuf), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Command::new(cargo)
-        .args(["build", "-p", "wrenway-debian-hal", "--bin", "wrenway-debian-hal"])
+        .args(["build", "-p", "wrenway-debian-hal", "--bin", "wrenway-debian-hal", "--bin", "wrenway-mdns"])
         .args(["--message-format", "json-render-diagnostics"])
         .current_dir(root)
         .stdin(Stdio::null())
@@ -215,12 +217,18 @@ fn build_hal(root: &Path) -> Result<PathBuf, String> {
     if !out.status.success() {
         return Err("building the HAL failed (cargo build -p wrenway-debian-hal)".into());
     }
-    String::from_utf8_lossy(&out.stdout)
+    let built: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "wrenway-debian-hal")
-        .and_then(|m| m["executable"].as_str().map(PathBuf::from))
-        .ok_or_else(|| "cargo built no wrenway-debian-hal program".into())
+        .collect();
+    let program = |name: &str| {
+        built
+            .iter()
+            .find(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == name)
+            .and_then(|m| m["executable"].as_str().map(PathBuf::from))
+            .ok_or_else(|| format!("cargo built no {name} program"))
+    };
+    Ok((program("wrenway-debian-hal")?, program("wrenway-mdns")?))
 }
 
 /// Writes the versions of the shipped packages in the image, and the host's kernel, straight to

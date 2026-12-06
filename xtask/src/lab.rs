@@ -24,7 +24,8 @@
 //! own sockets: pasta's outbound NAT is all the lab does to the computer's network. Inside:
 //!
 //! - a bridge per box port, `port1` and `port2`, each a cable, with the box's NICs as taps on them
-//!   (`box1`, `box2`) and the client's (`client`) on `port2`;
+//!   (`box1`, `box2`) and the client's (`client`) on `port2`, and IPv6 off on all of them, so they
+//!   send nothing of their own and the box hears only the machines cabled to it;
 //! - the ISP, its cable (a veth pair) plugged into `port1`: `203.0.113.1`, dnsmasq handing the box
 //!   a lease and forwarding DNS to the computer's own DNS servers, and NAT out of `uplink`, which
 //!   reaches no private address;

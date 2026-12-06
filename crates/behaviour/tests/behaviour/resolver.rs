@@ -1,7 +1,8 @@
 //! The resolver and the appliance's names, standing rules: a client on the LAN resolves names
 //! through the box, which forwards to the DNS servers the WAN lease names, and `router.home.arpa`
 //! to the appliance; `router.local` answers over mDNS on the LAN and never on the WAN; and the
-//! resolver keeps going through new DNS servers (with its cache), its own crash and a HAL restart.
+//! resolver keeps going through new DNS servers (with its cache), its own crash and a HAL restart,
+//! and so does `router.local`.
 
 use std::{
     net::Ipv4Addr,
@@ -99,7 +100,8 @@ async fn new_dns_servers_from_the_wan_lease_are_used_and_the_cache_survives() {
 }
 
 #[tokio::test]
-async fn the_resolver_comes_back_by_itself_after_a_crash_and_keeps_answering_while_the_hal_restarts() {
+async fn the_resolver_comes_back_by_itself_after_a_crash_and_it_and_router_local_keep_answering_while_the_hal_restarts()
+{
     let (bed, _core, tablet, _) = the_box().await;
     resolves_through(&bed, &tablet, 0).await;
 
@@ -110,7 +112,9 @@ async fn the_resolver_comes_back_by_itself_after_a_crash_and_keeps_answering_whi
     // Its lifetime isn't the HAL's: with the HAL restarted and handed nothing yet, it still answers.
     bed.restart_hal().await;
     let while_the_hal_restarts = bed.look_up(&tablet, LAN, "www.example.com").await;
+    let router_local_meanwhile = bed.look_up_mdns(&tablet, "router.local").await;
 
     assert_eq!(after_the_crash, Ok(vec![ip(LAN)]));
     assert_eq!(while_the_hal_restarts, Ok(vec![ip(EXAMPLE_AT[0])]));
+    assert_eq!(router_local_meanwhile, Ok(vec![ip(LAN)]), "nor is the mDNS responder's");
 }

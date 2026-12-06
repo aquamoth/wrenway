@@ -31,7 +31,7 @@ mod upstream;
 
 use lan::FOREIGN_LEASES;
 
-pub use lan::{Client, FOREIGN_ROUTER, Switch};
+pub use lan::{Client, FOREIGN_ROUTER, Refusal, Switch};
 pub use traffic::{Direction, Flow, HeardDisconnect, IPERF, Probe, RadiusAnswer};
 pub use upstream::{DEAD_MODEM, EXAMPLE_AT, Https, INTERNET, ISP_DNS, ISP_ROUTER};
 
@@ -112,6 +112,7 @@ impl Testbed {
         let label = format!("{RUN_LABEL}={run}");
         let sockets_mount = format!("{}:/run/wrenway", sockets.display());
         let hal_mount = format!("{}:{}:ro", prepared.hal.display(), debian_hal::HAL_PROGRAM);
+        let mdns_mount = format!("{}:{}:ro", prepared.mdns.display(), debian_hal::MDNS_PROGRAM);
         #[rustfmt::skip]
         let run = [
             "run", "--detach", "--name", &container, "--label", &label, "--hostname", "router",
@@ -128,6 +129,7 @@ impl Testbed {
             "--systemd", "always",
             "--volume", &sockets_mount,
             "--volume", &hal_mount,
+            "--volume", &mdns_mount,
         ];
         // An empty /var in memory, for a box that runs live.
         let var: &[&str] = if in_memory { &["--tmpfs", "/var:mode=0755"] } else { &[] };

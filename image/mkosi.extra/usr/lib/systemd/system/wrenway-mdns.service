@@ -1,0 +1,43 @@
+# The mDNS responder: router.local on the LAN side, each device answered from the appliance's
+# address in its own subnet, with that address (wrenway-mdns, crates/debian-hal/src/bin/). It answers
+# on the interfaces the HAL's file in the HAL's runtime directory names (the LAN bridge and each
+# group VLAN's device), which only the HAL knows. The HAL writes it, then starts the responder
+# through PID 1, and restarts it when the group VLANs change; until then (at every boot) the unit is
+# skipped. It isn't tied to the HAL, so a HAL restart keeps router.local up, and systemd starts it
+# again after a crash.
+[Unit]
+Description=Wrenway mDNS responder (router.local)
+ConditionPathExists=/run/wrenway-hal/mdns.conf
+
+[Service]
+ExecStart=/usr/libexec/wrenway/wrenway-mdns /run/wrenway-hal/mdns.conf
+Restart=on-failure
+
+# Unprivileged: a user of its own and no capabilities. mDNS's port (5353), joining the group and
+# answering from one of the box's addresses need none.
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+
+# Writes nothing.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# Its UDP socket, and netlink, which lists the interfaces' addresses.
+RestrictAddressFamilies=AF_INET AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

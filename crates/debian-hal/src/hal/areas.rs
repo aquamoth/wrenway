@@ -71,7 +71,7 @@ pub(super) enum Target<'a> {
     /// The HTBs.
     Shaping(&'a render::rate_limits::Shaping),
     /// The names: Unbound on the LAN address, forwarding to the WAN lease's DNS servers, and
-    /// avahi-daemon's file, answering `router.local` on the LAN side.
+    /// the mDNS responder's file, answering `router.local` on the LAN side.
     Resolver(render::unbound::Unbound, String),
     /// FreeRADIUS's files and unit.
     Radius(render::radius::FreeRadius),
@@ -89,7 +89,7 @@ pub(super) fn target<'a>(part: Part, areas: &Areas, os: &'a Os) -> Result<Option
         Part::Firewall => os.firewall.as_ref().map(Target::Firewall),
         // Rendered once the rate limits area has been handed.
         Part::Shaping => os.shaping.as_ref().map(Target::Shaping),
-        Part::Resolver => resolver(areas)?.map(|(unbound, avahi)| Target::Resolver(unbound, avahi)),
+        Part::Resolver => resolver(areas)?.map(|(unbound, mdns)| Target::Resolver(unbound, mdns)),
         Part::Radius => radius(areas)?.map(Target::Radius),
     })
 }
@@ -127,11 +127,11 @@ impl DebianHal {
             }
             Target::Firewall(firewall) => converge::firewall(firewall, &mut areas.converged).await.map_err(failed),
             Target::Shaping(shaping) => converge::shaping(shaping).await.map_err(failed),
-            Target::Resolver(unbound, avahi) => {
+            Target::Resolver(unbound, mdns) => {
                 let converged = converge::unbound::converge(unbound).await.map_err(failed);
                 note_invocation(&mut areas.invocations, render::unbound::UNIT).await;
-                let answering = converge::avahi::converge(avahi).await.map_err(failed);
-                note_invocation(&mut areas.invocations, render::avahi::UNIT).await;
+                let answering = converge::mdns::converge(mdns).await.map_err(failed);
+                note_invocation(&mut areas.invocations, render::mdns::UNIT).await;
                 converged.and(answering)
             }
             Target::Radius(radius) => {
@@ -146,7 +146,7 @@ impl DebianHal {
     /// forwarding to the WAN lease's DNS servers. It needs nothing else rendered.
     pub(super) async fn converge_resolver(&self, areas: &mut Areas) -> Result<(), HalError> {
         match resolver(areas)? {
-            Some((unbound, avahi)) => self.converge_target(&Target::Resolver(unbound, avahi), areas).await,
+            Some((unbound, mdns)) => self.converge_target(&Target::Resolver(unbound, mdns), areas).await,
             None => Ok(()),
         }
     }
@@ -315,7 +315,7 @@ impl DebianHal {
 
 /// The names for `areas`, once the networks area has been handed: Unbound on the LAN address and
 /// the appliance's address in each group subnet, forwarding to the WAN lease's DNS servers; and
-/// avahi-daemon's file, answering on the bridge and each group VLAN's device.
+/// the mDNS responder's file, answering on the bridge and each group VLAN's device.
 pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound, String)>, HalError> {
     let Some(networks) = &areas.networks else { return Ok(None) };
     let lan = render::lan(networks).map_err(HalError::Failed)?;
@@ -324,7 +324,7 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let vlans = render::group_vlans(networks).map_err(HalError::Failed)?;
     let lan_side = render::nftables::LanSide::of(&vlans);
     let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
-    Ok(Some((unbound, render::avahi::config(&lan_side.interfaces()))))
+    Ok(Some((unbound, render::mdns::config(&lan_side.interfaces()))))
 }
 
 /// FreeRADIUS's files for the RADIUS area, once it has been handed.

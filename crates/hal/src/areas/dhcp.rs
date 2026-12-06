@@ -14,9 +14,11 @@ use serde::{Deserialize, Serialize};
 /// doesn't name is served from the LAN subnet too.
 ///
 /// **A device asking to keep an address it may no longer have is told no** at once (a DHCPNAK),
-/// so it asks again and gets one where it is served now: one from another group's subnet after it
-/// moved, or from the LAN subnet once it is served from a group subnet. That is how a device behind
-/// a switch, which never sees the box's port drop, follows a move at its next renewal.
+/// naming as the server the appliance's address in that address's subnet, the server the lease came
+/// from, since a client may ignore a refusal from another; so it asks again and gets one where it
+/// is served now: one from another group's subnet after it moved, or from the LAN subnet once it is
+/// served from a group subnet. That is how a device behind a switch, which never sees the box's
+/// port drop, follows a move when it renews or rebinds, and at the latest when its lease ends.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Dhcp {
     // The ports the DHCP server hands out addresses on, by the numbers printed on the box. It

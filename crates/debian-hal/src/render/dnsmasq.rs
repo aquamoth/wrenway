@@ -6,7 +6,9 @@
 //! Unbound is the resolver), and none of DHCPv6, relay, TFTP, leasequery or `dhcp-script`. Those are
 //! where every 2026 dnsmasq CVE was (`research/dns-resolver-and-dnsmasq`). Lease events go out on
 //! D-Bus (`enable-dbus`) instead of a script, and the leases are kept at Debian's path on `/var`, so
-//! they survive a reboot.
+//! they survive a reboot. It logs each DHCP exchange to syslog, so to the journal, as it does unless
+//! told otherwise (no `quiet-dhcp`, no `log-facility`): every request with the answer to it, a lease
+//! (`DHCPACK`) or a refusal (`DHCPNAK`, with why), by hardware address and interface.
 //!
 //! It serves the rest of the LAN subnet, around the appliance's own address, for as long as the
 //! DHCP area says (dnsmasq's normal hour when it says nothing). It names the appliance as the
@@ -33,9 +35,18 @@
 //!
 //! **A device that moved is told no** when it asks to renew an address it may no longer have: each
 //! range is only for its tag, so dnsmasq finds no range of the device's for its old address and
-//! sends a DHCPNAK ("wrong network"), at once, being authoritative. That holds for a device moved
-//! from one group to another, and for one served from a group subnet that still holds an address
-//! from the LAN subnet (`tag:!known`). It then asks again and gets one where it is served now.
+//! sends a DHCPNAK, at once, being authoritative. That holds for a device moved from one group to
+//! another, and for one served from a group subnet that still holds an address from the LAN subnet
+//! (`tag:!known`). It then asks again and gets one where it is served now.
+//!
+//! **The refusal names the server the lease came from.** Each subnet served (the LAN subnet, each
+//! group subnet) also has a range for every device that hands out nothing (`static`, with no tag),
+//! so dnsmasq finds that subnet for the old address and refuses it there ("address not
+//! available"), naming the appliance's address in that subnet as the server. Without it dnsmasq
+//! finds no subnet ("wrong network") and names the bridge's first address, the LAN subnet's, which
+//! a client that checks the server identifier ignores, as systemd-networkd's and busybox's do
+//! (#187). dnsmasq broadcasts every refusal to a device on its own link, and the kernel sends a
+//! broadcast from the bridge's first address, so that stays the refusal's source.
 
 use std::{collections::BTreeSet, net::Ipv4Addr};
 
@@ -117,6 +128,16 @@ pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)], lea
             text.push_str(&format!("dhcp-range=tag:{},{range}\n", vlan_interface(vlan.id)));
         }
     }
+    // Each subnet once more, handing out nothing, so a refusal there names the appliance there.
+    let subnets =
+        std::iter::once(lan).chain(groups.iter().map(|(_, g)| g)).chain(vlans.iter().map(|(_, v)| &v.address));
+    let mut refused = BTreeSet::new();
+    for subnet in subnets {
+        let (network, netmask) = network(subnet);
+        if refused.insert(network) {
+            text.push_str(&format!("dhcp-range={network},static,{netmask}\n"));
+        }
+    }
     text.push_str(&format!(
         "dhcp-authoritative\n\
          dhcp-hostsfile={HOSTS}\n\
@@ -130,11 +151,10 @@ pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)], lea
 /// The rest of the subnet `lan` is the appliance's address in: before that address, and after it,
 /// each as `first,last,netmask`, and `,seconds` when a lease lasts `lease`.
 fn ranges(lan: &Lan, lease: Option<u32>) -> Vec<String> {
-    let mask = u32::MAX << (32 - lan.prefix);
-    let network = u32::from(lan.address) & mask;
+    let (network, netmask) = network(lan);
+    let (network, mask) = (u32::from(network), u32::from(netmask));
     let (first, last) = (network + 1, (network | !mask) - 1);
     let me = u32::from(lan.address);
-    let netmask = Ipv4Addr::from(mask);
     [(first, me.saturating_sub(1)), (me.saturating_add(1), last)]
         .into_iter()
         .filter(|(from, to)| from <= to)
@@ -143,6 +163,12 @@ fn ranges(lan: &Lan, lease: Option<u32>) -> Vec<String> {
             format!("{},{},{netmask}{lease}", Ipv4Addr::from(from), Ipv4Addr::from(to))
         })
         .collect()
+}
+
+/// The subnet the appliance's address `lan` is in: its network address and its netmask.
+fn network(lan: &Lan) -> (Ipv4Addr, Ipv4Addr) {
+    let mask = u32::MAX << (32 - lan.prefix);
+    (Ipv4Addr::from(u32::from(lan.address) & mask), Ipv4Addr::from(mask))
 }
 
 /// The tag of the group `id`'s devices and its subnet.
@@ -200,12 +226,13 @@ pub fn host_lines(text: &str) -> Vec<&str> {
 /// is. A lease from before then names addresses a device can no longer use. With no file before,
 /// dnsmasq has served nobody since the box booted, so nothing moves. The group subnets and VLANs
 /// aren't the LAN: a new one moves nobody, since nobody was served from it. Nor does a new lease
-/// time: a device keeps its address.
+/// time: a device keeps its address. A range that hands out nothing (`static`) is no range here.
 pub fn moves(on_disk: Option<&str>, rendered: &str) -> bool {
     let lan = |text: &str| -> Vec<String> {
         settings(text)
             .into_iter()
-            .filter(|(key, value)| key == "dhcp-range" && (value.starts_with("tag:!") || !value.starts_with("tag:")))
+            .filter(|(key, value)| key == "dhcp-range" && !value.split(',').any(|part| part == "static"))
+            .filter(|(_, value)| value.starts_with("tag:!") || !value.starts_with("tag:"))
             .map(|(_, value)| {
                 let value = value.strip_prefix(&format!("tag:!{KNOWN},")).map(str::to_string).unwrap_or(value);
                 // first,last,netmask, without the lease time after them.
@@ -241,12 +268,22 @@ mod tests {
         settings.iter().filter(|(k, _)| k == key).map(|(_, v)| v.as_str()).collect()
     }
 
+    /// The ranges dnsmasq hands addresses out from: every `dhcp-range` but the `static` ones.
+    fn handing_out(settings: &[(String, String)]) -> Vec<&str> {
+        values(settings, "dhcp-range").into_iter().filter(|v| !v.contains(",static,")).collect()
+    }
+
+    /// The ranges that hand out nothing, for refusing an address in their subnet.
+    fn refusing(settings: &[(String, String)]) -> Vec<&str> {
+        values(settings, "dhcp-range").into_iter().filter(|v| v.contains(",static,")).collect()
+    }
+
     #[test]
     fn it_serves_the_rest_of_the_lan_subnet_on_the_bridge_naming_the_appliance_there_the_router() {
         let settings = settings(&lan("192.168.37.1", 24));
 
         assert_eq!(values(&settings, "interface"), ["lan"]);
-        assert_eq!(values(&settings, "dhcp-range"), ["tag:!known,192.168.37.2,192.168.37.254,255.255.255.0"]);
+        assert_eq!(handing_out(&settings), ["tag:!known,192.168.37.2,192.168.37.254,255.255.255.0"]);
         assert_eq!(values(&settings, "dhcp-option"), ["option:router,0.0.0.0", "option:dns-server,0.0.0.0"]);
         assert_eq!(values(&settings, "dhcp-leasefile"), ["/var/lib/misc/dnsmasq.leases"]);
     }
@@ -256,7 +293,7 @@ mod tests {
         let settings = settings(&lan("10.1.2.100", 24));
 
         assert_eq!(
-            values(&settings, "dhcp-range"),
+            handing_out(&settings),
             ["tag:!known,10.1.2.1,10.1.2.99,255.255.255.0", "tag:!known,10.1.2.101,10.1.2.254,255.255.255.0"]
         );
     }
@@ -265,7 +302,7 @@ mod tests {
     fn the_smallest_subnet_leaves_one_address_to_hand_out() {
         let settings = settings(&lan("192.0.2.1", 30));
 
-        assert_eq!(values(&settings, "dhcp-range"), ["tag:!known,192.0.2.2,192.0.2.2,255.255.255.252"]);
+        assert_eq!(handing_out(&settings), ["tag:!known,192.0.2.2,192.0.2.2,255.255.255.252"]);
     }
 
     /// The locked shape: DHCPv4 only, with no DNS, and none of what 2026's CVEs were in.
@@ -284,6 +321,33 @@ mod tests {
         }
     }
 
+    /// So that dnsmasq refuses an address from a subnet the device is no longer served from in that
+    /// subnet's own name: its server identifier is the appliance's address there (#187).
+    #[test]
+    fn each_subnet_has_a_range_for_everyone_that_hands_out_nothing_once() {
+        assert_eq!(refusing(&settings(&lan("10.1.2.100", 24))), ["10.1.2.0,static,255.255.255.0"]);
+        assert_eq!(refusing(&settings(&lan("192.0.2.1", 30))), ["192.0.2.0,static,255.255.255.252"]);
+        assert_eq!(
+            refusing(&settings(&with_groups())),
+            [
+                "192.168.37.0,static,255.255.255.0",
+                "192.168.42.0,static,255.255.255.0",
+                "192.168.43.0,static,255.255.255.0"
+            ],
+            "Home's VLAN is Home's subnet, so it isn't there twice"
+        );
+    }
+
+    /// Every DHCP exchange reaches the platform's log: dnsmasq logs each to syslog by itself (#186).
+    #[test]
+    fn it_logs_each_dhcp_exchange_to_syslog() {
+        for written in [lan("192.168.37.1", 24), with_groups()] {
+            let settings = settings(&written);
+
+            assert!(!settings.iter().any(|(key, _)| key == "quiet-dhcp" || key == "log-facility"), "{written}");
+        }
+    }
+
     #[test]
     fn comments_and_blank_lines_say_nothing() {
         let written = lan("192.168.37.1", 24);
@@ -298,7 +362,7 @@ mod tests {
 
         assert_eq!(values(&settings, "interface"), ["lan", "lan.10"]);
         assert_eq!(
-            values(&settings, "dhcp-range"),
+            handing_out(&settings),
             [
                 "tag:!known,192.168.37.2,192.168.37.254,255.255.255.0",
                 "tag:group-home,192.168.42.2,192.168.42.254,255.255.255.0",
@@ -320,7 +384,7 @@ mod tests {
         let written = config(&subnet("192.168.37.1", 24), &groups, &[], Leases { lan: Some(120), group: Some(600) });
 
         assert_eq!(
-            values(&settings(&written), "dhcp-range"),
+            handing_out(&settings(&written)),
             [
                 "tag:!known,192.168.37.2,192.168.37.254,255.255.255.0,120",
                 "tag:group-home,192.168.42.2,192.168.42.254,255.255.255.0,600",
@@ -391,6 +455,8 @@ mod tests {
         assert!(!moves(Some(&before), &with_groups()), "the LAN stays");
         let untagged = before.replace("tag:!known,", "");
         assert!(!moves(Some(&untagged), &before), "a file from before group subnets is the same LAN");
+        let unrefusing: String = before.lines().filter(|l| !l.contains(",static,")).map(|l| format!("{l}\n")).collect();
+        assert!(!moves(Some(&unrefusing), &before), "a file from before the static ranges is the same LAN");
     }
 
     #[test]

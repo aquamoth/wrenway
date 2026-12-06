@@ -31,10 +31,10 @@
 //! The resolver, a standing rule, renders on its own ([`unbound`]): Unbound's file follows the LAN
 //! address and the WAN lease's DNS servers, which change without a call from the core.
 
-pub mod avahi;
 pub mod black_hole;
 pub mod dnsmasq;
 pub mod internet_off;
+pub mod mdns;
 pub mod networkd;
 pub mod nftables;
 pub mod radius;

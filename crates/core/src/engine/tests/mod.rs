@@ -13,6 +13,7 @@ mod groups;
 mod heard;
 mod infrastructure;
 mod lan;
+mod logging;
 mod moves;
 mod pauses;
 mod promote;
@@ -122,10 +123,10 @@ pub(super) fn activated_area(groups: Vec<AccessGroup>, black_hole: &[&str]) -> R
     }
 }
 
-/// The DHCP area's lease times, as the core hands them: 2 minutes on the LAN subnet, 10 on a group
+/// The DHCP area's lease times, as the core hands them: 2 minutes on the LAN subnet, 4 on a group
 /// subnet.
 pub(super) fn leasing() -> Dhcp {
-    Dhcp { lan_lease_seconds: Some(120), group_lease_seconds: Some(600), ..Dhcp::default() }
+    Dhcp { lan_lease_seconds: Some(120), group_lease_seconds: Some(240), ..Dhcp::default() }
 }
 
 /// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these

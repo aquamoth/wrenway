@@ -16,8 +16,8 @@
 //! - **anywhere else** (behind an inferred switch, or a switch that hasn't shown it does RADIUS):
 //!   nothing. The box never drops a port with anything else behind it, since that would take every
 //!   other device there down too, and the moved device would never see its own link drop. The DHCP
-//!   server refuses to renew the address from its old subnet, so the device asks again at its next
-//!   renewal, halfway through its lease: within 5 minutes on a group subnet
+//!   server refuses to renew the address from its old subnet, so the device asks again when it
+//!   hears the refusal, and at the latest when its lease ends: within 5 minutes on a group subnet
 //!   ([`GROUP_LEASE_SECONDS`]).
 //!
 //! A move is a device the HAL was handed as served from one group subnet and is now handed as
@@ -33,9 +33,13 @@ use wrenway_hal::{Dhcp, Networks};
 
 use crate::{observations::SeenDevice, state::InfrastructureId, wiring::Wiring};
 
-/// How long a lease from a group subnet lasts: 10 minutes, so a device behind a switch that moved
-/// renews, and is refused its old group's address, within 5.
-pub const GROUP_LEASE_SECONDS: u32 = 600;
+/// How long a lease from a group subnet lasts: 4 minutes, so a device behind a switch that moved has
+/// its new group's address within 5 whatever its DHCP client does with a refusal (#187). Most
+/// clients hear the refusal when they renew, halfway through the lease (2 minutes);
+/// systemd-networkd's hears it only when it rebinds, at seven eighths (3½ minutes), since it renews
+/// on a socket no broadcast reaches; and one that heeds no refusal asks again when its lease ends
+/// (4 minutes).
+pub const GROUP_LEASE_SECONDS: u32 = 240;
 
 /// How long a lease from the LAN subnet lasts: 2 minutes, the shortest dnsmasq hands out. Before
 /// Activate every device is on the LAN subnet, so Activate moves each into its group's subnet within
