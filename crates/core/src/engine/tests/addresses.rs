@@ -1,5 +1,6 @@
 //! The engine's tests: a device whose address is still to follow its group's subnet (#197), and what
-//! the core logs of it (#196).
+//! the core logs of it (#196): each device served from another subnet and why, its new address with
+//! the old one and that why, and a warning when it didn't follow.
 
 use super::*;
 
@@ -74,4 +75,106 @@ pub(super) async fn a_device_still_on_its_old_subnet_past_its_leases_end_is_over
     let heard = std::iter::from_fn(|| live.try_recv().ok())
         .any(|c| matches!(c, Changed::Device(d) if d.status.moving.as_ref().is_some_and(|m| m.overdue)));
     assert!(heard, "clients hear it as the alarm wakes the core");
+}
+
+/// The one line of `log` that contains `what`, which must be at `level` (`INFO`, `WARN`).
+fn line<'a>(log: &'a str, level: &str, what: &str) -> &'a str {
+    let line = log.lines().find(|l| l.contains(what)).unwrap_or_else(|| panic!("{what:?} isn't logged:\n{log}"));
+    assert!(line.trim_start().starts_with(level), "{line}");
+    line
+}
+
+/// A subnet as the log names it, by the appliance's own address in it.
+fn subnet(address: &str) -> String {
+    format!("{}/24", host(address, 0))
+}
+
+#[tokio::test]
+pub(super) async fn activate_logs_each_device_served_from_its_groups_subnet_and_its_new_address_says_why() {
+    let (engine, _mock, _, (lan, home)) = tablet_on_the_lan().await;
+
+    let (activated, log) = logged(engine.activate(root_on_the_web())).await;
+    activated.unwrap();
+    line(
+        &log,
+        "INFO",
+        &format!(
+            "device \"tablet\" ({TABLET}) is served from access group \"Home\"'s subnet {} now, after the LAN subnet {}: \
+             Activate",
+            subnet(&home),
+            subnet(&lan)
+        ),
+    );
+
+    let (renewed, log) = logged(engine.observed(tablet_at(&host(&home, 17)))).await;
+    renewed.unwrap();
+    line(
+        &log,
+        "INFO",
+        &format!(
+            "device \"tablet\" ({TABLET}) has a new address, {} in access group \"Home\"'s subnet {}, after {} in the LAN \
+             subnet {}: Activate",
+            host(&home, 17),
+            subnet(&home),
+            host(&lan, 23),
+            subnet(&lan)
+        ),
+    );
+}
+
+#[tokio::test]
+pub(super) async fn a_move_and_a_group_given_another_subnet_are_the_why_of_a_devices_new_address() {
+    let (engine, mock, tablet, (_, home)) = tablet_on_the_lan().await;
+    engine.activate(root_on_the_web()).await.unwrap();
+    engine.observed(tablet_at(&host(&home, 17))).await.unwrap();
+
+    let (moved, log) =
+        logged(engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web(), None)).await;
+    moved.unwrap();
+    let served = line(&log, "INFO", "is served from access group \"Visitors\"'s subnet");
+    assert!(served.ends_with("it moved from access group \"Home\" to access group \"Visitors\""), "{served}");
+    let visitors = mock.networks().unwrap().groups.iter().find(|g| g.id == "visitors").unwrap().address.clone();
+    let (renewed, log) = logged(engine.observed(tablet_at(&host(&visitors, 9)))).await;
+    renewed.unwrap();
+    let new = line(&log, "INFO", &format!("has a new address, {}", host(&visitors, 9)));
+    assert!(new.ends_with("it moved from access group \"Home\" to access group \"Visitors\""), "{new}");
+
+    let readdress = GroupSpecPatch { subnet: Some("10.20.30.0/24".into()), ..Default::default() };
+    let (readdressed, log) =
+        logged(engine.update_group(&GroupId::visitors(), &readdress, root_on_the_web(), None)).await;
+    readdressed.unwrap();
+    let served = line(&log, "INFO", "is served from access group \"Visitors\"'s subnet 10.20.30.0/24 now");
+    assert!(served.ends_with("access group \"Visitors\" was given another subnet"), "{served}");
+}
+
+#[tokio::test]
+pub(super) async fn a_device_that_did_not_follow_is_a_warning_past_its_leases_end_or_when_it_renews_its_old_address() {
+    let (engine, mock, _, (lan, home)) = tablet_on_the_lan().await;
+    engine.activate(root_on_the_web()).await.unwrap();
+
+    let (_, log) = logged(clock_at(&engine, &mock, "2030-01-07T12:02:30Z")).await;
+    line(
+        &log,
+        "WARN",
+        &format!(
+            "device \"tablet\" ({TABLET}) still holds {} past the end of its lease, so it didn't follow to {}",
+            host(&lan, 23),
+            subnet(&home)
+        ),
+    );
+    let (_, log) = logged(clock_at(&engine, &mock, "2030-01-07T12:03:00Z")).await;
+    assert!(!log.contains("didn't follow"), "warned once:\n{log}");
+
+    let (renewed, log) = logged(engine.observed(tablet_at(&host(&lan, 23)))).await;
+    renewed.unwrap();
+    line(
+        &log,
+        "WARN",
+        &format!(
+            "device \"tablet\" ({TABLET}) renewed {} in the LAN subnet {}, although it is served from {} now",
+            host(&lan, 23),
+            subnet(&lan),
+            subnet(&home)
+        ),
+    );
 }

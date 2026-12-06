@@ -129,6 +129,21 @@ impl Engine {
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
             }
+            // A device's new address, and why it changed when a hand-over said (#196), which any lease
+            // uses up; a renewal of an address it is no longer served from is a warning: it didn't follow.
+            let state = self.store().state()?;
+            let why = conn.why_moved.remove(&recorded.id);
+            match had.as_ref().and_then(|d| d.ip_address.as_deref()) {
+                Some(old) if old != lease.ip_address => {
+                    log::new_address(&state, &recorded, old, why.as_deref());
+                }
+                Some(_) => {
+                    if let Some(to) = derive::holds_old(&state, &recorded) {
+                        log::renewed_old(&state, &recorded, &to);
+                    }
+                }
+                None => {}
+            }
             // A new lease, not a renewal: a device that connected.
             if had.and_then(|d| d.ip_address).as_deref() != Some(lease.ip_address.as_str()) {
                 self.device_connected(&address, now)?;

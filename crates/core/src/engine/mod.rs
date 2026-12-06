@@ -61,6 +61,7 @@
 //! is told in the time zone in the store, saved with the admin password, and UTC until then.
 
 use std::{
+    collections::BTreeMap,
     net::IpAddr,
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -261,6 +262,13 @@ struct HalConnection {
     /// left open when the core stopped reverted before it is handed anything (see
     /// [`Engine::connected`]).
     connected_since_start: bool,
+    /// Where each device was served from at the last hand-over, and whether the appliance was
+    /// activated then: the next compares with it to log each device served from another subnet, and
+    /// why (#196).
+    placed: (BTreeMap<DeviceId, log::Placed>, bool),
+    /// Why each device is served from another subnet than its address is in, as the hand-over that
+    /// changed it logged: the line of its new address repeats it, once it has one. In memory only.
+    why_moved: BTreeMap<DeviceId, String>,
 }
 
 impl Engine {
@@ -284,6 +292,8 @@ impl Engine {
                 hal: None,
                 handed: None,
                 connected_since_start: false,
+                placed: (BTreeMap::new(), false),
+                why_moved: BTreeMap::new(),
             }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),
@@ -354,7 +364,8 @@ impl Engine {
         );
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings);
         let radius = derive::doing_radius(&state, &infrastructure);
-        Ok(Handing { desired, devices, wiring, radius })
+        let placed = (log::placed(&state, &devices), state.activated);
+        Ok(Handing { desired, devices, wiring, radius, placed })
     }
 
     /// Asks the HAL's clock for the time, when a HAL is connected, and tells it in the appliance's
@@ -515,6 +526,7 @@ impl Shown {
     /// it; and every link when any isn't as it was, as every anomaly.
     fn changes(&self, now: Shown) -> Vec<Changed> {
         log::wiring(self, &now);
+        log::overdue(self, &now);
         let mut changed = Vec::new();
         if self.devices.iter().any(|d| !now.devices.iter().any(|n| n.id == d.id)) {
             changed.push(Changed::Devices(now.devices));
@@ -557,6 +569,8 @@ struct Handing {
     devices: Vec<SeenDevice>,
     wiring: Wiring,
     radius: moves::DoingRadius,
+    /// Where each device is served from, as the log names it, and whether the appliance is activated.
+    placed: (BTreeMap<DeviceId, log::Placed>, bool),
 }
 
 /// Hands the HAL each area whose desired state differs from what it was last handed. Networks go
@@ -574,7 +588,7 @@ struct Handing {
 /// (The HAL's reading arrives on the observation stream, which the engine follows one observation
 /// at a time under the connection lock, so an alarm that goes off at once is handled after this.)
 async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), HalError> {
-    let Handing { desired, devices, wiring, radius: doing_radius } = handing;
+    let Handing { desired, devices, wiring, radius: doing_radius, placed } = handing;
     let Some(hal) = conn.hal.clone() else {
         return Ok(());
     };
@@ -604,6 +618,12 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing) -> Result<(), Hal
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
     }
+    // Compared only with a hand-over to this HAL: a first one is where everyone is served from.
+    if was.is_some() {
+        let whys = log::served((&conn.placed.0, conn.placed.1), (&placed.0, placed.1));
+        conn.why_moved.extend(whys);
+    }
+    conn.placed = placed;
     fn serving(desired: &Desired) -> moves::Serving<'_> {
         moves::Serving { networks: &desired.networks, dhcp: &desired.dhcp }
     }

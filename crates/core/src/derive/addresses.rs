@@ -101,6 +101,68 @@ pub fn next_due(state: &State, seen: &[SeenDevice], now: Option<&Zoned>) -> Opti
         .min()
 }
 
+/// Where a device is served from, by the access group whose subnet it is (`None` for the LAN subnet):
+/// what the log compares from one hand-over to the next, to say why a device's address is to change
+/// (#196).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    pub group: Option<GroupId>,
+    pub subnet: LanSubnet,
+}
+
+/// Where the appliance serves `seen` from now ([`served_from`]), with the group that is.
+pub fn served(state: &State, seen: &SeenDevice) -> Option<Served> {
+    let group = placed_in(state, seen);
+    match group_subnet(state, &group) {
+        Some(subnet) if state.activated => Some(Served { group: Some(group), subnet }),
+        _ => state.lan.map(|subnet| Served { group: None, subnet }),
+    }
+}
+
+/// Which of the appliance's subnets `address` is in, as the log names it: `the LAN subnet
+/// 192.168.7.0/24`, `access group "Home"'s subnet 192.168.42.0/24`, `the Infrastructure network
+/// 192.168.99.0/24`, or `none of the appliance's subnets`.
+pub fn subnet_words(state: &State, address: &str) -> String {
+    let Ok(address) = address.parse::<Ipv4Addr>() else {
+        return "none of the appliance's subnets".into();
+    };
+    if let Some(lan) = state.lan.filter(|lan| lan.contains(address)) {
+        return format!("the LAN subnet {lan}");
+    }
+    let group = state
+        .group_ids()
+        .into_iter()
+        .filter_map(|id| Some((group_subnet(state, &id)?, id)))
+        .find(|(subnet, _)| subnet.contains(address));
+    if let Some((subnet, id)) = group {
+        return format!("{}'s subnet {subnet}", group_words(state, &id));
+    }
+    match state.infrastructure_network.filter(|n| n.subnet.contains(address)) {
+        Some(network) => format!("the Infrastructure network {}", network.subnet),
+        None => "none of the appliance's subnets".into(),
+    }
+}
+
+/// Where a device is served from, as the log names it: `access group "Home"'s subnet
+/// 192.168.42.0/24`, or `the LAN subnet 192.168.7.0/24`.
+pub fn served_words(state: &State, served: &Served) -> String {
+    match &served.group {
+        Some(id) => format!("{}'s subnet {}", group_words(state, id), served.subnet),
+        None => format!("the LAN subnet {}", served.subnet),
+    }
+}
+
+/// An access group as the log names it: `access group "Home"`.
+pub fn group_words(state: &State, id: &GroupId) -> String {
+    let name = super::group(state, id, None).map_or_else(|| id.to_string(), |group| group.spec.name);
+    format!("access group {name:?}")
+}
+
+/// The subnet `seen` is served from, when its address is from another of the appliance's subnets:
+/// it holds an address it no longer has, until it asks again ([`moving`]).
+pub fn holds_old(state: &State, seen: &SeenDevice) -> Option<LanSubnet> {
+    pending(state, seen).map(|(to, _)| to)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

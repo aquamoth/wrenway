@@ -25,7 +25,10 @@ mod wans;
 mod wifi;
 
 pub use accounts::account;
-pub use addresses::{FOLLOW_GRACE, group_subnet, served_from, subnets};
+pub use addresses::{
+    FOLLOW_GRACE, Served, group_subnet, group_words, holds_old, served, served_from, served_words, subnet_words,
+    subnets,
+};
 pub use alarm::alarm;
 pub use confirm_window::confirm_window;
 pub use devices::{device, devices, spec as device_spec};
