@@ -67,6 +67,43 @@ impl Testbed {
         Ok(self.ask(from, "224.0.0.251:5353", name).await?.into_iter().map(|(address, _)| address).collect())
     }
 
+    /// Looks `name` up on `from` as a desktop Linux does: `getent`, through nss-mdns
+    /// (`mdns4_minimal` alone) and an avahi-daemon of the client's own, a full mDNS querier on port
+    /// 5353 that checks where an answer comes from (RFC 6762, 11). The address it gives, or why
+    /// there is none (avahi's log, when nothing came within 5 seconds). Each look-up starts a fresh
+    /// avahi-daemon, in a mount namespace of its own (its socket, and `nsswitch.conf`), so nothing
+    /// is cached and clients don't share it.
+    pub async fn resolve_as_a_desktop(&self, from: &Client, name: &str) -> Result<Vec<Ipv4Addr>, String> {
+        let client = &from.name;
+        let out = self
+            .run(&format!(
+                "d=$(mktemp -d)\n\
+                 printf '[server]\\nhost-name={client}\\nuse-ipv4=yes\\nuse-ipv6=no\\nallow-interfaces=eth0\\n\
+                   enable-dbus=no\\n[wide-area]\\nenable-wide-area=no\\n[publish]\\ndisable-publishing=yes\\n' \
+                   > $d/avahi-daemon.conf\n\
+                 echo 'hosts: mdns4_minimal' > $d/nsswitch.conf\n\
+                 mkdir -p /run/avahi-daemon\n\
+                 cat > $d/look-up <<'EOF'\n\
+                 mount -t tmpfs tmpfs /run/avahi-daemon\n\
+                 mount --bind $1/nsswitch.conf /etc/nsswitch.conf\n\
+                 avahi-daemon --no-drop-root --no-chroot --no-rlimits -f $1/avahi-daemon.conf > $1/avahi.log 2>&1 &\n\
+                 for i in $(seq 50); do grep -q 'Server startup complete' $1/avahi.log && break; sleep 0.1; done\n\
+                 timeout 5 getent ahostsv4 $2 > $1/found\n\
+                 kill $! 2> /dev/null; wait\n\
+                 EOF\n\
+                 nsenter --net=/run/netns/{client} unshare --mount sh $d/look-up $d {name}\n\
+                 if [ -s $d/found ]; then echo found; awk '{{print $1}}' $d/found | sort -u; \
+                 else echo none; cat $d/avahi.log; fi\n\
+                 rm -r $d\n"
+            ))
+            .await;
+        let mut lines = out.lines();
+        match lines.next() {
+            Some("found") => lines.map(|l| l.parse().map_err(|e| format!("{l}: {e}"))).collect(),
+            _ => Err(format!("{name} not found on {client}: {out}")),
+        }
+    }
+
     /// Sends a query for `name` from `from`'s `eth0` to `to`, and reads the first answer, from
     /// whichever address it comes.
     async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<(Ipv4Addr, u32)>, String> {
