@@ -34,6 +34,8 @@
 //! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
+//! - [`mdns`]: what the mDNS responder (`wrenway-mdns`) answers: `router.local` to each device from
+//!   the box's address in the device's own subnet.
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their
 //!   decisions: the request, the tools' arguments, the phases as the unit's status, the staging tree.
 //!
@@ -61,6 +63,7 @@
 //!   PID 1.
 //! - [`staging`]: copying the carried snapshot into the install's staging tree, as it is, links too.
 //! - The install program, `wrenway-install` (`src/bin/`): the install itself, in the image's unit.
+//! - The mDNS responder, `wrenway-mdns` (`src/bin/`): its socket, in the image's unit, unprivileged.
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
@@ -84,6 +87,7 @@ pub mod leases;
 pub mod link_speed;
 pub mod listening;
 pub mod live;
+pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod neighbours;
 pub mod observations;

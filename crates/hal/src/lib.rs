@@ -33,9 +33,9 @@
 //! - **A resolver** on the LAN address, and on the appliance's address in each group subnet,
 //!   forwards to the DNS servers the WAN lease names, and answers `router.home.arpa` with the
 //!   address it was asked at: the appliance's address in the asking device's own subnet.
-//! - **An mDNS responder** answers `router.local` on the LAN, with the appliance's addresses there
-//!   (the asking device picks the one in its own subnet), and on each group VLAN, with the
-//!   appliance's address in its group's subnet, and never on the WAN.
+//! - **An mDNS responder** answers `router.local` on the LAN and on each group VLAN, never on the
+//!   WAN: each device from the appliance's address in the device's own subnet, with that address
+//!   alone, since a device takes an mDNS answer only from an address in its own subnet.
 //! - **RADIUS reaches the appliance from the LAN untagged** (UDP 1812), where the switches and access
 //!   points are: the RADIUS server answers only the clients the RADIUS area names ([`Radius`]).
 //! - **On a group VLAN, DNS to the appliance lands on its address there**, whichever of its

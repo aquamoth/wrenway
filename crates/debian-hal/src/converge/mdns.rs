@@ -1,30 +1,30 @@
-//! The mDNS responder's converger: avahi-daemon's file and its unit.
+//! The mDNS responder's converger: its file and its unit (`wrenway-mdns.service`).
 //!
 //! - The file is written only when it differs, whole, in one rename.
-//! - avahi-daemon is started through PID 1 when it isn't running, and restarted when its file
-//!   changed (the LAN side's interfaces did). It runs in Debian's unit, not tied to the HAL, so a
+//! - The responder is started through PID 1 when it isn't running, and restarted when its file
+//!   changed (the LAN side's interfaces did). It runs in the image's unit, not tied to the HAL, so a
 //!   HAL restart doesn't stop it.
 //!
 //! Then its unit is read back: active, with the HAL's file.
 
 use crate::{
     readback::files::settings,
-    render::avahi::{CONFIG, UNIT},
+    render::mdns::{CONFIG, UNIT},
     tools,
 };
 
-/// What the converger does to avahi-daemon's file and unit.
+/// What the converger does to the responder's file and unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     /// Write the file.
     Write,
-    /// Start avahi-daemon, which isn't running.
+    /// Start the responder, which isn't running.
     Start,
-    /// Restart avahi-daemon, whose file changed.
+    /// Restart the responder, whose file changed.
     Restart,
 }
 
-/// The steps that bring avahi-daemon to `config`, given the file `on_disk` now and whether it is
+/// The steps that bring the responder to `config`, given the file `on_disk` now and whether it is
 /// `running`.
 pub fn plan(config: &str, on_disk: Option<&str>, running: bool) -> Vec<Step> {
     let same = on_disk.is_some_and(|text| settings(text) == settings(config));
@@ -36,18 +36,18 @@ pub fn plan(config: &str, on_disk: Option<&str>, running: bool) -> Vec<Step> {
     }
 }
 
-/// Converges avahi-daemon to `config`, then reads it back. Fails, saying how it still differs.
+/// Converges the responder to `config`, then reads it back. Fails, saying how it still differs.
 pub async fn converge(config: &str) -> Result<(), String> {
     let on_disk = on_disk()?;
     for step in plan(config, on_disk.as_deref(), state().await? == "active") {
         match step {
             Step::Write => write(config)?,
             Step::Start => {
-                tracing::info!("starting avahi-daemon");
+                tracing::info!("starting the mDNS responder");
                 tools::run("systemctl", &["start", UNIT]).await?;
             }
             Step::Restart => {
-                tracing::info!("restarting avahi-daemon: the LAN side's interfaces changed");
+                tracing::info!("restarting the mDNS responder: the LAN side's interfaces changed");
                 tools::run("systemctl", &["restart", UNIT]).await?;
             }
         }
@@ -60,7 +60,7 @@ pub async fn converge(config: &str) -> Result<(), String> {
     }
 }
 
-/// How avahi-daemon differs from `config` now: its unit, and its file. Nothing while systemd starts
+/// How the responder differs from `config` now: its unit, and its file. Nothing while systemd starts
 /// or stops it on its own (as after a crash), which the next readback looks at again.
 pub async fn drifted(config: &str) -> Result<Vec<String>, String> {
     let state = state().await?;
@@ -107,7 +107,7 @@ fn write(config: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::avahi::config;
+    use crate::render::mdns::config;
 
     #[test]
     fn its_first_file_is_written_and_it_is_started_and_a_new_set_of_interfaces_restarts_it() {
