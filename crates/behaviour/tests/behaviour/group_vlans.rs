@@ -12,7 +12,7 @@ use wrenway_behaviour::{Client, Core, Direction, INTERNET, Probe, Testbed};
 use wrenway_hal::{GroupRateLimit, Hal, HeardAddress, Networks, RateLimits};
 
 use crate::{
-    group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability},
+    group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability, router_local_as_a_desktop},
     networks::LAN,
 };
 
@@ -156,9 +156,11 @@ async fn a_device_on_a_groups_vlan_finds_the_appliance_at_its_address_on_that_vl
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
+    let as_a_desktop = router_local_as_a_desktop(&bed, &laptop, HOME).await;
 
     assert_eq!(at_the_lan, Ok(vec![HOME.parse().unwrap()]), "its DNS lands on the box's address on its VLAN");
     assert_eq!(over_mdns, Ok(vec![HOME.parse().unwrap()]), "router.local on its VLAN is the box there alone");
+    assert_eq!(as_a_desktop, Ok(vec![HOME.parse().unwrap()]), "and so it is to a desktop on the VLAN");
 }
 
 #[tokio::test]

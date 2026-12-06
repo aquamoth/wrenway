@@ -49,8 +49,8 @@ const RUST_IMAGE: &str =
 const PACKAGES: [&str; 2] = ["wrenway-core", "wrenway-debian-hal"];
 
 /// The programs the image ships, installed in /usr/libexec/wrenway/: the core, the HAL, and the
-/// HAL's install program.
-const PROGRAMS: [&str; 3] = ["wrenway-core", "wrenway-debian-hal", "wrenway-install"];
+/// HAL's install program and mDNS responder.
+const PROGRAMS: [&str; 4] = ["wrenway-core", "wrenway-debian-hal", "wrenway-install", "wrenway-mdns"];
 
 pub fn run(args: &[String]) -> ExitCode {
     let debug = match args {

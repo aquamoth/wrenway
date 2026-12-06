@@ -25,8 +25,8 @@
 //! [`bounce`] drops the served ports' links for a moment, once the LAN has moved, so that a device
 //! cabled to the box asks for an address in the new subnet.
 
-pub mod avahi;
 pub mod dnsmasq;
+pub mod mdns;
 pub mod networkd;
 pub mod nftables;
 pub mod radius;

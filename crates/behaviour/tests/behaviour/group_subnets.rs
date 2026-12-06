@@ -3,8 +3,8 @@
 //! before Activate, when the core names none, every device stays on the LAN subnet); a device moved
 //! to another group is served from its new group's subnet when it asks again; traffic between two
 //! groups' subnets is routed through the box and follows the groups' rules; and the resolver answers
-//! `router.home.arpa` with the box's address in the asking device's own subnet, as mDNS does
-//! `router.local` among the box's addresses.
+//! `router.home.arpa`, and mDNS `router.local`, with the box's address in the asking device's own
+//! subnet, from that address, so a device that checks where the answer comes from takes it.
 
 use std::{
     net::Ipv4Addr,
@@ -133,6 +133,23 @@ async fn traffic_between_two_groups_subnets_passes_the_box_and_follows_the_group
     assert_eq!(answered, [true, false, true, false], "Home reaches Visitors, and Visitors nobody");
 }
 
+/// `client` looks `router.local` up as a desktop Linux does ([`Testbed::resolve_as_a_desktop`]),
+/// again until it finds the box at `appliance` or 10 seconds have passed: what it found last.
+pub async fn router_local_as_a_desktop(
+    bed: &Testbed,
+    client: &Client,
+    appliance: &str,
+) -> Result<Vec<Ipv4Addr>, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = bed.resolve_as_a_desktop(client, "router.local").await;
+        if found == Ok(vec![appliance.parse().unwrap()]) || Instant::now() > deadline {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 #[tokio::test]
 async fn each_device_finds_the_appliance_at_its_address_in_the_devices_own_subnet() {
     let (bed, core, tablet, phone) = the_box().await;
@@ -144,17 +161,14 @@ async fn each_device_finds_the_appliance_at_its_address_in_the_devices_own_subne
     // Each asks the DNS server its lease named: the box in its own subnet.
     let tablet_finds = bed.look_up(&tablet, HOME, "router.home.arpa").await;
     let phone_finds = bed.look_up(&phone, LAN, "router.home.arpa").await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let over_mdns = loop {
-        let answer = bed.look_up_mdns(&tablet, "router.local").await;
-        if answer.as_ref().is_ok_and(|a| a.contains(&HOME.parse().unwrap())) || Instant::now() > deadline {
-            break answer;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
+    // And router.local over mDNS, as a desktop that takes an answer only from its own subnet.
+    let tablet_finds_local = router_local_as_a_desktop(&bed, &tablet, HOME).await;
+    let phone_finds_local = router_local_as_a_desktop(&bed, &phone, LAN).await;
+    let one_shot = bed.look_up_mdns(&tablet, "router.local").await;
 
     assert_eq!(tablet_finds, Ok(vec![HOME.parse().unwrap()]));
     assert_eq!(phone_finds, Ok(vec![LAN.parse().unwrap()]));
-    let over_mdns = over_mdns.expect("router.local answers over mDNS");
-    assert!(over_mdns.contains(&HOME.parse().unwrap()), "{over_mdns:?} names the box in the tablet's subnet");
+    assert_eq!(tablet_finds_local, Ok(vec![HOME.parse().unwrap()]), "the tablet, in Home's subnet");
+    assert_eq!(phone_finds_local, Ok(vec![LAN.parse().unwrap()]), "the phone, in the LAN subnet");
+    assert_eq!(one_shot, Ok(vec![HOME.parse().unwrap()]), "a one-shot query, answered with its own subnet's too");
 }

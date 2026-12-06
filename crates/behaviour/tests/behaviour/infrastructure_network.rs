@@ -3,12 +3,17 @@
 //! the trunks like a group VLAN. A switch whose management address is on that VLAN gets its address
 //! in the Infrastructure subnet by DHCP, reaches the box's DNS and RADIUS and the internet, but no
 //! household device; only a group with management access reaches it. Before Activate the group VLANs
-//! aren't handed, so a trunk carries the Infrastructure VLAN alone.
+//! aren't handed, so a trunk carries the Infrastructure VLAN alone, and a device on the LAN and a
+//! switch on the Infrastructure VLAN each find `router.local` at the box's address in their own
+//! subnet.
 
 use wrenway_behaviour::{Client, Core, INTERNET, Probe, RadiusAnswer, Testbed};
 use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Radius, RadiusDevice};
 
-use crate::group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability};
+use crate::{
+    group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability, router_local_as_a_desktop},
+    networks::LAN,
+};
 
 /// The box's address in the Infrastructure network's subnet, `192.168.61.0/24`, and its VLAN.
 const INFRASTRUCTURE: &str = "192.168.61.1";
@@ -23,6 +28,8 @@ const VISITORS_VLAN: u16 = 20;
 const SWITCH: &str = "02:00:00:00:00:21";
 const TABLET: &str = "02:00:00:00:00:01";
 const PHONE: &str = "02:00:00:00:00:02";
+/// A laptop on the LAN untagged that the DHCP area names in no group, so it is on the LAN subnet.
+const LAPTOP: &str = "02:00:00:00:00:03";
 
 const SECRET: &str = "an3xamplesecret4radius";
 
@@ -137,4 +144,23 @@ async fn before_activate_a_trunk_carries_the_infrastructure_vlan_alone() {
 
     assert!(in_subnet_of(&managements, INFRASTRUCTURE), "{managements}");
     assert_eq!(bed.ask_for_address(&laptop).await, None, "no group VLAN is carried before Activate");
+}
+
+#[tokio::test]
+async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_vlan_each_find_router_local_in_their_own_subnet()
+ {
+    let (bed, _core) = the_box(false).await;
+    let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
+    let management = bed.plug_dhcp_client_on_vlan(&switch, "management", SWITCH, INFRASTRUCTURE_VLAN).await;
+    let laptop = bed.plug_dhcp_client(3, "laptop", LAPTOP).await;
+    let (managements, laptops) = (address_of(&bed, &management).await, address_of(&bed, &laptop).await);
+    assert!(in_subnet_of(&managements, INFRASTRUCTURE) && in_subnet_of(&laptops, LAN), "{managements} and {laptops}");
+
+    // The bridge holds the LAN subnet, every group subnet and the Infrastructure network's: each
+    // device takes an answer only from the box's address in its own.
+    let laptop_finds = router_local_as_a_desktop(&bed, &laptop, LAN).await;
+    let switch_finds = router_local_as_a_desktop(&bed, &management, INFRASTRUCTURE).await;
+
+    assert_eq!(laptop_finds, Ok(vec![LAN.parse().unwrap()]), "the laptop, in the LAN subnet");
+    assert_eq!(switch_finds, Ok(vec![INFRASTRUCTURE.parse().unwrap()]), "the switch, on the Infrastructure VLAN");
 }

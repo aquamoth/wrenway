@@ -17,6 +17,9 @@ use crate::podman::exec;
 /// Where the HAL's program goes in the box, as the image installs it, which its unit starts.
 pub(super) const HAL_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-debian-hal";
 
+/// Where its mDNS responder goes, as the image installs it, which the responder's unit starts.
+pub(super) const MDNS_PROGRAM: &str = "/usr/libexec/wrenway/wrenway-mdns";
+
 /// The box's init, which the container runs: systemd, as on the appliance.
 pub(super) const INIT: &str = "/sbin/init";
 

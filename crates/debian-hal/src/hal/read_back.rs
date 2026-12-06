@@ -117,11 +117,11 @@ async fn drifted(target: &Target<'_>, areas: &mut Areas, ports: &[Port]) -> Resu
             converge::firewall_drifted(firewall, &areas.converged, &held).await?.unwrap_or_default()
         }
         Target::Shaping(shaping) => in_area(Area::RateLimits, converge::tc::drifted(shaping).await?),
-        Target::Resolver(unbound, avahi) => {
+        Target::Resolver(unbound, mdns) => {
             restarted(&mut areas.invocations, render::unbound::UNIT).await;
-            restarted(&mut areas.invocations, render::avahi::UNIT).await;
+            restarted(&mut areas.invocations, render::mdns::UNIT).await;
             let mut differences = converge::unbound::drifted(unbound).await?;
-            differences.extend(converge::avahi::drifted(avahi).await?);
+            differences.extend(converge::mdns::drifted(mdns).await?);
             in_area(Area::Standing, differences)
         }
         Target::Radius(radius) => {
