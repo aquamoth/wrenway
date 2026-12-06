@@ -32,6 +32,10 @@ pub enum AnomalyKind {
     /// port, or on the access point. A fault: it clears once the port is down, or the access point no
     /// longer lists it among its Wi-Fi clients.
     BlackHoleLink,
+    /// The box drops what comes in tagged on one of its ports, since the port doesn't carry the
+    /// VLAN (#192): on the switch or access point that sends it, or that the device sending it is
+    /// behind; else on the box's port. A fault: it clears once the HAL no longer hears it.
+    DroppedVlan,
 }
 
 impl AnomalyKind {
@@ -43,6 +47,7 @@ impl AnomalyKind {
             AnomalyKind::SlowCable => "slow_cable",
             AnomalyKind::VlanSettings => "vlan_settings",
             AnomalyKind::BlackHoleLink => "black_hole_link",
+            AnomalyKind::DroppedVlan => "dropped_vlan",
         }
     }
 
@@ -52,7 +57,10 @@ impl AnomalyKind {
         match self {
             AnomalyKind::NoGroupVlan => Some("Keep apart by address only"),
             AnomalyKind::SharedPort => Some("Leave them on one port"),
-            AnomalyKind::SlowCable | AnomalyKind::VlanSettings | AnomalyKind::BlackHoleLink => None,
+            AnomalyKind::SlowCable
+            | AnomalyKind::VlanSettings
+            | AnomalyKind::BlackHoleLink
+            | AnomalyKind::DroppedVlan => None,
         }
     }
 }

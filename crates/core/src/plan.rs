@@ -26,7 +26,8 @@
 //! trusted (#158), gets every step but its ports by role ([`Plan::unwired`]), which it sets by rule.
 //!
 //! **Anomalies**: where the network doesn't carry out the plan, on a reported item or one of its
-//! ports, or on a port of the box a slow cable leaves, one of each kind (`KINDS`) per item or port it
+//! ports, or on a port of the box a slow cable leaves (tagged frames the box drops are also on an item
+//! nobody trusted yet, or an inferred switch, #192), one of each kind (`KINDS`) per item or port it
 //! is on (a cable's is on its port nearer the box). Its identity is its kind and what it is on
 //! ([`AnomalyKey`]). A limitation the owner may live with ([`AnomalyKind::keep`]) can be accepted,
 //! and one accepted stays closed, whenever it comes back; a fault can't be, and clears itself once
@@ -136,6 +137,7 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
     (AnomalyKind::SlowCable, slow_cable),
     (AnomalyKind::VlanSettings, vlan_settings),
     (AnomalyKind::BlackHoleLink, black_hole_link),
+    (AnomalyKind::DroppedVlan, dropped_vlan),
 ];
 
 /// The plan the facts say.
@@ -443,6 +445,54 @@ fn black_hole_link(facts: &Facts) -> Vec<Found> {
         .collect()
 }
 
+/// What the box drops on its ports, since a port doesn't carry the VLAN it came in tagged with (#192):
+/// one anomaly per item or box port it is placed on ([`Wiring::dropped`]), naming every such VLAN,
+/// trusted or not, since an item nobody trusted yet is cut off this way when its management was
+/// moved to the Infrastructure network's VLAN first. The fix: trust it, when it is one nobody
+/// trusted yet and every VLAN is one a trunk carries; else set up what sends them as its steps say.
+fn dropped_vlan(facts: &Facts) -> Vec<Found> {
+    let mut on: BTreeMap<&ItemPort, Vec<&crate::wiring::Dropped>> = BTreeMap::new();
+    for dropped in &facts.wiring.dropped {
+        on.entry(&dropped.on).or_default().push(dropped);
+    }
+    on.into_iter()
+        .map(|(on, dropped)| {
+            let vlans: Vec<u16> = dropped.iter().map(|d| d.vlan).collect::<BTreeSet<_>>().into_iter().collect();
+            let ports: BTreeSet<u32> = dropped.iter().map(|d| d.port).collect();
+            let from: BTreeSet<&str> = dropped.iter().map(|d| d.hardware_address.as_str()).collect();
+            let ports: Vec<String> = ports.iter().map(u32::to_string).collect();
+            let ports = match ports.as_slice() {
+                [port] => format!("port {port}"),
+                [rest @ .., last] => format!("ports {} and {last}", rest.join(", ")),
+                [] => String::new(),
+            };
+            let tagged = vlans_said(&vlans, "", "").trim_end().to_string();
+            let it = if vlans.len() == 1 { "it" } else { "them" };
+            let from = from.into_iter().collect::<Vec<_>>().join(", ");
+            let untrusted = dropped.iter().any(|d| d.untrusted);
+            let inferred = facts.wiring.inferred.iter().any(|i| i.id == on.item);
+            let carried = vlans.iter().all(|vlan| facts.vlans.contains(vlan));
+            let (why, fix) = if on.item == crate::wiring::appliance() {
+                (
+                    format!("The router drops what comes in on this port tagged with {tagged} (from {from}): the port doesn't carry {it}."),
+                    "Have what is on this port send the LAN untagged, or find the switch or access point there and trust it.".to_string(),
+                )
+            } else {
+                let why = format!(
+                    "The router drops what comes from it tagged with {tagged} (from {from}): the router's {ports} doesn't carry {it}."
+                );
+                let fix = match (untrusted, inferred, carried) {
+                    (true, _, true) => format!("Trust it: the router's {ports} then carries {tagged} tagged."),
+                    (_, true, _) => "Have the switch send the LAN untagged towards the router.".to_string(),
+                    _ => "Set its port to the router as its steps say: the LAN untagged, and tagged only the VLANs they list.".to_string(),
+                };
+                (why, fix)
+            };
+            Found { on: on.clone(), why, fix: Some(fix) }
+        })
+        .collect()
+}
+
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -541,6 +591,7 @@ mod tests {
             ]),
             trunks: vec![3],
             cut_off: crate::wiring::CutOff::default(),
+            dropped: Vec::new(),
         }
     }
 
@@ -1132,5 +1183,75 @@ mod tests {
         assert_eq!(found.key.on, at(&attic(), None));
         assert_eq!(found.why, "An access point in the Black hole is still on this access point's Wi-Fi.");
         assert_eq!(found.fix.as_deref(), Some("Block it from this access point's Wi-Fi."));
+    }
+
+    // ---- tagged frames the router drops (#192) ----
+
+    fn dropped(on: ItemPort, untrusted: bool, port: u32, vlan: u16, from: &str) -> crate::wiring::Dropped {
+        crate::wiring::Dropped { on, untrusted, port, vlan, hardware_address: from.into() }
+    }
+
+    fn dropping(dropped: Vec<crate::wiring::Dropped>) -> Vec<Anomaly> {
+        let wiring = Wiring { dropped, ..household() };
+        let plan = planned(&wiring, &none_asked(), &[]);
+        plan.anomalies.into_iter().filter(|a| a.key.kind == AnomalyKind::DroppedVlan).collect()
+    }
+
+    #[test]
+    fn a_switch_nobody_trusted_yet_sending_a_vlan_a_trunk_carries_is_to_be_trusted() {
+        let switch = InfrastructureId("5".into());
+
+        let found = dropping(vec![dropped(at(&switch, None), true, 2, 99, "02:00:00:00:00:31")]);
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key.id(), "dropped_vlan:5");
+        assert_eq!(
+            found[0].why,
+            "The router drops what comes from it tagged with VLAN 99 (from 02:00:00:00:00:31): the router's port 2 doesn't carry it."
+        );
+        assert_eq!(found[0].fix.as_deref(), Some("Trust it: the router's port 2 then carries VLAN 99 tagged."));
+        assert_eq!(AnomalyKind::DroppedVlan.keep(), None, "a fault");
+    }
+
+    #[test]
+    fn several_vlans_from_one_item_are_one_anomaly_and_one_no_trunk_carries_is_to_be_set_up_as_the_steps_say() {
+        let found = dropping(vec![
+            dropped(at(&hall(), None), false, 3, 123, "02:00:00:00:00:41"),
+            dropped(at(&hall(), None), false, 3, 99, "02:00:00:00:00:41"),
+        ]);
+
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].key.id(), "dropped_vlan:1");
+        assert_eq!(
+            found[0].why,
+            "The router drops what comes from it tagged with VLANs 99 and 123 (from 02:00:00:00:00:41): the router's port 3 doesn't carry them."
+        );
+        assert_eq!(
+            found[0].fix.as_deref(),
+            Some("Set its port to the router as its steps say: the LAN untagged, and tagged only the VLANs they list.")
+        );
+    }
+
+    #[test]
+    fn behind_an_inferred_switch_or_on_a_bare_port_it_is_on_the_switch_or_the_routers_port() {
+        let found = dropping(vec![
+            dropped(at(&inferred_id(&appliance(), 4), None), false, 4, 10, "02:00:00:00:00:51"),
+            dropped(at(&appliance(), Some(2)), false, 2, 10, "02:00:00:00:00:52"),
+        ]);
+
+        let fixes: Vec<(String, Option<String>)> = found.into_iter().map(|a| (a.key.id(), a.fix)).collect();
+        assert_eq!(
+            fixes,
+            [
+                (
+                    "dropped_vlan:appliance:2".into(),
+                    Some("Have what is on this port send the LAN untagged, or find the switch or access point there and trust it.".into())
+                ),
+                (
+                    format!("dropped_vlan:{}", inferred_id(&appliance(), 4)),
+                    Some("Have the switch send the LAN untagged towards the router.".into())
+                ),
+            ]
+        );
     }
 }

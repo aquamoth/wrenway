@@ -2440,7 +2440,8 @@
           "shared_port",
           "slow_cable",
           "vlan_settings",
-          "black_hole_link"
+          "black_hole_link",
+          "dropped_vlan"
         ]
       },
       "AnomalyList": {

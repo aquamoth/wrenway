@@ -93,3 +93,51 @@ pub(super) async fn a_device_coming_online_on_the_routers_own_port_shows_nothing
 
     assert_eq!(open(&engine), Vec::<String>::new());
 }
+
+/// The HAL reports the box drops what comes in tagged with each VLAN on each port, from each sender.
+fn dropping(dropped: &[(u32, u16, &str)]) -> Observation {
+    Observation::dropped_vlans(wrenway_hal::DroppedVlans {
+        dropped: dropped
+            .iter()
+            .map(|(port, vlan, from)| wrenway_hal::DroppedVlan {
+                port: *port,
+                vlan: *vlan,
+                hardware_address: (*from).into(),
+            })
+            .collect(),
+    })
+}
+
+#[tokio::test]
+pub(super) async fn a_switch_whose_tagged_frames_the_router_drops_has_a_fault_until_the_hal_hears_them_no_more() {
+    let (engine, _, switch) = with_a_switch().await;
+    let mut live = engine.subscribe();
+    let id = format!("dropped_vlan:{}", switch.id);
+
+    engine.observed(dropping(&[(3, 99, "02:00:00:00:00:15")])).await.unwrap();
+
+    assert_eq!(open(&engine), std::slice::from_ref(&id), "on the switch nobody trusted yet, on its sheet");
+    let anomaly = engine.anomalies().unwrap().into_iter().find(|a| a.id == id).unwrap();
+    assert_eq!(
+        anomaly.status.why,
+        "The router drops what comes from it tagged with VLAN 99 (from 02:00:00:00:00:15): the router's port 3 doesn't carry it."
+    );
+    assert!(anomaly.status.fix.is_some(), "it says what fixes it");
+    assert_eq!(anomaly.status.keep, None, "a fault");
+    assert_eq!(heard_anomalies(&mut live), [[id.clone()]]);
+
+    engine.observed(dropping(&[])).await.unwrap();
+
+    assert_eq!(open(&engine), Vec::<String>::new());
+    assert_eq!(heard_anomalies(&mut live), [Vec::<String>::new()]);
+}
+
+#[tokio::test]
+pub(super) async fn a_device_alone_on_a_port_whose_tagged_frames_the_router_drops_has_it_on_the_routers_port() {
+    let (engine, _, _) = a_tablet_behind_a_reported_switch().await;
+    engine.observed(super::wiring::heard(&[(TABLET, 4)])).await.unwrap();
+
+    engine.observed(dropping(&[(4, 10, TABLET)])).await.unwrap();
+
+    assert!(open(&engine).contains(&"dropped_vlan:appliance:4".to_string()), "{:?}", open(&engine));
+}
