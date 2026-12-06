@@ -31,7 +31,7 @@ use crate::{
 /// one device the recovery admits (`admitted`), and any device the core hasn't heard of yet.
 ///
 /// **Leases are short**, so an address follows a move by itself: 2 minutes on the LAN subnet
-/// ([`moves::LAN_LEASE_SECONDS`]) and 10 on a group subnet ([`moves::GROUP_LEASE_SECONDS`]), before
+/// ([`moves::LAN_LEASE_SECONDS`]) and 4 on a group subnet ([`moves::GROUP_LEASE_SECONDS`]), before
 /// Activate and after alike.
 pub fn dhcp(
     state: &State,
@@ -225,13 +225,13 @@ mod tests {
     }
 
     #[test]
-    fn leases_last_two_minutes_on_the_lan_subnet_and_ten_on_a_group_subnet_before_activate_and_after() {
+    fn leases_last_two_minutes_on_the_lan_subnet_and_four_on_a_group_subnet_before_activate_and_after() {
         for activated in [false, true] {
             let (state, seen) = with_group_subnets(activated);
 
             let area = dhcp(&state, &ports(&[]), &seen, &[], None);
 
-            assert_eq!((area.lan_lease_seconds, area.group_lease_seconds), (Some(120), Some(600)), "{activated}");
+            assert_eq!((area.lan_lease_seconds, area.group_lease_seconds), (Some(120), Some(240)), "{activated}");
         }
     }
 

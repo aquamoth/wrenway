@@ -1,9 +1,11 @@
 //! Moves: a device moved to another access group gets an address in its new group's subnet by
-//! itself. Behind a switch, the DHCP server refuses to renew its old group's address, so it asks
-//! again at its next renewal and its link never goes down; alone on a port, the core has the HAL
-//! drop that port's link for a moment, and it asks again at once, while a port with others behind
-//! it stays up. Whatever the address, the new group's rules apply at once, by the device's hardware
-//! address. The leases last as long as the DHCP area says.
+//! itself. Behind a switch, the DHCP server refuses to renew its old group's address, naming the
+//! server the lease came from, so it asks again when it renews or rebinds and its link never goes
+//! down: within 5 minutes with systemd-networkd's client too, which hears a refusal only when it
+//! rebinds. Alone on a port, the core has the HAL drop that port's link for a moment, and it asks
+//! again at once, while a port with others behind it stays up. Whatever the address, the new
+//! group's rules apply at once, by the device's hardware address. The leases last as long as the
+//! DHCP area says.
 
 use std::{
     net::Ipv4Addr,
@@ -24,10 +26,14 @@ const VISITORS: &str = "192.168.43.1";
 const TABLET: &str = "02:00:00:00:00:01";
 const LAPTOP: &str = "02:00:00:00:00:02";
 const PRINTER: &str = "02:00:00:00:00:03";
+const PHONE: &str = "02:00:00:00:00:04";
 
 /// How long a lease lasts on a group subnet, and on the LAN subnet, as the core hands them.
-const GROUP_LEASE: u32 = 600;
+const GROUP_LEASE: u32 = 240;
 const LAN_LEASE: u32 = 120;
+
+/// How soon a device behind a switch has its new group's address after a move, at the latest.
+const FOLLOWS_WITHIN: Duration = Duration::from_secs(5 * 60);
 
 /// The LAN subnet, and Home's and Visitors' subnets with their VLANs, with the WAN on port 1 and no
 /// trunk.
@@ -134,15 +140,56 @@ async fn a_laptop_moved_behind_a_plain_switch_gets_its_new_groups_address_at_its
     bed.keep_lease(&laptop).await;
     let (before, lasts) =
         lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("a lease in Home's subnet");
+    bed.record_dhcp_answers_from(3).await;
 
     move_to_visitors(&core, &[], LAPTOP, &[]).await;
     bed.renew(&laptop).await;
+    // busybox heeds only a refusal that names the server its lease came from. (One it ignored would
+    // still see it follow here, once its rebinding ran out: `renew` leaves its lease 30 s.)
     let after = lease_in(&bed, &laptop, VISITORS, Duration::from_secs(20)).await;
+    let refusals = bed.dhcp_refusals_from(3).await;
 
     assert_eq!(lasts, GROUP_LEASE, "a lease on a group subnet lasts as long as the DHCP area says");
     let (after, _) = after.unwrap_or_else(|| panic!("the laptop never left {before} for Visitors' subnet"));
     assert!(in_subnet_of(&after, VISITORS), "{after}");
     assert_eq!(bed.link_drops(&laptop).await, 0, "its link never went down");
+    assert!(!refusals.is_empty(), "its renewal was refused");
+    assert!(
+        refusals.iter().all(|r| r.server.as_deref() == Some(HOME)),
+        "each refusal names Home's server: {refusals:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_device_with_networkds_client_moved_behind_a_plain_switch_heeds_the_refusal_and_follows_within_5_minutes() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let phone = bed.plug_dhcp_client_into(&switch, "phone", PHONE).await;
+    let core = the_box(&bed, &[PHONE]).await;
+    bed.keep_lease_with_networkd(&phone).await;
+    let before = address_in(&bed, &phone, HOME, Duration::from_secs(15)).await.expect("an address in Home's subnet");
+    // Moved as its lease begins, so it waits the longest for its next renewal: the honest worst case.
+    let leased = Instant::now();
+    bed.record_dhcp_answers_from(3).await;
+
+    move_to_visitors(&core, &[], PHONE, &[]).await;
+    let moved = Instant::now();
+    let after = address_in(&bed, &phone, VISITORS, FOLLOWS_WITHIN).await;
+    let (took, held) = (moved.elapsed(), leased.elapsed());
+    let refusals = bed.dhcp_refusals_from(3).await;
+
+    let after = after.unwrap_or_else(|| panic!("the phone kept {before} for {took:?} after it moved to Visitors"));
+    assert!(in_subnet_of(&after, VISITORS), "{after}");
+    assert!(took <= FOLLOWS_WITHIN, "{took:?}");
+    // It renews at half the lease, where no broadcast reaches it, and rebinds at seven eighths,
+    // where it hears the refusal; at the lease's end it would have asked again by itself.
+    let lease_ends = Duration::from_secs(GROUP_LEASE.into());
+    assert!(held < lease_ends - Duration::from_secs(15), "it heeded a refusal, {held:?} into its lease");
+    assert!(!refusals.is_empty(), "its old address was refused");
+    assert!(
+        refusals.iter().all(|r| r.server.as_deref() == Some(HOME)),
+        "each refusal names Home's server: {refusals:?}"
+    );
 }
 
 #[tokio::test]

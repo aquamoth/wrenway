@@ -120,6 +120,38 @@ impl Testbed {
         .await;
     }
 
+    /// `client` asks for an address by DHCP and keeps it with systemd-networkd's DHCP client, as a
+    /// Linux computer does (trixie's networkd): a networkd of its own in `client`'s namespace, which
+    /// sees only its own file, managing `eth0` with DHCPv4 alone, and never reaches the system bus,
+    /// where the box's networkd is. It renews halfway through its lease on a socket bound to its own
+    /// address, which no broadcast reaches, rebinds at seven eighths on a raw one, and heeds a
+    /// refusal only from the server its lease came from. [`Testbed::address`] is its address now.
+    pub async fn keep_lease_with_networkd(&self, client: &Client) {
+        let name = &client.name;
+        let files = format!("{TESTBED}/networkd-{name}");
+        let caps = "+net_admin,+net_raw,+net_bind_service";
+        self.run(&format!(
+            "set -e\n\
+             mkdir -p {files} /run/systemd/netif /run/systemd/network /run/dbus\n\
+             printf '[Match]\\nName=eth0\\n[Network]\\nDHCP=ipv4\\nLinkLocalAddressing=no\\nIPv6AcceptRA=no\\n\
+               [DHCPv4]\\nHostname={name}\\n' > {files}/50-eth0.network\n\
+             cat > {files}.sh <<'EOF'\n\
+             set -e\n\
+             for d in /run/systemd/netif /etc/systemd/network /usr/lib/systemd/network /run/dbus; do\n\
+               mount -t tmpfs -o mode=0755 tmpfs $d\n\
+             done\n\
+             chown systemd-network:systemd-network /run/systemd/netif\n\
+             mount --bind {files} /run/systemd/network\n\
+             exec nsenter --net=/run/netns/{name} setpriv --reuid=systemd-network --regid=systemd-network \
+               --init-groups --inh-caps={caps} --ambient-caps={caps} \
+               env SYSTEMD_LOG_LEVEL=debug /usr/lib/systemd/systemd-networkd\n\
+             EOF\n\
+             systemd-run --quiet --unit=wrenway-testbed-networkd-{name} \
+               unshare --mount --propagation private sh {files}.sh\n"
+        ))
+        .await;
+    }
+
     /// The lease `client` holds now, as it keeps it ([`Testbed::keep_lease`]): its address, and how
     /// many seconds the lease lasts.
     pub async fn lease(&self, client: &Client) -> Option<(String, u32)> {
@@ -386,6 +418,19 @@ impl Testbed {
         .await
     }
 
+    /// The refusals (DHCPNAKs) among the DHCP answers the box sent out of `port` since
+    /// [`Self::record_dhcp_answers_from`] started, in order: for each, the address it came from and
+    /// the server it names.
+    pub async fn dhcp_refusals_from(&self, port: u32) -> Vec<Refusal> {
+        let printed = self
+            .run(&format!(
+                "systemctl stop wrenway-answers-{port}\n\
+                 tcpdump -n -v -r {TESTBED}/answers-{port}.pcap 2>/dev/null\n"
+            ))
+            .await;
+        refusals(&printed)
+    }
+
     /// Pulls `port`'s NIC out of the box, as a USB NIC unplugged: its interface, `wpN`, is gone, and
     /// the far end of its cable with it. Whatever the cable led to keeps its place.
     pub async fn unplug_nic(&self, port: u32) {
@@ -448,6 +493,41 @@ pub struct Switch {
     port: u32,
 }
 
+/// A DHCP server's refusal (a DHCPNAK), as a device behind the box's port saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The address it came from.
+    pub source: String,
+    /// The server it names: its server identifier (option 54), if it has one.
+    pub server: Option<String>,
+}
+
+/// The refusals in DHCP answers as `tcpdump -n -v` prints them: a packet's first line starts at
+/// the line's start, the rest are indented.
+fn refusals(printed: &str) -> Vec<Refusal> {
+    let mut packets: Vec<Vec<&str>> = Vec::new();
+    for line in printed.lines() {
+        match (line.starts_with(char::is_whitespace), packets.last_mut()) {
+            (true, Some(packet)) => packet.push(line.trim()),
+            _ => packets.push(vec![line.trim()]),
+        }
+    }
+    packets
+        .iter()
+        .filter(|packet| packet.iter().any(|line| line.starts_with("DHCP-Message (53)") && line.ends_with(": NACK")))
+        .filter_map(|packet| {
+            // `192.0.2.1.67 > 255.255.255.255.68: BOOTP/DHCP, Reply, …`
+            let from = packet.iter().find_map(|line| line.split_once(" > ").map(|(from, _)| from))?;
+            let source = from.rsplit_once('.').map_or(from, |(address, _port)| address).to_string();
+            let server = packet
+                .iter()
+                .find_map(|line| line.strip_prefix("Server-ID (54), length 4: "))
+                .map(|server| server.trim().to_string());
+            Some(Refusal { source, server })
+        })
+        .collect()
+}
+
 /// Shell lines that start a unit of its own following `interface` in the namespace `namespace`,
 /// adding a line to `file` each time its link goes down.
 fn watch_link(namespace: &str, interface: &str, file: &str) -> String {
@@ -477,4 +557,39 @@ pub(super) fn until_forwarding(namespace: Option<&str>, interface: &str) -> Stri
            case \"$l\" in *'state forwarding'*|'') break ;; esac; \
            sleep 0.02; done\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_is_read_with_its_source_and_server_and_every_other_answer_left_out() {
+        let printed = "\
+11:32:10.208153 IP (tos 0xc0, ttl 64, id 26862, offset 0, flags [none], proto UDP (17), length 328)
+    192.0.2.1.67 > 255.255.255.255.68: BOOTP/DHCP, Reply, length 300, xid 0x4b25f1, secs 63, Flags [Broadcast]
+\t  Client-Ethernet-Address 02:00:00:00:00:02
+\t  Vendor-rfc1048 Extensions
+\t    Magic Cookie 0x63825363
+\t    DHCP-Message (53), length 1: NACK
+\t    Server-ID (54), length 4: 198.51.100.1
+\t    MSG (56), length 21: \"address not available\"
+11:32:58.403706 IP (tos 0xc0, ttl 64, id 51098, offset 0, flags [none], proto UDP (17), length 334)
+    203.0.113.1.67 > 203.0.113.162.68: BOOTP/DHCP, Reply, length 306, xid 0x77840d0e, secs 1, Flags [none]
+\t    DHCP-Message (53), length 1: ACK
+\t    Server-ID (54), length 4: 203.0.113.1
+11:33:01.000000 IP (tos 0xc0, ttl 64, id 1, offset 0, flags [none], proto UDP (17), length 300)
+    192.0.2.1.67 > 255.255.255.255.68: BOOTP/DHCP, Reply, length 280, xid 0x1, Flags [Broadcast]
+\t    DHCP-Message (53), length 1: NACK
+";
+
+        assert_eq!(
+            refusals(printed),
+            [
+                Refusal { source: "192.0.2.1".into(), server: Some("198.51.100.1".into()) },
+                Refusal { source: "192.0.2.1".into(), server: None },
+            ]
+        );
+        assert_eq!(refusals(""), []);
+    }
 }
