@@ -1,8 +1,10 @@
 // One device in a bottom sheet, grown from the device page of prototype/daily-phone-ui (variant A):
 // its head (icon, and name as an inline field), its own pause button, the access group it is in, as
 // one choice per group, which moves it at once (promoting it, out of Untrusted), a word on what that
-// group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), and
-// what the appliance knows about it. Each part is a component of its own, in the order the sheet
+// group means for it where that matters, an anomaly on its own cable (a slow one, which clears once fixed), a
+// warning when it didn't take its new address after a move (#197, ./moving.ts), and what the appliance
+// knows about it, where "Right now" says it is moving to its group while it is, and its address is
+// marked old. Each part is a component of its own, in the order the sheet
 // shows them; a control for the device goes in under the head. In its action bar, Forget this device,
 // which asks in a confirmation dialog before it forgets the device (#163, #178, ./ForgetDialog.tsx):
 // the sheet goes, and so does the device, from every list; History's Roll back brings it back. On the
@@ -29,6 +31,8 @@ import { GroupChooser } from './GroupChooser'
 import { ForgetDialog } from './ForgetDialog'
 import { forgetRuledOut } from './lockout'
 import { dbmText } from './signal'
+import { movingLine, overdueWarning } from './moving'
+import { useGroup } from '../groups/live'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
 import type { Follow } from '../infrastructure/follow'
 import { FollowLink } from '../infrastructure/FollowLink'
@@ -61,6 +65,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <GroupChooser device={device} />
       <DeviceNotice group={device.spec.group} />
       <DeviceAnomalies device={device} />
+      <DeviceOverdue device={device} />
       <DeviceDetails device={device} follow={follow} />
       <ForgetDialog kind="device" id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
@@ -89,12 +94,14 @@ function DeviceNotice({ group }: { group: string }) {
 function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) {
   const infrastructure = useLive('infrastructure')
   const signal = device.status.signal_dbm
+  const { moving, ip_address } = device.status
+  const group = useGroup(device.spec.group)?.spec.name ?? device.spec.group
   const rows: [string, ReactNode][] = [
-    ['Right now', device.status.online ? 'Online' : 'Offline'],
+    ['Right now', moving ? movingLine(moving, group) : device.status.online ? 'Online' : 'Offline'],
     ['Connected to', attachment(device, infrastructure ?? [], follow)],
     ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
-    ['Address', device.status.ip_address ?? '—'],
+    ['Address', ip_address ? (moving ? `${ip_address} (old)` : ip_address) : '—'],
     ['Hardware address', device.status.hardware_addresses.join(', ')],
   ]
   return (
@@ -108,6 +115,19 @@ function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) 
         ))}
       </div>
     </Section>
+  )
+}
+
+/** The warning once the device is past the time it had to take its new address in its group's subnet, and still holds its old one. */
+function DeviceOverdue({ device }: { device: Device }) {
+  const group = useGroup(device.spec.group)?.spec.name ?? device.spec.group
+  if (!device.status.moving?.overdue) return null
+  const { why, fix } = overdueWarning(group)
+  return (
+    <div role="alert" className="mt-4 rounded-2xl border border-orange-300 bg-orange-50 p-4">
+      <p className="font-medium text-orange-950">{why}</p>
+      <p className="mt-1 text-sm text-orange-900">{fix}</p>
+    </div>
   )
 }
 

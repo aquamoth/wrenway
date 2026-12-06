@@ -3952,6 +3952,17 @@
             "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at.",
             "minimum": 0
           },
+          "moving": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Moving",
+                "description": "While it holds an address from one of the appliance's subnets other than the one it is served\nfrom now, and is online: it moved to another access group, Activate took it into its group's\nsubnet, or its group was given another subnet, and it hasn't asked for an address since (#197).\nIts group's rules apply to it already; its address follows when it next asks. Observed, from\nits latest lease (`ip_address`) and the subnet the appliance serves it from now; null once its\naddress is in that subnet, while it is offline, and for an address in none of the appliance's\nsubnets, which the appliance didn't hand out (one set by hand)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "online": {
             "type": "boolean",
             "description": "Whether it is on the network now, as the appliance sees it. False while the appliance can't\nreach its hardware, since then it sees nothing."
@@ -5129,6 +5140,36 @@
         "format": "date-time",
         "description": "A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone\nat that moment, such as `2030-01-07T21:00:00-05:00`. Its date and time of day are the ones on\nthe wall, so a client shows them as they are.",
         "example": "2030-01-07T21:00:00-05:00"
+      },
+      "Moving": {
+        "type": "object",
+        "description": "A device on its way to the subnet it is served from: what it waits for, and by when (#197).",
+        "required": [
+          "subnet",
+          "router_address",
+          "by",
+          "overdue"
+        ],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/Moment",
+            "description": "When the lease it holds ends at the latest, with half a minute for asking again: it has its new\naddress by then, whatever its DHCP client does with the refusal to renew the old one."
+          },
+          "overdue": {
+            "type": "boolean",
+            "description": "Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance\nlogs a warning. Its group's rules still apply to it, but its old address no longer answers."
+          },
+          "router_address": {
+            "type": "string",
+            "description": "The appliance's address in that subnet: where a page on the device reaches the router once the\ndevice has its new address.",
+            "example": "192.168.42.1"
+          },
+          "subnet": {
+            "type": "string",
+            "description": "The subnet it is served from now, which its next address comes from: its access group's, or the\nLAN subnet before Activate.",
+            "example": "192.168.42.0/24"
+          }
+        }
       },
       "NewAccount": {
         "type": "object",

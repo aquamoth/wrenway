@@ -7,6 +7,7 @@
 //! works out.
 
 mod accounts;
+mod addresses;
 mod alarm;
 mod confirm_window;
 mod devices;
@@ -24,6 +25,7 @@ mod wans;
 mod wifi;
 
 pub use accounts::account;
+pub use addresses::{FOLLOW_GRACE, group_subnet, served_from, subnets};
 pub use alarm::alarm;
 pub use confirm_window::confirm_window;
 pub use devices::{device, devices, spec as device_spec};
@@ -87,7 +89,9 @@ pub fn desired(
 ) -> Desired {
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
-    let deadline = [deadline, recovery].into_iter().flatten().min();
+    // A device due to have taken its new address by then is told as followed or not (#197).
+    let due = addresses::next_due(state, seen, now);
+    let deadline = [deadline, recovery, due].into_iter().flatten().min();
     let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     Desired {
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:

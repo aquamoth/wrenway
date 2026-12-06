@@ -467,7 +467,8 @@ impl Engine {
         let ports = self.ports().clone();
         let (checks, online) = self.checks_and_online();
         let readings = self.readings().clone();
-        Ok(Shown::of(state, &seen, &infrastructure, ports.as_ref(), &checks, &online, &readings))
+        let now = self.now();
+        Ok(Shown::of(state, &seen, &infrastructure, ports.as_ref(), &checks, &online, &readings, now.as_ref()))
     }
 
     /// Everything clients see of what the appliance observes, as it is now.
@@ -489,6 +490,7 @@ struct Shown {
 }
 
 impl Shown {
+    #[allow(clippy::too_many_arguments)]
     fn of(
         state: &state::State,
         seen: &[SeenDevice],
@@ -497,10 +499,11 @@ impl Shown {
         checks: &Checks,
         online: &Online,
         readings: &Readings,
+        now: Option<&Zoned>,
     ) -> Shown {
         let wiring = derive::wiring(state, seen, infrastructure, ports, readings);
         Shown {
-            devices: derive::devices(state, seen, online, &wiring),
+            devices: derive::devices(state, seen, online, &wiring, now),
             infrastructure: derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some()),
             links: derive::links(&wiring),
             anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring)),

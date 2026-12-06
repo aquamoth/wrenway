@@ -12,7 +12,9 @@
 // of the heading opens the filters (Filters.tsx), which pick which known devices it draws, online ones
 // only at first; what the web UI hides (devices/shown.ts) it never draws. Where the network doesn't
 // carry out the router's plan, an anomaly the owner hasn't accepted draws what it is on orange: a
-// hub's outline, an interface, the line leaving it.
+// hub's outline, an interface, the line leaving it. A device on its way to its group's subnet (#197)
+// says so after its group in its mark: "moving, by 12:02", or "not moved" once it is past then
+// (devices/moving.ts).
 //
 // The Internet, the router and each switch and access point have a dot before their names that says
 // whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
@@ -25,6 +27,7 @@ import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
 import { useGroups } from '../../groups/live'
 import { lookOf } from '../../groups/look'
+import { movingMark } from '../../devices/moving'
 import type { Target } from '../../infrastructure/follow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
@@ -53,7 +56,8 @@ export function NetworkTab({ go }: TabProps) {
   const mark = (node: Node) => {
     const id = node.kind === 'device' ? node.group : node.apart
     if (!id) return undefined
-    return `${lookOf(id).icon} ${groups?.find((g) => g.id === id)?.spec.name ?? id}`
+    const name = `${lookOf(id).icon} ${groups?.find((g) => g.id === id)?.spec.name ?? id}`
+    return node.moving ? `${name} · ${movingMark(node.moving)}` : name
   }
   /** The sheet of a device or an item of infrastructure, which follows from itself to another item. */
   const draw = ({ kind, id, port }: Target, sheet: SheetProps) => {

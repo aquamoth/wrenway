@@ -1610,6 +1610,7 @@ export interface components {
              *     appliance's ports, the speed that port runs at.
              */
             link_speed_mbps?: number | null;
+            moving?: components["schemas"]["Moving"] | null;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
@@ -2195,6 +2196,31 @@ export interface components {
          * @example 2030-01-07T21:00:00-05:00
          */
         Moment: string;
+        /** @description A device on its way to the subnet it is served from: what it waits for, and by when (#197). */
+        Moving: {
+            /**
+             * @description When the lease it holds ends at the latest, with half a minute for asking again: it has its new
+             *     address by then, whatever its DHCP client does with the refusal to renew the old one.
+             */
+            by: components["schemas"]["Moment"];
+            /**
+             * @description Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
+             *     logs a warning. Its group's rules still apply to it, but its old address no longer answers.
+             */
+            overdue: boolean;
+            /**
+             * @description The appliance's address in that subnet: where a page on the device reaches the router once the
+             *     device has its new address.
+             * @example 192.168.42.1
+             */
+            router_address: string;
+            /**
+             * @description The subnet it is served from now, which its next address comes from: its access group's, or the
+             *     LAN subnet before Activate.
+             * @example 192.168.42.0/24
+             */
+            subnet: string;
+        };
         /** @description The root account to create, with its password. */
         NewAccount: {
             spec: components["schemas"]["NewAccountSpec"];

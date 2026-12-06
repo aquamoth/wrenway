@@ -356,8 +356,8 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     let (wiring_before, wiring_after) = (wired(before), wired(after));
     // A device goes when it is forgotten, so each id in either is compared.
     let devices = come_and_go(
-        derive::devices(before, seen, online, &wiring_before),
-        derive::devices(after, seen, online, &wiring_after),
+        derive::devices(before, seen, online, &wiring_before, now),
+        derive::devices(after, seen, online, &wiring_after, now),
         |d| &d.id,
     );
     let groups = changed(derive::groups(before, now), derive::groups(after, now), |g| &g.id);

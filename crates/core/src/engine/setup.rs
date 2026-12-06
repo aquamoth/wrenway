@@ -84,9 +84,10 @@ impl Engine {
         // While no HAL is connected nobody knows what the ports see either, so the WAN couldn't be
         // fixed.
         let Stamp { made_at, made_by } = stamp_revision(&conn, by, "it can't be activated").await?;
-        let revision = {
+        let (revision, before, state) = {
             let mut store = self.store();
-            let mut state = store.state()?;
+            let before = store.state()?;
+            let mut state = before.clone();
             let leases = self.ports().as_ref().map(|ports| ports.leases.clone()).unwrap_or_default();
             state.wan_port = derive::wan_port(&state, Some(&leases));
             state.activated = true;
@@ -99,9 +100,13 @@ impl Engine {
             // Announced once saved, as `commit_change` does with every revision after it.
             self.announce(Changed::Revision(revision.clone()));
             self.announce(Changed::Setup(derive::setup(&state, &store.wizard_place()?)));
-            revision
+            (revision, before, state)
         };
         hand_over_saved(&mut conn, self.handing()?).await;
+        // Clients hear every device whose address is to follow its group's subnet now (#197), and
+        // whatever else Activate changed for them.
+        let now = self.now();
+        self.announce_all(self.state_changed((&before, now.as_ref()), (&state, now.as_ref()))?);
         Ok(revision)
     }
 

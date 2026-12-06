@@ -338,10 +338,17 @@ impl Engine {
     /// change is made even when the store can't be read.
     pub(super) fn change_clock(&self, reading: Reading) -> Result<Vec<Changed>, Error> {
         let state = self.store().state();
+        // What clients see of the devices before, at the earlier reading: a device due to have taken its
+        // new address may not have, by the new one (#197).
+        let before = state.as_ref().ok().and_then(|state| self.shown_in(state).ok());
         let earlier = self.clock().replace(reading).map(|r| r.now);
         let state = state?;
         log::blocks(&state, earlier.as_ref(), self.now().as_ref());
-        Ok(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())))
+        let mut changed = differences((&state, earlier.as_ref()), (&state, self.now().as_ref()));
+        if let Some(before) = before {
+            changed.extend(before.changes(self.shown_in(&state)?));
+        }
+        Ok(changed)
     }
 
     /// Changes what the HAL says about the ports with `change`, and gives the announcements for
@@ -362,12 +369,14 @@ impl Engine {
         let (state, devices, infrastructure) = seen?;
         let (checks, online) = self.checks_and_online();
         let readings = self.readings().clone();
+        let now = self.now();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
         };
-        let shown =
-            |ports: Option<&Ports>| Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings);
+        let shown = |ports: Option<&Ports>| {
+            Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings, now.as_ref())
+        };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
         Ok(changed)
     }
@@ -389,9 +398,11 @@ impl Engine {
             change(&mut online);
             (before, online.clone())
         };
+        let now = self.now();
         let (state, devices, infrastructure) = seen?;
-        let shown =
-            |online: &Online| Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online, &readings);
+        let shown = |online: &Online| {
+            Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online, &readings, now.as_ref())
+        };
         Ok(shown(&before).changes(shown(&after)))
     }
 

@@ -86,7 +86,8 @@ impl Engine {
             (seen.ok_or_else(|| no_device(id))?, store.seen_devices()?, store.seen_infrastructure()?)
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
-        Ok(derive::device(state, &seen, &self.online(), &wiring))
+        let now = self.now();
+        Ok(derive::device(state, &seen, &self.online(), &wiring, now.as_ref()))
     }
 
     /// Every access group, in the order they are offered.
