@@ -61,8 +61,11 @@ fn item(
             // One whose ports by role aren't known gets every other step, but none in the Black hole.
             hand_setup: match planned {
                 Some(planned) => Some(planned.hand_setup.clone()),
-                None => (!spec(state, seen).black_hole)
-                    .then(|| HandSetup { extender: wiring.over_wifi(&seen.id), ..plan.unwired.clone() }),
+                None => (!spec(state, seen).black_hole).then(|| HandSetup {
+                    extender: wiring.over_wifi(&seen.id),
+                    mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
+                    ..plan.unwired.clone()
+                }),
             },
         },
     }
@@ -125,6 +128,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
             kind: seen.kind,
             asked_radius: asked.contains_key(&seen.id),
             connected_unasked: seen.connected_unasked.is_some(),
+            mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
         })
         .collect();
     let network = state.infrastructure_network;
@@ -456,6 +460,29 @@ mod tests {
         let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         assert_eq!(item(&state).status.hand_setup, None);
+    }
+
+    #[test]
+    fn a_model_known_to_lack_mac_authentication_says_so_in_its_steps_before_it_is_trusted_and_after() {
+        use crate::resources::MacAuthentication;
+        let gs1900 = SeenInfrastructure { model: Some("GS1900-10HP".into()), ..seen(InfrastructureKind::Switch, None) };
+        let other = seen(InfrastructureKind::Switch, None);
+        let steps = |state: &State, seen: &SeenInfrastructure| {
+            infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default())
+                .status
+                .hand_setup
+                .unwrap()
+                .mac_authentication
+        };
+        let mut trusted = State::default();
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true };
+        trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
+
+        assert_eq!(steps(&State::default(), &gs1900), MacAuthentication::Unsupported);
+        assert_eq!(steps(&trusted, &gs1900), MacAuthentication::Unsupported, "its ports aren't read yet");
+        assert_eq!(steps(&State::default(), &other), MacAuthentication::Unknown);
+        let reported = plan(&trusted, std::slice::from_ref(&gs1900), &Wiring::default()).anomalies;
+        assert_eq!(reported, vec![], "nothing to show before a device connects on it");
     }
 
     #[test]

@@ -73,9 +73,9 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
     'Turn on SNMP v2c, read-only, with the community public.',
     /^The port toward the router, and every port to another switch or an access point: trunk\. The LAN untagged \(VLAN 1\), VLANs [\d, ]+ and \d+ tagged\.$/,
     'A port with an unmanaged switch behind it: the LAN untagged, no MAC authentication.',
-    'Every other port: MAC authentication (MAB) against the router.',
-    /^RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/,
-    'RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
+    'Every other port: MAC authentication (MAB) against the router, if the switch supports it. If not: the LAN untagged, and skip the RADIUS steps.',
+    /^If it supports MAB, the RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/,
+    'If it supports MAB, RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
     /^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/,
   ])
   // The secret has the copy icon, as the Wi-Fi password has.

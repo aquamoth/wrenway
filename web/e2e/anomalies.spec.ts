@@ -78,10 +78,10 @@ test('a reported switch’s sheet holds its hand-setup steps, with the router’
   await expect(steps).toHaveText([
     'Turn on SNMP v2c, read-only, with the community public.',
     `Port 8: trunk. The LAN untagged (VLAN 1), VLANs ${vlans.slice(0, -1).join(', ')} and ${vlans.at(-1)} tagged.`,
-    'Ports 1, 3, 4, 5, 6 and 7: MAC authentication (MAB) against the router.',
+    'Ports 1, 3, 4, 5, 6 and 7: MAC authentication (MAB) against the router, if the switch supports it. If not: the LAN untagged, and skip the RADIUS steps.',
     'Port 2: the LAN untagged, no MAC authentication.',
-    new RegExp(`^RADIUS server: ${radius_server.replaceAll('.', '\\.')}, port 1812, with this secret:${radius_secret}`),
-    'RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
+    new RegExp(`^If it supports MAB, the RADIUS server: ${radius_server.replaceAll('.', '\\.')}, port 1812, with this secret:${radius_secret}`),
+    'If it supports MAB, RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
     `Management VLAN: 99, the Infrastructure network (${infrastructure_subnet}). Leave the switch's address on DHCP (recommended): the router hands it one there and keeps track of it. A fixed address in that subnet works too. Set this last: the switch moves off the LAN.`,
   ])
   expect(radius_secret).toMatch(/^[a-z0-9]{24}$/)

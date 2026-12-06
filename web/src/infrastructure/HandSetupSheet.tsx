@@ -18,9 +18,8 @@ import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { BottomSheet } from '../ui/BottomSheet'
 import { CopyButton } from '../ui/CopyButton'
-import { cx } from '../ui/cx'
 import type { SheetProps } from '../ui/sheets'
-import { addressStep, portSteps } from './handSetup'
+import { addressStep, noMacAuthentication, portSteps } from './handSetup'
 
 export function HandSetupSheet({ id, open, onClose }: SheetProps & { id: string }) {
   const item = useLive('infrastructure')?.find((i) => i.id === id)
@@ -36,28 +35,38 @@ export function HandSetupSheet({ id, open, onClose }: SheetProps & { id: string 
   )
 }
 
-/** Every hand-setup step of `item`, numbered. */
+/**
+ * Every hand-setup step of `item`, numbered. A model known to lack MAC authentication has no RADIUS
+ * steps, and a line under the steps says why (#193); for any other they hold only if it supports MAB.
+ */
 export function HandSetupSteps({ item, className }: { item: Infrastructure; className?: string }) {
   const setup = item.status.hand_setup
+  const why = noMacAuthentication(item)
+  const ifMab = setup?.mac_authentication === 'unknown' ? 'If it supports MAB, ' : ''
   return (
-    <ol aria-label="Hand-setup steps" className={cx('list-decimal space-y-3 pl-5 marker:text-slate-400', className)}>
-      <li>
-        Turn on SNMP v2c, read-only, with the community <code className="font-mono">public</code>.
-      </li>
-      {portSteps(item).map((step) => (
-        <li key={step}>{step}</li>
-      ))}
-      {setup && (
-        <>
-          <li>
-            RADIUS server: {setup.radius_server ?? 'the router'}, port {setup.radius_port}, with this secret:
-            {setup.radius_secret && <Secret secret={setup.radius_secret} />}
-          </li>
-          <li>RADIUS Disconnect (dynamic authorization) on, from the router, port {setup.disconnect_port}.</li>
-        </>
-      )}
-      <li>{addressStep(item)}</li>
-    </ol>
+    <div className={className}>
+      <ol aria-label="Hand-setup steps" className="list-decimal space-y-3 pl-5 marker:text-slate-400">
+        <li>
+          Turn on SNMP v2c, read-only, with the community <code className="font-mono">public</code>.
+        </li>
+        {portSteps(item).map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+        {setup && !why && (
+          <>
+            <li>
+              {ifMab ? `${ifMab}the RADIUS server` : 'RADIUS server'}: {setup.radius_server ?? 'the router'}, port {setup.radius_port}, with this secret:
+              {setup.radius_secret && <Secret secret={setup.radius_secret} />}
+            </li>
+            <li>
+              {ifMab ? `${ifMab}RADIUS Disconnect` : 'RADIUS Disconnect'} (dynamic authorization) on, from the router, port {setup.disconnect_port}.
+            </li>
+          </>
+        )}
+        <li>{addressStep(item)}</li>
+      </ol>
+      {why && <p className="mt-3 text-sm text-slate-600">{why}</p>}
+    </div>
   )
 }
 

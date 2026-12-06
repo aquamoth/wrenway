@@ -4507,7 +4507,8 @@
           "disabled",
           "radius_port",
           "disconnect_port",
-          "extender"
+          "extender",
+          "mac_authentication"
         ],
         "properties": {
           "disabled": {
@@ -4556,6 +4557,10 @@
               "minimum": 0
             },
             "description": "The ports with MAC authentication (MAB) against the appliance; an access point's Wi-Fi among\nthem takes a VLAN per client from RADIUS."
+          },
+          "mac_authentication": {
+            "$ref": "#/components/schemas/MacAuthentication",
+            "description": "Whether its model can do MAC authentication (MAB), as far as the appliance knows from its\nmodel (#193): `unsupported` for a model known to lack it, which needs no MAB, RADIUS or RADIUS\nDisconnect step (`mab` is empty, and its ports but the trunks are `untagged`), so its devices\nkeep their group subnets but get no group VLAN of their own there; `unknown` for any other,\nwhose MAB steps apply only if it can do it."
           },
           "radius_port": {
             "type": "integer",
@@ -5123,6 +5128,14 @@
             "minimum": 0
           }
         }
+      },
+      "MacAuthentication": {
+        "type": "string",
+        "description": "Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the\nappliance knows. No standard MIB tells it, so it comes from a short list of known models\n([`crate::profiles`]).",
+        "enum": [
+          "unknown",
+          "unsupported"
+        ]
       },
       "Moment": {
         "type": "string",

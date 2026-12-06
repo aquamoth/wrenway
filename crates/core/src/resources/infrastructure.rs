@@ -129,7 +129,9 @@ pub enum PortRole {
     /// group's VLAN; on an access point's Wi-Fi, a VLAN per client from RADIUS. On every other port.
     Mab,
     /// The LAN untagged, with no MAC authentication: on a port with an inferred switch behind it,
-    /// whose devices are kept apart by their group subnets only.
+    /// and on every port but the trunks of a model known to lack MAC authentication
+    /// (`mac_authentication` `unsupported`), whose devices are kept apart by their group subnets
+    /// only.
     Untagged,
     /// Disabled by hand: on a port with a link to a switch or an access point in the Black hole, so
     /// that nothing comes through it (#180).
@@ -180,6 +182,24 @@ pub struct HandSetup {
     /// mode as its way up, carrying the LAN untagged and every VLAN of `vlans` tagged over it, in
     /// place of a trunk port.
     pub extender: bool,
+    /// Whether its model can do MAC authentication (MAB), as far as the appliance knows from its
+    /// model (#193): `unsupported` for a model known to lack it, which needs no MAB, RADIUS or RADIUS
+    /// Disconnect step (`mab` is empty, and its ports but the trunks are `untagged`), so its devices
+    /// keep their group subnets but get no group VLAN of their own there; `unknown` for any other,
+    /// whose MAB steps apply only if it can do it.
+    pub mac_authentication: MacAuthentication,
+}
+
+/// Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
+/// appliance knows. No standard MIB tells it, so it comes from a short list of known models
+/// ([`crate::profiles`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MacAuthentication {
+    /// Its model isn't known: the steps ask for MAB, RADIUS and RADIUS Disconnect if it can do MAB.
+    Unknown,
+    /// Its model is known to lack MAC authentication.
+    Unsupported,
 }
 
 /// How the appliance's latest check of a switch or an access point went.

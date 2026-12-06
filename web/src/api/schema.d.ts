@@ -1852,6 +1852,14 @@ export interface components {
              */
             mab: number[];
             /**
+             * @description Whether its model can do MAC authentication (MAB), as far as the appliance knows from its
+             *     model (#193): `unsupported` for a model known to lack it, which needs no MAB, RADIUS or RADIUS
+             *     Disconnect step (`mab` is empty, and its ports but the trunks are `untagged`), so its devices
+             *     keep their group subnets but get no group VLAN of their own there; `unknown` for any other,
+             *     whose MAB steps apply only if it can do it.
+             */
+            mac_authentication: components["schemas"]["MacAuthentication"];
+            /**
              * Format: int32
              * @description The port the RADIUS server answers on (UDP).
              * @example 1812
@@ -2187,6 +2195,13 @@ export interface components {
              */
             speed_mbps?: number | null;
         };
+        /**
+         * @description Whether a switch's or an access point's model can do MAC authentication (MAB), as far as the
+         *     appliance knows. No standard MIB tells it, so it comes from a short list of known models
+         *     ([`crate::profiles`]).
+         * @enum {string}
+         */
+        MacAuthentication: "unknown" | "unsupported";
         /**
          * Format: date-time
          * @description A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone
