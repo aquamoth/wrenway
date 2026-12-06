@@ -48,9 +48,10 @@ fn item(
             adoptable: false,
             check: Some(match checks.get(&seen.id) {
                 None => Check::Unchecked,
-                Some(true) => Check::Passed,
-                Some(false) => Check::Failed,
+                Some(Ok(())) => Check::Passed,
+                Some(Err(_)) => Check::Failed,
             }),
+            check_failure: checks.get(&seen.id).and_then(|c| c.clone().err()),
             first_seen: Some(seen.first_seen),
             last_seen: Some(seen.last_seen),
             ports: wiring
@@ -150,6 +151,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         infrastructure: network,
         radius_server: radius_server.as_deref(),
         radius_secret: state.radius_secret.as_deref(),
+        snmp_community: state.snmp_community.as_deref(),
         accepted: &state.accepted_anomalies,
         black_holed: &black_holed,
     })
@@ -187,6 +189,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
             online: hal,
             adoptable: false,
             check: None,
+            check_failure: None,
             first_seen: None,
             last_seen: None,
             ports,
@@ -226,6 +229,7 @@ fn inferred(
             online: inferred.heard.iter().any(|a| online.contains(a)),
             adoptable: false,
             check: None,
+            check_failure: None,
             first_seen: None,
             last_seen: None,
             ports: Vec::new(),
@@ -487,7 +491,11 @@ mod tests {
 
     #[test]
     fn its_status_says_how_the_latest_check_went() {
-        let item = |check: Option<bool>| {
+        let failed = crate::resources::CheckFailure {
+            reason: crate::resources::CheckReason::Public,
+            why: "It still answers the SNMP community public. Turn public off.".into(),
+        };
+        let item = |check: Option<Result<(), crate::resources::CheckFailure>>| {
             let checks: Checks = check.map(|c| (InfrastructureId("1".into()), c)).into_iter().collect();
             infrastructure_item(
                 &State::default(),
@@ -497,12 +505,14 @@ mod tests {
                 &Wiring::default(),
             )
             .status
-            .check
         };
+        let (unchecked, passed, failing) = (item(None), item(Some(Ok(()))), item(Some(Err(failed.clone()))));
         assert_eq!(
-            (item(None), item(Some(true)), item(Some(false))),
+            (unchecked.check, passed.check, failing.check),
             (Some(Check::Unchecked), Some(Check::Passed), Some(Check::Failed))
         );
+        assert_eq!((unchecked.check_failure, passed.check_failure), (None, None));
+        assert_eq!(failing.check_failure, Some(failed), "why it failed");
     }
 
     #[test]

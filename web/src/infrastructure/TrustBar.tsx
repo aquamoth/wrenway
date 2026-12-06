@@ -9,15 +9,18 @@
 //   first").
 // - Check settings is greyed until it is trusted, ruled out in the appliance's words (it refuses
 //   `not_trusted`). Then it is the primary, shows a spinner while the router reads it, and says how it
-//   went: "Settings OK ✓", outlined green, or "Check again · no answer", outlined orange. A tap checks
-//   again.
+//   went: "Settings OK ✓", outlined green, or "Check again · …", outlined orange, with a word or two
+//   of why (`checkFailed`): no answer, another device, public on, or can write (#194). The full why,
+//   with what to do, goes to the notification bar after a check that failed. A tap checks again.
 //
 // Like every control that sends, both are greyed while the page can't reach the router (ui/send.ts).
 import { api, type Infrastructure } from '../api/client'
 import { write } from '../api/write'
 import { cx } from '../ui/cx'
+import { refuse } from '../ui/Refusal'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
+import { checkFailed } from './trust'
 
 const BUTTON = 'min-h-14 rounded-2xl px-2 font-bold leading-tight'
 const FILLED = 'bg-blue-600 text-white active:bg-blue-700'
@@ -29,7 +32,11 @@ export function TrustBar({ item, blocker }: { item: Infrastructure; blocker?: In
   const trusted = !!item.spec.trusted
   const path = { params: { path: { id: item.id } } }
   const trust = () => write(api.PATCH('/api/v1/infrastructure/{id}', { ...path, body: { spec: { trusted: true } } }))
-  const check = () => write(api.POST('/api/v1/infrastructure/{id}/check', path))
+  const check = async () => {
+    const { data } = await write(api.POST('/api/v1/infrastructure/{id}/check', path))
+    const why = data?.status.check === 'failed' ? data.status.check_failure?.why : undefined
+    if (why) refuse(why)
+  }
 
   const canTrust = !trusted && !blocker
   const checking = pending === 'check'
@@ -79,7 +86,7 @@ export function TrustBar({ item, blocker }: { item: Infrastructure; blocker?: In
         ) : outcome === 'passed' ? (
           'Settings OK ✓'
         ) : outcome === 'failed' ? (
-          'Check again · no answer'
+          `Check again · ${checkFailed(item)}`
         ) : (
           'Check settings'
         )}

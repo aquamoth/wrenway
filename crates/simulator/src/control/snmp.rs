@@ -62,6 +62,17 @@ pub struct SetVlans {
     pub untagged: Vec<u16>,
 }
 
+/// What `community` set a switch or access point up with.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct SetCommunity {
+    pub on: String,
+    pub community: String,
+    // Whether the community can change its settings.
+    pub write: bool,
+    // Whether it still answers `public`.
+    pub public: bool,
+}
+
 /// How many ports a switch has unless told: eight, as many small switches.
 const SWITCH_PORTS: u32 = 8;
 
@@ -176,6 +187,31 @@ impl SnmpInterface {
         println!("switch port VLANs: {}", serde_json::to_string(&set).unwrap_or_default());
         Ok(set)
     }
+
+    /// The switch or access point with the hardware address `on` (one `answer` runs) is set up with
+    /// the SNMP community `community`, as its owner sets one up by hand (#194): read-only, unless
+    /// `write`; and it no longer answers `public`, unless `public`, which then stays as it came,
+    /// read-write. Until then it answers `public`, read-write, as many switches come.
+    async fn community(
+        &self,
+        on: String,
+        community: String,
+        write: Option<bool>,
+        public: Option<bool>,
+    ) -> Result<SetCommunity, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        let access = |write: bool| if write { wrenway_snmp::Access::ReadWrite } else { wrenway_snmp::Access::ReadOnly };
+        let mut communities = vec![(community.clone(), access(write.unwrap_or(false)))];
+        if public.unwrap_or(false) {
+            communities.push((wrenway_snmp::PUBLIC.to_string(), wrenway_snmp::Access::ReadWrite));
+        }
+        if !self.0.set_communities(&item, &communities) {
+            return Err(SnmpError::NoSuchSwitch);
+        }
+        let set = SetCommunity { on: item, community, write: write.unwrap_or(false), public: public.unwrap_or(false) };
+        println!("SNMP community: {}", serde_json::to_string(&set).unwrap_or_default());
+        Ok(set)
+    }
 }
 
 #[zlink::proxy("org.wrenway.simulator.Snmp")]
@@ -203,6 +239,13 @@ pub trait SnmpProxy {
         tagged: Option<Vec<u16>>,
         untagged: Option<Vec<u16>>,
     ) -> zlink::Result<Result<SetVlans, SnmpError>>;
+    async fn community(
+        &mut self,
+        on: &str,
+        community: &str,
+        write: Option<bool>,
+        public: Option<bool>,
+    ) -> zlink::Result<Result<SetCommunity, SnmpError>>;
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

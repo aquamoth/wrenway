@@ -425,7 +425,7 @@ mod tests {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let at = socket.local_addr().unwrap();
         tokio::spawn(agent.serve(socket));
-        Client::connect(at, Duration::from_secs(2)).await.unwrap()
+        Client::connect(at, wrenway_snmp::PUBLIC, Duration::from_secs(2)).await.unwrap()
     }
 
     fn port(speed: Option<u32>, learned: &[[u8; 6]], neighbour: Option<Heard>) -> Port {
@@ -688,7 +688,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_answering_is_no_reading() {
         let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
-        let client = Client::connect(free, Duration::from_millis(200)).await.unwrap();
+        let client = Client::connect(free, wrenway_snmp::PUBLIC, Duration::from_millis(200)).await.unwrap();
 
         assert_eq!(read(&client).await, None);
     }

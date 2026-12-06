@@ -57,6 +57,7 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_untrusted_
                 "online": true,
                 "adoptable": false,
                 "check": "unchecked",
+                "check_failure": null,
                 "first_seen": switch["status"]["first_seen"],
                 "last_seen": switch["status"]["last_seen"],
                 "ports": switch["status"]["ports"],
@@ -210,10 +211,31 @@ async fn trust_needs_no_check_and_makes_it_reported_and_a_check_is_refused_until
         json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true })
     );
     assert_eq!(trusted["status"]["check"], "unchecked");
+    assert_eq!(trusted["status"]["check_failure"], Value::Null);
+
+    // As it came, it answers public, read-write: the check fails, saying why (#194).
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")));
+    assert_eq!(checked["status"]["check_failure"]["reason"], "public");
+    assert_eq!(
+        checked["status"]["check_failure"]["why"],
+        "It answers the SNMP community public, which can change its settings, not the router's. Set the router's community, read-only, as the steps say, and turn public off."
+    );
+    // Set up by hand with the community its steps show, read-only, it passes.
+    let community = checked["status"]["hand_setup"]["snmp_community"].as_str().unwrap().to_string();
+    assert_eq!(community.len(), 16);
+    core.set_up_by_hand("127.0.5.2", &community);
 
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));
+    assert_eq!(checked["status"]["check_failure"], Value::Null);
     assert_eq!(core.get(&path).await.1, checked);
+}
+
+/// Sets the switch at `127.0.5.2` up by hand with the community its steps at `path` show.
+async fn set_up_by_its_steps(core: &TestCore, path: &str) {
+    let steps = core.get(path).await.1["status"]["hand_setup"].clone();
+    core.set_up_by_hand("127.0.5.2", steps["snmp_community"].as_str().unwrap());
 }
 
 #[tokio::test]
@@ -268,12 +290,14 @@ async fn the_check_of_a_switch_that_no_longer_answers_fails() {
     let mut core = TestCore::signed_in().await;
     let (_, path) = found_switch(&mut core).await;
     assert_eq!(core.patch(&path, json!({ "spec": { "trusted": true } })).await.0, 200);
+    set_up_by_its_steps(&core, &path).await;
     assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
 
     core.stop_answering();
 
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")));
+    assert_eq!(checked["status"]["check_failure"]["why"], "Nothing answers SNMP at 127.0.5.2.");
     assert_eq!(checked["spec"]["trusted"], true, "it stays trusted");
     let (status, refusal) = core.post("/api/v1/infrastructure/9/check", json!({})).await;
     assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_infrastructure")));

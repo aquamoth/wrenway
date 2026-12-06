@@ -22,12 +22,13 @@
 use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
 use wrenway_snmp::{
-    Answer, Client, Oid, Value,
-    mib::{BRIDGES, IF_PHYS_ADDRESS, IF_TYPE, SYS_DESCR, SYS_NAME, SYS_SERVICES, WIFI},
+    Answer, Client, Error, Oid, PUBLIC, Value,
+    mib::{BRIDGES, IF_PHYS_ADDRESS, IF_TYPE, SYS_DESCR, SYS_LOCATION, SYS_NAME, SYS_SERVICES, WIFI},
 };
 
 use crate::{
     readings::{self, ItemReading},
+    resources::{CheckFailure, CheckReason},
     state::InfrastructureKind,
 };
 
@@ -113,16 +114,23 @@ pub fn classify(ip_address: Ipv4Addr, reading: &Reading, heard_by: Option<&str>)
     })
 }
 
-/// Reads what an address answers about itself. [`Snmp`] does it over the network; tests read from a
-/// table.
+/// Reads what an address answers about itself, with a community. [`Snmp`] does it over the
+/// network; tests read from a table.
 #[async_trait::async_trait]
 pub trait Reader: Send + Sync {
-    /// What answers at `address`; `None` when nothing does.
-    async fn read(&self, address: Ipv4Addr) -> Option<Reading>;
+    /// What answers at `address` with `community`; `None` when nothing does.
+    async fn read(&self, address: Ipv4Addr, community: &str) -> Option<Reading>;
 
-    /// What the reported switch or access point at `address` tells of its wiring (see
-    /// [`crate::readings`]); `None` when nothing answers. One that reads no wiring reads none.
-    async fn read_wiring(&self, _address: Ipv4Addr) -> Option<ItemReading> {
+    /// What the reported switch or access point at `address` tells of its wiring, with `community`
+    /// (see [`crate::readings`]); `None` when nothing answers. One that reads no wiring reads none.
+    async fn read_wiring(&self, _address: Ipv4Addr, _community: &str) -> Option<ItemReading> {
+        None
+    }
+
+    /// Whether `community` may write at `address`: a `SET` of `sysLocation` to the value it has, so
+    /// nothing changes either way, which a read-only community must be refused. `None` when it can't
+    /// tell: nothing answers, or it has no `sysLocation` to write back.
+    async fn writes(&self, _address: Ipv4Addr, _community: &str) -> Option<bool> {
         None
     }
 }
@@ -137,12 +145,16 @@ impl Snmp {
     /// How long a read waits for each answer: an agent on the LAN answers in milliseconds, and one
     /// that doesn't within this isn't waited for.
     pub const WAIT: Duration = Duration::from_secs(1);
+
+    async fn client(&self, address: Ipv4Addr, community: &str) -> Option<Client> {
+        Client::connect((address, self.port).into(), community, self.wait).await.ok()
+    }
 }
 
 #[async_trait::async_trait]
 impl Reader for Snmp {
-    async fn read(&self, address: Ipv4Addr) -> Option<Reading> {
-        let client = Client::connect((address, self.port).into(), self.wait).await.ok()?;
+    async fn read(&self, address: Ipv4Addr, community: &str) -> Option<Reading> {
+        let client = self.client(address, community).await?;
         let system = client.get(&[Oid::new(SYS_DESCR), Oid::new(SYS_NAME), Oid::new(SYS_SERVICES)]).await.ok()?;
         let text = |answer: &Answer| match answer {
             Answer::Value(_, Value::Bytes(bytes)) => Some(String::from_utf8_lossy(bytes).into_owned()),
@@ -160,9 +172,27 @@ impl Reader for Snmp {
         })
     }
 
-    async fn read_wiring(&self, address: Ipv4Addr) -> Option<ItemReading> {
-        let client = Client::connect((address, self.port).into(), self.wait).await.ok()?;
+    async fn read_wiring(&self, address: Ipv4Addr, community: &str) -> Option<ItemReading> {
+        let client = self.client(address, community).await?;
         readings::read(&client).await
+    }
+
+    async fn writes(&self, address: Ipv4Addr, community: &str) -> Option<bool> {
+        let client = self.client(address, community).await?;
+        let location = Oid::new(SYS_LOCATION);
+        let Ok(answers) = client.get(std::slice::from_ref(&location)).await else { return None };
+        let Some(Answer::Value(_, value)) = answers.into_iter().next() else { return None };
+        match client.set(&[(location, value)]).await {
+            Ok(_) => Some(true),
+            // Refused, as a read-only community's write is (`noAccess`, `readOnly`, `notWritable`, …).
+            Err(Error::Status(_)) => Some(false),
+            // Dropped without a word, as some agents drop a read-only community's write.
+            Err(Error::NoAnswer) => Some(false),
+            Err(e) => {
+                tracing::warn!("whether SNMP at {address} may write couldn't be told: {e}");
+                None
+            }
+        }
     }
 }
 
@@ -194,6 +224,107 @@ async fn interfaces(client: &Client) -> Vec<Interface> {
     rows
 }
 
+/// Which community something answered SNMP with (#194).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Community {
+    /// `public`, as switches come.
+    Public,
+    /// The router's own ([`crate::community`]), as the hand-setup steps ask.
+    Own,
+}
+
+/// The communities an address is read with, in order (#194): a switch or an access point the owner
+/// trusted with the router's community first, then `public`, which it answers until it is set up by
+/// its steps; anything else with `public` alone, so that the router's community, which SNMP v2c
+/// sends as it is, never goes to anything the owner didn't trust.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Communities {
+    trusted: bool,
+    own: Option<String>,
+    /// The one it answered last, tried first, so a switch not set up yet costs no wait for the
+    /// router's community at every reading.
+    first: Option<Community>,
+}
+
+impl Communities {
+    /// `public` alone: for anything the owner didn't trust.
+    pub fn public() -> Communities {
+        Communities { trusted: false, own: None, first: None }
+    }
+
+    /// The router's community `own` (while it has one), then `public`: for a switch or an access
+    /// point the owner trusted.
+    pub fn of_trusted(own: Option<&str>) -> Communities {
+        Communities { trusted: true, own: own.map(Into::into), first: None }
+    }
+
+    /// Whether these are a trusted one's, which the router's community goes to.
+    pub fn trusted(&self) -> bool {
+        self.trusted
+    }
+
+    /// These, with `last`, the one it answered last, tried first.
+    pub fn answered_last(self, last: Option<Community>) -> Communities {
+        Communities { first: last, ..self }
+    }
+
+    fn in_order(&self) -> Vec<(Community, &str)> {
+        let own = self.own.as_deref().map(|own| (Community::Own, own));
+        let mut order: Vec<(Community, &str)> = own.into_iter().chain([(Community::Public, PUBLIC)]).collect();
+        // Stable: the router's own first, unless it last answered public.
+        order.sort_by_key(|(which, _)| Some(*which) != self.first);
+        order
+    }
+}
+
+/// What a check read at a switch's or an access point's address (see [`verdict`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Checked {
+    /// Whether it answered the router's community, and whether its interface table lists the
+    /// hardware address it was found by: `None` when nothing answered it.
+    pub own: Option<bool>,
+    /// Whether the router's community may write there; `None` when it can't be told.
+    pub own_writes: Option<bool>,
+    /// Whether it answered `public`.
+    pub public: bool,
+    /// Whether `public` may write there; `None` when it can't be told.
+    pub public_writes: Option<bool>,
+}
+
+/// How a check went, from what it read at `ip_address` (#194): it passes when the router's community
+/// is answered, by the item and not something else that took its address (`held_by_another`, for
+/// one whose interface table leaves out the address it was found by, #189), `public` isn't, and
+/// the router's community can't write. Otherwise it fails, saying why, the first reason first.
+pub fn verdict(checked: &Checked, ip_address: &str, held_by_another: bool) -> Result<(), CheckFailure> {
+    let fail = |reason, why: String| Err(CheckFailure { reason, why });
+    let public_writes = if checked.public_writes == Some(true) { ", which can change its settings" } else { "" };
+    let own_writes = checked.own_writes == Some(true);
+    match checked.own {
+        None if !checked.public => fail(CheckReason::NoAnswer, format!("Nothing answers SNMP at {ip_address}.")),
+        None => fail(
+            CheckReason::Public,
+            format!(
+                "It answers the SNMP community public{public_writes}, not the router's. Set the router's community, read-only, as the steps say, and turn public off."
+            ),
+        ),
+        Some(false) if held_by_another => {
+            fail(CheckReason::SomethingElse, format!("Something else answers SNMP at {ip_address}."))
+        }
+        Some(_) if checked.public => {
+            let too =
+                if own_writes { " The router's community can change its settings too: make it read-only." } else { "" };
+            fail(
+                CheckReason::Public,
+                format!("It still answers the SNMP community public{public_writes}. Turn public off.{too}"),
+            )
+        }
+        Some(_) if own_writes => {
+            fail(CheckReason::Writes, "The router's SNMP community can change its settings. Make it read-only.".into())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 /// How the core reads an address over SNMP.
 #[derive(Clone)]
 pub struct SnmpReader {
@@ -206,29 +337,67 @@ impl SnmpReader {
         SnmpReader { reader: Arc::new(Snmp { port, wait: Snmp::WAIT }) }
     }
 
-    /// What the reported switch or access point at `address` tells of its wiring; `None` when nothing
-    /// answers.
-    pub async fn read_wiring(&self, address: Ipv4Addr) -> Option<ItemReading> {
-        self.reader.read_wiring(address).await
+    /// What the switch or access point at `address` tells of its wiring, read with the first of
+    /// `communities` it answers, and which that was; `None` when it answers none.
+    pub async fn read_wiring(&self, address: Ipv4Addr, communities: &Communities) -> Option<(ItemReading, Community)> {
+        for (which, community) in communities.in_order() {
+            if let Some(reading) = self.reader.read_wiring(address, community).await {
+                return Some((reading, which));
+            }
+        }
+        None
     }
 
-    /// What answers at `address`, heard by the hardware address `heard_by` (see [`classify`]);
-    /// `None` when nothing does, or it gave no hardware address.
-    pub async fn read(&self, address: Ipv4Addr, heard_by: Option<&str>) -> Option<Found> {
-        self.reader.read(address).await.and_then(|reading| classify(address, &reading, heard_by))
+    /// What answers at `address` with the first of `communities` it answers, heard by the hardware
+    /// address `heard_by` (see [`classify`]), and which community that was; `None` when nothing
+    /// does, or it gave no hardware address.
+    pub async fn read(
+        &self,
+        address: Ipv4Addr,
+        heard_by: Option<&str>,
+        communities: &Communities,
+    ) -> Option<(Found, Community)> {
+        for (which, community) in communities.in_order() {
+            if let Some(reading) = self.reader.read(address, community).await {
+                return classify(address, &reading, heard_by).map(|found| (found, which));
+            }
+        }
+        None
     }
 
-    /// Whether something answers at `address`, and whether its interface table lists
-    /// `hardware_address`: `None` when nothing answers.
-    pub async fn answers_listing(&self, address: Ipv4Addr, hardware_address: &str) -> Option<bool> {
-        self.reader.read(address).await.map(|reading| lists(&reading, hardware_address))
+    /// Reads the switch or access point at `address`, found by `hardware_address`, for its check
+    /// (#194): with the router's community `own` (none while it has none), whether its interface
+    /// table lists `hardware_address`, and whether that community may write; and whether it still
+    /// answers `public`, and whether that may write.
+    pub async fn check(&self, address: Ipv4Addr, hardware_address: &str, own: Option<&str>) -> Checked {
+        let own_read = async {
+            match own {
+                Some(own) => self.reader.read(address, own).await,
+                None => None,
+            }
+        };
+        let (own_read, public_read) = tokio::join!(own_read, self.reader.read(address, PUBLIC));
+        let own_writes = match (&own_read, own) {
+            (Some(_), Some(own)) => self.reader.writes(address, own).await,
+            _ => None,
+        };
+        let public_writes = match public_read {
+            Some(_) => self.reader.writes(address, PUBLIC).await,
+            None => None,
+        };
+        Checked {
+            own: own_read.map(|reading| lists(&reading, hardware_address)),
+            own_writes,
+            public: public_read.is_some(),
+            public_writes,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use tokio::net::UdpSocket;
-    use wrenway_snmp::Agent;
+    use wrenway_snmp::{Access, Agent};
 
     use super::*;
 
@@ -349,13 +518,15 @@ mod tests {
         assert_eq!((found.name, found.model), (None, None));
     }
 
-    /// An agent answering as a small switch does, on a free port of `address`.
-    async fn switch_at(address: Ipv4Addr) -> u16 {
+    /// An agent answering as a small switch does, `public` read-write as it came, on a free port of
+    /// `address`, and that port.
+    async fn switch_at(address: Ipv4Addr) -> (Agent, u16) {
         let column = |c: &[u32], row: u32| Oid::new(c).child(&[row]);
         let agent = Agent::new([
             (Oid::new(SYS_DESCR), Value::text("Example GS-8")),
             (Oid::new(SYS_NAME), Value::text("hall-switch")),
             (Oid::new(SYS_SERVICES), Value::Integer(2)),
+            (Oid::new(SYS_LOCATION), Value::text("")),
             (column(IF_TYPE, 1), Value::Integer(24)),
             (column(IF_TYPE, 2), Value::Integer(6)),
             (column(IF_PHYS_ADDRESS, 1), Value::Bytes(vec![])),
@@ -365,15 +536,15 @@ mod tests {
         ]);
         let socket = UdpSocket::bind((address, 0)).await.unwrap();
         let port = socket.local_addr().unwrap().port();
-        tokio::spawn(agent.serve(socket));
-        port
+        tokio::spawn(agent.clone().serve(socket));
+        (agent, port)
     }
 
     #[tokio::test]
     async fn snmp_reads_the_system_group_and_the_interface_table() {
-        let port = switch_at(Ipv4Addr::LOCALHOST).await;
+        let port = switch_at(Ipv4Addr::LOCALHOST).await.1;
 
-        let reading = Snmp { port, wait: Duration::from_secs(2) }.read(Ipv4Addr::LOCALHOST).await;
+        let reading = Snmp { port, wait: Duration::from_secs(2) }.read(Ipv4Addr::LOCALHOST, PUBLIC).await;
 
         assert_eq!(
             reading,
@@ -389,16 +560,104 @@ mod tests {
     #[tokio::test]
     async fn the_reader_reads_an_address_and_tells_what_answers_there() {
         // Its own block of the loopback, so tests running at once don't meet.
-        let port = switch_at(Ipv4Addr::new(127, 0, 4, 2)).await;
+        let port = switch_at(Ipv4Addr::new(127, 0, 4, 2)).await.1;
         let snmp = SnmpReader::snmp(port);
 
-        let found = snmp.read(Ipv4Addr::new(127, 0, 4, 2), None).await;
-        let nothing = snmp.read(Ipv4Addr::new(127, 0, 4, 3), None).await;
+        let found = snmp.read(Ipv4Addr::new(127, 0, 4, 2), None, &Communities::public()).await;
+        let nothing = snmp.read(Ipv4Addr::new(127, 0, 4, 3), None, &Communities::public()).await;
 
         assert_eq!(
-            found.as_ref().map(|f| (f.ip_address, f.kind)),
-            Some((Ipv4Addr::new(127, 0, 4, 2), Some(InfrastructureKind::Switch)))
+            found.as_ref().map(|(f, community)| (f.ip_address, f.kind, *community)),
+            Some((Ipv4Addr::new(127, 0, 4, 2), Some(InfrastructureKind::Switch), Community::Public))
         );
         assert_eq!(nothing, None);
+    }
+
+    const OWN: &str = "kx7mq2r9tw4hb8np";
+
+    #[tokio::test]
+    async fn a_trusted_one_is_read_with_the_routers_community_first_and_anything_else_with_public_alone() {
+        let at = Ipv4Addr::new(127, 0, 4, 4);
+        let (agent, port) = switch_at(at).await;
+        let snmp = SnmpReader::snmp(port);
+        let read = |communities: Communities| {
+            let snmp = snmp.clone();
+            async move { snmp.read(at, None, &communities).await.map(|(_, community)| community) }
+        };
+        assert_eq!(read(Communities::of_trusted(Some(OWN))).await, Some(Community::Public), "as it came");
+
+        agent.communities([(OWN, Access::ReadOnly)]);
+
+        assert_eq!(read(Communities::of_trusted(Some(OWN))).await, Some(Community::Own), "set up by its steps");
+        assert_eq!(read(Communities::public()).await, None, "the router's community goes only to a trusted one");
+        assert_eq!(read(Communities::of_trusted(None)).await, None, "while the router has none");
+    }
+
+    #[tokio::test]
+    async fn a_check_reads_with_the_routers_community_and_public_and_tries_a_write_of_each() {
+        let at = Ipv4Addr::new(127, 0, 4, 5);
+        let (agent, port) = switch_at(at).await;
+        let snmp = SnmpReader::snmp(port);
+        let check = || snmp.check(at, "02:00:00:00:00:21", Some(OWN));
+
+        let factory = Checked { own: None, own_writes: None, public: true, public_writes: Some(true) };
+        assert_eq!(check().await, factory, "as switches come: public, read-write");
+
+        agent.communities([(OWN, Access::ReadWrite), (PUBLIC, Access::ReadOnly)]);
+        let both = Checked { own: Some(true), own_writes: Some(true), public: true, public_writes: Some(false) };
+        assert_eq!(check().await, both);
+
+        agent.communities([(OWN, Access::ReadOnly)]);
+        let set_up = Checked { own: Some(true), own_writes: Some(false), public: false, public_writes: None };
+        assert_eq!(check().await, set_up, "as the steps say");
+        assert_eq!(agent.value(&Oid::new(SYS_LOCATION)), Some(Value::text("")), "nothing was changed");
+    }
+
+    #[test]
+    fn a_check_passes_only_with_the_routers_community_read_only_and_public_off() {
+        let at = "192.0.2.21";
+        let checked = |own, own_writes, public, public_writes| Checked { own, own_writes, public, public_writes };
+        let why = |c: Checked, held: bool| verdict(&c, at, held).map_err(|f| (f.reason, f.why));
+
+        assert_eq!(why(checked(Some(true), Some(false), false, None), false), Ok(()));
+        assert_eq!(why(checked(Some(false), Some(false), false, None), false), Ok(()), "its table may leave it out");
+        assert_eq!(
+            why(checked(None, None, false, None), false),
+            Err((CheckReason::NoAnswer, "Nothing answers SNMP at 192.0.2.21.".into()))
+        );
+        assert_eq!(
+            why(checked(None, None, true, Some(true)), false),
+            Err((
+                CheckReason::Public,
+                "It answers the SNMP community public, which can change its settings, not the router's. Set the router's community, read-only, as the steps say, and turn public off.".into()
+            ))
+        );
+        assert_eq!(
+            why(checked(Some(false), Some(false), false, None), true),
+            Err((CheckReason::SomethingElse, "Something else answers SNMP at 192.0.2.21.".into()))
+        );
+        assert_eq!(
+            why(checked(Some(true), Some(false), true, Some(false)), false),
+            Err((CheckReason::Public, "It still answers the SNMP community public. Turn public off.".into()))
+        );
+        assert_eq!(
+            why(checked(Some(true), Some(true), true, Some(true)), false),
+            Err((
+                CheckReason::Public,
+                "It still answers the SNMP community public, which can change its settings. Turn public off. The router's community can change its settings too: make it read-only.".into()
+            ))
+        );
+        assert_eq!(
+            why(checked(Some(true), Some(true), false, None), false),
+            Err((
+                CheckReason::Writes,
+                "The router's SNMP community can change its settings. Make it read-only.".into()
+            ))
+        );
+        assert_eq!(
+            why(checked(Some(true), None, false, None), false),
+            Ok(()),
+            "a write it can't tell isn't held against it"
+        );
     }
 }

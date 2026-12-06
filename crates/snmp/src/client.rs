@@ -1,4 +1,4 @@
-//! The client: reads values from one agent.
+//! The client: reads values from one agent, with one community, and writes one when asked.
 
 use std::{
     net::SocketAddr,
@@ -6,38 +6,45 @@ use std::{
     time::Duration,
 };
 
-use rasn_snmp::v2::{GetNextRequest, GetRequest, Pdu, Pdus, VarBind, VarBindValue};
+use rasn_snmp::v2::{GetNextRequest, GetRequest, Pdu, Pdus, SetRequest, VarBind, VarBindValue};
 use tokio::net::UdpSocket;
 
-use crate::{Answer, Oid, answer_of, message, object_identifier};
+use crate::{Answer, Oid, Value, answer_of, message, object_identifier, syntax};
 
-/// Why a read got no answer.
+/// Why a request got no answer, or was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Nothing answered within the time allowed: nothing is there, it doesn't speak SNMP, or it
-    /// reads with another community.
+    /// doesn't answer this community (an agent drops a request with a community it hasn't without a
+    /// word).
     #[error("no answer")]
     NoAnswer,
     /// The socket failed, or the system said nothing listens there (on the loopback it says so at
     /// once).
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// It answered, but with an error (`error-status`, such as 2 for `noSuchName` from an SNMPv1
-    /// agent), or with a message that doesn't read.
+    /// It answered with an error (`error-status`): such as 2, `noSuchName`, from an SNMPv1 agent, or,
+    /// to a `SET`, 6 (`noAccess`), 4 (`readOnly`), 16 (`authorizationError`) or 17 (`notWritable`)
+    /// from one whose community may not write.
+    #[error("error-status {0}")]
+    Status(u32),
+    /// It answered with a message that doesn't read.
     #[error("refused: {0}")]
     Refused(String),
 }
 
-/// A client of one agent, at one address and port.
+/// A client of one agent, at one address and port, with one community.
 pub struct Client {
     socket: UdpSocket,
+    community: Vec<u8>,
     timeout: Duration,
     next_request: AtomicI32,
 }
 
 impl Client {
-    /// A client of the agent at `agent`, which waits at most `timeout` for each answer.
-    pub async fn connect(agent: SocketAddr, timeout: Duration) -> Result<Client, Error> {
+    /// A client of the agent at `agent`, with `community`, which waits at most `timeout` for each
+    /// answer.
+    pub async fn connect(agent: SocketAddr, community: &str, timeout: Duration) -> Result<Client, Error> {
         let local: SocketAddr = match agent {
             SocketAddr::V4(_) => ([0, 0, 0, 0], 0).into(),
             SocketAddr::V6(_) => ([0u16; 8], 0).into(),
@@ -46,18 +53,28 @@ impl Client {
         // Connected, so only the agent's answers arrive, and the system's word that nothing listens
         // there ends the wait at once.
         socket.connect(agent).await?;
-        Ok(Client { socket, timeout, next_request: AtomicI32::new(1) })
+        Ok(Client { socket, community: community.as_bytes().to_vec(), timeout, next_request: AtomicI32::new(1) })
     }
 
     /// The values of `oids`, one answer for each, in the same order.
     pub async fn get(&self, oids: &[Oid]) -> Result<Vec<Answer>, Error> {
-        self.ask(oids, |pdu| Pdus::GetRequest(GetRequest(pdu))).await
+        let binds = oids.iter().map(|oid| (oid, VarBindValue::Unspecified)).collect();
+        self.ask(binds, |pdu| Pdus::GetRequest(GetRequest(pdu))).await
     }
 
     /// The value after each of `oids`, in the agent's order: one answer for each, in the same order.
     /// Walking a table is asking again with the identifiers each answer named.
     pub async fn get_next(&self, oids: &[Oid]) -> Result<Vec<Answer>, Error> {
-        self.ask(oids, |pdu| Pdus::GetNextRequest(GetNextRequest(pdu))).await
+        let binds = oids.iter().map(|oid| (oid, VarBindValue::Unspecified)).collect();
+        self.ask(binds, |pdu| Pdus::GetNextRequest(GetNextRequest(pdu))).await
+    }
+
+    /// Sets each of `values`, as one request, and gives the values the agent answered with. An agent
+    /// whose community may not write refuses it with an error ([`Error::Status`]); one that drops
+    /// it is no answer.
+    pub async fn set(&self, values: &[(Oid, Value)]) -> Result<Vec<Answer>, Error> {
+        let binds = values.iter().map(|(oid, value)| (oid, syntax(value))).collect();
+        self.ask(binds, |pdu| Pdus::SetRequest(SetRequest(pdu))).await
     }
 
     /// Every value under `column`, in the agent's order, each with the identifier it is at, at most
@@ -83,19 +100,25 @@ impl Client {
         Ok(rows)
     }
 
-    async fn ask(&self, oids: &[Oid], request: impl FnOnce(Pdu) -> Pdus) -> Result<Vec<Answer>, Error> {
+    async fn ask(
+        &self,
+        binds: Vec<(&Oid, VarBindValue)>,
+        request: impl FnOnce(Pdu) -> Pdus,
+    ) -> Result<Vec<Answer>, Error> {
         let request_id = self.next_request.fetch_add(1, Ordering::Relaxed);
+        let asked = binds.len();
         let variable_bindings =
-            oids.iter().map(|oid| VarBind { name: object_identifier(oid), value: VarBindValue::Unspecified }).collect();
+            binds.into_iter().map(|(oid, value)| VarBind { name: object_identifier(oid), value }).collect();
         let pdu = Pdu { request_id, error_status: Pdu::ERROR_STATUS_NO_ERROR, error_index: 0, variable_bindings };
-        let bytes = rasn::ber::encode(&message(request(pdu))).map_err(|e| Error::Refused(e.to_string()))?;
+        let bytes =
+            rasn::ber::encode(&message(&self.community, request(pdu))).map_err(|e| Error::Refused(e.to_string()))?;
         self.socket.send(&bytes).await?;
         let answer =
             tokio::time::timeout(self.timeout, self.response(request_id)).await.map_err(|_| Error::NoAnswer)??;
         if answer.error_status != Pdu::ERROR_STATUS_NO_ERROR {
-            return Err(Error::Refused(format!("error-status {}", answer.error_status)));
+            return Err(Error::Status(answer.error_status));
         }
-        if answer.variable_bindings.len() != oids.len() {
+        if answer.variable_bindings.len() != asked {
             return Err(Error::Refused("an answer for another number of values".into()));
         }
         Ok(answer.variable_bindings.into_iter().map(answer_of).collect())
@@ -123,7 +146,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Agent, Value,
+        Access, Agent, PUBLIC,
         mib::{IF_TYPE, SYS_DESCR, SYS_NAME, SYS_SERVICES},
     };
 
@@ -142,7 +165,7 @@ mod tests {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let at = socket.local_addr().unwrap();
         tokio::spawn(agent.serve(socket));
-        Client::connect(at, Duration::from_secs(2)).await.unwrap()
+        Client::connect(at, PUBLIC, Duration::from_secs(2)).await.unwrap()
     }
 
     #[tokio::test]
@@ -215,7 +238,7 @@ mod tests {
     async fn nothing_listening_on_the_loopback_is_no_answer_at_once() {
         // A port that was free a moment ago: the system says at once that nothing listens there.
         let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap();
-        let client = Client::connect(free, Duration::from_secs(30)).await.unwrap();
+        let client = Client::connect(free, PUBLIC, Duration::from_secs(30)).await.unwrap();
 
         let started = std::time::Instant::now();
         assert!(client.get(&[Oid::new(SYS_NAME)]).await.is_err());
@@ -227,9 +250,69 @@ mod tests {
         // A socket that is there but never answers, as an agent reading with another community.
         let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let at: SocketAddr = silent.local_addr().unwrap();
-        let client = Client::connect(at, Duration::from_millis(100)).await.unwrap();
+        let client = Client::connect(at, PUBLIC, Duration::from_millis(100)).await.unwrap();
 
         assert!(matches!(client.get(&[Oid::new(SYS_NAME)]).await, Err(Error::NoAnswer)));
         drop(silent);
+    }
+
+    /// An agent answering on a free port of 127.0.0.1, with its location set, and where it is.
+    async fn located() -> (Agent, SocketAddr) {
+        let location = Oid::new(crate::mib::SYS_LOCATION);
+        let agent = Agent::new([(Oid::new(SYS_NAME), Value::text("hall-switch")), (location, Value::text("hall"))]);
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let at = socket.local_addr().unwrap();
+        tokio::spawn(agent.clone().serve(socket));
+        (agent, at)
+    }
+
+    #[tokio::test]
+    async fn a_set_with_a_community_that_may_write_changes_the_value() {
+        let (agent, at) = located().await;
+        let location = Oid::new(crate::mib::SYS_LOCATION);
+        let client = Client::connect(at, PUBLIC, Duration::from_secs(2)).await.unwrap();
+
+        let answers = client.set(&[(location.clone(), Value::text("attic"))]).await.unwrap();
+
+        assert_eq!(answers, vec![Answer::Value(location.clone(), Value::text("attic"))]);
+        assert_eq!(agent.value(&location), Some(Value::text("attic")));
+    }
+
+    #[tokio::test]
+    async fn a_set_with_a_read_only_community_is_refused_with_no_access_and_changes_nothing() {
+        let (agent, at) = located().await;
+        let location = Oid::new(crate::mib::SYS_LOCATION);
+        agent.communities([("kx7mq2r9tw4hb8np", Access::ReadOnly)]);
+        let client = Client::connect(at, "kx7mq2r9tw4hb8np", Duration::from_secs(2)).await.unwrap();
+
+        let refused = client.set(&[(location.clone(), Value::text("hall"))]).await;
+
+        assert!(matches!(refused, Err(Error::Status(6))), "noAccess: {refused:?}");
+        assert_eq!(agent.value(&location), Some(Value::text("hall")));
+        let read = client.get(std::slice::from_ref(&location)).await.unwrap();
+        assert_eq!(read, vec![Answer::Value(location, Value::text("hall"))], "it reads all the same");
+    }
+
+    #[tokio::test]
+    async fn a_set_of_a_value_it_hasnt_or_of_another_kind_is_refused() {
+        let (_, at) = located().await;
+        let client = Client::connect(at, PUBLIC, Duration::from_secs(2)).await.unwrap();
+
+        let missing = client.set(&[(Oid::new(&[1, 3, 6, 1, 2, 1, 1, 4, 0]), Value::text("someone"))]).await;
+        let wrong = client.set(&[(Oid::new(SYS_NAME), Value::Integer(3))]).await;
+
+        assert!(matches!(missing, Err(Error::Status(17))), "notWritable: {missing:?}");
+        assert!(matches!(wrong, Err(Error::Status(7))), "wrongType: {wrong:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_set_up_with_another_community_no_longer_answers_public() {
+        let (agent, at) = located().await;
+        agent.communities([("kx7mq2r9tw4hb8np", Access::ReadOnly)]);
+        let public = Client::connect(at, PUBLIC, Duration::from_millis(200)).await.unwrap();
+        let own = Client::connect(at, "kx7mq2r9tw4hb8np", Duration::from_secs(2)).await.unwrap();
+
+        assert!(matches!(public.get(&[Oid::new(SYS_NAME)]).await, Err(Error::NoAnswer)));
+        assert_eq!(own.get(&[Oid::new(SYS_NAME)]).await.unwrap().len(), 1);
     }
 }

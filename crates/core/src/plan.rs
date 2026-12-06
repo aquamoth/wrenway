@@ -75,6 +75,9 @@ pub struct Facts<'a> {
     pub radius_server: Option<&'a str>,
     /// The secret the appliance's RADIUS server shares; `None` until it is picked.
     pub radius_secret: Option<&'a str>,
+    /// The SNMP community the appliance reads the switches and access points it knows with (#194);
+    /// `None` until it is picked.
+    pub snmp_community: Option<&'a str>,
     /// The anomalies the owner accepted.
     pub accepted: &'a [AnomalyKey],
     /// What each switch and access point in the Black hole is, by its id (#180).
@@ -150,6 +153,7 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
 /// The plan the facts say.
 pub fn plan(facts: Facts) -> Plan {
     let unwired = HandSetup {
+        snmp_community: facts.snmp_community.map(Into::into),
         trunks: Vec::new(),
         vlans: facts.vlans.to_vec(),
         infrastructure_vlan: facts.infrastructure.map(|i| i.vlan),
@@ -600,6 +604,7 @@ mod tests {
             }),
             radius_server: Some("192.168.61.1"),
             radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            snmp_community: Some("kx7mq2r9tw4hb8np"),
             accepted,
             black_holed: &[],
         })
@@ -631,6 +636,7 @@ mod tests {
         assert_eq!(
             plan.items[&hall()].hand_setup,
             HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
                 trunks: vec![2, 4, 8],
                 vlans: vec![10, 20, 30, 40, 99],
                 infrastructure_vlan: Some(99),
@@ -658,6 +664,7 @@ mod tests {
         assert_eq!(
             plan.unwired,
             HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
                 trunks: vec![],
                 vlans: vec![10, 20, 30, 40, 99],
                 infrastructure_vlan: Some(99),
@@ -762,6 +769,7 @@ mod tests {
         assert_eq!(
             item.hand_setup,
             HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
                 trunks: vec![2, 4, 8],
                 mab: vec![],
                 untagged: vec![1, 3, 5, 6, 7],
@@ -1137,6 +1145,7 @@ mod tests {
             infrastructure: None,
             radius_server: Some("192.168.77.1"),
             radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            snmp_community: Some("kx7mq2r9tw4hb8np"),
             accepted: &[],
             black_holed: &[(attic(), InfrastructureKind::AccessPoint)],
         })
@@ -1189,6 +1198,7 @@ mod tests {
             infrastructure: None,
             radius_server: None,
             radius_secret: None,
+            snmp_community: None,
             accepted: &[],
             black_holed: &[(extender, InfrastructureKind::AccessPoint)],
         });

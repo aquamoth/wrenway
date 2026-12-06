@@ -56,6 +56,8 @@ pub struct TestCore {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// What answers SNMP for it (`answering`), until it stops or `stop_answering`.
     agents: Vec<tokio::task::JoinHandle<()>>,
+    /// The agent answering at each address, which the owner sets up by hand (`set_up_by_hand`).
+    served: Vec<(String, Agent)>,
     /// What each of them is: its address, kind, hardware address and name.
     answering: Vec<(String, Kind, String, String)>,
     /// The port it reads SNMP on: its own, held on `127.0.0.1` for as long as the core runs, so that
@@ -154,6 +156,7 @@ impl TestCore {
             client,
             tasks: vec![link, reading, server],
             agents: vec![],
+            served: vec![],
             answering: vec![],
             snmp_port,
             engine,
@@ -252,6 +255,7 @@ impl TestCore {
         let agent = Agent::answering_as(kind, bytes(mac), name, model);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.served.push((ip_address.into(), agent.clone()));
         self.agents.push(tokio::spawn(agent.serve(socket)));
     }
 
@@ -272,6 +276,7 @@ impl TestCore {
         let agent = Agent::wired(kind, bytes(mac), name, model, ports);
         let port = self.snmp_port.local_addr().unwrap().port();
         let socket = tokio::net::UdpSocket::bind((ip_address.parse::<IpAddr>().unwrap(), port)).await.unwrap();
+        self.served.push((ip_address.into(), agent.clone()));
         self.agents.push(tokio::spawn(agent.clone().serve(socket)));
         agent
     }
@@ -283,6 +288,15 @@ impl TestCore {
             agent.abort();
         }
         self.answering.clear();
+        self.served.clear();
+    }
+
+    /// What answers at `ip_address` is set up by hand as its steps say: from now on it answers the
+    /// SNMP community `community` alone, read-only, no longer `public`.
+    pub fn set_up_by_hand(&self, ip_address: &str, community: &str) {
+        for (_, agent) in self.served.iter().filter(|(at, _)| at == ip_address) {
+            agent.communities([(community, wrenway_snmp::Access::ReadOnly)]);
+        }
     }
 
     /// The HAL hears everything `answering` put on the network online, each at its address, and the

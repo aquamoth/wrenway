@@ -1,6 +1,7 @@
 // A switch's or access point's hand-setup steps (#151, #158): what the router's plan has it set to,
-// which the owner sets by hand on its own settings page. First SNMP, which the router's check reads it
-// by; then its ports by role (`status.hand_setup`, worked out from its links: ports with a link are
+// which the owner sets by hand on its own settings page. First SNMP, which the router reads it by
+// once it is trusted: v2c, read-only, with the router's own community (#194), picked once as the
+// RADIUS secret is, with the copy icon too, and public turned off; then its ports by role (`status.hand_setup`, worked out from its links: ports with a link are
 // trunks, the LAN untagged and every group VLAN and the Infrastructure VLAN tagged; ports with an
 // inferred switch behind stay on the LAN untagged; every other port gets MAC
 // authentication (MAB) against the router, and an access point's Wi-Fi a VLAN per client from
@@ -47,7 +48,14 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
     <div className={className}>
       <ol aria-label="Hand-setup steps" className="list-decimal space-y-3 pl-5 marker:text-slate-400">
         <li>
-          Turn on SNMP v2c, read-only, with the community <code className="font-mono">public</code>.
+          {setup?.snmp_community ? (
+            <>
+              Turn off the SNMP community public. Turn on SNMP v2c, read-only, with this community:
+              <Secret secret={setup.snmp_community} label="Copy community" />
+            </>
+          ) : (
+            'Turn off the SNMP community public. Turn on SNMP v2c, read-only.'
+          )}
         </li>
         {portSteps(item).map((step) => (
           <li key={step}>{step}</li>
@@ -56,7 +64,7 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
           <>
             <li>
               {ifMab ? `${ifMab}the RADIUS server` : 'RADIUS server'}: {setup.radius_server ?? 'the router'}, port {setup.radius_port}, with this secret:
-              {setup.radius_secret && <Secret secret={setup.radius_secret} />}
+              {setup.radius_secret && <Secret secret={setup.radius_secret} label="Copy secret" />}
             </li>
             <li>
               {ifMab ? `${ifMab}RADIUS Disconnect` : 'RADIUS Disconnect'} (dynamic authorization) on, from the router, port {setup.disconnect_port}.
@@ -70,12 +78,12 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
   )
 }
 
-/** The RADIUS secret, shown as it is, since it is typed into the switch, with the copy icon where the browser can copy. */
-function Secret({ secret }: { secret: string }) {
+/** The RADIUS secret or the SNMP community, shown as it is, since it is typed into the switch, with the copy icon where the browser can copy. */
+function Secret({ secret, label }: { secret: string; label: string }) {
   return (
     <span className="mt-1 flex items-center justify-between gap-3">
       <code className="font-mono break-all select-all">{secret}</code>
-      <CopyButton text={secret} label="Copy secret" />
+      <CopyButton text={secret} label={label} />
     </span>
   )
 }

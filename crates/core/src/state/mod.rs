@@ -117,6 +117,11 @@ pub struct State {
     /// subnet, and keeps it, so a switch set up by hand with it keeps working. `None` until then.
     #[serde(default)]
     pub radius_secret: Option<String>,
+    /// The SNMP community the switches and access points the appliance knows are set up to answer,
+    /// read-only, in place of `public` ([`crate::community`], #194): the appliance picks it when a
+    /// HAL first connects, as it picks the RADIUS secret, and keeps it. `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snmp_community: Option<String>,
     /// The anomalies the owner accepted as the household's proper configuration, which closes them
     /// (see [`AnomalyKey`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

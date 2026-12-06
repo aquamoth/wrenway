@@ -111,13 +111,16 @@ async fn forget_infrastructure(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-/// community `public`) at its address (where it was last heard, or its latest lease since), and it
-/// passes when it answers as the same switch or access point. It takes a second or two at most, so
-/// it answers when it is done, with the item and how the check went in `status.check`; live
-/// subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
-/// and then the check confirms it. Every switch and access point is read again at once
-/// too, so the wiring follows what changed on it.
+/// Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c) at its
+/// address (where it was last heard, or its latest lease since) with the router's own community
+/// (`status.hand_setup.snmp_community`) and with `public`, and it passes when it answers the
+/// router's community as the same switch or access point, no longer answers `public`, and the
+/// router's community can't change its settings (the appliance sets `sysLocation` to the value it
+/// has, which a read-only community must refuse). It takes a second or two at most, so it answers
+/// when it is done, with the item and how the check went in `status.check`, and why it failed in
+/// `status.check_failure`; live subscribers hear it too. Only a trusted one is checked: trust comes
+/// first, then the hand setup, and then the check confirms it. Every switch and access point is
+/// read again at once too, so the wiring follows what changed on it.
 #[utoipa::path(
     post,
     path = "/infrastructure/{id}/check",

@@ -397,8 +397,8 @@ impl Engine {
 
     /// Runs the LAN subnet pick ([`lan_pick::pick`]), then the group addressing
     /// ([`group_addressing::pick`]) and the Infrastructure network's ([`group_addressing::infrastructure`])
-    /// on what the ports see upstream now, picks the RADIUS secret
-    /// ([`radius::secret`]) once, and saves whatever is new: at first start, before Activate when
+    /// on what the ports see upstream now, picks the RADIUS secret ([`radius::secret`]) and the SNMP
+    /// community ([`community::community`]) once, and saves whatever is new: at first start, before Activate when
     /// an upstream lease landed in a subnet, and once for every access group that has no subnet or
     /// VLAN yet (every group of a store from before group subnets). It is saved as the state, not
     /// as a revision: the appliance sets it for itself, and from Activate on it only stays (a
@@ -436,6 +436,10 @@ impl Engine {
         if state.radius_secret.is_none() {
             tracing::info!("the RADIUS secret is picked");
             state.radius_secret = Some(radius::secret(random::below));
+        }
+        if state.snmp_community.is_none() {
+            tracing::info!("the SNMP community is picked");
+            state.snmp_community = Some(community::community(random::below));
         }
         if state == before {
             return Ok(vec![]);

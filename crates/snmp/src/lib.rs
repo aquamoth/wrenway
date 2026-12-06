@@ -1,10 +1,13 @@
-//! SNMP over UDP, as much as Wrenway needs, on SNMPv2c with the community [`COMMUNITY`].
+//! SNMP over UDP, as much as Wrenway needs, on SNMPv2c, with the community each client names:
+//! [`PUBLIC`], as switches come, or the one the router picked for itself (#194).
 //!
 //! - [`Client`]: reads values from something on the network that answers SNMP, with `GET` and
-//!   `GETNEXT`. The core asks each device it hears what it is with it.
-//! - [`Agent`] (feature `agent`): answers `GET` and `GETNEXT` from a table of values. The hardware
-//!   simulator's switches and access points answer with it, and so do the core's tests. It is never
-//!   in the core itself.
+//!   `GETNEXT`, and writes one with `SET`, which the router only does to learn whether a community
+//!   may write: it writes back a value as it is. The core asks each device it hears what it is
+//!   with it.
+//! - [`Agent`] (feature `agent`): answers `GET`, `GETNEXT` and `SET` from a table of values, for
+//!   the communities it is set up with ([`Access`]). The hardware simulator's switches and access
+//!   points answer with it, and so do the core's tests. It is never in the core itself.
 //!
 //! The messages are encoded with `rasn-snmp`; this crate only says which of them are sent, and reads
 //! the answers into [`Value`]s.
@@ -22,12 +25,13 @@ use rasn_snmp::{
 };
 
 #[cfg(feature = "agent")]
-pub use agent::{Agent, Kind, Neighbour, Port, Vlans};
+pub use agent::{Access, Agent, Kind, Neighbour, Port, Vlans};
 pub use client::{Client, Error};
 
-/// The community a read is made with: `public`, which most switches and access points read with
-/// out of the box, and what the hand-setup steps ask the owner to turn on.
-pub const COMMUNITY: &str = "public";
+/// The community most switches and access points answer out of the box, often read-write. The
+/// router reads one it hasn't been set up with by it, and its check fails while one still answers
+/// it (#194).
+pub const PUBLIC: &str = "public";
 
 /// The port the hardware simulator's agents listen on unless told otherwise, and the core reads on
 /// unless told otherwise: one anyone may bind. Real agents listen on 161, which needs privileges.
@@ -41,6 +45,9 @@ pub mod mib {
     pub const SYS_NAME: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 5, 0];
     /// `sysServices.0`: the layers it offers services at, one bit each.
     pub const SYS_SERVICES: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 7, 0];
+    /// `sysLocation.0`: where it is, as text, which a community that may write can set. The check
+    /// writes it back as it is, which a read-only community must be refused (#194).
+    pub const SYS_LOCATION: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 6, 0];
     /// The `ifType` column of the interface table (IF-MIB): what each interface is.
     pub const IF_TYPE: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 3];
     /// The `ifPhysAddress` column: each interface's hardware address.
@@ -258,9 +265,23 @@ pub enum Answer {
     Missing,
 }
 
-/// A message as it goes on the wire: SNMPv2c (version 1 on the wire), with [`COMMUNITY`].
-fn message<T>(data: T) -> Message<T> {
-    Message { version: Integer::from(1), community: OctetString::from(COMMUNITY.as_bytes()), data }
+/// A message as it goes on the wire: SNMPv2c (version 1 on the wire), with `community`.
+fn message<T>(community: &[u8], data: T) -> Message<T> {
+    Message { version: Integer::from(1), community: OctetString::from(community.to_vec()), data }
+}
+
+/// A value as it goes on the wire.
+fn syntax(value: &Value) -> VarBindValue {
+    use rasn_smi::v2::SimpleSyntax;
+    let syntax = match value {
+        Value::Bytes(bytes) => ObjectSyntax::Simple(SimpleSyntax::String(OctetString::from(bytes.clone()))),
+        Value::Integer(n) => ObjectSyntax::Simple(SimpleSyntax::Integer(Integer::from(*n))),
+        Value::Oid(oid) => ObjectSyntax::Simple(SimpleSyntax::ObjectId(object_identifier(oid))),
+        Value::Gauge(n) => {
+            ObjectSyntax::ApplicationWide(rasn_smi::v2::ApplicationSyntax::Unsigned(rasn_smi::v1::Gauge(*n)))
+        }
+    };
+    VarBindValue::Value(syntax)
 }
 
 fn object_identifier(oid: &Oid) -> ObjectIdentifier {

@@ -71,8 +71,11 @@ pub struct InfrastructureStatus {
     pub adoptable: bool,
     /// The appliance's latest check of a switch or an access point since the appliance started
     /// (`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at
-    /// its address, which confirms its hand setup. Null for the appliance and an inferred switch.
+    /// its address with the router's community, read-only, while it no longer answers `public`, which
+    /// confirms its hand setup (#194). Null for the appliance and an inferred switch.
     pub check: Option<Check>,
+    /// Why the latest check failed, while it did (#194); null otherwise.
+    pub check_failure: Option<CheckFailure>,
     /// When a switch or an access point was first found.
     pub first_seen: Option<jiff::Timestamp>,
     /// When a switch or an access point last answered.
@@ -144,6 +147,10 @@ pub enum PortRole {
 /// empty while they aren't known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct HandSetup {
+    /// The SNMP community it is to answer, read-only, with SNMP v2c, in place of `public` (#194): the
+    /// router's own, which it reads every switch and access point it trusts with. Null until the
+    /// appliance has picked it.
+    pub snmp_community: Option<String>,
     /// The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged.
     pub trunks: Vec<u32>,
     /// The VLANs a trunk carries tagged: every access group's group VLAN and the Infrastructure
@@ -208,8 +215,33 @@ pub enum MacAuthentication {
 pub enum Check {
     /// Not checked since the appliance started.
     Unchecked,
-    /// The appliance read it over SNMP (v2c, community `public`) at its address.
+    /// The appliance read it over SNMP (v2c) at its address with the router's community, which may
+    /// only read, and it no longer answers `public`.
     Passed,
-    /// Nothing answered at its address, or something else did.
+    /// It didn't pass: `check_failure` says why.
     Failed,
+}
+
+/// Why the latest check of a switch or an access point failed (#194).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CheckFailure {
+    pub reason: CheckReason,
+    /// Why, and what to do, for people.
+    #[schema(example = "It still answers the SNMP community public. Turn public off.")]
+    pub why: String,
+}
+
+/// What failed a check of a switch or an access point, the first that did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckReason {
+    /// Nothing answered SNMP at its address, with the router's community or `public`.
+    NoAnswer,
+    /// Something else answered at its address: another device took it.
+    SomethingElse,
+    /// It still answers the community `public`, as it came, which anyone who reaches it may read
+    /// with, often write.
+    Public,
+    /// The router's community may write: a write of `sysLocation`, as it is, was accepted.
+    Writes,
 }

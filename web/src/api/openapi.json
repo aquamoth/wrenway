@@ -1071,7 +1071,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,\ncommunity `public`) at its address (where it was last heard, or its latest lease since), and it\npasses when it answers as the same switch or access point. It takes a second or two at most, so\nit answers when it is done, with the item and how the check went in `status.check`; live\nsubscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,\nand then the check confirms it. Every switch and access point is read again at once\ntoo, so the wiring follows what changed on it.",
+        "summary": "Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c) at its\naddress (where it was last heard, or its latest lease since) with the router's own community\n(`status.hand_setup.snmp_community`) and with `public`, and it passes when it answers the\nrouter's community as the same switch or access point, no longer answers `public`, and the\nrouter's community can't change its settings (the appliance sets `sysLocation` to the value it\nhas, which a read-only community must refuse). It takes a second or two at most, so it answers\nwhen it is done, with the item and how the check went in `status.check`, and why it failed in\n`status.check_failure`; live subscribers hear it too. Only a trusted one is checked: trust comes\nfirst, then the hand setup, and then the check confirms it. Every switch and access point is\nread again at once too, so the wiring follows what changed on it.",
         "operationId": "check",
         "parameters": [
           {
@@ -2708,6 +2708,34 @@
           "unchecked",
           "passed",
           "failed"
+        ]
+      },
+      "CheckFailure": {
+        "type": "object",
+        "description": "Why the latest check of a switch or an access point failed (#194).",
+        "required": [
+          "reason",
+          "why"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/CheckReason"
+          },
+          "why": {
+            "type": "string",
+            "description": "Why, and what to do, for people.",
+            "example": "It still answers the SNMP community public. Turn public off."
+          }
+        }
+      },
+      "CheckReason": {
+        "type": "string",
+        "description": "What failed a check of a switch or an access point, the first that did.",
+        "enum": [
+          "no_answer",
+          "something_else",
+          "public",
+          "writes"
         ]
       },
       "ClientMessage": {
@@ -4584,6 +4612,13 @@
             "description": "The appliance's RADIUS server: its address in the Infrastructure network, or on the LAN while\nthat isn't picked yet. Null until the appliance has picked its LAN subnet.",
             "example": "192.168.61.1"
           },
+          "snmp_community": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The SNMP community it is to answer, read-only, with SNMP v2c, in place of `public` (#194): the\nrouter's own, which it reads every switch and access point it trusts with. Null until the\nappliance has picked it."
+          },
           "trunks": {
             "type": "array",
             "items": {
@@ -4741,7 +4776,18 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Check",
-                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at\nits address, which confirms its hand setup. Null for the appliance and an inferred switch."
+                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at\nits address with the router's community, read-only, while it no longer answers `public`, which\nconfirms its hand setup (#194). Null for the appliance and an inferred switch."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "check_failure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckFailure",
+                "description": "Why the latest check failed, while it did (#194); null otherwise."
               },
               {
                 "type": "null"

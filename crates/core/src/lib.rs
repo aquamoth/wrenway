@@ -45,6 +45,7 @@
 
 pub mod api;
 pub mod changeset;
+pub mod community;
 pub mod configuration;
 pub mod credentials;
 pub mod derive;

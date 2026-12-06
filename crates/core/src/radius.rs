@@ -15,7 +15,7 @@ pub const LENGTH: usize = 24;
 /// switch's web UI could take for another (`0`, `o`, `1`, `l`, `i`). 31 characters, so a secret of
 /// [`LENGTH`] holds about 119 bits. Switches take letters and digits in a secret, where some refuse
 /// punctuation.
-const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+pub(crate) const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 
 /// A new secret, from `draw`, which draws a random number below the one it is given
 /// ([`crate::random::below`]).

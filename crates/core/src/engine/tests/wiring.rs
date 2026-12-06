@@ -134,12 +134,16 @@ struct HallSwitch(Arc<std::sync::atomic::AtomicUsize>);
 
 #[async_trait::async_trait]
 impl crate::snmp::Reader for HallSwitch {
-    async fn read(&self, address: std::net::Ipv4Addr) -> Option<crate::snmp::Reading> {
+    async fn read(&self, address: std::net::Ipv4Addr, _community: &str) -> Option<crate::snmp::Reading> {
         let (at, reading) = super::heard::answering(21, 2, false, "hall-switch");
         (address == at).then_some(reading)
     }
 
-    async fn read_wiring(&self, _address: std::net::Ipv4Addr) -> Option<crate::readings::ItemReading> {
+    async fn read_wiring(
+        &self,
+        _address: std::net::Ipv4Addr,
+        _community: &str,
+    ) -> Option<crate::readings::ItemReading> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         None
     }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Infrastructure, Schemas } from '../api/client'
-import { waitsFor } from './trust'
+import { checkFailed, waitsFor } from './trust'
 
 const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean | null): Infrastructure => ({
   id,
@@ -40,5 +40,25 @@ describe('what an item’s Trust waits for', () => {
     const hall = item('hall', 'switch', false)
     expect(waitsFor(ap, [router, ap], [])).toBeUndefined()
     expect(waitsFor(ap, [router, hall, ap], [link('hall', 'ap'), link('ap', 'hall')])?.id).toBe('hall')
+  })
+})
+
+describe('why a check failed, on Check settings itself', () => {
+  const failed = (reason: Schemas['CheckReason'] | undefined): Infrastructure => ({
+    ...item('hall', 'switch', true),
+    status: { adoptable: false, online: true, ports: [], check: 'failed', check_failure: reason && { reason, why: 'Why it failed.' } },
+  })
+
+  it('names each reason in a word or two', () => {
+    expect(['no_answer', 'something_else', 'public', 'writes'].map((r) => checkFailed(failed(r as Schemas['CheckReason'])))).toEqual([
+      'no answer',
+      'another device',
+      'public on',
+      'can write',
+    ])
+  })
+
+  it('says no answer when the router gave no reason', () => {
+    expect(checkFailed(failed(undefined))).toBe('no answer')
   })
 })

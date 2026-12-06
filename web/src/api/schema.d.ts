@@ -393,13 +393,16 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c,
-         *     community `public`) at its address (where it was last heard, or its latest lease since), and it
-         *     passes when it answers as the same switch or access point. It takes a second or two at most, so
-         *     it answers when it is done, with the item and how the check went in `status.check`; live
-         *     subscribers hear it too. Only a trusted one is checked: trust comes first, then the hand setup,
-         *     and then the check confirms it. Every switch and access point is read again at once
-         *     too, so the wiring follows what changed on it.
+         * Check a switch or an access point set up by hand: the appliance reads it over SNMP (v2c) at its
+         *     address (where it was last heard, or its latest lease since) with the router's own community
+         *     (`status.hand_setup.snmp_community`) and with `public`, and it passes when it answers the
+         *     router's community as the same switch or access point, no longer answers `public`, and the
+         *     router's community can't change its settings (the appliance sets `sysLocation` to the value it
+         *     has, which a read-only community must refuse). It takes a second or two at most, so it answers
+         *     when it is done, with the item and how the check went in `status.check`, and why it failed in
+         *     `status.check_failure`; live subscribers hear it too. Only a trusted one is checked: trust comes
+         *     first, then the hand setup, and then the check confirms it. Every switch and access point is
+         *     read again at once too, so the wiring follows what changed on it.
          */
         post: operations["check"];
         delete?: never;
@@ -1169,6 +1172,20 @@ export interface components {
          * @enum {string}
          */
         Check: "unchecked" | "passed" | "failed";
+        /** @description Why the latest check of a switch or an access point failed (#194). */
+        CheckFailure: {
+            reason: components["schemas"]["CheckReason"];
+            /**
+             * @description Why, and what to do, for people.
+             * @example It still answers the SNMP community public. Turn public off.
+             */
+            why: string;
+        };
+        /**
+         * @description What failed a check of a switch or an access point, the first that did.
+         * @enum {string}
+         */
+        CheckReason: "no_answer" | "something_else" | "public" | "writes";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];
@@ -1876,6 +1893,12 @@ export interface components {
              * @example 192.168.61.1
              */
             radius_server?: string | null;
+            /**
+             * @description The SNMP community it is to answer, read-only, with SNMP v2c, in place of `public` (#194): the
+             *     router's own, which it reads every switch and access point it trusts with. Null until the
+             *     appliance has picked it.
+             */
+            snmp_community?: string | null;
             /** @description The ports that are trunks: the LAN untagged (VLAN 1), every VLAN of `vlans` tagged. */
             trunks: number[];
             /** @description The ports left on the LAN untagged, with no MAC authentication: an inferred switch is behind. */
@@ -1977,6 +2000,7 @@ export interface components {
              */
             adoptable: boolean;
             check?: components["schemas"]["Check"] | null;
+            check_failure?: components["schemas"]["CheckFailure"] | null;
             /**
              * Format: date-time
              * @description When a switch or an access point was first found.
