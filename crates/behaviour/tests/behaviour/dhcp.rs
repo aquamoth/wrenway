@@ -145,7 +145,12 @@ async fn lease_where(bed: &Testbed, client: &Client, within: Duration, holds: im
 
 /// Until `client`, keeping its lease with systemd-networkd, holds an address that `holds` says, waiting
 /// up to `within`: that address.
-async fn address_where(bed: &Testbed, client: &Client, within: Duration, holds: impl Fn(&str) -> bool) -> Option<String> {
+async fn address_where(
+    bed: &Testbed,
+    client: &Client,
+    within: Duration,
+    holds: impl Fn(&str) -> bool,
+) -> Option<String> {
     let deadline = Instant::now() + within;
     loop {
         if let Some(address) = bed.address(client).await.filter(|address| holds(address)) {

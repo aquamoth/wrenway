@@ -283,7 +283,10 @@ pub(crate) mod tests {
         assert_eq!(message.opcode(), Opcode::BootReply);
         assert_eq!(message.xid(), 0xabcd_0123);
         assert_eq!(message.opts().msg_type(), Some(MessageType::Nak));
-        assert_eq!(message.opts().get(OptionCode::ServerIdentifier), Some(&DhcpOption::ServerIdentifier(ip("192.0.2.1"))));
+        assert_eq!(
+            message.opts().get(OptionCode::ServerIdentifier),
+            Some(&DhcpOption::ServerIdentifier(ip("192.0.2.1")))
+        );
         assert!(matches!(message.opts().get(OptionCode::ClientIdentifier), Some(DhcpOption::ClientIdentifier(_))));
         assert_eq!(message.chaddr()[..6], hw(LAPTOP).0);
         assert_eq!((message.ciaddr(), message.yiaddr()), (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED));

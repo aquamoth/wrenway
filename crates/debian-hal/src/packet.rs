@@ -1,6 +1,6 @@
 //! The packet sockets (Linux): an `AF_PACKET` socket on `ETH_P_ALL`, on every interface, for the
-//! probe and for hearing. A thin edge: what a frame says is [`crate::probe`]'s and
-//! [`crate::hearing`]'s business.
+//! probe, for hearing and for the dropped VLANs. A thin edge: what a frame says is [`crate::probe`]'s,
+//! [`crate::hearing`]'s and [`crate::dropped_vlans`]' business.
 //!
 //! A frame that comes in on a port in the bridge is handed to the bridge, and never reaches a
 //! socket of one protocol, such as a DHCP client's `ETH_P_IP` one. A socket on `ETH_P_ALL` sees it
@@ -28,6 +28,9 @@ pub struct Received {
     pub index: u32,
     /// Whether the box sent it, rather than received it.
     pub outgoing: bool,
+    /// The VLAN tag it came with (its TCI), which the kernel took off the frame, on a socket opened
+    /// with [`PacketSocket::open_telling_tags`]; `None` on any other.
+    pub tag: Option<u16>,
 }
 
 /// A packet socket.
@@ -60,6 +63,15 @@ pub const DHCP_REPLIES_AND_RENEWALS: [Instruction; 16] = [
 impl PacketSocket {
     /// Opens the socket, with `filter` (as `tcpdump -dd` writes one). It needs `CAP_NET_RAW`.
     pub fn open(filter: &[(u16, u8, u8, u32)]) -> io::Result<Self> {
+        Self::opened(filter, false)
+    }
+
+    /// Opens the socket, with `filter`, telling each frame's VLAN tag ([`Received::tag`]).
+    pub fn open_telling_tags(filter: &[(u16, u8, u8, u32)]) -> io::Result<Self> {
+        Self::opened(filter, true)
+    }
+
+    fn opened(filter: &[(u16, u8, u8, u32)], tags: bool) -> io::Result<Self> {
         let all = (libc::ETH_P_ALL as u16).to_be();
         // SAFETY: plain system calls on a descriptor this function owns; each result is checked.
         let fd = unsafe {
@@ -74,6 +86,22 @@ impl PacketSocket {
             OwnedFd::from_raw_fd(fd)
         };
         attach(&fd, filter)?;
+        if tags {
+            let on: libc::c_int = 1;
+            // SAFETY: `on` is valid for the call.
+            let set = unsafe {
+                libc::setsockopt(
+                    fd.as_raw_fd(),
+                    libc::SOL_PACKET,
+                    libc::PACKET_AUXDATA,
+                    (&raw const on).cast(),
+                    size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            if set < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
         // SAFETY: an `OwnedFd` keeps its descriptor open, and the same, until it is dropped.
         let fd = unsafe { AsyncFd::register(fd) }.map_err(|e| e.into_parts().1)?;
         Ok(PacketSocket(fd))
@@ -91,26 +119,42 @@ impl PacketSocket {
         let received = self
             .0
             .async_io(Interest::READABLE, |fd| {
-                // SAFETY: `from` is a `sockaddr_ll` the kernel fills, `buffer` is ours to write.
+                // SAFETY: `from`, `control` and `buffer` are ours for the call, and `message` points
+                // at them; the kernel fills them, and the control messages are read within
+                // `message.msg_controllen` only, by the kernel's own macros.
                 let mut from: libc::sockaddr_ll = unsafe { zeroed() };
-                let mut size = size_of::<libc::sockaddr_ll>() as libc::socklen_t;
-                let length = unsafe {
-                    libc::recvfrom(
-                        fd.as_raw_fd(),
-                        buffer.as_mut_ptr().cast(),
-                        buffer.len(),
-                        0,
-                        (&raw mut from).cast(),
-                        &mut size,
-                    )
-                };
+                let mut control = [0u64; 8];
+                let mut part = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
+                let mut message: libc::msghdr = unsafe { zeroed() };
+                message.msg_name = (&raw mut from).cast();
+                message.msg_namelen = size_of::<libc::sockaddr_ll>() as libc::socklen_t;
+                message.msg_iov = &raw mut part;
+                message.msg_iovlen = 1;
+                message.msg_control = control.as_mut_ptr().cast();
+                message.msg_controllen = size_of_val(&control) as _;
+                let length = unsafe { libc::recvmsg(fd.as_raw_fd(), &raw mut message, 0) };
                 if length < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                Ok((
-                    Received { index: from.sll_ifindex as u32, outgoing: from.sll_pkttype == libc::PACKET_OUTGOING },
-                    length as usize,
-                ))
+                let mut tag = None;
+                let mut header = unsafe { libc::CMSG_FIRSTHDR(&raw const message) };
+                while !header.is_null() {
+                    let (level, kind) = unsafe { ((*header).cmsg_level, (*header).cmsg_type) };
+                    if level == libc::SOL_PACKET && kind == libc::PACKET_AUXDATA {
+                        let auxdata: libc::tpacket_auxdata =
+                            unsafe { std::ptr::read_unaligned(libc::CMSG_DATA(header).cast()) };
+                        if auxdata.tp_status & libc::TP_STATUS_VLAN_VALID != 0 {
+                            tag = Some(auxdata.tp_vlan_tci);
+                        }
+                    }
+                    header = unsafe { libc::CMSG_NXTHDR(&raw const message, header) };
+                }
+                let received = Received {
+                    index: from.sll_ifindex as u32,
+                    outgoing: from.sll_pkttype == libc::PACKET_OUTGOING,
+                    tag,
+                };
+                Ok((received, length as usize))
             })
             .await?;
         let (received, length) = received;

@@ -29,6 +29,9 @@
 //!   its own, since the bridge holds the subnet they share.
 //! - [`hearing`]: every hardware address a frame comes in from on the ports, and the filter that
 //!   lets the HAL hear only someone new, or someone who moved.
+//! - [`dropped_vlans`]: the tagged frames the bridge drops on a served port that doesn't carry their
+//!   VLAN, what the HAL logs and reports of them, and the filter that lets it hear only those (#192).
+//! - [`bpf`]: the classic BPF instructions the packet sockets' filters are made of.
 //! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
 //! - [`radius_requests`]: each request FreeRADIUS accepted, from its line in the journal.
 //! - [`radius_disconnect`]: a RADIUS Disconnect, what `radclient` sends a switch to let a device go,
@@ -77,6 +80,7 @@ pub mod clock;
 pub mod converge;
 pub mod disks;
 pub mod drift;
+pub mod dropped_vlans;
 #[cfg(target_os = "linux")]
 pub mod events;
 pub mod hal;

@@ -1,7 +1,8 @@
 //! What the HAL does on its own, for as long as it runs: it looks at what each port sees upstream
-//! and what it runs at, probes for another router, hears every hardware address on the ports, and follows the DHCP
-//! server's leases, the neighbour table, the WAN lease's DNS servers and the RADIUS requests FreeRADIUS
-//! accepted.
+//! and what it runs at, probes for another router, hears every hardware address on the ports and the
+//! tagged frames the bridge drops on them, refuses a renewal with a DHCP server the box isn't, and
+//! follows the DHCP server's leases, the neighbour table, the WAN lease's DNS servers and the RADIUS
+//! requests FreeRADIUS accepted.
 
 use std::{
     collections::BTreeMap,
@@ -243,6 +244,80 @@ impl DebianHal {
         }
     }
 
+    /// Hears the tagged frames the bridge drops on a served port that doesn't carry their VLAN, for
+    /// as long as the HAL runs ([`crate::dropped_vlans`]): logs each port and VLAN (a warning, again
+    /// every so often while it goes on), and reports them, once as soon as it listens and again each
+    /// time they change. It reads what each served port carries from the bridge every
+    /// [`LOOK_AT_VLANS_EVERY`].
+    #[cfg(target_os = "linux")]
+    pub async fn hear_dropped_vlans(&self) {
+        use crate::{
+            dropped_vlans::{Dropping, Said},
+            packet::PacketSocket,
+            readback::ip,
+        };
+
+        let mut dropping = Dropping::default();
+        let socket = loop {
+            match PacketSocket::open_telling_tags(&dropping.filter(Instant::now())) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the packet socket to hear dropped VLANs on: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        let log = |said: Said| match said {
+            Said::Dropping { .. } => tracing::warn!("{said}"),
+            Said::Carried { .. } | Said::Quiet { .. } => tracing::info!("{said}"),
+        };
+        let mut every = tokio::time::interval(LOOK_AT_VLANS_EVERY);
+        // Whether it has told the bridge's VLANs it can't read, since it last could.
+        let mut unread = false;
+        loop {
+            tokio::select! {
+                _ = every.tick() => {
+                    let listed = async {
+                        let links = ip::links(&tools::run("ip", &["-j", "address", "show"]).await?)?;
+                        let vlans = ip::bridge_vlans(&tools::run("bridge", &["-j", "vlan", "show"]).await?)?;
+                        Ok::<_, String>((links, vlans))
+                    };
+                    match listed.await {
+                        Ok((links, vlans)) => {
+                            unread = false;
+                            dropping.links(&self.ports(), &links, &vlans).into_iter().for_each(log);
+                        }
+                        Err(e) if !unread => {
+                            unread = true;
+                            tracing::warn!("can't read which VLANs the served ports carry, for the dropped VLANs: {e}");
+                        }
+                        Err(_) => {}
+                    }
+                    dropping.forget(Instant::now()).into_iter().for_each(log);
+                }
+                received = socket.receive() => match received {
+                    Ok((received, frame)) => {
+                        let (Some(tag), Some(source)) = (received.tag, hearing::source(&frame)) else { continue };
+                        if received.outgoing {
+                            continue;
+                        }
+                        match dropping.frame(received.index, tag, source, Instant::now()) {
+                            Some(said) => log(said),
+                            None => continue,
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("the packet socket dropped VLANs are heard on: {e}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                },
+            }
+            self.observations.dropped_vlans(dropping.report());
+            if let Err(e) = socket.set_filter(&dropping.filter(Instant::now())) {
+                tracing::warn!("can't tell the packet socket which dropped VLANs it has heard: {e}");
+            }
+        }
+    }
+
     pub(super) fn hearing(&self) -> std::sync::MutexGuard<'_, Hearing> {
         self.hearing.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -321,6 +396,9 @@ impl DebianHal {
         let _ = self.converge_resolver(&mut areas).await;
     }
 }
+
+/// How often the HAL reads which VLANs each served port carries, for the dropped VLANs.
+const LOOK_AT_VLANS_EVERY: Duration = Duration::from_secs(5);
 
 /// How often the HAL logs refusing one device's renewals with one server, at most: a device that
 /// heeds no refusal renews every few seconds.
