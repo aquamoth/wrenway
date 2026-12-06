@@ -230,7 +230,16 @@ fn argv_now(plan: &Path, name: &str) -> Option<Vec<String>> {
 /// and the client's tap on port 2, the ISP's address on its own end, and forwarding with NAT out of
 /// pasta's interface. `lab isp` moves the far ends of the cables, the ISP's and the client's, from
 /// one bridge to the other.
+///
+/// IPv6 is off in the namespace before any of them is made: the lab is IPv4 only, and otherwise
+/// each bridge, tap and veth end would take a link-local address and send neighbour discovery and
+/// MLD with its own hardware address, which the box would hear on its ports as devices, though a
+/// real cable or unmanaged switch sends nothing.
 fn wire() -> Result<(), String> {
+    for conf in ["all", "default"] {
+        let sysctl = format!("/proc/sys/net/ipv6/conf/{conf}/disable_ipv6");
+        fs::write(&sysctl, "1").map_err(|e| format!("can't turn IPv6 off ({sysctl}): {e}"))?;
+    }
     let isp = format!("{ISP}/{ISP_PREFIX}");
     let steps: &[&[&str]] = &[
         &["link", "set", "lo", "up"],
