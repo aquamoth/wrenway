@@ -17,7 +17,8 @@ use super::{
     session,
 };
 use crate::{
-    engine::Engine,
+    engine::{Engine, HANDOFF_LASTS},
+    refusal::Refusal,
     resources::{Account, Author},
     state::AccountId,
 };
@@ -27,6 +28,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(list_accounts, create_account))
         .routes(routes!(update_account))
         .routes(routes!(sign_in))
+        .routes(routes!(hand_off))
 }
 
 /// Every account.
@@ -87,16 +89,24 @@ async fn list_accounts(State(engine): State<Arc<Engine>>) -> Result<Json<Account
     Ok(Json(AccountList { items: engine.accounts()? }))
 }
 
-/// The password to sign in with.
+/// How to sign in: the admin password, or a sign-in handed over from the router's old address
+/// (`handoff`, #195): exactly one of them.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SignIn {
     #[schema(example = "otter-maple-canyon-ember-417")]
-    pub password: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    /// The token `POST /accounts/{id}/handoffs` gave a page on this same device, at the router's
+    /// address in the device's old subnet: it works once, from this device, within 10 minutes.
+    #[serde(default)]
+    pub handoff: Option<String>,
 }
 
 /// Sign in: a new session for this browser, whose cookie the answer sets. It is the one request
-/// that needs no session once the admin password exists.
+/// that needs no session once the admin password exists. With `handoff` instead of the password, a
+/// page signs itself in at the router's address in its device's new subnet, which its session's
+/// cookie doesn't reach, since a cookie belongs to the address it was set at (#195).
 #[utoipa::path(
     post,
     path = "/accounts/{id}/sessions",
@@ -105,8 +115,9 @@ pub struct SignIn {
     request_body = SignIn,
     responses(
         (status = 204, description = "Signed in; the session cookie is set"),
-        (status = 401, description = "Incorrect admin password (`wrong_password`)", body = ApiError),
-        (status = 404, description = "There is no such account, such as before the admin password is saved", body = ApiError)
+        (status = 401, description = "Incorrect admin password (`wrong_password`), or a sign-in handed over that can't be used (`handoff_refused`): used already, run out, or handed to another device", body = ApiError),
+        (status = 404, description = "There is no such account, such as before the admin password is saved", body = ApiError),
+        (status = 422, description = "Neither the password nor a handoff, or both (`password_or_handoff`)", body = ApiError)
     )
 )]
 async fn sign_in(
@@ -115,8 +126,62 @@ async fn sign_in(
     Path(id): Path<String>,
     Json(sign_in): Json<SignIn>,
 ) -> Result<(StatusCode, [(axum::http::HeaderName, String); 1]), Rejection> {
-    let token = engine.sign_in(&AccountId(id), &sign_in.password, caller.device.as_ref()).await?;
+    let id = AccountId(id);
+    let token = match (&sign_in.password, &sign_in.handoff) {
+        (Some(password), None) => engine.sign_in(&id, password, caller.device.as_ref()).await?,
+        (None, Some(handoff)) => engine.sign_in_handed(&id, handoff, caller.device.as_ref())?,
+        _ => {
+            return Err(
+                Refusal::invalid("password_or_handoff", "Sign in with the admin password, or with a handoff.").into()
+            );
+        }
+    };
     Ok((StatusCode::NO_CONTENT, [(SET_COOKIE, session::set_cookie(&token))]))
+}
+
+/// A sign-in handed over: the token, which works once, from this device, until it runs out.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Handoff {
+    #[schema(example = "6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d")]
+    pub token: String,
+    /// How many seconds it lasts from now: 600.
+    #[schema(example = 600)]
+    pub lasts_seconds: u64,
+}
+
+/// Hand a sign-in over: a one-time token for a page on this same device to sign in with
+/// (`POST /accounts/{id}/sessions` with `handoff`) at another of the router's addresses, where this
+/// session's cookie doesn't reach (#195). A page opened at the router's address in its device's
+/// subnet asks for one while its device moves to another subnet, and takes it there in the address's
+/// fragment, which no request carries. It is bound to this device, as the router tells it by its
+/// address, works once, and lasts 10 minutes; a new one replaces the last. The router keeps only its
+/// hash, in memory, so a restart of the core ends it.
+#[utoipa::path(
+    post,
+    path = "/accounts/{id}/handoffs",
+    tag = "accounts",
+    params(("id" = String, Path, description = "The account's id: `root`")),
+    responses(
+        (status = 201, description = "The sign-in to hand over", body = Handoff),
+        (status = 404, description = "This session's account isn't that one", body = ApiError),
+        (status = 422, description = "The router can't tell which device this is (`unknown_device`)", body = ApiError)
+    )
+)]
+async fn hand_off(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    by: Option<Extension<Author>>,
+) -> Result<(StatusCode, Json<Handoff>), Rejection> {
+    let id = AccountId(id);
+    let Some(Extension(author)) = by else {
+        return Err(Refusal::not_signed_in().into());
+    };
+    if author.account != id {
+        return Err(Refusal::not_found("no_such_account", format!("There is no account {id} signed in here.")).into());
+    }
+    let token = engine.hand_off(&id, caller.device.as_ref())?;
+    Ok((StatusCode::CREATED, Json(Handoff { token, lasts_seconds: HANDOFF_LASTS.as_secs() })))
 }
 
 /// A change to an account: the fields of its `spec` to change.

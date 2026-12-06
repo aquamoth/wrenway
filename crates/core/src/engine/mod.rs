@@ -87,6 +87,7 @@ mod tests;
 mod window;
 mod write;
 
+pub use accounts::HANDOFF_LASTS;
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
 pub(crate) use window::not_pending;
@@ -241,6 +242,9 @@ pub struct Engine {
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
     /// read from there once the core names its files.
     revert_notice: Mutex<Option<RevertNotice>>,
+    /// The sign-in each device may hand to a page of its own at the router's address in its new
+    /// subnet, in memory only, at most one per device (#195, [`Engine::hand_off`]).
+    handoffs: Mutex<BTreeMap<DeviceId, accounts::Handoff>>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -314,6 +318,7 @@ impl Engine {
             runs_live: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
+            handoffs: Mutex::new(BTreeMap::new()),
         })
     }
 

@@ -21,7 +21,7 @@ Everything sits under `/api/v1`:
 
 | Resource | `spec` | `status` and actions |
 | --- | --- | --- |
-| `accounts` | role, password | sessions (list, sign out) |
+| `accounts` | role, password | sessions (sign in with the password, or with a sign-in handed over: `POST /accounts/{id}/handoffs` gives a page a one-time token for a page on the same device at the router's address in its new subnet, which `POST /accounts/{id}/sessions` takes as `handoff`, [#195](https://github.com/aquamoth/wrenway/issues/195), see "A page opened at the router's address follows its device" in [`first-boot.md`](first-boot.md); list, sign out) |
 | `agents` | linked agents and their grants | revoke |
 | `devices` | name, icon, type, access group, paused | online, addresses, whether it is moving to the subnet it is served from and by when (`moving`, null once its lease is from there, `overdue` past then, [#197](https://github.com/aquamoth/wrenway/issues/197)), attachment point (an item of infrastructure and its port), Wi-Fi signal (`signal_dbm`, while online, from an access point that lists its Wi-Fi clients over SNMP, [#155](https://github.com/aquamoth/wrenway/issues/155)), rate, link speed, first and last seen, separation; usage metrics; DNS lookups while in Untrusted |
 | `groups` (access groups) | name, icon, which groups it may reach, management access, filtering, speed, paused; VLAN and subnet (allocated automatically, changeable, technical) | built in (can't be deleted), fixed (keeps its name and rules); paused, limited or free, and its next block; time online |

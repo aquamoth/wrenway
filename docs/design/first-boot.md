@@ -56,6 +56,23 @@ Settled by [Grilling: first-boot claim and lockdown rules](https://github.com/aq
 - **A linked agent** is not a device that drives setup. It acts for the root account through its grant, and a takeover leaves it linked.
 - **A reboot before Activate** keeps everything saved: the password, the certificate, sessions, adopted units, names and group choices, agent grants and the wizard's place. The wizard resumes where it was, and nothing is routed. The WAN check runs again.
 
+### A page opened at the router's address follows its device
+
+([#195](https://github.com/aquamoth/wrenway/issues/195)) `router.local` follows a device into another subnet by itself: the box answers it from its address in the device's own subnet. An address doesn't, and the boot screen offers the LAN address to devices that can't resolve `.local` names (Chrome on Android among them). So at Activate, and when the owner moves their own device to another group with management, a page opened at the router's address loses the router once its device takes its address in the new subnet. It follows, signed in:
+
+- **While its device moves**, the page knows it: its device (`this_device`) has `status.moving`, with the router's address in the subnet it is moving to (`router_address`, #197). A page opened at an IPv4 address, and only then, asks the router for a **sign-in to hand over** (`POST /api/v1/accounts/{id}/handoffs`) and asks again every 4 minutes while it waits (`web/src/api/handoff.ts`).
+- **Once it has lost the router**, as the banner says it (2 seconds without its live socket), it opens `https://` the new address, on the same port, with the token in the address's fragment: `#handoff=…`.
+- **There**, the page takes the token out of its address at once (`history.replaceState`), and asks where setup is; without a session at that address it signs in with the token (`POST /api/v1/accounts/{id}/sessions` with `handoff` instead of `password`), and carries on where it was. Refused, the sign-in page says "The router's address changed. Type the admin password to sign in again.", so it signs in once, with a clear reason.
+
+**Why a token handed over, and not the session itself.** The session's cookie is `__Host-` prefixed, `Secure`, `SameSite=Strict` and host-only (see `api/session.rs`), so the browser never sends it to another address, and no page can widen it: that is what keeps it from leaking. Making it span the router's addresses would mean dropping `__Host-` and giving it a `Domain`, which an IP address can't have. A sign-in handed over keeps the cookie as it is, and is as safe as these make it:
+
+- **Bound to the device**: the router hands it to the device the request comes from, as it tells every caller's device, by the lease of the address it comes from, and takes it only from that same device, at its new address (its lease there tells the router it is the same device). A request from a device it can't tell gets none (422 `unknown_device`).
+- **Single use**: taken once, whatever the answer: one tried from another device is used up too, so a token that leaked is worth nothing there or after.
+- **Short-lived**: it lasts 10 minutes, by the core's own monotonic clock; a device follows a move within 5 (see "Moves" in [`development/features.md`](../development/features.md)). One per device: a new one replaces the last.
+- **Never stored, never sent where it shouldn't go**: the router keeps only its SHA-256 hash, in memory, so a restart of the core ends every one. 256 random bits, as a session's token. The fragment is never sent in a request, nor in a `Referer`; it leaves the address bar at once.
+
+**What it can't spare.** The certificate names no address (the subnet may move), so the browser warns about it at the new address as it did at the old one; the token waits in the fragment while the owner accepts it. A page opened at `router.local` follows by itself and needs none of this. A move of another device does nothing to this page.
+
 ### The WAN
 
 Settled by [Grilling: our router behind another of our routers](https://github.com/aquamoth/wrenway/issues/34).

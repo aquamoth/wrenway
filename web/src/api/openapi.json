@@ -136,12 +136,64 @@
         }
       }
     },
+    "/api/v1/accounts/{id}/handoffs": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Hand a sign-in over: a one-time token for a page on this same device to sign in with\n(`POST /accounts/{id}/sessions` with `handoff`) at another of the router's addresses, where this\nsession's cookie doesn't reach (#195). A page opened at the router's address in its device's\nsubnet asks for one while its device moves to another subnet, and takes it there in the address's\nfragment, which no request carries. It is bound to this device, as the router tells it by its\naddress, works once, and lasts 10 minutes; a new one replaces the last. The router keeps only its\nhash, in memory, so a restart of the core ends it.",
+        "operationId": "hand_off",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The account's id: `root`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The sign-in to hand over",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handoff"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This session's account isn't that one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The router can't tell which device this is (`unknown_device`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/accounts/{id}/sessions": {
       "post": {
         "tags": [
           "accounts"
         ],
-        "summary": "Sign in: a new session for this browser, whose cookie the answer sets. It is the one request\nthat needs no session once the admin password exists.",
+        "summary": "Sign in: a new session for this browser, whose cookie the answer sets. It is the one request\nthat needs no session once the admin password exists. With `handoff` instead of the password, a\npage signs itself in at the router's address in its device's new subnet, which its session's\ncookie doesn't reach, since a cookie belongs to the address it was set at (#195).",
         "operationId": "sign_in",
         "parameters": [
           {
@@ -169,7 +221,7 @@
             "description": "Signed in; the session cookie is set"
           },
           "401": {
-            "description": "Incorrect admin password (`wrong_password`)",
+            "description": "Incorrect admin password (`wrong_password`), or a sign-in handed over that can't be used (`handoff_refused`): used already, run out, or handed to another device",
             "content": {
               "application/json": {
                 "schema": {
@@ -180,6 +232,16 @@
           },
           "404": {
             "description": "There is no such account, such as before the admin password is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Neither the password nor a handoff, or both (`password_or_handoff`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4619,6 +4681,27 @@
           }
         }
       },
+      "Handoff": {
+        "type": "object",
+        "description": "A sign-in handed over: the token, which works once, from this device, until it runs out.",
+        "required": [
+          "token",
+          "lasts_seconds"
+        ],
+        "properties": {
+          "lasts_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many seconds it lasts from now: 600.",
+            "example": 600,
+            "minimum": 0
+          },
+          "token": {
+            "type": "string",
+            "example": "6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d"
+          }
+        }
+      },
       "Infrastructure": {
         "type": "object",
         "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point found, or an inferred switch the appliance works out from what it\nhears on its ports.",
@@ -6556,13 +6639,20 @@
       },
       "SignIn": {
         "type": "object",
-        "description": "The password to sign in with.",
-        "required": [
-          "password"
-        ],
+        "description": "How to sign in: the admin password, or a sign-in handed over from the router's old address\n(`handoff`, #195): exactly one of them.",
         "properties": {
+          "handoff": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token `POST /accounts/{id}/handoffs` gave a page on this same device, at the router's\naddress in the device's old subnet: it works once, from this device, within 10 minutes."
+          },
           "password": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "example": "otter-maple-canyon-ember-417"
           }
         },
