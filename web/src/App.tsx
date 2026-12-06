@@ -20,9 +20,16 @@
 // (confirm/RevertNotice.tsx); a window whose deadline passed while the page couldn't reach the router
 // says, orange, that the router reverts it (confirm/OverdueNotice.tsx). The sign-in page follows
 // nothing, and has no banner.
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+//
+// A page opened at the router's address follows its device to the router's address in its new
+// subnet, signed in (#195, api/handoff.ts): while the device moves it holds a one-time sign-in to
+// hand over, and once it has lost the router it opens the new address with it. A page that arrives
+// with one, and has no session there, signs in with it; refused, the sign-in page says the router's
+// address changed.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, type Setup } from './api/client'
-import { onSignedOut } from './api/live'
+import { arrivedWith, followTo, followUrl, handOff, HANDOFF_REFRESH, signInHanded } from './api/handoff'
+import { onSignedOut, useLive } from './api/live'
 import { Unreachable, useLost } from './api/reach'
 import { ConfirmBanner } from './confirm/ConfirmBanner'
 import { OverdueNotice } from './confirm/OverdueNotice'
@@ -38,7 +45,7 @@ import { useInstalling } from './system/install'
 import { RefusalNote } from './ui/Refusal'
 
 /** What the appliance said about this browser: nothing yet, sign in first, or where setup is. */
-type Gate = { kind: 'asking' } | { kind: 'sign-in' } | { kind: 'in'; setup: Setup }
+type Gate = { kind: 'asking' } | { kind: 'sign-in'; moved?: boolean } | { kind: 'in'; setup: Setup }
 
 export function App() {
   // Once the appliance accepted this page's factory reset, there is nothing else to show.
@@ -60,12 +67,22 @@ function Gated() {
   const driving = useCallback(() => setDrove(true), [])
   const show = useCallback((setup: Setup) => setGate({ kind: 'in', setup }), [])
   const installing = useInstalling()
+  const handed = useRef(false)
 
   const ask = useCallback(async () => {
     try {
       const { data, response } = await api.GET('/api/v1/setup')
       if (data) setGate({ kind: 'in', setup: data })
-      else if (response.status === 401) setGate({ kind: 'sign-in' })
+      else if (response.status === 401) {
+        // Arrived from the router's old address with a sign-in handed over: once.
+        const token = arrivedWith()
+        if (token && !handed.current) {
+          handed.current = true
+          if ((await signInHanded(token)).response.ok) return void ask()
+          return setGate({ kind: 'sign-in', moved: true })
+        }
+        setGate({ kind: 'sign-in' })
+      }
       else throw new Error(`setup answered ${response.status}`)
     } catch {
       // The core isn't answering, say while it restarts: ask again soon.
@@ -87,7 +104,7 @@ function Gated() {
       </Followed>
     )
   }
-  if (gate.kind === 'sign-in') return drove ? <TakeOverPage moved signIn onTookOver={show} onRefused={ask} /> : <SignInPage onSignedIn={ask} />
+  if (gate.kind === 'sign-in') return drove ? <TakeOverPage moved signIn onTookOver={show} onRefused={ask} /> : <SignInPage onSignedIn={ask} moved={gate.moved} />
   // The banner follows the appliance live, as both do: it says when this page has lost it.
   return (
     <Followed>
@@ -102,6 +119,7 @@ function Gated() {
  */
 function Followed({ children }: { children: ReactNode }) {
   const reach = useLost()
+  useFollowDevice(reach.lost)
   return (
     <Unreachable.Provider value={reach.lost}>
       <ConfirmBanner reach={reach} />
@@ -110,4 +128,33 @@ function Followed({ children }: { children: ReactNode }) {
       {children}
     </Unreachable.Provider>
   )
+}
+
+/**
+ * Follows this page's device to the router's address in its new subnet, when the page was opened at
+ * another of its addresses (api/handoff.ts): while the device moves, it holds a fresh one-time
+ * sign-in to hand over, and once the page has lost the router (`lost`), it opens the new address with
+ * it.
+ */
+function useFollowDevice(lost: boolean) {
+  const to = followTo(window.location.hostname, useLive('devices'))
+  const held = useRef<{ to: string; token: string }>(undefined)
+  useEffect(() => {
+    if (!to) return
+    let stopped = false
+    const ask = async () => {
+      const { data } = await handOff()
+      if (data && !stopped) held.current = { to, token: data.token }
+    }
+    void ask()
+    const every = setInterval(ask, HANDOFF_REFRESH)
+    return () => {
+      stopped = true
+      clearInterval(every)
+    }
+  }, [to])
+  useEffect(() => {
+    const follow = held.current
+    if (lost && follow) window.location.assign(followUrl(follow.to, window.location.port, follow.token))
+  }, [lost])
 }

@@ -168,6 +168,11 @@ pub enum NoBrowser {
     CantOpen(std::io::Error),
 }
 
+/// The core has handed the box no networks yet, so it serves no subnet a device could get an address
+/// from (`lease --in-subnet`).
+#[derive(Debug)]
+pub struct NotServedYet;
+
 /// What the core asked of the box's power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
@@ -223,6 +228,7 @@ impl World {
     /// It is plugged into `box_port` when that is given, or behind a switch or an access point the
     /// simulator runs (`on`, [`World::plug_check`]), which moves it there; otherwise it stays where it
     /// was heard, or is heard on [`HEARD_ON`] when new.
+    #[cfg(test)]
     pub fn lease(
         &self,
         hardware_address: String,
@@ -230,10 +236,32 @@ impl World {
         box_port: Option<u32>,
         on: Option<Behind>,
     ) -> Lease {
+        self.lease_from(hardware_address, hostname, box_port, on, false).expect("the loopback is always there")
+    }
+
+    /// As [`World::lease`], but with `in_subnet` the address is one from the subnet the box serves the
+    /// device from now, as the core last handed the networks and DHCP areas: its access group's subnet
+    /// when the DHCP area lists it in a group the networks area names, and the LAN subnet otherwise.
+    /// That is the address a real device gets, and how a test sees a device follow a move (or not
+    /// yet); a browser can't come from it, since it isn't on the computer's loopback. The host part is
+    /// 100 up, one per device, as on the loopback. Refused while the core has handed no networks.
+    pub fn lease_from(
+        &self,
+        hardware_address: String,
+        hostname: Option<String>,
+        box_port: Option<u32>,
+        on: Option<Behind>,
+        in_subnet: bool,
+    ) -> Result<Lease, NotServedYet> {
         let mut inner = self.lock();
         let known = inner.leases.iter().position(|l| l.hardware_address == hardware_address);
         let n = known.unwrap_or(inner.leases.len());
-        let address = Ipv4Addr::from(u32::from(FIRST_DEVICE_ADDRESS) + n as u32);
+        let first = if in_subnet {
+            served_subnet(&inner.areas, &hardware_address).ok_or(NotServedYet)?
+        } else {
+            FIRST_DEVICE_ADDRESS
+        };
+        let address = Ipv4Addr::from(u32::from(first) + n as u32);
         let lease = Lease { hardware_address: hardware_address.clone(), ip_address: address.to_string(), hostname };
         match known {
             Some(n) => inner.leases[n] = lease.clone(),
@@ -246,7 +274,7 @@ impl World {
         let at = answering.map_or_else(|| lease.ip_address.clone(), |a| a.answering.ip_address.clone());
         self.heard_at(&mut inner, hardware_address, at);
         self.settle(&mut inner);
-        lease
+        Ok(lease)
     }
 
     /// The device, switch, access point or printer with this hardware address left the network: it is
@@ -880,6 +908,20 @@ impl Inner {
 
 /// The internet comes through `lease`, or stops. The first time it comes through is kept for as
 /// long as the lease lasts.
+/// The 100th address of the subnet the box serves this device from now, as the core last handed the
+/// networks and DHCP areas: its group's subnet when the DHCP area lists it in a group the networks
+/// area names, the LAN subnet otherwise. `None` while no networks were handed.
+fn served_subnet(areas: &Areas, hardware_address: &str) -> Option<Ipv4Addr> {
+    let networks = areas.networks.as_ref()?;
+    let group =
+        areas.dhcp.iter().flat_map(|dhcp| &dhcp.groups).find(|g| g.devices.iter().any(|d| d == hardware_address));
+    let named = group.and_then(|g| networks.groups.iter().find(|n| n.id == g.id));
+    let (address, prefix) = named.map_or((&networks.lan_address, networks.lan_prefix), |n| (&n.address, n.prefix));
+    let address = address.parse::<Ipv4Addr>().ok()?;
+    let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+    Some(Ipv4Addr::from((u32::from(address) & mask) + 100))
+}
+
 fn set_internet(lease: &mut UpstreamLease, up: bool, now: Timestamp) {
     lease.internet = up;
     if up && lease.reached_internet.is_none() {
@@ -1167,6 +1209,34 @@ mod tests {
 
     fn heard_on(world: &World, address: &str) -> Option<u32> {
         world.lock().heard.iter().find(|h| h.hardware_address == address).map(|h| h.port)
+    }
+
+    #[test]
+    fn a_device_leased_in_its_subnet_gets_an_address_from_where_the_box_serves_it_now() {
+        let world = world();
+        assert!(world.lease_from(TABLET.into(), None, None, None, true).is_err(), "no networks handed yet");
+        world.handed_networks(Networks {
+            lan_address: "192.0.2.1".into(),
+            lan_prefix: 24,
+            groups: vec![wrenway_hal::GroupNetwork {
+                id: "home".into(),
+                address: "198.51.100.1".into(),
+                prefix: 24,
+                vlan: None,
+            }],
+            ..Networks::default()
+        });
+        let on_the_lan = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
+        assert_eq!(on_the_lan.ip_address, "192.0.2.100");
+        world.handed_dhcp(Dhcp {
+            ports: vec![1],
+            groups: vec![wrenway_hal::DhcpGroup { id: "home".into(), devices: vec![TABLET.into()] }],
+            ..Dhcp::default()
+        });
+        assert_eq!(world.lease(LAPTOP.into(), None, None, None).ip_address, "127.0.2.101", "the loopback still");
+        let in_home = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
+        assert_eq!(in_home.ip_address, "198.51.100.100");
+        assert_eq!(world.lease_from(LAPTOP.into(), None, None, None, true).unwrap().ip_address, "192.0.2.101");
     }
 
     #[tokio::test]

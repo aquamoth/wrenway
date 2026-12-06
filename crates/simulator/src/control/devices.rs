@@ -1,11 +1,13 @@
 //! `org.wrenway.simulator.Devices`: devices on the simulated network.
+// `lease` takes each of its parameters by name, as Varlink calls do, and its proxy hands them on.
+#![allow(clippy::too_many_arguments)]
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{Lease, Presence};
 
-use crate::world::{NoBrowser, PORTS, PlugError, World};
+use crate::world::{NoBrowser, NotServedYet, PORTS, PlugError, World};
 
 pub struct DevicesInterface(pub Arc<World>);
 
@@ -48,6 +50,10 @@ impl DevicesInterface {
     /// address (no `on_port`), and heard on the box's port that one is on; otherwise it stays where it
     /// was heard, or is heard on port 1 when new. On an access point's Wi-Fi it is heard at
     /// `signal_dbm`, which the access point lists with its Wi-Fi clients (-50 dBm until given).
+    /// Its address is on the computer's loopback, from 127.0.2.100 up, so a browser can come from it
+    /// (`browse`); with `in_subnet`, it is from the subnet the box serves it from now (its group's
+    /// from Activate on, the LAN's before), host 100 up, as a real device's is, and no browser can
+    /// come from it.
     async fn lease(
         &self,
         hardware_address: String,
@@ -56,6 +62,7 @@ impl DevicesInterface {
         on: Option<String>,
         on_port: Option<u32>,
         signal_dbm: Option<i32>,
+        in_subnet: Option<bool>,
     ) -> Result<Leased, DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
@@ -78,7 +85,10 @@ impl DevicesInterface {
         if let Some(signal) = signal_dbm {
             self.0.set_signal(&hardware_address, signal);
         }
-        let lease = self.0.lease(hardware_address, hostname, box_port, on);
+        let lease = self
+            .0
+            .lease_from(hardware_address, hostname, box_port, on, in_subnet.unwrap_or(false))
+            .map_err(|NotServedYet| DevicesError::NotServedYet)?;
         println!("reported lease: {}", serde_json::to_string(&lease).unwrap_or_default());
         Ok(Leased { lease })
     }
@@ -121,6 +131,7 @@ pub trait DevicesProxy {
         on: Option<&str>,
         on_port: Option<u32>,
         signal_dbm: Option<i32>,
+        in_subnet: Option<bool>,
     ) -> zlink::Result<Result<Leased, DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
@@ -152,4 +163,7 @@ pub enum DevicesError {
     NoSuchSwitchPort,
     /// It would be plugged in behind itself.
     BehindItself,
+    /// The core has handed the box no networks yet, so there is no subnet to lease from
+    /// (`in_subnet`).
+    NotServedYet,
 }

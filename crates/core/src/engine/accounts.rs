@@ -198,3 +198,79 @@ pub(super) fn on(device: Option<&DeviceId>) -> String {
 pub(super) fn no_account(id: &AccountId) -> Refusal {
     Refusal::not_found("no_such_account", format!("There is no account {id}."))
 }
+
+/// How long a handed-over sign-in lasts ([`Engine::hand_off`]): long enough for a device to take its
+/// address in its new subnet after a move (within 5 minutes, see [`crate::moves`]), which the page
+/// that asked for it renews before then while it waits.
+pub const HANDOFF_LASTS: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// A sign-in a page hands to itself at another of the router's addresses (#195): the hash of its
+/// token, the account it signs in to, and until when, by the core's own monotonic clock.
+#[derive(Debug)]
+pub(super) struct Handoff {
+    hash: String,
+    account: AccountId,
+    until: std::time::Instant,
+}
+
+impl Engine {
+    fn handoffs(&self) -> MutexGuard<'_, BTreeMap<DeviceId, Handoff>> {
+        // Every change to it is one whole call, so a poisoned lock is still safe to use.
+        self.handoffs.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A sign-in to `account` for `device` to hand to a page of its own at the router's address in
+    /// its new subnet, where the browser holds no session, since a session's cookie belongs to the
+    /// address it was set at (#195): a one-time token, which [`Engine::sign_in_handed`] takes once,
+    /// from the same device, within [`HANDOFF_LASTS`]. The core keeps only its hash, in memory, and
+    /// one per device: a new one replaces the last. Refused (422 `unknown_device`) when the router
+    /// can't tell the device, since then nothing binds it.
+    pub fn hand_off(&self, account: &AccountId, device: Option<&DeviceId>) -> Result<String, Error> {
+        let device = device.ok_or_else(|| {
+            Refusal::invalid(
+                "unknown_device",
+                "The router can't tell which device this is, so it can't keep it signed in at another address.",
+            )
+        })?;
+        let (token, hash) = credentials::new_session();
+        let until = std::time::Instant::now() + HANDOFF_LASTS;
+        self.handoffs().insert(device.clone(), Handoff { hash, account: account.clone(), until });
+        tracing::info!("account {account} got a sign-in to hand over {}", on(Some(device)));
+        Ok(token)
+    }
+
+    /// Signs in to account `id` with a sign-in handed over ([`Engine::hand_off`]): a new session for
+    /// the device, as with the password, when `token` is one handed to this same `device` for `id`
+    /// that hasn't run out. It is used up whatever the answer, so a token works once, and one that
+    /// reached another device is no use there or after; refused (401 `handoff_refused`) otherwise.
+    pub fn sign_in_handed(&self, id: &AccountId, token: &str, device: Option<&DeviceId>) -> Result<String, Error> {
+        let hash = credentials::token_hash(token);
+        let handed = {
+            let mut handoffs = self.handoffs();
+            let to = handoffs.iter().find(|(_, handoff)| handoff.hash == hash).map(|(to, _)| to.clone());
+            to.and_then(|to| handoffs.remove(&to).map(|handoff| (to, handoff)))
+        };
+        let why = match &handed {
+            None => Some("there is no such sign-in, or it was used"),
+            Some((to, _)) if Some(to) != device => Some("it was handed to another device"),
+            Some((_, handoff)) if handoff.account != *id => Some("it was handed for another account"),
+            Some((_, handoff)) if std::time::Instant::now() >= handoff.until => Some("it ran out"),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            tracing::info!("a sign-in to account {:?} handed over {} was refused: {why}", id.0, on(device));
+            return Err(Refusal::wrong(
+                "handoff_refused",
+                "The router's address changed, and the sign-in can't be carried over. Sign in again.",
+            )
+            .into());
+        }
+        if !self.store().state()?.accounts.contains_key(id) {
+            return Err(no_account(id).into());
+        }
+        let (token, token_hash) = credentials::new_session();
+        self.store().add_session(&token_hash, id, device)?;
+        tracing::info!("account {id} signed in {} with a sign-in handed over", on(device));
+        Ok(token)
+    }
+}

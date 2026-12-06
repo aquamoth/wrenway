@@ -13,8 +13,8 @@ use crate::{
 /// for it (see [`spec`]), how the appliance's latest check of it went (`checks`), whether it is
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
 /// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
-/// and read), each with its role in the plan, and what the plan has it set to by hand (every step
-/// but its ports by role while those aren't known, none in the Black hole). Nothing is adoptable
+/// and read), each with its role in the plan, and what the plan has it set to by hand (once
+/// trusted: every step but its ports by role while those aren't known; none in the Black hole). Nothing is adoptable
 /// in this build.
 pub fn infrastructure_item(
     state: &State,
@@ -59,10 +59,12 @@ fn item(
                 .get(&seen.id)
                 .map(|ports| ports.iter().map(|p| Port { role: role(p.port), ..port(p) }).collect())
                 .unwrap_or_default(),
-            // One whose ports by role aren't known gets every other step, but none in the Black hole.
+            // A trusted one whose ports by role aren't known gets every other step; one nobody trusted
+            // yet gets none, since its steps would move its management onto a VLAN its way up carries
+            // only once it is trusted (#191), and one in the Black hole none either.
             hand_setup: match planned {
                 Some(planned) => Some(planned.hand_setup.clone()),
-                None => (!spec(state, seen).black_hole).then(|| HandSetup {
+                None => (spec(state, seen).trusted && !spec(state, seen).black_hole).then(|| HandSetup {
                     extender: wiring.over_wifi(&seen.id),
                     mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
                     ..plan.unwired.clone()
@@ -452,18 +454,26 @@ mod tests {
     }
 
     #[test]
-    fn one_not_trusted_yet_has_every_hand_setup_step_but_its_ports_by_role_and_one_in_the_black_hole_none() {
+    fn one_not_trusted_yet_has_no_hand_setup_steps_one_trusted_every_one_but_its_ports_by_role_and_one_in_the_black_hole_none()
+     {
         let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
         let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
         let item =
             |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+        assert_eq!(
+            item(&state).status.hand_setup,
+            None,
+            "its way up carries the Infrastructure VLAN only once trusted"
+        );
 
-        let steps = item(&state).status.hand_setup.expect("the steps to take before it is trusted");
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), intent);
+        let steps = item(&state).status.hand_setup.expect("the steps to take once it is trusted");
         assert_eq!((steps.trunks, steps.mab, steps.untagged), (vec![], vec![], vec![]), "its ports aren't known");
         assert_eq!(steps.radius_secret.as_deref(), Some("an-example-secret"));
         assert_eq!((steps.radius_port, steps.disconnect_port), (1812, 3799));
 
-        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: false };
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: true, trusted: true };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         assert_eq!(item(&state).status.hand_setup, None);
     }

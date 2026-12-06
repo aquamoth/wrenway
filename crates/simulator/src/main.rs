@@ -90,6 +90,11 @@ enum Command {
         /// with its Wi-Fi clients: -50 unless given. Given again, it changes.
         #[arg(long, value_name = "DBM", allow_hyphen_values = true)]
         signal: Option<i32>,
+        /// Its address comes from the subnet the box serves it from now, as a real device's does: its
+        /// group's from Activate on, the LAN's before. Without it, the address is on this computer's
+        /// loopback so that a browser can come from it (`browse`); with it, none can.
+        #[arg(long)]
+        in_subnet: bool,
     },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
@@ -369,7 +374,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Lease { hardware_address, hostname, port, on, signal } => {
+        Command::Lease { hardware_address, hostname, port, on, signal, in_subnet } => {
             let mut conn = control::connect(&cli.control).await?;
             let leased = conn
                 .lease(
@@ -379,6 +384,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     on.as_deref(),
                     port.filter(|_| on.is_some()),
                     signal,
+                    Some(in_subnet),
                 )
                 .await
                 .map_err(|e| e.to_string())?

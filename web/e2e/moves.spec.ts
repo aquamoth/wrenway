@@ -2,7 +2,9 @@
 // core has the simulator drop that port's link at once, so the device asks for its new group's
 // address; behind a switch (two devices on one port, an inferred switch) nothing drops, and the
 // device follows at its next renewal; on a reported switch that has asked the box RADIUS, the core
-// has the simulator send that switch a RADIUS Disconnect for it instead.
+// has the simulator send that switch a RADIUS Disconnect for it instead. Until a device has its
+// address from its group's subnet (`lease --in-subnet`), its row, its sheet and its mark on the map say
+// it is moving there, and by when; past then, that it didn't follow (#197).
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -90,4 +92,59 @@ test('a desktop on a reported switch that asked RADIUS gets a RADIUS Disconnect 
 
   await expect.poll(() => disconnected(testbed)).toEqual([{ client: '127.0.3.10', hardware_address: DESKTOP }])
   expect(await bounced(testbed)).toEqual([])
+})
+
+/** The laptop's `moving` status, as the API has it. */
+async function moving(testbed: Testbed) {
+  const { body } = await testbed.get('/api/v1/devices')
+  const items = (body as { items: { status: { hardware_addresses: string[]; ip_address?: string | null; moving?: { by: string; overdue: boolean } | null } }[] }).items
+  return items.find((d) => d.status.hardware_addresses.includes(LAPTOP))?.status
+}
+
+/** Whether the simulator's DHCP area serves the laptop from the access group `group`'s subnet. */
+async function servedIn(testbed: Testbed, group: string) {
+  const groups = (JSON.parse(await testbed.sim('show')).dhcp?.groups ?? []) as { id: string; devices: string[] }[]
+  return groups.find((g) => g.id === group)?.devices.includes(LAPTOP) ?? false
+}
+
+test('a device on its old subnet says it is moving to its group until it renews there, and past its lease end that it did not follow', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
+  await testbed.activate()
+  // New, it gets an address from the LAN subnet, as the core hasn't heard of it yet: it is moving to Untrusted.
+  await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--port', '2', '--in-subnet')
+  await expect.poll(async () => (await moving(testbed))?.moving?.overdue).toBe(false)
+  const by = (await moving(testbed))!.moving!.by
+  const old = (await moving(testbed))!.ip_address!
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Devices' }).click()
+  const row = page.getByRole('main').getByRole('button', { name: /laptop/ })
+  await expect(row).toContainText(`Moving to Untrusted · new address by ${by.split('T')[1].slice(0, 5)}`)
+  await row.click()
+  const sheet = page.getByRole('dialog', { name: 'laptop' })
+  await expect(sheet).toContainText(`${old} (old)`)
+  await page.keyboard.press('Escape')
+
+  // On the map, its group's mark says so.
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Network' }).click()
+  await expect(page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /^laptop Untrusted · moving, by / })).toBeVisible()
+
+  // It renews into Untrusted's subnet: it has arrived.
+  await expect.poll(() => servedIn(testbed, 'untrusted')).toBe(true)
+  await testbed.sim('lease', LAPTOP, '--in-subnet')
+  await expect.poll(async () => (await moving(testbed))?.moving ?? null).toBeNull()
+  await expect(page.getByRole('list', { name: 'Network' }).getByRole('button', { name: 'laptop Untrusted', exact: true })).toBeVisible()
+
+  // Moved to Home, it never renews: past its lease end it didn't follow.
+  const id = ((await testbed.get('/api/v1/devices')).body as { items: { id: string; spec: { name: string } }[] }).items.find((d) => d.spec.name === 'laptop')!.id
+  expect((await testbed.request('PATCH', `/api/v1/devices/${id}`, { spec: { group: 'home' } })).status).toBe(200)
+  await expect.poll(async () => (await moving(testbed))?.moving?.overdue).toBe(false)
+  const due = new Date(Date.parse((await moving(testbed))!.moving!.by) + 60_000).toISOString()
+  await testbed.sim('clock', due)
+  await expect.poll(async () => (await moving(testbed))?.moving?.overdue).toBe(true)
+  await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Devices' }).click()
+  await expect(row).toContainText('Still on its old address')
+  await row.click()
+  await expect(sheet.getByRole('alert')).toContainText("It didn't take its new address in Home")
 })

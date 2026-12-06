@@ -136,12 +136,64 @@
         }
       }
     },
+    "/api/v1/accounts/{id}/handoffs": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Hand a sign-in over: a one-time token for a page on this same device to sign in with\n(`POST /accounts/{id}/sessions` with `handoff`) at another of the router's addresses, where this\nsession's cookie doesn't reach (#195). A page opened at the router's address in its device's\nsubnet asks for one while its device moves to another subnet, and takes it there in the address's\nfragment, which no request carries. It is bound to this device, as the router tells it by its\naddress, works once, and lasts 10 minutes; a new one replaces the last. The router keeps only its\nhash, in memory, so a restart of the core ends it.",
+        "operationId": "hand_off",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The account's id: `root`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The sign-in to hand over",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Handoff"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This session's account isn't that one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The router can't tell which device this is (`unknown_device`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/accounts/{id}/sessions": {
       "post": {
         "tags": [
           "accounts"
         ],
-        "summary": "Sign in: a new session for this browser, whose cookie the answer sets. It is the one request\nthat needs no session once the admin password exists.",
+        "summary": "Sign in: a new session for this browser, whose cookie the answer sets. It is the one request\nthat needs no session once the admin password exists. With `handoff` instead of the password, a\npage signs itself in at the router's address in its device's new subnet, which its session's\ncookie doesn't reach, since a cookie belongs to the address it was set at (#195).",
         "operationId": "sign_in",
         "parameters": [
           {
@@ -169,7 +221,7 @@
             "description": "Signed in; the session cookie is set"
           },
           "401": {
-            "description": "Incorrect admin password (`wrong_password`)",
+            "description": "Incorrect admin password (`wrong_password`), or a sign-in handed over that can't be used (`handoff_refused`): used already, run out, or handed to another device",
             "content": {
               "application/json": {
                 "schema": {
@@ -180,6 +232,16 @@
           },
           "404": {
             "description": "There is no such account, such as before the admin password is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Neither the password nor a handoff, or both (`password_or_handoff`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3981,6 +4043,17 @@
             "description": "The speed of the cable it is on, in Mbit/s, where the appliance can tell: alone on one of the\nappliance's ports, the speed that port runs at.",
             "minimum": 0
           },
+          "moving": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Moving",
+                "description": "While it holds an address from one of the appliance's subnets other than the one it is served\nfrom now, and is online: it moved to another access group, Activate took it into its group's\nsubnet, or its group was given another subnet, and it hasn't asked for an address since (#197).\nIts group's rules apply to it already; its address follows when it next asks. Observed, from\nits latest lease (`ip_address`) and the subnet the appliance serves it from now; null once its\naddress is in that subnet, while it is offline, and for an address in none of the appliance's\nsubnets, which the appliance didn't hand out (one set by hand)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "online": {
             "type": "boolean",
             "description": "Whether it is on the network now, as the appliance sees it. False while the appliance can't\nreach its hardware, since then it sees nothing."
@@ -4649,6 +4722,27 @@
           }
         }
       },
+      "Handoff": {
+        "type": "object",
+        "description": "A sign-in handed over: the token, which works once, from this device, until it runs out.",
+        "required": [
+          "token",
+          "lasts_seconds"
+        ],
+        "properties": {
+          "lasts_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many seconds it lasts from now: 600.",
+            "example": 600,
+            "minimum": 0
+          },
+          "token": {
+            "type": "string",
+            "example": "6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d"
+          }
+        }
+      },
       "Infrastructure": {
         "type": "object",
         "description": "An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a\nswitch or an access point found, or an inferred switch the appliance works out from what it\nhears on its ports.",
@@ -4807,7 +4901,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HandSetup",
-                "description": "What a switch or an access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). A switch or an access point\nwhose ports by role aren't known (not trusted yet, not read yet, or its way up not known) has\nevery step but those: `trunks`, `mab` and `untagged` empty, and no port with a `role`, so it is\nset up by rule. Null for one in the Black hole, and for anything else."
+                "description": "What a switch or an access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). Only for one the owner trusted\n(#191): set up before, its last step would move its management onto the Infrastructure VLAN,\nwhich its way up carries only once it is trusted. A trusted one whose ports by role aren't known\n(not read yet, or its way up not known) has every step but those: `trunks`, `mab` and\n`untagged` empty, and no port with a `role`, so it is set up by rule. Null for one nobody\ntrusted yet, for one in the Black hole, and for anything else."
               },
               {
                 "type": "null"
@@ -5189,6 +5283,36 @@
         "format": "date-time",
         "description": "A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone\nat that moment, such as `2030-01-07T21:00:00-05:00`. Its date and time of day are the ones on\nthe wall, so a client shows them as they are.",
         "example": "2030-01-07T21:00:00-05:00"
+      },
+      "Moving": {
+        "type": "object",
+        "description": "A device on its way to the subnet it is served from: what it waits for, and by when (#197).",
+        "required": [
+          "subnet",
+          "router_address",
+          "by",
+          "overdue"
+        ],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/Moment",
+            "description": "When the lease it holds ends at the latest, with half a minute for asking again: it has its new\naddress by then, whatever its DHCP client does with the refusal to renew the old one."
+          },
+          "overdue": {
+            "type": "boolean",
+            "description": "Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance\nlogs a warning. Its group's rules still apply to it, but its old address no longer answers."
+          },
+          "router_address": {
+            "type": "string",
+            "description": "The appliance's address in that subnet: where a page on the device reaches the router once the\ndevice has its new address.",
+            "example": "192.168.42.1"
+          },
+          "subnet": {
+            "type": "string",
+            "description": "The subnet it is served from now, which its next address comes from: its access group's, or the\nLAN subnet before Activate.",
+            "example": "192.168.42.0/24"
+          }
+        }
       },
       "NewAccount": {
         "type": "object",
@@ -6575,13 +6699,20 @@
       },
       "SignIn": {
         "type": "object",
-        "description": "The password to sign in with.",
-        "required": [
-          "password"
-        ],
+        "description": "How to sign in: the admin password, or a sign-in handed over from the router's old address\n(`handoff`, #195): exactly one of them.",
         "properties": {
+          "handoff": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token `POST /accounts/{id}/handoffs` gave a page on this same device, at the router's\naddress in the device's old subnet: it works once, from this device, within 10 minutes."
+          },
           "password": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "example": "otter-maple-canyon-ember-417"
           }
         },

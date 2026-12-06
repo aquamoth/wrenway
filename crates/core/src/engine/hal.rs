@@ -129,6 +129,21 @@ impl Engine {
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
             }
+            // A device's new address, and why it changed when a hand-over said (#196), which any lease
+            // uses up; a renewal of an address it is no longer served from is a warning: it didn't follow.
+            let state = self.store().state()?;
+            let why = conn.why_moved.remove(&recorded.id);
+            match had.as_ref().and_then(|d| d.ip_address.as_deref()) {
+                Some(old) if old != lease.ip_address => {
+                    log::new_address(&state, &recorded, old, why.as_deref());
+                }
+                Some(_) => {
+                    if let Some(to) = derive::holds_old(&state, &recorded) {
+                        log::renewed_old(&state, &recorded, &to);
+                    }
+                }
+                None => {}
+            }
             // A new lease, not a renewal: a device that connected.
             if had.and_then(|d| d.ip_address).as_deref() != Some(lease.ip_address.as_str()) {
                 self.device_connected(&address, now)?;
@@ -343,10 +358,17 @@ impl Engine {
     /// change is made even when the store can't be read.
     pub(super) fn change_clock(&self, reading: Reading) -> Result<Vec<Changed>, Error> {
         let state = self.store().state();
+        // What clients see of the devices before, at the earlier reading: a device due to have taken its
+        // new address may not have, by the new one (#197).
+        let before = state.as_ref().ok().and_then(|state| self.shown_in(state).ok());
         let earlier = self.clock().replace(reading).map(|r| r.now);
         let state = state?;
         log::blocks(&state, earlier.as_ref(), self.now().as_ref());
-        Ok(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())))
+        let mut changed = differences((&state, earlier.as_ref()), (&state, self.now().as_ref()));
+        if let Some(before) = before {
+            changed.extend(before.changes(self.shown_in(&state)?));
+        }
+        Ok(changed)
     }
 
     /// Changes what the HAL says about the ports with `change`, and gives the announcements for
@@ -367,12 +389,14 @@ impl Engine {
         let (state, devices, infrastructure) = seen?;
         let (checks, online) = self.checks_and_online();
         let readings = self.readings().clone();
+        let now = self.now();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
         };
-        let shown =
-            |ports: Option<&Ports>| Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings);
+        let shown = |ports: Option<&Ports>| {
+            Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings, now.as_ref())
+        };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
         Ok(changed)
     }
@@ -394,9 +418,11 @@ impl Engine {
             change(&mut online);
             (before, online.clone())
         };
+        let now = self.now();
         let (state, devices, infrastructure) = seen?;
-        let shown =
-            |online: &Online| Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online, &readings);
+        let shown = |online: &Online| {
+            Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online, &readings, now.as_ref())
+        };
         Ok(shown(&before).changes(shown(&after)))
     }
 

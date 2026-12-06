@@ -44,6 +44,31 @@ export interface paths {
         patch: operations["update_account"];
         trace?: never;
     };
+    "/api/v1/accounts/{id}/handoffs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hand a sign-in over: a one-time token for a page on this same device to sign in with
+         *     (`POST /accounts/{id}/sessions` with `handoff`) at another of the router's addresses, where this
+         *     session's cookie doesn't reach (#195). A page opened at the router's address in its device's
+         *     subnet asks for one while its device moves to another subnet, and takes it there in the address's
+         *     fragment, which no request carries. It is bound to this device, as the router tells it by its
+         *     address, works once, and lasts 10 minutes; a new one replaces the last. The router keeps only its
+         *     hash, in memory, so a restart of the core ends it.
+         */
+        post: operations["hand_off"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{id}/sessions": {
         parameters: {
             query?: never;
@@ -55,7 +80,9 @@ export interface paths {
         put?: never;
         /**
          * Sign in: a new session for this browser, whose cookie the answer sets. It is the one request
-         *     that needs no session once the admin password exists.
+         *     that needs no session once the admin password exists. With `handoff` instead of the password, a
+         *     page signs itself in at the router's address in its device's new subnet, which its session's
+         *     cookie doesn't reach, since a cookie belongs to the address it was set at (#195).
          */
         post: operations["sign_in"];
         delete?: never;
@@ -1627,6 +1654,7 @@ export interface components {
              *     appliance's ports, the speed that port runs at.
              */
             link_speed_mbps?: number | null;
+            moving?: components["schemas"]["Moving"] | null;
             /**
              * @description Whether it is on the network now, as the appliance sees it. False while the appliance can't
              *     reach its hardware, since then it sees nothing.
@@ -1908,6 +1936,17 @@ export interface components {
              *     network's (`infrastructure_vlan`).
              */
             vlans: number[];
+        };
+        /** @description A sign-in handed over: the token, which works once, from this device, until it runs out. */
+        Handoff: {
+            /**
+             * Format: int64
+             * @description How many seconds it lasts from now: 600.
+             * @example 600
+             */
+            lasts_seconds: number;
+            /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
+            token: string;
         };
         /**
          * @description An item of infrastructure, which devices connect through: the appliance itself (`appliance`), a
@@ -2234,6 +2273,31 @@ export interface components {
          * @example 2030-01-07T21:00:00-05:00
          */
         Moment: string;
+        /** @description A device on its way to the subnet it is served from: what it waits for, and by when (#197). */
+        Moving: {
+            /**
+             * @description When the lease it holds ends at the latest, with half a minute for asking again: it has its new
+             *     address by then, whatever its DHCP client does with the refusal to renew the old one.
+             */
+            by: components["schemas"]["Moment"];
+            /**
+             * @description Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
+             *     logs a warning. Its group's rules still apply to it, but its old address no longer answers.
+             */
+            overdue: boolean;
+            /**
+             * @description The appliance's address in that subnet: where a page on the device reaches the router once the
+             *     device has its new address.
+             * @example 192.168.42.1
+             */
+            router_address: string;
+            /**
+             * @description The subnet it is served from now, which its next address comes from: its access group's, or the
+             *     LAN subnet before Activate.
+             * @example 192.168.42.0/24
+             */
+            subnet: string;
+        };
         /** @description The root account to create, with its password. */
         NewAccount: {
             spec: components["schemas"]["NewAccountSpec"];
@@ -2758,10 +2822,18 @@ export interface components {
         SetupUpdate: {
             spec: components["schemas"]["SetupSpecPatch"];
         };
-        /** @description The password to sign in with. */
+        /**
+         * @description How to sign in: the admin password, or a sign-in handed over from the router's old address
+         *     (`handoff`, #195): exactly one of them.
+         */
         SignIn: {
+            /**
+             * @description The token `POST /accounts/{id}/handoffs` gave a page on this same device, at the router's
+             *     address in the device's old subnet: it works once, from this device, within 10 minutes.
+             */
+            handoff?: string | null;
             /** @example otter-maple-canyon-ember-417 */
-            password: string;
+            password?: string | null;
         };
         /**
          * @description A step of the first-boot wizard. The variants are in the wizard's order, and the order
@@ -3075,6 +3147,47 @@ export interface operations {
             };
         };
     };
+    hand_off: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The account's id: `root` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sign-in to hand over */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Handoff"];
+                };
+            };
+            /** @description This session's account isn't that one */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router can't tell which device this is (`unknown_device`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     sign_in: {
         parameters: {
             query?: never;
@@ -3098,7 +3211,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Incorrect admin password (`wrong_password`) */
+            /** @description Incorrect admin password (`wrong_password`), or a sign-in handed over that can't be used (`handoff_refused`): used already, run out, or handed to another device */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3109,6 +3222,15 @@ export interface operations {
             };
             /** @description There is no such account, such as before the admin password is saved */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Neither the password nor a handoff, or both (`password_or_handoff`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

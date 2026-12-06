@@ -3,7 +3,10 @@
 // and its name as an inline field, then what to do with it.
 // Nothing is adoptable in this build, so each is set up by hand from its own settings page. Trust
 // comes first, then the hand setup, then the check that confirms it (#170, reversing #158's order):
-// Trust and Check settings sit side by side at the foot of the sheet and never move (TrustBar), and
+// Trust and Check settings sit side by side at the foot of the sheet and never move (TrustBar). Until
+// it is trusted the sheet shows no steps, only that they follow once it is (#191): the last of them
+// moves its management onto the Infrastructure VLAN, which its way up carries only once it is
+// trusted, so a switch set up first is cut off; the appliance offers none before either. Trusted,
 // until the check has passed the sheet lists every step it needs between them, VLANs and RADIUS
 // included (HandSetupSteps). Once it has, the steps are a row that opens a sheet of their own
 // (HandSetupSheet).
@@ -73,8 +76,9 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} port={port} follow={follow} />
 
   const what = item.spec.kind === 'access_point' ? 'access point' : 'switch'
-  // Its hand setup is confirmed once a check has passed since it was trusted.
-  const confirmed = !!item.spec.trusted && item.status.check === 'passed'
+  // Its hand-setup steps show once it is trusted (#191), and fold into a row once a check has passed since.
+  const trusted = !!item.spec.trusted
+  const confirmed = trusted && item.status.check === 'passed'
   const holed = item.spec.black_hole === true
 
   let actions: Action[] = holed
@@ -96,8 +100,8 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
           <p className="text-slate-600">In the Black hole. It seems online, but everything it sends, and everything through it, is logged and dropped.</p>
         ) : (
           <>
-            <p className="text-slate-600">The router can't change this {what}'s settings: set it up by hand, from its own settings page.</p>
-            {!confirmed && <HandSetupSteps item={item} className="mt-3" />}
+            <p className="text-slate-600">The router can't change this {what}'s settings: set it up by hand, from its own settings page.{!trusted && ' Trust it first: its hand-setup steps follow.'}</p>
+            {trusted && !confirmed && <HandSetupSteps item={item} className="mt-3" />}
           </>
         )}
       </div>

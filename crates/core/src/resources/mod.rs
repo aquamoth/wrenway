@@ -23,7 +23,7 @@ pub use changesets::{
     AppliedChangeset, AppliedStatus, ChangesetSpec, ConfirmWindow, ConfirmWindowStatus, Difference, Preview,
     PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
-pub use devices::{Device, DeviceStatus};
+pub use devices::{Device, DeviceStatus, Moving};
 pub use groups::{Access, Group, GroupStatus};
 pub use infrastructure::{
     Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus, MacAuthentication, Port,

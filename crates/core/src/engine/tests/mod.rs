@@ -4,6 +4,7 @@
 use super::*;
 
 mod activate;
+mod addresses;
 mod anomalies;
 mod changesets;
 mod community;

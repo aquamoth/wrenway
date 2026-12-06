@@ -2,13 +2,16 @@
 //! journal) holds it, and History holds every change people made (#186). These lines say what;
 //! journald stamps when, since the core's log lines carry no time of their own.
 
+use std::collections::BTreeMap;
+
 use jiff::Zoned;
 
 use super::Shown;
 use crate::{
     derive,
+    observations::SeenDevice,
     resources::{Block, Infrastructure, Link, LinkSource},
-    state::{InfrastructureKind, ItemPort, State},
+    state::{DeviceId, InfrastructureKind, ItemPort, LanSubnet, State},
 };
 
 /// Logs what changed in the wiring from `before` to `now`: each inferred switch drawn or gone, and
@@ -146,5 +149,122 @@ fn groups(state: &State, block: &Block) -> String {
         [] => "no access group".into(),
         [one] => format!("access group {one}"),
         [rest @ .., last] => format!("access groups {} and {last}", rest.join(", ")),
+    }
+}
+
+/// A device as the log names it, and where it is served from: what one hand-over compares with the
+/// last (#196).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Placed {
+    /// `device "tablet" (02:00:00:00:00:01)`.
+    device: String,
+    served: derive::Served,
+    /// `access group "Home"'s subnet 192.168.42.0/24`.
+    words: String,
+}
+
+/// Every device `state` knows of `seen`, as the log names it, by where it is served from now.
+pub(super) fn placed(state: &State, seen: &[SeenDevice]) -> BTreeMap<DeviceId, Placed> {
+    derive::known_devices(state, seen)
+        .iter()
+        .filter_map(|seen| {
+            let served = derive::served(state, seen)?;
+            let words = derive::served_words(state, &served);
+            Some((seen.id.clone(), Placed { device: device(state, seen), served, words }))
+        })
+        .collect()
+}
+
+/// A device as the log names it: `device "tablet" (02:00:00:00:00:01)`.
+pub(super) fn device(state: &State, seen: &SeenDevice) -> String {
+    let name = derive::device_spec(state, seen).name;
+    format!("device {name:?} ({})", seen.hardware_addresses.join(", "))
+}
+
+/// Logs each device served from another subnet than at the last hand-over (`before`, in a state
+/// `activated` or not), and why: Activate, a move to another access group, its group given another
+/// subnet. Gives that why for each, which the line of its new address repeats once it has one
+/// ([`new_address`]). A device new since then logs nothing here, since its first lease is logged, but
+/// one served from a group's subnet got that first lease from the LAN subnet, before the core knew it,
+/// which is its why.
+pub(super) fn served(
+    (before, was_activated): (&BTreeMap<DeviceId, Placed>, bool),
+    (now, activated): (&BTreeMap<DeviceId, Placed>, bool),
+) -> Vec<(DeviceId, String)> {
+    let mut whys = Vec::new();
+    for (id, is) in now {
+        let Some(was) = before.get(id) else {
+            if is.served.group.is_some() {
+                whys.push((id.clone(), "it was new, so its first address came from the LAN subnet".to_string()));
+            }
+            continue;
+        };
+        if was.served == is.served {
+            continue;
+        }
+        let why = match (&was.served.group, &is.served.group) {
+            (None, Some(_)) if activated && !was_activated => "Activate".to_string(),
+            (Some(from), Some(to)) if from != to => {
+                format!("it moved from {} to {}", group(&was.words), group(&is.words))
+            }
+            (Some(_), Some(_)) => format!("{} was given another subnet", group(&is.words)),
+            (None, Some(_)) => format!("{} has a subnet of its own now", group(&is.words)),
+            (Some(_), None) => "it is served from the LAN subnet again".to_string(),
+            (None, None) => "the LAN subnet changed".to_string(),
+        };
+        tracing::info!("{} is served from {} now, after {}: {why}", is.device, is.words, was.words);
+        whys.push((id.clone(), why));
+    }
+    whys
+}
+
+/// The access group in where a device is served from: `access group "Home"` of `access group
+/// "Home"'s subnet 192.168.42.0/24`.
+fn group(words: &str) -> &str {
+    words.split_once("'s subnet").map_or(words, |(group, _)| group)
+}
+
+/// Logs `seen`'s new address, which its latest lease gave, with its old one and, when the core
+/// knows it, why it changed ([`served`]).
+pub(super) fn new_address(state: &State, seen: &SeenDevice, old: &str, why: Option<&str>) {
+    let new = seen.ip_address.as_deref().unwrap_or_default();
+    let why = why.map(|why| format!(": {why}")).unwrap_or_default();
+    tracing::info!(
+        "{} has a new address, {new} in {}, after {old} in {}{why}",
+        device(state, seen),
+        derive::subnet_words(state, new),
+        derive::subnet_words(state, old),
+    );
+}
+
+/// Logs a warning for `seen`, which renewed an address from one of the appliance's subnets other
+/// than the one it is served from (`to`): the DHCP server should have refused it, so that it asks
+/// again.
+pub(super) fn renewed_old(state: &State, seen: &SeenDevice, to: &LanSubnet) {
+    let address = seen.ip_address.as_deref().unwrap_or_default();
+    tracing::warn!(
+        "{} renewed {address} in {}, although it is served from {to} now: it didn't follow, and its old address \
+         no longer answers",
+        device(state, seen),
+        derive::subnet_words(state, address),
+    );
+}
+
+/// Logs a warning for each device past the time it had to take its new address (`overdue`), from
+/// `before` to `now`: it still holds its old one, which no longer answers (#197).
+pub(super) fn overdue(before: &Shown, now: &Shown) {
+    let was_overdue = |id: &DeviceId| {
+        before.devices.iter().any(|d| d.id == *id && d.status.moving.as_ref().is_some_and(|m| m.overdue))
+    };
+    for device in now.devices.iter().filter(|d| !was_overdue(&d.id)) {
+        let Some(moving) = device.status.moving.as_ref().filter(|m| m.overdue) else { continue };
+        tracing::warn!(
+            "device {:?} ({}) still holds {} past the end of its lease, so it didn't follow to {}: it asked for no new \
+             address, and its old one no longer answers; reconnecting or restarting it makes it ask",
+            device.spec.name,
+            device.status.hardware_addresses.join(", "),
+            device.status.ip_address.as_deref().unwrap_or("no address"),
+            moving.subnet,
+        );
     }
 }

@@ -51,6 +51,8 @@ export type Node = {
   online: boolean
   /** A device's access group, by id. */
   group?: string
+  /** A device on its way to its group's subnet, which it hasn't taken its new address in yet (#197). */
+  moving?: Schemas['Moving']
   /** Its ports by number, as the appliance lists them, which is the WAN's, which is an access point's radio (`wifi`), and which has an open anomaly. */
   ports: { port: number; wan: boolean; wifi?: boolean; attention?: boolean }[]
   /** A switch or an access point the router doesn't rely on, by its group: one the router found that nobody trusted yet (`untrusted`), or one in the Black hole (`black_hole`). A tap opens its sheet. */
@@ -178,7 +180,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       slow: slow(parent.id, port),
       signal: wifi ? (device.status.signal_dbm ?? undefined) : undefined,
       attention: onPort(parent.id, port),
-      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, ports: [], children: [] },
+      item: { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, ports: [], children: [] },
     })
   }
 

@@ -524,14 +524,17 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await expectInterfaces(item(page, 'Router'), ['1', '3'])
   await expect(device(page, 'office-printer')).toHaveAttribute('aria-label', 'office-printer Untrusted')
 
-  // A tap opens its sheet: Trust, then the hand-setup steps, then Check settings.
+  // A tap opens its sheet: Trust, then the hand-setup steps, which show only once it is trusted (#191),
+  // then Check settings.
   await hub(page, 'hall-switch Untrusted').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
-  await expect(sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')).toHaveCount(7)
+  const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
+  await expect(steps).toHaveCount(0)
   // Beside its name, the map's disc, greyed until it is trusted (#176).
   await expect(sheet.getByRole('img', { name: 'Switch, not trusted yet' })).toHaveCSS('filter', 'grayscale(1)')
   await sheet.getByRole('button', { name: 'Trust', exact: true }).click()
   await expect(sheet.getByRole('button', { name: 'Trusted ✓' })).toBeVisible()
+  await expect(steps.last()).toHaveText(/^Management VLAN/)
   await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
   await page.keyboard.press('Escape')
 

@@ -2,9 +2,9 @@
 //! exists, every request and every live subscription does.
 
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::support::{PASSWORD, TestCore, session_cookie, set_cookie};
+use crate::support::{Client, PASSWORD, TestCore, session_cookie, set_cookie};
 
 fn not_signed_in() -> serde_json::Value {
     json!({ "code": "not_signed_in", "message": "Sign in with the admin password first." })
@@ -186,4 +186,90 @@ async fn the_check_and_setting_the_wan_by_hand_need_no_session_before_the_passwo
     assert_eq!(browser.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await, (401, not_signed_in()));
     let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
     assert_eq!((status, &wan["spec"]["port"]), (200, &json!(3)), "the signed-in browser still can");
+}
+
+/// Signs `browser` in with a sign-in handed over, keeping the session it gives.
+async fn sign_in_handed(browser: &mut Client, token: &str) -> (u16, Value) {
+    let response = browser
+        .write(Method::POST, "/api/v1/accounts/root/sessions")
+        .json(&json!({ "handoff": token }))
+        .send()
+        .await
+        .unwrap();
+    if let Some(session) = session_cookie(&response) {
+        browser.session = Some(session);
+    }
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+fn handoff_refused() -> Value {
+    json!({
+        "code": "handoff_refused",
+        "message": "The router's address changed, and the sign-in can't be carried over. Sign in again."
+    })
+}
+
+#[tokio::test]
+async fn a_page_hands_a_sign_in_to_itself_at_its_devices_new_address_once() {
+    let core = TestCore::signed_in().await;
+    let (_, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+
+    let (status, handoff) = on_the_tablet.post("/api/v1/accounts/root/handoffs", Value::Null).await;
+
+    assert_eq!(status, 201, "{handoff}");
+    assert_eq!(handoff["lasts_seconds"], 600);
+    let token = handoff["token"].as_str().unwrap().to_string();
+    // The tablet takes an address in another subnet, and its page opens there with no session.
+    core.report_lease_at("02:00:00:00:00:01", "tablet", "127.0.2.3").await;
+    let mut there = core.anonymous().from("127.0.2.3".parse().unwrap());
+    assert_eq!(sign_in_handed(&mut there, &token).await, (204, Value::Null));
+    assert_eq!(there.get("/api/v1/devices").await.0, 200, "signed in");
+    assert_ne!(there.session, on_the_tablet.session, "a session of its own");
+
+    let mut again = core.anonymous().from("127.0.2.3".parse().unwrap());
+    assert_eq!(sign_in_handed(&mut again, &token).await, (401, handoff_refused()), "once only");
+    assert_eq!(again.session, None);
+}
+
+#[tokio::test]
+async fn a_handed_over_sign_in_that_reached_another_device_is_refused_there_and_used_up() {
+    let core = TestCore::signed_in().await;
+    let (_, on_the_tablet) = core.device_browser("02:00:00:00:00:01", "tablet", "127.0.2.1").await;
+    core.report_lease_at("02:00:00:00:00:02", "laptop", "127.0.2.2").await;
+    let token = on_the_tablet.post("/api/v1/accounts/root/handoffs", Value::Null).await.1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut on_the_laptop = core.anonymous().from("127.0.2.2".parse().unwrap());
+    assert_eq!(sign_in_handed(&mut on_the_laptop, &token).await, (401, handoff_refused()));
+    assert_eq!(on_the_laptop.get("/api/v1/devices").await.0, 401);
+
+    let mut tablet = core.anonymous().from("127.0.2.1".parse().unwrap());
+    assert_eq!(sign_in_handed(&mut tablet, &token).await, (401, handoff_refused()), "used up");
+    let mut nowhere = core.anonymous();
+    assert_eq!(sign_in_handed(&mut nowhere, &"0".repeat(64)).await, (401, handoff_refused()), "never handed");
+}
+
+#[tokio::test]
+async fn a_sign_in_is_handed_only_to_a_device_the_router_can_tell_and_only_when_signed_in() {
+    let core = TestCore::signed_in().await;
+
+    let (status, body) = core.post("/api/v1/accounts/root/handoffs", Value::Null).await;
+
+    assert_eq!((status, body["code"].as_str()), (422, Some("unknown_device")), "{body}");
+    assert_eq!(core.anonymous().post("/api/v1/accounts/root/handoffs", Value::Null).await, (401, not_signed_in()));
+}
+
+#[tokio::test]
+async fn a_sign_in_takes_the_password_or_a_handoff_never_both_nor_neither() {
+    let core = TestCore::signed_in().await;
+
+    for body in [json!({}), json!({ "password": PASSWORD, "handoff": "0" })] {
+        let response =
+            core.anonymous().write(Method::POST, "/api/v1/accounts/root/sessions").json(&body).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 422, "{body}");
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], "password_or_handoff");
+    }
 }
