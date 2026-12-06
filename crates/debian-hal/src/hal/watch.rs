@@ -20,7 +20,7 @@ use crate::{
     listening::{self, Listening},
     ports::Port,
     probe::{self, Heard},
-    radius_requests, readback, tools,
+    radius_requests, readback, renewal, tools,
     upstream::{self, Held, LeaseId, Obtained},
 };
 
@@ -111,19 +111,23 @@ impl DebianHal {
     /// Asks for an address on each served port every [`probe::ASK_EVERY`], and at once when the
     /// bridge or a link may have changed, and on each port the HAL listens on every
     /// [`listening::ASK_EVERY`], for as long as the HAL runs; and remembers each offer from another
-    /// router that answers, for [`Self::watch_upstream`] to report. It never takes one.
+    /// router that answers, for [`Self::watch_upstream`] to report. It never takes one. On the same
+    /// socket it refuses each renewal on a served port with a DHCP server that isn't the box, in that
+    /// server's name ([`crate::renewal`]).
     #[cfg(target_os = "linux")]
     pub async fn probe(&self) {
         use crate::{packet::PacketSocket, probe::Look, readback::ip};
 
         let socket = loop {
-            match PacketSocket::open(&crate::packet::DHCP_REPLIES) {
+            match PacketSocket::open(&crate::packet::DHCP_REPLIES_AND_RENEWALS) {
                 Ok(socket) => break socket,
                 Err(e) => tracing::warn!("can't open the probe's packet socket: {e}"),
             }
             tokio::time::sleep(probe::ASK_EVERY).await;
         };
         let mut look = Look::default();
+        // When the HAL last logged refusing each device's renewal with each server.
+        let mut refused = BTreeMap::new();
         let mut every = tokio::time::interval(listening::ASK_EVERY);
         // When it last asked on every port, the served ones too.
         let mut asked_all: Option<Instant> = None;
@@ -141,6 +145,12 @@ impl DebianHal {
                             if let Some((port, offer)) = offer.and_then(|o| Some((look.port_of(received.index, &o)?, o))) {
                                 tracing::debug!("port {port}: {} offers {}", offer.server, offer.address);
                                 self.heard().heard(port, offer, Instant::now());
+                            }
+                            let renewal = renewal::renewal(&frame);
+                            if let Some(((port, from), renewal)) =
+                                renewal.and_then(|r| Some((look.refuses(received.index, &r)?, r)))
+                            {
+                                refuse(&socket, &mut refused, received.index, port, from, &renewal).await;
                             }
                         }
                         Ok(_) => {}
@@ -309,6 +319,43 @@ impl DebianHal {
         areas.forwarders = forwarders;
         // A failure is logged; the next change, or the core's next call, converges it again.
         let _ = self.converge_resolver(&mut areas).await;
+    }
+}
+
+/// How often the HAL logs refusing one device's renewals with one server, at most: a device that
+/// heeds no refusal renews every few seconds.
+const LOG_REFUSALS_EVERY: Duration = Duration::from_secs(60);
+
+/// Refuses `renewal`, which came in on the served `port` (the interface `index`), in the name of the
+/// server it renewed with, from `from` ([`crate::renewal`]), and logs it, at most once every
+/// [`LOG_REFUSALS_EVERY`] for one device and one server (`refused` holds when each was last).
+#[cfg(target_os = "linux")]
+async fn refuse(
+    socket: &crate::packet::PacketSocket,
+    refused: &mut BTreeMap<(probe::HardwareAddress, std::net::Ipv4Addr), Instant>,
+    index: u32,
+    port: u32,
+    from: probe::HardwareAddress,
+    renewal: &renewal::Renewal,
+) {
+    let sent = socket.send(index, &renewal::refusal(renewal, from)).await;
+    let now = Instant::now();
+    let key = (renewal.client, renewal.server);
+    if refused.get(&key).is_some_and(|at| now.saturating_duration_since(*at) < LOG_REFUSALS_EVERY) {
+        return;
+    }
+    refused.retain(|_, at| now.saturating_duration_since(*at) < LOG_REFUSALS_EVERY);
+    refused.insert(key, now);
+    let (client, address, server) = (renewal.client, renewal.address, renewal.server);
+    match sent {
+        Ok(()) => tracing::warn!(
+            "port {port}: {client} renewed its lease of {address} with {server}, a DHCP server that isn't the box: \
+             refused it (a DHCPNAK in {server}'s name), so it asks the box again"
+        ),
+        Err(e) => tracing::warn!(
+            "port {port}: {client} renewed its lease of {address} with {server}, a DHCP server that isn't the box, \
+             and the box couldn't refuse it: {e}"
+        ),
     }
 }
 

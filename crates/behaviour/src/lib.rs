@@ -32,7 +32,7 @@ mod podman;
 pub use certificates::CHECK_HOST;
 pub use core_end::Core;
 pub use testbed::{
-    Client, DEAD_MODEM, Direction, Down, EXAMPLE_AT, FOREIGN_ROUTER, Flow, HeardDisconnect, Https, INTERNET, IPERF,
+    Client, DEAD_MODEM, Direction, Down, EXAMPLE_AT, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Flow, HeardDisconnect, Https, INTERNET, IPERF,
     ISP_DNS, ISP_ROUTER, Probe, RadiusAnswer, Refusal, Switch, Testbed,
 };
 

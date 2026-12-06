@@ -6,8 +6,10 @@
 //! socket of one protocol, such as a DHCP client's `ETH_P_IP` one. A socket on `ETH_P_ALL` sees it
 //! before the bridge does, and before the `netdev` chains. A filter in the kernel lets only what the
 //! socket's user wants through, so the HAL never wakes for the rest of the box's traffic: for the
-//! probe, IPv4 UDP to port 68 (DHCP replies, [`DHCP_REPLIES`]); for hearing, frames from someone not
-//! heard yet. The socket sends whole frames, out of one interface.
+//! probe, DHCP replies and the renewals the HAL may refuse ([`DHCP_REPLIES_AND_RENEWALS`]); for
+//! hearing, frames from someone not heard yet; for the dropped VLANs, tagged frames on a served port
+//! that doesn't carry their VLAN ([`crate::dropped_vlans`]). The socket sends whole frames, out of one
+//! interface.
 
 use std::{
     io,
@@ -16,6 +18,8 @@ use std::{
 };
 
 use tokio::io::{Interest, unix::AsyncFd};
+
+use crate::bpf::{Instruction, JEQ, JSET, LD_B_ABS, LD_H_ABS, LD_H_IND, LD_W_ABS, LDX_B_MSH, RET, VLAN_TAG_PRESENT};
 
 /// A frame the socket read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,20 +33,28 @@ pub struct Received {
 /// A packet socket.
 pub struct PacketSocket(AsyncFd<OwnedFd>);
 
-/// `ip and udp dst port 68`, as `tcpdump -dd` compiles it: IPv4, UDP, no fragment but the first,
-/// to port 68. The probe's filter.
-pub const DHCP_REPLIES: [(u16, u8, u8, u32); 11] = [
-    (0x28, 0, 0, 0x0000_000c),
-    (0x15, 0, 8, 0x0000_0800),
-    (0x30, 0, 0, 0x0000_0017),
-    (0x15, 0, 6, 0x0000_0011),
-    (0x28, 0, 0, 0x0000_0014),
-    (0x45, 4, 0, 0x0000_1fff),
-    (0xb1, 0, 0, 0x0000_000e),
-    (0x48, 0, 0, 0x0000_0010),
-    (0x15, 0, 1, 0x0000_0044),
-    (0x06, 0, 0, 0x0004_0000),
-    (0x06, 0, 0, 0x0000_0000),
+/// The probe's filter ([`crate::probe`]): IPv4 UDP, no fragment but the first, to port 68 (DHCP
+/// replies, the offers that answer the probe among them, as `tcpdump -dd 'ip and udp dst port 68'`
+/// compiles it), or to port 67, untagged and not to the broadcast address (a device renewing its
+/// lease with one server, which the HAL may refuse, [`crate::renewal`]). Who sent it, and whether
+/// the box did, is the probe's to tell.
+pub const DHCP_REPLIES_AND_RENEWALS: [Instruction; 16] = [
+    (LD_H_ABS, 0, 0, 12),
+    (JEQ, 0, 13, 0x0800),
+    (LD_B_ABS, 0, 0, 23),
+    (JEQ, 0, 11, 17),
+    (LD_H_ABS, 0, 0, 20),
+    (JSET, 9, 0, 0x1fff),
+    (LDX_B_MSH, 0, 0, 14),
+    (LD_H_IND, 0, 0, 16),
+    (JEQ, 5, 0, 68),
+    (JEQ, 0, 5, 67),
+    (LD_W_ABS, 0, 0, 30),
+    (JEQ, 3, 0, 0xffff_ffff),
+    (LD_W_ABS, 0, 0, VLAN_TAG_PRESENT),
+    (JEQ, 0, 1, 0),
+    (RET, 0, 0, 0x0004_0000),
+    (RET, 0, 0, 0),
 ];
 
 impl PacketSocket {
@@ -151,4 +163,44 @@ fn attach(fd: &OwnedFd, filter: &[(u16, u8, u8, u32)]) -> io::Result<()> {
         )
     };
     if attached < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bpf::{Packet, run};
+
+    /// A frame of `udp`'s first eight bytes (source and destination port) to `destination`, as the
+    /// filter sees it, tagged with `tag` or not.
+    fn udp(destination: [u8; 4], port: u16, tag: Option<u16>) -> Packet {
+        let mut bytes = vec![0u8; 14 + 20 + 8];
+        bytes[12..14].copy_from_slice(&[0x08, 0x00]);
+        bytes[14] = 0x45;
+        bytes[14 + 9] = 17;
+        bytes[14 + 16..14 + 20].copy_from_slice(&destination);
+        bytes[14 + 20 + 2..14 + 20 + 4].copy_from_slice(&port.to_be_bytes());
+        Packet { bytes, pkttype: 0, ifindex: 3, tag }
+    }
+
+    #[test]
+    fn the_probes_filter_lets_through_dhcp_replies_and_untagged_unicast_requests() {
+        let through = |packet: Packet| run(&DHCP_REPLIES_AND_RENEWALS, &packet) > 0;
+        let server = [192, 0, 2, 1];
+
+        assert!(through(udp([255; 4], 68, None)), "a reply to everyone");
+        assert!(through(udp([192, 0, 2, 150], 68, Some(10))), "a reply on a VLAN");
+        assert!(through(udp(server, 67, None)), "a renewal");
+        assert!(!through(udp(server, 67, Some(10))), "a renewal on a VLAN");
+        assert!(!through(udp([255; 4], 67, None)), "a request to everyone");
+        assert!(!through(udp(server, 53, None)), "DNS");
+        let mut fragment = udp(server, 67, None);
+        fragment.bytes[14 + 7] = 0x01;
+        assert!(!through(fragment), "a fragment but the first");
+        let mut tcp = udp(server, 67, None);
+        tcp.bytes[14 + 9] = 6;
+        assert!(!through(tcp), "TCP");
+        let mut arp = udp(server, 67, None);
+        arp.bytes[12..14].copy_from_slice(&[0x08, 0x06]);
+        assert!(!through(arp), "ARP");
+    }
 }

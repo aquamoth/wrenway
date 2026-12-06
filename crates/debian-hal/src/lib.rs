@@ -19,6 +19,8 @@
 //!   means for them.
 //! - [`probe`]: another router on a served port, or a port the HAL listens on, from the offers that
 //!   answer the HAL's own DHCPDISCOVER, which it never takes.
+//! - [`renewal`]: a device on a served port renewing a lease from another network with a server the
+//!   box isn't, and the refusal the HAL sends it in that server's name (#188).
 //! - [`listening`]: which ports the HAL has listened on long enough, since their link came up, to
 //!   tell whether another router is there.
 //! - [`presence`]: the neighbour table's entries on the LAN in, `presence` out, and which entries
@@ -68,6 +70,7 @@
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
 pub mod box_id;
+pub mod bpf;
 #[cfg(target_os = "linux")]
 pub mod bus;
 pub mod clock;
@@ -101,6 +104,7 @@ pub mod radius_disconnect;
 pub mod radius_requests;
 pub mod readback;
 pub mod render;
+pub mod renewal;
 #[cfg(unix)]
 pub mod staging;
 #[cfg(unix)]
