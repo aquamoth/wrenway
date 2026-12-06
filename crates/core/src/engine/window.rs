@@ -138,6 +138,7 @@ impl Engine {
             let made = RevisionStatus { made_at: at, made_by: None, summary, same_as_now: true };
             (current, after.clone(), store.save_revision(&after, &made, WindowAfter::Closed)?, what)
         };
+        tracing::info!("{} ({what}); the revert is revision {}", revision.status.summary, revision.id.0);
         let notice = self.note_revert(what, at);
         let mut changed = vec![Changed::Revision(revision), notice, Changed::ConfirmWindow(None)];
         changed.extend(self.transition(&before, &after, None)?);

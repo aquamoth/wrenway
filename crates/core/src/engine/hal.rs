@@ -125,7 +125,10 @@ impl Engine {
             changed.extend(self.come_back_as_new(&conn, |heard| heard == address).await?);
             let before = self.shown()?;
             let had = self.store().seen_devices()?.into_iter().find(|d| d.hardware_addresses.contains(&address));
-            self.store().record_lease(lease, now)?;
+            let recorded = self.store().record_lease(lease, now)?;
+            if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
+                tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
+            }
             // A new lease, not a renewal: a device that connected.
             if had.and_then(|d| d.ip_address).as_deref() != Some(lease.ip_address.as_str()) {
                 self.device_connected(&address, now)?;
@@ -337,6 +340,7 @@ impl Engine {
         let state = self.store().state();
         let earlier = self.clock().replace(reading).map(|r| r.now);
         let state = state?;
+        log::blocks(&state, earlier.as_ref(), self.now().as_ref());
         Ok(differences((&state, earlier.as_ref()), (&state, self.now().as_ref())))
     }
 

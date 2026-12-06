@@ -10,7 +10,8 @@
 //!   (`02:00:00:00:00:01`), and rejects a request naming none; the `files` module, keyed on it, which
 //!   accepts it with the VLAN the users file gives; and a `linelog` that writes each accepted request
 //!   to syslog ([`REQUEST_TAG`]), which the HAL follows in the journal and reports as an observation
-//!   ([`crate::radius_requests`]).
+//!   ([`crate::radius_requests`]). FreeRADIUS logs each answer too, `Login OK` or `Login incorrect`
+//!   with the client and the hardware address (`auth = yes`), never a password, to the journal.
 //! - **[`CLIENTS`]**, the clients and their secret, written only for root to read: the unit copies it
 //!   for `freerad`, which FreeRADIUS runs as, into FreeRADIUS's own runtime directory as it starts
 //!   (the image's drop-in). FreeRADIUS reads its clients only then.
@@ -122,7 +123,9 @@ max_requests = 16384
 log {
 	destination = stdout
 	colourise = no
-	auth = no
+	auth = yes
+	auth_badpass = no
+	auth_goodpass = no
 }
 
 security {
@@ -289,5 +292,12 @@ mod tests {
         assert!(CONFIG_TEXT.contains(&format!("format = \"{REQUEST_TAG}\\t")));
         assert!(CONFIG_TEXT.contains(&format!("port = {PORT}")));
         assert!(CONFIG_TEXT.contains(&format!("raddbdir = {DIR}")));
+    }
+
+    #[test]
+    fn each_answer_is_logged_never_a_password() {
+        assert!(CONFIG_TEXT.contains("\tauth = yes\n"));
+        assert!(CONFIG_TEXT.contains("\tauth_badpass = no\n"));
+        assert!(CONFIG_TEXT.contains("\tauth_goodpass = no\n"));
     }
 }

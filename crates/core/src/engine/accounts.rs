@@ -39,13 +39,21 @@ impl Engine {
 
     /// `device` is the device the request comes from, when the core can tell: the session is
     /// started on it, and ends should another device take setup over from it.
+    ///
+    /// A sign-in and a refused one are logged, by the account and the device, never with the
+    /// password or the session's token.
     pub async fn sign_in(&self, id: &AccountId, password: &str, device: Option<&DeviceId>) -> Result<String, Error> {
         let hash = {
             let state = self.store().state()?;
-            let account = state.accounts.get(id).ok_or_else(|| no_account(id))?;
+            let Some(account) = state.accounts.get(id) else {
+                // The id is whatever the request named, so it is quoted.
+                tracing::info!("a sign-in to account {:?} {} was refused: there is no such account", id.0, on(device));
+                return Err(no_account(id).into());
+            };
             account.password_hash.clone()
         };
         if !self.password_matches(password, &hash).await {
+            tracing::info!("a sign-in to account {id} {} was refused: wrong password", on(device));
             return Err(Refusal::wrong_password().into());
         }
         if let Some(device) = device
@@ -56,6 +64,7 @@ impl Engine {
         }
         let (token, token_hash) = credentials::new_session();
         self.store().add_session(&token_hash, id, device)?;
+        tracing::info!("account {id} signed in {}", on(device));
         Ok(token)
     }
 
@@ -139,6 +148,10 @@ impl Engine {
             store.save_state(&state)?;
             let (token, token_hash) = credentials::new_session();
             store.add_session(&token_hash, &root, caller.map(|device| &device.id))?;
+            tracing::info!(
+                "the admin password is saved: account {root} signed in {}",
+                on(caller.map(|device| &device.id))
+            );
             let setup = derive::setup(&state, &store.wizard_place()?);
             (account, token, before, state, setup)
         };
@@ -173,6 +186,14 @@ impl Engine {
 /// could start enough sign-ins at once to run a small router out of memory. Past the limit, a
 /// sign-in waits its turn.
 pub(super) const HASHES_AT_ONCE: usize = 2;
+
+/// Where a request came from, as a sign-in's log line says it: `on device 3`.
+pub(super) fn on(device: Option<&DeviceId>) -> String {
+    match device {
+        Some(device) => format!("on device {device}"),
+        None => "on a device the router can't tell".into(),
+    }
+}
 
 pub(super) fn no_account(id: &AccountId) -> Refusal {
     Refusal::not_found("no_such_account", format!("There is no account {id}."))

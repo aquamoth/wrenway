@@ -159,7 +159,7 @@ pnpm --dir web test                                  # the web UI's unit tests (
 pnpm --dir web test:e2e e2e/devices.spec.ts          # builds the Rust programs and the web UI first
 cargo test -p wrenway-debian-hal ports               # the Debian HAL's port table
 cargo test -p wrenway-debian-hal clock               # the Debian HAL's alarm and clock jumps, on a fake timer
-cargo test -p wrenway-debian-hal dnsmasq             # dnsmasq's configuration, its locked shape, and when it restarts
+cargo test -p wrenway-debian-hal dnsmasq             # dnsmasq's configuration, its locked shape, its DHCP log, and when it restarts
 cargo test -p wrenway-debian-hal unbound             # the resolver's file, its readback and when Unbound restarts
 cargo test -p wrenway-debian-hal nftables            # the Debian HAL's ruleset: rendered, planned and read back
 cargo test -p wrenway-debian-hal presence            # which neighbour entries make a device online or offline
@@ -171,7 +171,8 @@ cargo test -p wrenway-core moves                     # what follows a move or a 
 cargo test -p wrenway-core plan                      # the plan: each reported switch port's role, the hand-setup steps, the anomalies (a slow cable among them, a port to the Black hole), accepted or not, and the VLAN settings read back against the steps
 cargo test -p wrenway-core readings                  # what a reported switch tells over SNMP: its ports, what each and the far end can do, LLDP neighbours, forwarding table, an access point's Wi-Fi clients and their signal, its ports' VLAN settings
 cargo test -p wrenway-core radius                    # the RADIUS secret and area: each device's VLAN, the clients, and the engine handing it
-cargo test -p wrenway-debian-hal radius              # FreeRADIUS's files, when it restarts, each request's line in the journal, and a Disconnect's radclient
+cargo test -p wrenway-core logging                   # what the core writes to the platform's log: devices found, inferred switches and links, schedule blocks, reverts, sign-ins
+cargo test -p wrenway-debian-hal radius              # FreeRADIUS's files (each answer logged), when it restarts, each request's line in the journal, and a Disconnect's radclient
 cargo test -p wrenway-debian-hal drift               # when the drift loop reads back, and what it reports
 cargo test -p wrenway-behaviour contract             # one module of the behaviour suite (Linux; builds the HAL first)
 ```
@@ -192,7 +193,7 @@ How to build and try the appliance itself:
 
 Later slices follow these, so the parts keep fitting together. Each part has a page:
 
-- [The core](development/core.md): where a REST resource and a live topic go, the rules every API answer keeps, and how a change is made: Activate and revisions, the activity log, risky changes and the confirm window, changesets, which device a request comes from, the claim, the lockout rules, and the time of day.
+- [The core](development/core.md): where a REST resource and a live topic go, the rules every API answer keeps, and how a change is made: Activate and revisions, the activity log, the platform's log, risky changes and the confirm window, changesets, which device a request comes from, the claim, the lockout rules, and the time of day.
 - [The HALs, the image and the behaviour suite](development/hal.md): where a HAL area, a simulator command and each part of the Debian HAL go, how the HAL contract changes, what the image ships, and how a behaviour test is written.
 - [The web UI](development/web-ui.md): a tab of the daily view, its bottom sheets, how a write reports a refusal, and the parts devices and access groups share.
 - [The features as built](development/features.md): a spec field for a device or a group, a step of the first-boot wizard, access groups and their group subnets and VLANs, which the owner may change, moves between groups, schedules and their overrides, what is heard and asked what it is, and jobs, switches and access points set up by hand, the wiring (the box's ports, links and attachment points), links being only what the router worked out, the plan (hand-setup steps and anomalies), what the Black hole cuts off, and the household's Wi-Fi.

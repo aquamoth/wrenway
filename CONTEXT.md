@@ -245,6 +245,10 @@ _Avoid_: batch, transaction, draft
 The appliance's whole state as anyone set it (configuration, daily state such as pauses and placements, accounts and agent grants), saved each time a change is applied, with when, who and what changed. The appliance keeps as many as its storage allows. What the appliance only observes, such as which devices it has seen, is not part of a revision.
 _Avoid_: version (kept for system versions), snapshot, commit
 
+**Platform log**:
+The platform's own standard log, on Debian the journal (which syslog reads): what the appliance hears (devices and switches found, online and offline, DHCP and RADIUS requests and their answers, links worked out) and what it does by itself (a schedule's block starting and ending, an unconfirmed change reverted, a port bounce, a RADIUS Disconnect, drift put back), and sign-ins, sign-outs and refused sign-ins. Every change people make is a revision instead, in History. Wrenway keeps no log of its own in the store.
+_Avoid_: event log, audit log
+
 **Rollback**:
 Returning the appliance to an earlier revision, exactly as it was then. A rollback is itself a new revision, so it can be undone.
 _Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)

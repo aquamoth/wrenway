@@ -55,6 +55,7 @@ impl Engine {
             store.save_state(&state)?;
             if let Some(first) = &before.driving_setup {
                 store.end_sessions_on(first)?;
+                tracing::info!("device {first} no longer drives setup: its sessions ended, so it is signed out");
                 place = place.started_again();
                 store.save_wizard_place(&place)?;
             }
