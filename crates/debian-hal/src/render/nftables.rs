@@ -8,7 +8,11 @@
 //!     address (`ether saddr vmap @groups`) to its group's chain, `group_<id>`, which marks the
 //!     connection with the group's [`mark`] (`ct mark`). An address in no group gets the default
 //!     group's. Every later check keys on the connection's mark, so replies, and a device that moved
-//!     to another group since, keep the group the connection was opened in.
+//!     to another group since, keep the group the connection was opened in. A packet from one of
+//!     the box's own addresses is never marked (`fib saddr type local`): a broadcast or multicast
+//!     the box sends on the LAN comes back to it too, and marked there with the default group, as
+//!     coming in on the bridge from no known hardware address, it would be the box's own connection
+//!     no longer, and `output` would drop it as routed, a DHCPNAK among them (#187).
 //!   - `input` (policy drop): the box's own traffic and the replies to it pass. From the LAN side (the
 //!     bridge and each group VLAN's device), DNS, DHCP, mDNS, ping and RADIUS ([`RADIUS`]) always pass, and
 //!     management ([`MANAGEMENT`]) only for a group that has it, and sshd for every device in the debug profile only ([`Ruleset::admit_ssh`]). From
@@ -506,7 +510,8 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         base(
             "prerouting",
             hook("filter", "prerouting", MARKING, "accept"),
-            marking(&on_the_vlan, Some(is(meta("iifname"), json!(BRIDGE)))),
+            [vec![vec![from_the_box(), accept()]], marking(&on_the_vlan, Some(is(meta("iifname"), json!(BRIDGE))))]
+                .concat(),
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
@@ -713,6 +718,11 @@ fn ct_state_new() -> Value {
     json!({"match": {"op": "in", "left": ct("state"), "right": "new"}})
 }
 
+/// A packet from one of the box's own addresses.
+fn from_the_box() -> Value {
+    is(json!({"fib": {"result": "type", "flags": ["saddr"]}}), json!("local"))
+}
+
 /// A frame to a broadcast or multicast address.
 fn group_addressed() -> Value {
     is(json!({"&": [ether("daddr"), "01:00:00:00:00:00"]}), json!("01:00:00:00:00:00"))
@@ -827,10 +837,23 @@ pub(crate) mod tests {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
 
         let marking = &chain(table(&ruleset, Family::Inet), "prerouting").rules;
-        assert_eq!(marking.len(), 2);
-        assert_eq!(marking[1].last(), Some(&jump("group_iot")));
+        assert_eq!(marking.len(), 3);
+        assert_eq!(marking[2].last(), Some(&jump("group_iot")));
         let between = &chain(table(&ruleset, Family::Bridge), "forward").rules;
         assert_eq!(between.last(), Some(&vec![jump("to_iot")]));
+    }
+
+    /// A broadcast the box sends on the LAN, such as a DHCPNAK, comes back to it too: marked there
+    /// with the default group, `output` would take it for routed and drop it (#187).
+    #[test]
+    fn the_boxs_own_packets_are_marked_with_no_group_before_anything_else() {
+        for lan_side in [Default::default(), vlans()] {
+            let ruleset = ruleset(Some("wp1"), &lan_side, &reachability()).unwrap();
+
+            let marking = &chain(table(&ruleset, Family::Inet), "prerouting").rules;
+            assert_eq!(marking[0], [from_the_box(), accept()]);
+            assert!(!marking[1..].iter().flatten().any(|e| e == &from_the_box()));
+        }
     }
 
     #[test]
@@ -998,7 +1021,7 @@ pub(crate) mod tests {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &Reachability::default()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
-        assert_eq!(chain(inet, "prerouting").rules.len(), 1, "no default group");
+        assert_eq!(chain(inet, "prerouting").rules.len(), 2, "the box's own, and no default group");
         assert!(!chain(inet, "input").rules.iter().flatten().any(|e| e.to_string().contains("443")));
         assert_eq!(chain(inet, "forward").rules.len(), 1, "replies only");
     }
@@ -1073,8 +1096,8 @@ pub(crate) mod tests {
         let inet = chain(table(&ruleset, Family::Inet), "prerouting");
         let on =
             |interface: &str, chain: &str| vec![is(meta("iifname"), json!(interface)), ct_state_new(), jump(chain)];
-        assert_eq!(inet.rules[..3], [on("lan.10", "group_home"), on("lan.20", "group_iot"), on("lan.30", "group_iot")]);
-        assert_eq!(inet.rules[3][0], is(meta("iifname"), json!("lan")), "on the LAN untagged, by hardware address");
+        assert_eq!(inet.rules[1..4], [on("lan.10", "group_home"), on("lan.20", "group_iot"), on("lan.30", "group_iot")]);
+        assert_eq!(inet.rules[4][0], is(meta("iifname"), json!("lan")), "on the LAN untagged, by hardware address");
         let bridge = table(&ruleset, Family::Bridge);
         let tagged = |vlan: u16, chain: &str| vec![vlan_id(vlan), ct_state_new(), jump(chain)];
         assert_eq!(chain(bridge, "prerouting").rules[..1], [tagged(10, "group_home")]);
