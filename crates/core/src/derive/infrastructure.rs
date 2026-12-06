@@ -479,24 +479,21 @@ mod tests {
     }
 
     #[test]
-    fn a_model_known_to_lack_mac_authentication_says_so_in_its_steps_before_it_is_trusted_and_after() {
+    fn a_model_known_to_lack_mac_authentication_says_so_in_its_steps_once_it_is_trusted() {
         use crate::resources::MacAuthentication;
         let gs1900 = SeenInfrastructure { model: Some("GS1900-10HP".into()), ..seen(InfrastructureKind::Switch, None) };
         let other = seen(InfrastructureKind::Switch, None);
-        let steps = |state: &State, seen: &SeenInfrastructure| {
-            infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default())
-                .status
-                .hand_setup
-                .unwrap()
-                .mac_authentication
+        let hand_setup = |state: &State, seen: &SeenInfrastructure| {
+            infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default()).status.hand_setup
         };
+        let steps = |state: &State, seen: &SeenInfrastructure| hand_setup(state, seen).unwrap().mac_authentication;
         let mut trusted = State::default();
         let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true };
         trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
 
-        assert_eq!(steps(&State::default(), &gs1900), MacAuthentication::Unsupported);
+        assert_eq!(hand_setup(&State::default(), &gs1900), None, "no steps before it is trusted (#191)");
         assert_eq!(steps(&trusted, &gs1900), MacAuthentication::Unsupported, "its ports aren't read yet");
-        assert_eq!(steps(&State::default(), &other), MacAuthentication::Unknown);
+        assert_eq!(steps(&trusted, &other), MacAuthentication::Unknown);
         let reported = plan(&trusted, std::slice::from_ref(&gs1900), &Wiring::default()).anomalies;
         assert_eq!(reported, vec![], "nothing to show before a device connects on it");
     }
