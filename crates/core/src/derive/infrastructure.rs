@@ -236,7 +236,7 @@ fn inferred(
 /// for nothing (#175), and those in the Black hole, placed as they were and cutting off what is behind
 /// them (#180); what each told of its wiring over SNMP lately, and the link the wiring last had to each
 /// in the Black hole (`readings`); and which reported ones have asked the appliance's RADIUS server, so
-/// put devices on their group's VLAN.
+/// put devices on their group's VLAN; with the VLANs the box drops on its ports placed (#192).
 pub fn wiring(
     state: &State,
     devices: &[SeenDevice],
@@ -259,7 +259,7 @@ pub fn wiring(
     let black_holed: Vec<(InfrastructureId, String)> = holed.iter().map(item).collect();
     let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
     let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
-    wiring::wire(Facts {
+    let mut wiring = wiring::wire(Facts {
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
         heard,
@@ -270,7 +270,9 @@ pub fn wiring(
         black_holed: &black_holed,
         readings,
         asked_radius: &asked_radius,
-    })
+    });
+    wiring.place_dropped(&ports.dropped, &known, &untrusted, &black_holed);
+    wiring
 }
 
 /// The switch or access point nobody trusted yet that the found `id` waits behind (#175): the one

@@ -9,7 +9,7 @@ use super::{TESTBED, Testbed, UDHCPC_SCRIPT};
 pub const FOREIGN_ROUTER: &str = "192.0.2.1";
 
 /// The foreign router's hardware address.
-const FOREIGN_ROUTER_HARDWARE: &str = "02:00:00:00:01:01";
+pub const FOREIGN_ROUTER_HARDWARE: &str = "02:00:00:00:01:01";
 
 /// The leases the foreign router's DHCP server has handed out, inside the container.
 pub(super) const FOREIGN_LEASES: &str = "/run/wrenway-testbed/old-router.leases";
@@ -459,17 +459,39 @@ impl Testbed {
     /// ([`Self::foreign_router_leases`]).
     pub async fn plug_foreign_router(&self, port: u32) -> Client {
         let router = self.plug_device(port, "old-router", FOREIGN_ROUTER_HARDWARE).await;
+        self.serve_as_foreign_router(600).await;
+        router
+    }
+
+    /// Plugs another router into `switch`, as [`Self::plug_foreign_router`] plugs one into a port,
+    /// its leases lasting `lease_seconds` (two minutes at least): the household's old router, which
+    /// devices behind the switch get their addresses from until it goes
+    /// ([`Self::unplug_foreign_router`]).
+    pub async fn plug_foreign_router_into(&self, switch: &Switch, lease_seconds: u32) -> Client {
+        let router = self.plug_dhcp_client_into(switch, "old-router", FOREIGN_ROUTER_HARDWARE).await;
+        self.serve_as_foreign_router(lease_seconds).await;
+        router
+    }
+
+    /// Takes the foreign router away, cable and all: devices that hold its leases keep them, and
+    /// nothing answers at its address any more.
+    pub async fn unplug_foreign_router(&self) {
+        self.run("systemctl stop wrenway-old-router-dhcp\nip netns del old-router\n").await;
+    }
+
+    /// Starts the foreign router's DHCP server in `old-router`, at [`FOREIGN_ROUTER`], its leases
+    /// lasting `lease_seconds`.
+    async fn serve_as_foreign_router(&self, lease_seconds: u32) {
         self.run(&format!(
             "set -e\n\
              nsenter --net=/run/netns/old-router ip address add {FOREIGN_ROUTER}/24 dev eth0\n\
              touch {FOREIGN_LEASES}\n\
              systemd-run --quiet --unit=wrenway-old-router-dhcp nsenter --net=/run/netns/old-router \
                dnsmasq --keep-in-foreground --user=root --port=0 --interface=eth0 \
-                 --dhcp-range=192.0.2.100,192.0.2.199,10m --dhcp-option=option:router,{FOREIGN_ROUTER} \
+                 --dhcp-range=192.0.2.100,192.0.2.199,{lease_seconds} --dhcp-option=option:router,{FOREIGN_ROUTER} \
                  --dhcp-leasefile={FOREIGN_LEASES} --pid-file= --log-dhcp\n"
         ))
         .await;
-        router
     }
 
     /// The leases the foreign router's DHCP server has handed out, one line each, as its lease file

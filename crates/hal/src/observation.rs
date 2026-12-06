@@ -40,6 +40,10 @@ pub struct Observation {
     // accepting it. It is about its moment, so a core that starts observing later doesn't hear it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<RadiusRequest>,
+    // Tagged frames the box drops on its served ports, since the port they came in on doesn't carry
+    // their VLAN, as it is now: a new report replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_vlans: Option<DroppedVlans>,
 }
 
 impl Observation {
@@ -73,6 +77,10 @@ impl Observation {
 
     pub fn radius(request: RadiusRequest) -> Self {
         Observation { radius: Some(request), ..Observation::default() }
+    }
+
+    pub fn dropped_vlans(dropped: DroppedVlans) -> Self {
+        Observation { dropped_vlans: Some(dropped), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a
@@ -263,6 +271,35 @@ pub struct RadiusRequest {
     pub port_id: Option<String>,
     // When the HAL answered it, by its clock.
     pub seen: Time,
+}
+
+/// The tagged frames the box drops on its served ports, as it is now (#192): frames that came in on
+/// a port that doesn't carry their VLAN, which the box's bridge drops, so whatever sent them (a
+/// switch or an access point set up with VLANs before the box's port to it is a trunk, or tagging a
+/// VLAN that is none of the box's) is cut off and doesn't know it. The HAL hears them before
+/// anything on the box drops them, as it hears every frame ([`Heard`]).
+///
+/// The HAL sends a report whenever it changes: a port and VLAN heard dropping frames anew, one heard
+/// no more for a few minutes, or one whose port carries the VLAN now. A new report replaces the one
+/// before, and a core that starts observing hears the latest first. Nothing is dropped while the
+/// report is empty. The HAL decides nothing from it: what fixes it (trusting the switch, so its port
+/// is a trunk, or setting the switch as its steps say) is the core's to tell.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DroppedVlans {
+    // Each port and VLAN the box drops tagged frames on now, by port, then VLAN.
+    pub dropped: Vec<DroppedVlan>,
+}
+
+/// One port and VLAN the box drops tagged frames on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DroppedVlan {
+    // The port the frames came in on, by the number printed on the box: a served port.
+    pub port: u32,
+    // The VLAN they were tagged with, which the port doesn't carry.
+    pub vlan: u16,
+    // The hardware (MAC) address the last of them came from, lowercase and colon-separated:
+    // `02:00:00:00:00:01`.
+    pub hardware_address: String,
 }
 
 /// The live part of an observation stream, from a broadcast channel: each observation sent after

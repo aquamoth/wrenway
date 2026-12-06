@@ -1,7 +1,8 @@
 //! The observation stream: what the HAL knows now, for a core that starts observing, and each new
 //! thing it sees, for every core observing. So far: what each port sees upstream, the leases the
 //! DHCP server hands out, which hardware addresses are on the LAN, every hardware address heard on
-//! the ports, what each port runs at, and each drift the HAL finds.
+//! the ports, what each port runs at, each drift the HAL finds, and the tagged frames the box drops
+//! on its served ports.
 
 use std::{
     collections::BTreeMap,
@@ -12,7 +13,8 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, Drift, Heard, Lease, Observation, PortSpeed, Presence, RadiusRequest, Upstream, live_until_behind,
+    ClockReading, Drift, DroppedVlans, Heard, Lease, Observation, PortSpeed, Presence, RadiusRequest, Upstream,
+    live_until_behind,
 };
 
 /// How long a core that starts observing waits for the HAL's first look at its ports, at the
@@ -44,6 +46,8 @@ struct Known {
     heard: Option<Heard>,
     /// What each port runs at, as last reported.
     speeds: BTreeMap<u32, PortSpeed>,
+    /// The tagged frames the box drops on its served ports, as last reported.
+    dropped_vlans: Option<DroppedVlans>,
 }
 
 impl Default for Observations {
@@ -159,6 +163,16 @@ impl Observations {
         }
     }
 
+    /// The tagged frames the box drops on its served ports now: sent to every observing core when
+    /// it changed.
+    pub fn dropped_vlans(&self, dropped: DroppedVlans) {
+        let mut known = self.lock();
+        if known.dropped_vlans.as_ref() != Some(&dropped) {
+            let _ = self.live.send(Observation::dropped_vlans(dropped.clone()));
+            known.dropped_vlans = Some(dropped);
+        }
+    }
+
     /// The HAL found an area no longer as the core handed it, and converged it back (or tried to):
     /// sent to every observing core, and logged. It is about its moment, so nothing is kept.
     pub fn drift(&self, drift: Drift) {
@@ -186,9 +200,9 @@ impl Observations {
 
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
     /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, what
-    /// it heard on the ports, once it listens, and what each port runs at), then each new thing it sees, and each reading
-    /// of the clock from `clock` (subscribed by the caller, so a reading is heard only by those
-    /// observing then). It ends when the core falls behind either: it then observes again.
+    /// it heard on the ports, once it listens, what each port runs at, and the tagged frames it
+    /// drops), then each new thing it sees, and each reading of the clock from `clock` (subscribed by
+    /// the caller, so a reading is heard only by those observing then). It ends when the core falls behind either: it then observes again.
     pub async fn observe(&self, clock: broadcast::Receiver<ClockReading>) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
         let mut neighbours = self.read_neighbours.subscribe();
@@ -206,7 +220,9 @@ impl Observations {
             known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
         let heard = known.heard.clone().map(Observation::heard);
         let speeds = known.speeds.values().cloned().map(Observation::port_speed);
-        let first: Vec<Observation> = leases.chain(online).chain(upstream).chain(heard).chain(speeds).collect();
+        let dropped = known.dropped_vlans.clone().map(Observation::dropped_vlans);
+        let first: Vec<Observation> =
+            leases.chain(online).chain(upstream).chain(heard).chain(speeds).chain(dropped).collect();
         let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));
         drop(known);
         let readings = live_until_behind(clock).map(Observation::clock);

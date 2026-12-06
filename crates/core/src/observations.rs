@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{PortSpeed, UpstreamLease};
+use wrenway_hal::{DroppedVlan, PortSpeed, UpstreamLease};
 
 use crate::{
     recovery::Hearing,
@@ -107,6 +107,9 @@ pub struct Ports {
     /// What each port runs at, and what it and the far end advertise, as the HAL last reported it;
     /// a port it hasn't reported has no entry.
     pub speeds: BTreeMap<u32, PortSpeed>,
+    /// The tagged frames the box drops on its served ports, since the port doesn't carry their VLAN
+    /// (#192), as the HAL last reported them.
+    pub dropped: Vec<DroppedVlan>,
 }
 
 /// Whether the appliance's latest check of each switch and access point passed, by its id: one it

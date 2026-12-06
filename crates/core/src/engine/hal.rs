@@ -169,6 +169,11 @@ impl Engine {
                 known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);
             })?);
         }
+        if let Some(dropped) = observation.dropped_vlans {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).dropped = dropped.dropped;
+            })?);
+        }
         if let Some(heard) = observation.heard {
             // The HAL has listened at least since the core first heard from it: how long ago the box
             // booted then, by a fresh reading, is kept for as long as this HAL is connected.
