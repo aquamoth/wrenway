@@ -13,6 +13,7 @@ mod groups;
 mod heard;
 mod infrastructure;
 mod lan;
+mod logging;
 mod moves;
 mod pauses;
 mod promote;

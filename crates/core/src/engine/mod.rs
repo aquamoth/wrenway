@@ -76,6 +76,7 @@ mod changesets;
 mod hal;
 mod heard;
 mod jobs;
+mod log;
 mod readings;
 mod resources;
 mod setup;
@@ -510,6 +511,7 @@ impl Shown {
     /// infrastructure that isn't as it was, or all of them when one is gone, so that clients drop
     /// it; and every link when any isn't as it was, as every anomaly.
     fn changes(&self, now: Shown) -> Vec<Changed> {
+        log::wiring(self, &now);
         let mut changed = Vec::new();
         if self.devices.iter().any(|d| !now.devices.iter().any(|n| n.id == d.id)) {
             changed.push(Changed::Devices(now.devices));

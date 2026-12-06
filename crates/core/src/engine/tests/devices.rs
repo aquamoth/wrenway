@@ -46,32 +46,41 @@ pub(super) async fn a_report_that_changes_nothing_is_not_announced() {
 /// What the core logs while `f` runs, one line per event, without colours or times:
 /// `WARN wrenway_core::engine: …`. The engine's tests run on one thread, so the log of this
 /// thread is the engine's.
+///
+/// One subscriber, for the whole process, writes each thread's events to that thread's own buffer
+/// while it has one. A subscriber per test (`set_default`) would race: a callsite another test's
+/// thread reaches first, while no subscriber of its own listens, can stay cached as heard by
+/// nobody, and a line goes missing.
 pub(super) async fn logged<F: Future>(f: F) -> (F::Output, String) {
-    #[derive(Clone, Default)]
-    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Log {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BUFFER: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    }
+    struct ThisThread;
+    impl std::io::Write for ThisThread {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
+            BUFFER.with(|b| b.borrow_mut().as_mut().map(|kept| kept.extend_from_slice(buf)));
             Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .without_time()
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    let output = {
-        let _guard = tracing::subscriber::set_default(subscriber);
-        f.await
-    };
-    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    (output, text)
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(|| ThisThread)
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("nothing else sets a subscriber in these tests");
+    });
+    BUFFER.with(|b| *b.borrow_mut() = Some(Vec::new()));
+    let output = f.await;
+    let text = BUFFER.with(|b| b.borrow_mut().take()).unwrap_or_default();
+    (output, String::from_utf8(text).unwrap())
 }
 
 pub(super) fn drift(area: &str, repaired: bool) -> Observation {

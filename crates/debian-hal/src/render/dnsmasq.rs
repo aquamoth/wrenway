@@ -6,7 +6,9 @@
 //! Unbound is the resolver), and none of DHCPv6, relay, TFTP, leasequery or `dhcp-script`. Those are
 //! where every 2026 dnsmasq CVE was (`research/dns-resolver-and-dnsmasq`). Lease events go out on
 //! D-Bus (`enable-dbus`) instead of a script, and the leases are kept at Debian's path on `/var`, so
-//! they survive a reboot.
+//! they survive a reboot. It logs each DHCP exchange to syslog, so to the journal, as it does unless
+//! told otherwise (no `quiet-dhcp`, no `log-facility`): every request with the answer to it, a lease
+//! (`DHCPACK`) or a refusal (`DHCPNAK`, with why), by hardware address and interface.
 //!
 //! It serves the rest of the LAN subnet, around the appliance's own address, for as long as the
 //! DHCP area says (dnsmasq's normal hour when it says nothing). It names the appliance as the
@@ -281,6 +283,16 @@ mod tests {
                 assert!(!forbidden.iter().any(|f| key.contains(f)), "{key}={value} in:\n{written}");
                 assert!(!value.contains("::") && !value.contains("option6:"), "{key}={value} in:\n{written}");
             }
+        }
+    }
+
+    /// Every DHCP exchange reaches the platform's log: dnsmasq logs each to syslog by itself (#186).
+    #[test]
+    fn it_logs_each_dhcp_exchange_to_syslog() {
+        for written in [lan("192.168.37.1", 24), with_groups()] {
+            let settings = settings(&written);
+
+            assert!(!settings.iter().any(|(key, _)| key == "quiet-dhcp" || key == "log-facility"), "{written}");
         }
     }
 
