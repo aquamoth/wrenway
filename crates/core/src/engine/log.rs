@@ -37,6 +37,42 @@ pub(super) fn wiring(before: &Shown, now: &Shown) {
     for link in before.links.iter().filter(|l| !is.contains(&ends(l))) {
         tracing::info!("the link {} is gone", between(&link.status.ends, before));
     }
+    // A switch or an access point that the wiring can't place is a fault to see, never a silent
+    // gap on the map (#189).
+    let (was, is) = (unplaced(before), unplaced(now));
+    for item in is.iter().filter(|i| !was.iter().any(|w| w.id == i.id)) {
+        tracing::warn!(
+            "the {} {:?} (item {}, {} at {}) is linked to nothing: the box hears its hardware address on none of \
+             its ports, and no switch or access point tells where it is, so the map can't place it",
+            kind(item.spec.kind),
+            item.spec.name,
+            item.id,
+            item.status.hardware_address.as_deref().unwrap_or("no hardware address"),
+            item.status.ip_address.as_deref().unwrap_or("no address"),
+        );
+    }
+}
+
+/// The switches and access points found on the network that no link reaches.
+fn unplaced(shown: &Shown) -> Vec<&Infrastructure> {
+    shown
+        .infrastructure
+        .iter()
+        .filter(|i| matches!(i.spec.kind, InfrastructureKind::Switch | InfrastructureKind::AccessPoint))
+        .filter(|i| {
+            !shown.links.iter().any(|l| l.status.ends.iter().any(|end| end.item.to_string() == i.id.to_string()))
+        })
+        .collect()
+}
+
+/// A kind of item, as the log says it.
+fn kind(kind: InfrastructureKind) -> &'static str {
+    match kind {
+        InfrastructureKind::AccessPoint => "access point",
+        InfrastructureKind::Switch => "switch",
+        InfrastructureKind::InferredSwitch => "inferred switch",
+        _ => "item",
+    }
 }
 
 /// A link's ends, by the names people know their items by: `"Router" port 2 to "Inferred switch on

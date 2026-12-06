@@ -286,10 +286,10 @@ impl Engine {
     fn held_by_another(&self, seen: &SeenInfrastructure) -> Result<bool, Error> {
         let store = self.store();
         let other = |address: &str| !address.eq_ignore_ascii_case(&seen.hardware_address);
-        let device = store
-            .seen_device_at(&seen.ip_address)?
-            .is_some_and(|d| d.hardware_addresses.iter().all(|a| other(a)));
-        let item = store.seen_infrastructure()?.iter().any(|i| i.ip_address == seen.ip_address && other(&i.hardware_address));
+        let device =
+            store.seen_device_at(&seen.ip_address)?.is_some_and(|d| d.hardware_addresses.iter().all(|a| other(a)));
+        let item =
+            store.seen_infrastructure()?.iter().any(|i| i.ip_address == seen.ip_address && other(&i.hardware_address));
         Ok(device || item)
     }
 
