@@ -8,7 +8,10 @@
 //! is the number LLDP-MIB names a port by too (`lldpRemLocalPortNum`) and, on small switches, the
 //! number printed on it. `dot1dBasePortIfIndex` says which interface (`ifIndex`) each is, whose
 //! `ifOperStatus` and `ifHighSpeed` say whether its link is up and what it runs at. One with no bridge
-//! port table has its Ethernet and Wi-Fi interfaces as its ports, by their `ifIndex`.
+//! port table has its Ethernet and Wi-Fi interfaces as its ports, by their `ifIndex`. Only a
+//! physical port or a radio is a port, by its interface's `ifType`: a link aggregation group
+//! (`ieee8023adLag`), which many switches list as a bridge port of its own, a VLAN interface, the
+//! CPU and the loopback are none (#190).
 //!
 //! **What a port and the far end both can do** comes from MAU-MIB, where the switch answers it: the
 //! speeds the port advertised while negotiating its link (`ifMauAutoNegCapAdvertisedBits`) and those
@@ -285,8 +288,19 @@ impl Table {
         Some(vlans)
     }
 
+    /// Whether `interface` is a port a cable plugs into, or a Wi-Fi radio, as its `ifType` says: a
+    /// link aggregation group, a VLAN interface, the CPU or the loopback is none (#190). One whose
+    /// `ifType` it doesn't tell is taken as a port.
+    fn physical(&self, interface: u32) -> bool {
+        match self.integer(mib::IF_TYPE, &[interface]) {
+            Some(kind) => kind == mib::WIFI || mib::PHYSICAL_ETHERNET.contains(&kind),
+            None => true,
+        }
+    }
+
     /// Each bridge port with its interface, or each Ethernet and Wi-Fi interface where there is no
-    /// bridge port table.
+    /// bridge port table; only physical ports and radios, so a switch's link aggregation groups,
+    /// which many list as bridge ports of their own (a GS1900 as 1000 to 1007), are none (#190).
     fn ports(&self) -> Vec<ReadPort> {
         let bridge: Vec<(u32, u32)> = self
             .rows(mib::DOT1D_BASE_PORT_IF_INDEX)
@@ -296,19 +310,19 @@ impl Table {
                 _ => None,
             })
             .collect();
-        let ports = match bridge.is_empty() {
+        let ports: Vec<(u32, u32)> = match bridge.is_empty() {
             false => bridge,
             true => self
                 .rows(mib::IF_TYPE)
-                .iter()
-                .filter_map(|(index, kind)| match (index.as_slice(), kind) {
-                    ([n], Value::Integer(mib::ETHERNET | mib::WIFI)) => Some((*n, *n)),
+                .keys()
+                .filter_map(|index| match index.as_slice() {
+                    [n] => Some((*n, *n)),
                     _ => None,
                 })
                 .collect(),
         };
+        let ports = ports.into_iter().filter(|(_, interface)| self.physical(*interface));
         ports
-            .into_iter()
             .map(|(port, interface)| {
                 let up = self.integer(mib::IF_OPER_STATUS, &[interface]) == Some(mib::UP);
                 let speed = self.integer(mib::IF_HIGH_SPEED, &[interface]).and_then(|s| u32::try_from(s).ok());
@@ -619,6 +633,56 @@ mod tests {
         assert_eq!(reading.learned, vec![Learned { hardware_address: "02:00:00:00:00:01".into(), port: 1 }]);
         assert_eq!(reading.neighbours[0].far_port, Some(8));
         assert_eq!(reading.neighbours[0].name, None);
+    }
+
+    #[tokio::test]
+    async fn a_switchs_link_aggregation_groups_are_no_ports() {
+        // As a GS1900-class switch answered on the box (#190): ten Gigabit Ethernet ports, interfaces
+        // 1 to 10, each a bridge port of the same number; and eight link aggregation groups,
+        // interfaces 1000 to 1007, bridge ports too, not present, with no hardware address.
+        let row = |column: &[u32], index: u32| Oid::new(column).child(&[index]);
+        let mut values = Vec::new();
+        for n in 1..=10 {
+            values.push((row(mib::IF_TYPE, n), Value::Integer(mib::ETHERNET)));
+            values.push((row(mib::IF_PHYS_ADDRESS, n), Value::Bytes(vec![2, 0, 0, 0, 0, 0x30 + n as u8])));
+            values.push((row(mib::IF_OPER_STATUS, n), Value::Integer(if n == 10 { mib::UP } else { mib::DOWN })));
+            values.push((row(mib::IF_HIGH_SPEED, n), Value::Gauge(1000)));
+            values.push((row(mib::DOT1D_BASE_PORT_IF_INDEX, n), Value::Integer(i64::from(n))));
+        }
+        for n in 1000..=1007 {
+            values.push((row(mib::IF_TYPE, n), Value::Integer(mib::LAG)));
+            values.push((row(mib::IF_PHYS_ADDRESS, n), Value::Bytes(vec![0; 6])));
+            // notPresent.
+            values.push((row(mib::IF_OPER_STATUS, n), Value::Integer(6)));
+            values.push((row(mib::IF_HIGH_SPEED, n), Value::Gauge(0)));
+            values.push((row(mib::DOT1D_BASE_PORT_IF_INDEX, n), Value::Integer(i64::from(n))));
+        }
+        let client = serving(Agent::new(values)).await;
+
+        let reading = read(&client).await.unwrap();
+
+        let ports: Vec<u32> = reading.ports.iter().map(|p| p.port).collect();
+        assert_eq!(ports, (1..=10).collect::<Vec<_>>(), "its physical ports only");
+        assert_eq!(reading.ports[9].speed_mbps, Some(1000));
+    }
+
+    #[tokio::test]
+    async fn without_a_bridge_port_table_a_vlan_interface_the_cpu_and_a_link_aggregation_group_are_no_ports() {
+        let agent = Agent::new([
+            (Oid::new(mib::IF_TYPE).child(&[1]), Value::Integer(mib::ETHERNET)),
+            // gigabitEthernet, as some older switches answer.
+            (Oid::new(mib::IF_TYPE).child(&[2]), Value::Integer(117)),
+            (Oid::new(mib::IF_TYPE).child(&[3]), Value::Integer(mib::LAG)),
+            // l3ipvlan, propVirtual (the CPU), softwareLoopback.
+            (Oid::new(mib::IF_TYPE).child(&[4]), Value::Integer(136)),
+            (Oid::new(mib::IF_TYPE).child(&[5]), Value::Integer(53)),
+            (Oid::new(mib::IF_TYPE).child(&[6]), Value::Integer(24)),
+        ]);
+        let client = serving(agent).await;
+
+        let ports: Vec<u32> = read(&client).await.unwrap().ports.iter().map(|p| p.port).collect();
+
+        assert_eq!(ports, [1, 2]);
     }
 
     #[tokio::test]

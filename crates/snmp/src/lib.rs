@@ -175,6 +175,14 @@ pub mod mib {
     pub const ETHERNET: i64 = 6;
     /// `ifType` of a Wi-Fi radio (`ieee80211`).
     pub const WIFI: i64 = 71;
+    /// `ifType` of a link aggregation group (`ieee8023adLag`): several ports bundled, no port of its
+    /// own.
+    pub const LAG: i64 = 161;
+    /// The `ifType`s of a physical port a cable plugs into: `ethernetCsmacd` (6), and the older
+    /// `iso88023Csmacd` (7), `fastEther` (62), `fastEtherFX` (69) and `gigabitEthernet` (117), which
+    /// some switches still answer. A link aggregation group ([`LAG`]), a VLAN interface, the CPU and
+    /// the loopback are none.
+    pub const PHYSICAL_ETHERNET: &[i64] = &[ETHERNET, 7, 62, 69, 117];
     /// `ifOperStatus` of an interface whose link is up.
     pub const UP: i64 = 1;
     /// `ifOperStatus` of an interface whose link is down.
