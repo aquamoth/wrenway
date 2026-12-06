@@ -4755,7 +4755,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/HandSetup",
-                "description": "What a switch or an access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). A switch or an access point\nwhose ports by role aren't known (not trusted yet, not read yet, or its way up not known) has\nevery step but those: `trunks`, `mab` and `untagged` empty, and no port with a `role`, so it is\nset up by rule. Null for one in the Black hole, and for anything else."
+                "description": "What a switch or an access point must be set to, by hand from its own settings page, for\nthe appliance's plan: worked out from its links ([`crate::plan`]). Only for one the owner trusted\n(#191): set up before, its last step would move its management onto the Infrastructure VLAN,\nwhich its way up carries only once it is trusted. A trusted one whose ports by role aren't known\n(not read yet, or its way up not known) has every step but those: `trunks`, `mab` and\n`untagged` empty, and no port with a `role`, so it is set up by rule. Null for one nobody\ntrusted yet, for one in the Black hole, and for anything else."
               },
               {
                 "type": "null"

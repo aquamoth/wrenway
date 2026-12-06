@@ -64,12 +64,10 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_untrusted_
             }
         })
     );
-    // Not trusted yet: it is read only to place it (#175), so its ports have no role, and it has every
-    // hand-setup step but its ports by role.
+    // Not trusted yet: it is read only to place it (#175), so its ports have no role, and it has no
+    // hand-setup steps: they follow once it is trusted (#191).
     assert!(switch["status"]["ports"].as_array().unwrap().iter().all(|p| p["role"].is_null()));
-    let steps = &switch["status"]["hand_setup"];
-    assert_eq!((&steps["trunks"], &steps["mab"], &steps["untagged"]), (&json!([]), &json!([]), &json!([])));
-    assert_eq!((&steps["radius_port"], &steps["disconnect_port"]), (&json!(1812), &json!(3799)));
+    assert_eq!(switch["status"]["hand_setup"], Value::Null);
     let access_point = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == "attic-ap").unwrap();
     assert_eq!(access_point["spec"]["kind"], "access_point");
     let (status, read) = core.get(&format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap())).await;
@@ -210,6 +208,9 @@ async fn trust_needs_no_check_and_makes_it_reported_and_a_check_is_refused_until
         json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true })
     );
     assert_eq!(trusted["status"]["check"], "unchecked");
+    // Trusted, it has its hand-setup steps, every one but its ports by role until it is read (#191).
+    let steps = &trusted["status"]["hand_setup"];
+    assert_eq!((&steps["radius_port"], &steps["disconnect_port"]), (&json!(1812), &json!(3799)));
 
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));

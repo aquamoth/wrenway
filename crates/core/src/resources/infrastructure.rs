@@ -83,10 +83,12 @@ pub struct InfrastructureStatus {
     /// inferred switch's can't be told.
     pub ports: Vec<Port>,
     /// What a switch or an access point must be set to, by hand from its own settings page, for
-    /// the appliance's plan: worked out from its links ([`crate::plan`]). A switch or an access point
-    /// whose ports by role aren't known (not trusted yet, not read yet, or its way up not known) has
-    /// every step but those: `trunks`, `mab` and `untagged` empty, and no port with a `role`, so it is
-    /// set up by rule. Null for one in the Black hole, and for anything else.
+    /// the appliance's plan: worked out from its links ([`crate::plan`]). Only for one the owner trusted
+    /// (#191): set up before, its last step would move its management onto the Infrastructure VLAN,
+    /// which its way up carries only once it is trusted. A trusted one whose ports by role aren't known
+    /// (not read yet, or its way up not known) has every step but those: `trunks`, `mab` and
+    /// `untagged` empty, and no port with a `role`, so it is set up by rule. Null for one nobody
+    /// trusted yet, for one in the Black hole, and for anything else.
     pub hand_setup: Option<HandSetup>,
 }
 

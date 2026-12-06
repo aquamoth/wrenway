@@ -1,6 +1,6 @@
 // A switch's or an access point's bottom sheet, at phone width, from first boot's Your network step
 // (its map). Trust comes first (#170): it needs no check, and makes it Reported. Then every
-// hand-setup step it needs, VLANs and RADIUS included, and then the router's check (it reads the
+// hand-setup step it needs, VLANs and RADIUS included, shown only once it is trusted (#191), and then the router's check (it reads the
 // switch over SNMP), which is ruled out until it is trusted. Trust and Check settings sit side by
 // side at the foot of the sheet and never move, each showing its own state. Its name is edited in
 // place, and the Black hole works through its access group, which the simulator is handed from
@@ -68,18 +68,12 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
 
   const sheet = page.getByRole('dialog')
   const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
-  // Its ports have no role before it is trusted, so the steps say the rule the router's plan follows.
-  await expect(steps).toHaveText([
-    'Turn on SNMP v2c, read-only, with the community public.',
-    /^The port toward the router, and every port to another switch or an access point: trunk\. The LAN untagged \(VLAN 1\), VLANs [\d, ]+ and \d+ tagged\.$/,
-    'A port with an unmanaged switch behind it: the LAN untagged, no MAC authentication.',
-    'Every other port: MAC authentication (MAB) against the router.',
-    /^RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/,
-    'RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
-    /^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/,
-  ])
-  // The secret has the copy icon, as the Wi-Fi password has.
-  await expect(sheet.getByRole('button', { name: 'Copy secret' })).toBeVisible()
+  // Not trusted yet, it has no hand-setup steps (#191): the last moves its management onto VLAN 99,
+  // which its way up carries only once it is trusted. The appliance offers none either.
+  await expect(sheet).toContainText('Trust it first: its hand-setup steps follow.')
+  await expect(steps).toHaveCount(0)
+  await expect(sheet.getByRole('button', { name: 'Copy secret' })).toHaveCount(0)
+  expect(((await testbed.get('/api/v1/infrastructure')).body as { items: { status: { hand_setup: unknown } }[] }).items[0].status.hand_setup).toBeNull()
   await expect(sheet.getByText('127.0.3.10')).toBeVisible()
   await expect(sheet.getByText('Example GS-8')).toBeVisible()
   // Beside its name, the map's disc: the known model's picture, greyed until it is trusted (#176).
@@ -108,7 +102,13 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   expect((await hallSwitch(testbed)).spec.trusted).toBe(true)
   await expect(check).not.toHaveAttribute('title')
   expect([await place(trusted), await place(check)]).toEqual([trustAt, checkAt])
-  // The steps stay, between the two, by role once the router has read its ports.
+  // Trusted, its steps show between the two, by role once the router has read its ports: SNMP first,
+  // the RADIUS server with its secret, which has the copy icon as the Wi-Fi password has, and the
+  // management VLAN last.
+  await expect(sheet).not.toContainText('Trust it first')
+  await expect(steps.first()).toHaveText(/^Turn on SNMP/)
+  await expect(steps.filter({ hasText: /^RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/ })).toHaveCount(1)
+  await expect(sheet.getByRole('button', { name: 'Copy secret' })).toBeVisible()
   await expect(steps.last()).toHaveText(/^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/)
   // It has no access group to offer: trusted, it is in the Infrastructure network, served from its subnet.
   await expect(sheet.getByRole('radio')).toHaveCount(0)
@@ -177,10 +177,10 @@ test('names, trust and the Black hole survive a restart of the core', async ({ t
   const page = await heard(testbed)
   await row(page, /attic-ap/).click()
   await page.getByRole('dialog').getByRole('textbox', { name: 'Name' }).fill('Attic')
-  // An access point's own rule for its port and its Wi-Fi.
-  await expect(page.getByRole('dialog').getByRole('list', { name: 'Hand-setup steps' })).toContainText('Wi-Fi: a VLAN per client from RADIUS')
   await button(page, 'Trust').click()
   await expect(button(page, 'Trusted ✓')).toBeVisible()
+  // Trusted, an access point's own rule for its port and its Wi-Fi.
+  await expect(page.getByRole('dialog').getByRole('list', { name: 'Hand-setup steps' })).toContainText('Wi-Fi: a VLAN per client from RADIUS')
   await page.keyboard.press('Escape')
   await expect(ticked(row(page, /Attic/))).toBeVisible()
   await row(page, /hall-switch/).click()
