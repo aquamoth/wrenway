@@ -318,22 +318,33 @@ impl Engine {
             }
             seen
         };
-        let passed = match (&self.snmp, seen.ip_address.parse()) {
-            (Some(snmp), Ok(address)) => match snmp.answers_listing(address, &seen.hardware_address).await {
-                Some(true) => true,
-                // Its interface table may leave out the management address it answers from (#189):
-                // then it is that item while nothing else holds its address.
-                Some(false) => !self.held_by_another(&seen)?,
-                None => false,
-            },
-            _ => false,
+        let own = self.store().state()?.snmp_community;
+        if own.is_none() {
+            tracing::warn!(
+                "the router has no SNMP community yet, so {} {id} is checked with public alone",
+                seen.kind.as_str()
+            );
+        }
+        let checked = match (&self.snmp, seen.ip_address.parse()) {
+            (Some(snmp), Ok(address)) => snmp.check(address, &seen.hardware_address, own.as_deref()).await,
+            _ => snmp::Checked::default(),
         };
+        // Its interface table may leave out the management address it answers from (#189): then it
+        // is that item while nothing else holds its address.
+        let held_by_another = checked.own == Some(false) && self.held_by_another(&seen)?;
+        let outcome = snmp::verdict(&checked, &seen.ip_address, held_by_another);
+        match &outcome {
+            Ok(()) => tracing::info!("{} {id} at {} passed its check", seen.kind.as_str(), seen.ip_address),
+            Err(failed) => {
+                tracing::warn!("{} {id} at {} failed its check: {}", seen.kind.as_str(), seen.ip_address, failed.why)
+            }
+        }
         // Kept and told under the connection lock (not held for the read itself, which may take a
         // second), so that clients never hear the item as it was before a change made meanwhile.
         let _conn = self.connection.lock().await;
         // Changed and read again in two steps, which is safe under the connection lock: nothing else
         // changes the checks meanwhile.
-        self.checks().insert(id.clone(), passed);
+        self.checks().insert(id.clone(), outcome);
         let item = self.shown()?.infrastructure.into_iter().find(|item| item.id == *id);
         let item = item.ok_or_else(|| no_infrastructure(id))?;
         self.announce(Changed::Infrastructure(item.clone()));

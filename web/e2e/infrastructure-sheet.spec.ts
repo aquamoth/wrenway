@@ -1,7 +1,8 @@
 // A switch's or an access point's bottom sheet, at phone width, from first boot's Your network step
 // (its map). Trust comes first (#170): it needs no check, and makes it Reported. Then every
-// hand-setup step it needs, VLANs and RADIUS included, and then the router's check (it reads the
-// switch over SNMP), which is ruled out until it is trusted. Trust and Check settings sit side by
+// hand-setup step it needs, SNMP with the router's own community first, VLANs and RADIUS included,
+// and then the router's check (it reads the switch over SNMP), which is ruled out until it is trusted
+// and fails, saying why, until the switch answers only the router's community, read-only (#194). Trust and Check settings sit side by
 // side at the foot of the sheet and never move, each showing its own state. Its name is edited in
 // place, and the Black hole works through its access group, which the simulator is handed from
 // Activate on. Nothing is adoptable in this build.
@@ -70,16 +71,17 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
   // Its ports have no role before it is trusted, so the steps say the rule the router's plan follows.
   await expect(steps).toHaveText([
-    'Turn on SNMP v2c, read-only, with the community public.',
+    /^Turn off the SNMP community public\. Turn on SNMP v2c, read-only, with this community:[a-z2-9]{16}$/,
     /^The port toward the router, and every port to another switch or an access point: trunk\. The LAN untagged \(VLAN 1\), VLANs [\d, ]+ and \d+ tagged\.$/,
     'A port with an unmanaged switch behind it: the LAN untagged, no MAC authentication.',
-    'Every other port: MAC authentication (MAB) against the router.',
-    /^RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/,
-    'RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
+    'Every other port: MAC authentication (MAB) against the router, if the switch supports it. If not: the LAN untagged, and skip the RADIUS steps.',
+    /^If it supports MAB, the RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/,
+    'If it supports MAB, RADIUS Disconnect (dynamic authorization) on, from the router, port 3799.',
     /^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/,
   ])
-  // The secret has the copy icon, as the Wi-Fi password has.
+  // The secret has the copy icon, as the Wi-Fi password has, and so has the community.
   await expect(sheet.getByRole('button', { name: 'Copy secret' })).toBeVisible()
+  await expect(sheet.getByRole('button', { name: 'Copy community' })).toBeVisible()
   await expect(sheet.getByText('127.0.3.10')).toBeVisible()
   await expect(sheet.getByText('Example GS-8')).toBeVisible()
   // Beside its name, the map's disc: the known model's picture, greyed until it is trusted (#176).
@@ -114,7 +116,19 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   await expect(sheet.getByRole('radio')).toHaveCount(0)
   await expect.poll(() => inNetwork(testbed)).toEqual({ inSetup: false, infrastructure: [SWITCH], served: [SWITCH] })
 
+  // Set up as it came, it answers public, read-write: the check fails, says why in a word on its
+  // button, and in full, with what to do, in the notification bar.
   await check.click()
+
+  const failed = button(page, 'Check again · public on')
+  await expect(failed).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText(
+    "It answers the SNMP community public, which can change its settings, not the router's. Set the router's community, read-only, as the steps say, and turn public off.",
+  )
+  expect([await place(trusted), await place(failed)]).toEqual([trustAt, checkAt])
+  await testbed.setUpByHand(id)
+
+  await failed.click()
 
   const ok = button(page, 'Settings OK ✓')
   await expect(ok).toBeVisible()
@@ -139,6 +153,7 @@ test('a check that gets no answer says so in its own button, and passes once the
   await expect(button(page, 'Check again · no answer')).toBeVisible()
   await expect(button(page, 'Trusted ✓')).toBeVisible()
   await testbed.answering('switch', '127.0.3.10', SWITCH, 'hall-switch', 'Example GS-8')
+  await testbed.setUpByHand((await hallSwitch(testbed)).id)
   await button(page, 'Check again · no answer').click()
   await expect(button(page, 'Settings OK ✓')).toBeVisible()
 })

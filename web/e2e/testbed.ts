@@ -363,6 +363,20 @@ export class Testbed {
     return (await named())!
   }
 
+  /**
+   * The switch or access point with the id `id`, as the REST API lists it, is set up by hand as its
+   * first step says (#194): it answers the router's SNMP community, read-only, and no longer `public`
+   * (`wrenway-sim community`), so its check passes. Until then it answers `public`, read-write, as
+   * many come, and its check fails. Needs a session once the password is saved.
+   */
+  async setUpByHand(id: string) {
+    type Item = { status: { hardware_address?: string | null; hand_setup?: { snmp_community?: string | null } | null } }
+    const item = (await this.get(`/api/v1/infrastructure/${id}`)).body as Item
+    const community = item.status.hand_setup?.snmp_community
+    expect(community, 'the router picked its SNMP community').toBeTruthy()
+    await this.sim('community', item.status.hardware_address!, community!)
+  }
+
   /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
   private async browse(hardwareAddress: string): Promise<string> {
     const { port } = JSON.parse(await this.sim('browse', hardwareAddress)) as { port: number }

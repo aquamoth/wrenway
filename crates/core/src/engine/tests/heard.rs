@@ -4,16 +4,57 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 
-/// Readings from a table, by address: what answers at each. It counts each read.
-pub(super) struct Table(std::collections::BTreeMap<std::net::Ipv4Addr, crate::snmp::Reading>, Arc<AtomicUsize>);
+/// Readings from a table, by address: what answers at each, with the community it answers (see
+/// [`Answers`]).
+pub(super) struct Table(std::collections::BTreeMap<std::net::Ipv4Addr, crate::snmp::Reading>, Arc<Answers>);
+
+/// How the table's addresses answer: `public`, read-write, as switches come, until one is set up by
+/// hand ([`set_up_by_hand`]). It counts each read.
+#[derive(Default)]
+pub(super) struct Answers {
+    pub(super) reads: AtomicUsize,
+    /// Each address read, with the community it was read with, in order.
+    pub(super) asked: std::sync::Mutex<Vec<(std::net::Ipv4Addr, String)>>,
+    /// The community each address set up by hand answers, and whether it may write.
+    set_up: std::sync::Mutex<std::collections::BTreeMap<std::net::Ipv4Addr, (String, bool)>>,
+}
+
+impl Answers {
+    /// Whether `community` is answered at `address`, and whether it may write there.
+    fn answered(&self, address: std::net::Ipv4Addr, community: &str) -> Option<bool> {
+        match self.set_up.lock().unwrap().get(&address) {
+            Some((own, writes)) => (own == community).then_some(*writes),
+            None => (community == wrenway_snmp::PUBLIC).then_some(true),
+        }
+    }
+
+    /// From now on `192.0.2.N` answers `community` alone, writing with it as `writes` says.
+    pub(super) fn set_up(&self, n: u8, community: &str, writes: bool) {
+        self.set_up.lock().unwrap().insert(std::net::Ipv4Addr::new(192, 0, 2, n), (community.into(), writes));
+    }
+}
+
+/// `192.0.2.N` is set up by hand as its steps say: it answers the router's SNMP community alone,
+/// read-only.
+pub(super) fn set_up_by_hand(engine: &Engine, answers: &Answers, n: u8) {
+    let community = engine.store().state().unwrap().snmp_community.expect("the router picked its community");
+    answers.set_up(n, &community, false);
+}
 
 #[async_trait::async_trait]
 impl crate::snmp::Reader for Table {
-    async fn read(&self, address: std::net::Ipv4Addr) -> Option<crate::snmp::Reading> {
+    async fn read(&self, address: std::net::Ipv4Addr, community: &str) -> Option<crate::snmp::Reading> {
         // Each read takes a moment, as over the network.
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        self.1.fetch_add(1, Ordering::Relaxed);
+        self.1.reads.fetch_add(1, Ordering::Relaxed);
+        self.1.asked.lock().unwrap().push((address, community.into()));
+        self.1.answered(address, community)?;
         self.0.get(&address).cloned()
+    }
+
+    async fn writes(&self, address: std::net::Ipv4Addr, community: &str) -> Option<bool> {
+        self.0.get(&address)?;
+        self.1.answered(address, community)
     }
 }
 
@@ -34,12 +75,12 @@ pub(super) fn answering(n: u8, services: i64, wifi: bool, name: &str) -> (std::n
     (std::net::Ipv4Addr::new(192, 0, 2, n), reading)
 }
 
-/// An engine connected to the mock HAL, which reads over SNMP from `answers`, and how many reads it
-/// made.
+/// An engine connected to the mock HAL, which reads over SNMP from `answers`, and how they answer
+/// (with how many reads it made).
 pub(super) async fn hearing(
     answers: Vec<(std::net::Ipv4Addr, crate::snmp::Reading)>,
-) -> (Arc<Engine>, Arc<MockHal>, Arc<AtomicUsize>) {
-    let reads = Arc::new(AtomicUsize::new(0));
+) -> (Arc<Engine>, Arc<MockHal>, Arc<Answers>) {
+    let reads = Arc::new(Answers::default());
     let snmp = SnmpReader { reader: Arc::new(Table(answers.into_iter().collect(), reads.clone())) };
     let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), snmp);
     let mock = MockHal::new();
@@ -152,11 +193,11 @@ pub(super) async fn one_is_asked_once_per_address_and_again_only_when_heard_at_a
     hear(&engine, 29).await;
     engine.observed(presence("02:00:00:00:00:1d", false)).await.unwrap();
     hear(&engine, 29).await;
-    assert_eq!(reads.load(Ordering::Relaxed), 1, "one that doesn't answer isn't asked again at the same address");
+    assert_eq!(reads.reads.load(Ordering::Relaxed), 1, "one that doesn't answer isn't asked again at the same address");
 
     engine.observed(online_at("02:00:00:00:00:1d", "192.0.2.30")).await.unwrap();
     engine.asked_all().await;
-    assert_eq!(reads.load(Ordering::Relaxed), 2, "asked again at its new address");
+    assert_eq!(reads.reads.load(Ordering::Relaxed), 2, "asked again at its new address");
 }
 
 #[tokio::test]
@@ -205,10 +246,11 @@ pub(super) async fn a_switch_whose_interface_table_leaves_out_the_address_it_ans
     // and its interface table lists only its ports' addresses, the first one higher.
     let (at, mut reading) = answering(21, 2, false, "hall-switch");
     reading.interfaces[0].hardware_address = vec![2, 0, 0, 0, 0, 0x16];
-    let (engine, _mock, _) = hearing(vec![(at, reading)]).await;
+    let (engine, _mock, answers) = hearing(vec![(at, reading)]).await;
     engine.observed(lease("02:00:00:00:00:15", "hall-switch")).await.unwrap();
 
     hear(&engine, 21).await;
+    set_up_by_hand(&engine, &answers, 21);
 
     let found = found_items(&engine);
     assert_eq!(found.len(), 1);

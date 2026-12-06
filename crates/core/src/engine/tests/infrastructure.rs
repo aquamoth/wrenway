@@ -2,11 +2,13 @@
 
 use super::*;
 
-/// An engine that heard the switch `hall-switch` at `192.0.2.21` (`02:00:00:00:00:15`), which
-/// answers its check, before it left the network again, and the switch itself as clients see it.
+/// An engine that heard the switch `hall-switch` at `192.0.2.21` (`02:00:00:00:00:15`), which was
+/// then set up by hand as its steps say, so it answers its check (the router's SNMP community alone,
+/// read-only), before it left the network again, and the switch itself as clients see it.
 pub(super) async fn with_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
-    let (engine, mock, _) = hearing(vec![answering(21, 2, false, "hall-switch")]).await;
+    let (engine, mock, answers) = hearing(vec![answering(21, 2, false, "hall-switch")]).await;
     hear(&engine, 21).await;
+    super::heard::set_up_by_hand(&engine, &answers, 21);
     engine.observed(presence("02:00:00:00:00:15", false)).await.unwrap();
     let switch = found_items(&engine).pop().unwrap();
     (engine, mock, switch)

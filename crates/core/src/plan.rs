@@ -14,6 +14,11 @@
 //!   which puts the device on its group's VLAN; an access point's Wi-Fi gets a VLAN per client from
 //!   RADIUS, the same way.
 //!
+//! On a **model known to lack MAC authentication** ([`crate::profiles`], #193) every port that would
+//! get MAB stays on the LAN untagged instead, and its steps (`HandSetup::mac_authentication`) have no
+//! MAB, RADIUS or RADIUS Disconnect: its devices keep their group subnets, with no group VLAN of their
+//! own there.
+//!
 //! An **extender**, an access point linked over another's Wi-Fi (#174), has no port as its way up: it
 //! joins the network's Wi-Fi in extender mode instead, carrying the LAN untagged and every VLAN a trunk
 //! carries tagged (`HandSetup::extender`), and every port of its own, its Wi-Fi included, gets MAB.
@@ -44,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     readings::PortVlans,
-    resources::{HandSetup, PortRole},
+    resources::{HandSetup, MacAuthentication, PortRole},
     state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, InfrastructureNetwork, ItemPort},
     wiring::Wiring,
 };
@@ -71,6 +76,9 @@ pub struct Facts<'a> {
     pub radius_server: Option<&'a str>,
     /// The secret the appliance's RADIUS server shares; `None` until it is picked.
     pub radius_secret: Option<&'a str>,
+    /// The SNMP community the appliance reads the switches and access points it knows with (#194);
+    /// `None` until it is picked.
+    pub snmp_community: Option<&'a str>,
     /// The anomalies the owner accepted.
     pub accepted: &'a [AnomalyKey],
     /// What each switch and access point in the Black hole is, by its id (#180).
@@ -87,6 +95,10 @@ pub struct Reported {
     /// Whether a device connected on it (a new lease, or it came online) while it had never asked the
     /// appliance's RADIUS server: the evidence that it doesn't put devices on their group's VLAN.
     pub connected_unasked: bool,
+    /// Whether its model can do MAC authentication, as far as the appliance knows
+    /// ([`crate::profiles`]): one known to lack it gets no MAB, and its ports but the trunks stay on
+    /// the LAN untagged (#193).
+    pub mac_authentication: MacAuthentication,
 }
 
 /// The plan, and where the network doesn't carry it out.
@@ -143,6 +155,7 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
 /// The plan the facts say.
 pub fn plan(facts: Facts) -> Plan {
     let unwired = HandSetup {
+        snmp_community: facts.snmp_community.map(Into::into),
         trunks: Vec::new(),
         vlans: facts.vlans.to_vec(),
         infrastructure_vlan: facts.infrastructure.map(|i| i.vlan),
@@ -155,6 +168,7 @@ pub fn plan(facts: Facts) -> Plan {
         radius_secret: facts.radius_secret.map(Into::into),
         disconnect_port: DISCONNECT_PORT,
         extender: false,
+        mac_authentication: MacAuthentication::Unknown,
     };
     let mut plan = Plan { unwired, items: BTreeMap::new(), anomalies: Vec::new() };
     for reported in facts.reported {
@@ -166,6 +180,7 @@ pub fn plan(facts: Facts) -> Plan {
             untagged: with(PortRole::Untagged),
             disabled: with(PortRole::Disabled),
             extender: facts.wiring.over_wifi(&reported.id),
+            mac_authentication: reported.mac_authentication,
             ..plan.unwired.clone()
         };
         plan.items.insert(reported.id.clone(), ItemPlan { roles, hand_setup });
@@ -181,9 +196,12 @@ pub fn plan(facts: Facts) -> Plan {
 }
 
 /// Each port's role on the reported item `id`; `None` while the wiring doesn't know its way up, or
-/// has none of its ports. An extender's way up is the Wi-Fi, no port of its.
+/// has none of its ports. An extender's way up is the Wi-Fi, no port of its. On a model known to lack
+/// MAC authentication, a port that would get MAB stays on the LAN untagged (#193).
 fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>> {
     let ports = facts.wiring.items.get(id)?;
+    let no_mab = facts.reported.iter().any(|r| r.id == *id && r.mac_authentication == MacAuthentication::Unsupported);
+    let mab = if no_mab { PortRole::Untagged } else { PortRole::Mab };
     let up = match facts.wiring.over_wifi(id) {
         true => None,
         false => Some(facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?),
@@ -199,7 +217,7 @@ fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>
                 Some(_) if to_the_black_hole() => PortRole::Disabled,
                 Some(item) if inferred.contains(item) => PortRole::Untagged,
                 Some(_) => PortRole::Trunk,
-                None => PortRole::Mab,
+                None => mab,
             };
             (p.port, role)
         })
@@ -325,19 +343,30 @@ fn vlans_said(vlans: &[u16], one: &str, several: &str) -> String {
 /// A reported switch or access point on which a device connected while it had never asked the
 /// appliance's RADIUS server: it doesn't put devices on their group's VLAN, so they are on the LAN
 /// untagged. Raised on that evidence, not on trust, so the owner can set a switch up by its steps
-/// first; one that has asked RADIUS never has it.
+/// first; one that has asked RADIUS never has it. On a model known to lack MAC authentication (#193)
+/// no step can fix it, and the fix says so.
 fn no_group_vlan(facts: &Facts) -> Vec<Found> {
     facts
         .reported
         .iter()
         .filter(|r| !r.asked_radius && r.connected_unasked)
         .map(|r| {
-            let (what, fix) = match r.kind {
-                InfrastructureKind::AccessPoint => (
+            let (what, fix) = match (r.kind, r.mac_authentication) {
+                (InfrastructureKind::AccessPoint, MacAuthentication::Unsupported) => (
+                    "access point",
+                    "This model can't do MAC authentication (MAB). Only one that can gives each Wi-Fi client its group's VLAN.",
+                ),
+                (InfrastructureKind::AccessPoint, MacAuthentication::Unknown) => (
                     "access point",
                     "If it can take a VLAN per Wi-Fi client from RADIUS, set it up by its hand-setup steps.",
                 ),
-                _ => ("switch", "If it can do MAC authentication (MAB), set it up by its hand-setup steps."),
+                (_, MacAuthentication::Unsupported) => (
+                    "switch",
+                    "This model can't do MAC authentication (MAB). Only a switch that can puts devices on their group's VLAN.",
+                ),
+                (_, MacAuthentication::Unknown) => {
+                    ("switch", "If it can do MAC authentication (MAB), set it up by its hand-setup steps.")
+                }
             };
             Found {
                 on: ItemPort { item: r.id.clone(), port: None },
@@ -596,7 +625,7 @@ mod tests {
     }
 
     fn reported(id: InfrastructureId, kind: InfrastructureKind, asked_radius: bool) -> Reported {
-        Reported { id, kind, asked_radius, connected_unasked: false }
+        Reported { id, kind, asked_radius, connected_unasked: false, mac_authentication: MacAuthentication::Unknown }
     }
 
     /// `reported`, where a device has connected without it asking RADIUS.
@@ -626,6 +655,7 @@ mod tests {
             }),
             radius_server: Some("192.168.61.1"),
             radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            snmp_community: Some("kx7mq2r9tw4hb8np"),
             accepted,
             black_holed: &[],
         })
@@ -657,6 +687,7 @@ mod tests {
         assert_eq!(
             plan.items[&hall()].hand_setup,
             HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
                 trunks: vec![2, 4, 8],
                 vlans: vec![10, 20, 30, 40, 99],
                 infrastructure_vlan: Some(99),
@@ -669,6 +700,7 @@ mod tests {
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
                 extender: false,
+                mac_authentication: MacAuthentication::Unknown,
             }
         );
     }
@@ -683,6 +715,7 @@ mod tests {
         assert_eq!(
             plan.unwired,
             HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
                 trunks: vec![],
                 vlans: vec![10, 20, 30, 40, 99],
                 infrastructure_vlan: Some(99),
@@ -695,6 +728,7 @@ mod tests {
                 radius_secret: Some("abc23def45ghj67kmn89pqrs".into()),
                 disconnect_port: 3799,
                 extender: false,
+                mac_authentication: MacAuthentication::Unknown,
             }
         );
         assert_eq!(
@@ -720,6 +754,7 @@ mod tests {
             kind: InfrastructureKind::AccessPoint,
             asked_radius: false,
             connected_unasked: false,
+            mac_authentication: MacAuthentication::Unknown,
         });
 
         let plan = planned(&wiring, &reported, &[]);
@@ -767,6 +802,44 @@ mod tests {
             "This access point can't put devices on their group's VLAN, so its devices are kept apart by address only."
         );
         assert!(on(&desk()).is_none(), "nobody connected on the desk switch, so nothing shows it");
+    }
+
+    #[test]
+    fn a_model_known_to_lack_mab_gets_no_mab_its_ports_but_the_trunks_stay_on_the_lan_untagged() {
+        // The hall switch is a model known to lack MAC authentication (#193), as a GS1900 is.
+        let mut reported = none_asked();
+        reported[0].mac_authentication = MacAuthentication::Unsupported;
+
+        let plan = planned(&household(), &reported, &[]);
+
+        let item = &plan.items[&hall()];
+        assert_eq!(item.roles[&8], PortRole::Trunk, "its uplink still carries the VLANs");
+        assert_eq!(item.roles[&4], PortRole::Trunk, "and so does its port to the attic access point");
+        assert_eq!(item.roles[&5], PortRole::Untagged, "the laptop alone: no MAB, so the LAN untagged");
+        assert_eq!(item.roles[&1], PortRole::Untagged, "an empty port");
+        assert_eq!(
+            item.hand_setup,
+            HandSetup {
+                snmp_community: Some("kx7mq2r9tw4hb8np".into()),
+                trunks: vec![2, 4, 8],
+                mab: vec![],
+                untagged: vec![1, 3, 5, 6, 7],
+                mac_authentication: MacAuthentication::Unsupported,
+                ..plan.unwired.clone()
+            }
+        );
+        assert_eq!(plan.items[&attic()].hand_setup.mac_authentication, MacAuthentication::Unknown);
+        let no_group_vlan = plan
+            .anomalies
+            .iter()
+            .find(|a| a.key == AnomalyKey { kind: AnomalyKind::NoGroupVlan, on: at(&hall(), None) })
+            .expect("a device connected on it, as on any switch that never asked RADIUS");
+        assert_eq!(
+            no_group_vlan.fix.as_deref(),
+            Some(
+                "This model can't do MAC authentication (MAB). Only a switch that can puts devices on their group's VLAN."
+            )
+        );
     }
 
     #[test]
@@ -1123,6 +1196,7 @@ mod tests {
             infrastructure: None,
             radius_server: Some("192.168.77.1"),
             radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            snmp_community: Some("kx7mq2r9tw4hb8np"),
             accepted: &[],
             black_holed: &[(attic(), InfrastructureKind::AccessPoint)],
         })
@@ -1175,6 +1249,7 @@ mod tests {
             infrastructure: None,
             radius_server: None,
             radius_secret: None,
+            snmp_community: None,
             accepted: &[],
             black_holed: &[(extender, InfrastructureKind::AccessPoint)],
         });

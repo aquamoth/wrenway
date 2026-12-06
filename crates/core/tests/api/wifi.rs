@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use crate::support::{Kind, TestCore};
 
-/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, trusts it and checks it, and gives
-/// its path.
+/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, trusts it, sets it up by hand
+/// with the SNMP community its steps show and checks it, and gives its path.
 async fn trusted_access_point(core: &mut TestCore) -> String {
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
     core.heard_answering().await;
@@ -14,6 +14,7 @@ async fn trusted_access_point(core: &mut TestCore) -> String {
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
     let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200, "{trusted}");
+    core.set_up_by_hand("127.0.5.3", trusted["status"]["hand_setup"]["snmp_community"].as_str().unwrap());
     assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
     path
 }

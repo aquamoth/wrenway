@@ -86,7 +86,10 @@ async function trustFound(testbed: Testbed, trust: string[], blackHole: string[]
     const found = await testbed.found(name)
     const spec = trust.includes(name) ? { trusted: true } : { trusted: true, black_hole: true }
     expect((await testbed.request('PATCH', `/api/v1/infrastructure/${found.id}`, { spec })).status).toBe(200)
-    if (trust.includes(name)) expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
+    if (trust.includes(name)) {
+      await testbed.setUpByHand(found.id)
+      expect((await testbed.request('POST', `/api/v1/infrastructure/${found.id}/check`)).status).toBe(200)
+    }
   }
 }
 

@@ -205,6 +205,22 @@ enum Command {
         #[arg(long, value_delimiter = ',', value_name = "VLANS")]
         untagged: Option<Vec<u16>>,
     },
+    /// A switch or access point (one `snmp` runs) is set up with an SNMP community, as the owner
+    /// sets one up by hand: from then on it answers that community, read-only unless --write, and
+    /// no longer answers `public` unless --public. Until then it answers `public`, read-write, as
+    /// many come. It prints what it is set up with as JSON.
+    Community {
+        /// The switch or access point, by its hardware address.
+        hardware_address: String,
+        /// The community it answers.
+        community: String,
+        /// The community can change its settings, as a read-write one.
+        #[arg(long)]
+        write: bool,
+        /// It still answers `public`, read-write, as it came.
+        #[arg(long)]
+        public: bool,
+    },
     /// A disk is put in the box: an NVMe disk, in the next slot on the board, which the HAL lists while
     /// the box runs live (`run --live`). It prints the disk as JSON.
     Disk {
@@ -410,6 +426,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut conn = control::connect(&cli.control).await?;
             let set = conn
                 .vlan(&on, port, pvid, tagged, untagged)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&set).expect("JSON"));
+            Ok(())
+        }
+        Command::Community { hardware_address, community, write, public } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let set = conn
+                .community(&hardware_address, &community, Some(write), Some(public))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;

@@ -25,7 +25,10 @@ pub use changesets::{
 };
 pub use devices::{Device, DeviceStatus};
 pub use groups::{Access, Group, GroupStatus};
-pub use infrastructure::{Check, HandSetup, Infrastructure, InfrastructureStatus, Port, PortRole, Spec as ItemSpec};
+pub use infrastructure::{
+    Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus, MacAuthentication, Port,
+    PortRole, Spec as ItemSpec,
+};
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};

@@ -399,6 +399,21 @@ impl World {
         Some(speed)
     }
 
+    /// The switch or access point `item` the simulator runs answers `communities` from now on, each
+    /// as it may, and no other, as its owner sets it up by hand (#194): until then it answers
+    /// `public`, read-write, as many come. `false` when the simulator runs no such switch or access
+    /// point.
+    pub fn set_communities(&self, item: &str, communities: &[(String, wrenway_snmp::Access)]) -> bool {
+        let inner = self.lock();
+        let Some(answer) =
+            inner.snmp.iter().find(|a| a.answering.hardware_address == item && a.answering.kind != "printer")
+        else {
+            return false;
+        };
+        answer.agent.communities(communities.iter().map(|(c, access)| (c.as_str(), *access)));
+        true
+    }
+
     /// Port `port` of the switch `item` the simulator runs is set to carry `vlans`: its agent tells
     /// so over Q-BRIDGE-MIB from now on, with every port not set as switches come. `None` when the
     /// simulator runs no such switch, or it has no such port.
@@ -1130,8 +1145,13 @@ mod tests {
 
     /// What the switch at `address` tells of its wiring, read as the core reads it.
     async fn read(world: &World, address: Ipv4Addr) -> ItemReading {
-        let client =
-            wrenway_snmp::Client::connect((address, world.snmp_port).into(), Duration::from_secs(2)).await.unwrap();
+        let client = wrenway_snmp::Client::connect(
+            (address, world.snmp_port).into(),
+            wrenway_snmp::PUBLIC,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
         readings::read(&client).await.unwrap()
     }
 

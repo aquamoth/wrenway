@@ -45,6 +45,7 @@
 
 pub mod api;
 pub mod changeset;
+pub mod community;
 pub mod configuration;
 pub mod credentials;
 pub mod derive;
@@ -57,6 +58,7 @@ pub mod lan_pick;
 pub mod moves;
 pub mod observations;
 pub mod plan;
+pub mod profiles;
 pub mod radius;
 pub mod random;
 pub mod readings;

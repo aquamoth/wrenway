@@ -103,7 +103,7 @@ A switch or access point whose model is on the supported list, so the appliance 
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
-A switch or access point the appliance doesn't configure, which the owner trusted: "this is mine", so from then on the appliance reads it and answers its RADIUS requests. Trust comes first; then the owner sets it up by hand, and the appliance's **check** of its settings confirms that setup by reading it, which it does only for one that is trusted. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. Its own traffic is in the Infrastructure network. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
+A switch or access point the appliance doesn't configure, which the owner trusted: "this is mine", so from then on the appliance reads it and answers its RADIUS requests. Trust comes first; then the owner sets it up by hand, and the appliance's **check** of its settings confirms that setup by reading it, which it does only for one that is trusted. The appliance reads a trusted one with an SNMP community of its own, picked once as the RADIUS secret is, which the hand-setup steps ask for read-only; the check fails while it still answers `public`, or while that community can change its settings. It shows as reachable, with whatever status the appliance can read, and the owner configures it by hand. Its own traffic is in the Infrastructure network. When its configuration changes from what the appliance last checked, the owner is told; the appliance never acts on it.
 Trust goes outward from the box, one hop at a time: one behind a switch or access point nobody trusted yet can be trusted only once that one is.
 _Avoid_: unmanaged, unsupported
 
@@ -140,7 +140,7 @@ Whether a hardware address is on the LAN now: online once it has answered the bo
 _Avoid_: connected, active, seen (a device is seen once, for good)
 
 **Asking what it is**:
-What the appliance does with each hardware address it hears online that is new, or heard at a new IPv4 address: it reads it once over SNMP at that address. A switch or an access point becomes infrastructure, untrusted until someone trusts it, even one that asked for an address, which is then no device; anything else stays a device. One that doesn't answer is asked again only when it is heard at a new address, never on a timer. There is no scan: whatever sends a packet shows up by itself, as a device in Untrusted, and a device that never sends one isn't found.
+What the appliance does with each hardware address it hears online that is new, or heard at a new IPv4 address: it reads it once over SNMP at that address, with the community `public`, as devices come. A switch or an access point becomes infrastructure, untrusted until someone trusts it, even one that asked for an address, which is then no device; anything else stays a device. One that doesn't answer is asked again only when it is heard at a new address, never on a timer. There is no scan: whatever sends a packet shows up by itself, as a device in Untrusted, and a device that never sends one isn't found.
 _Avoid_: scan, search, network discovery (as a feature name)
 
 **Link**:

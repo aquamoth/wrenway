@@ -56,6 +56,7 @@ async function disconnected(testbed: Testbed) {
 async function trustFound(testbed: Testbed, name: string) {
   const item = await testbed.found(name)
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${item.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(item.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${item.id}/check`)).status).toBe(200)
   return item.id
 }

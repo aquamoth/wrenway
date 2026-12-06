@@ -118,6 +118,7 @@ test('Forget in a switch’s sheet asks in a dialog over its Trust and Check set
   await testbed.activate()
   const hall = await testbed.found('hall-switch')
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(hall.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
   // Unplugged for good, so it isn't heard again.
   await testbed.sim('leave', HALL_SWITCH)

@@ -102,6 +102,7 @@ async fn a_reported_switch_has_hand_setup_steps_with_the_routers_address_and_the
     assert_eq!(
         steps,
         &json!({
+            "snmp_community": steps["snmp_community"],
             "trunks": [4],
             "vlans": vlans,
             "infrastructure_vlan": 99,
@@ -114,10 +115,12 @@ async fn a_reported_switch_has_hand_setup_steps_with_the_routers_address_and_the
             "radius_secret": steps["radius_secret"],
             "disconnect_port": 3799,
             "extender": false,
+            "mac_authentication": "unknown",
         })
     );
     assert_ne!(router["status"]["ip_address"], json!(appliance), "the router's address in the Infrastructure network");
     assert_eq!(steps["radius_secret"].as_str().map(str::len), Some(24), "the secret the appliance picked");
+    assert_eq!(steps["snmp_community"].as_str().map(str::len), Some(16), "the community the appliance picked");
     assert!(vlans.len() >= 3, "every access group's VLAN and the Infrastructure network's: {vlans:?}");
     assert_eq!(router["status"]["hand_setup"], Value::Null, "the router sets up its own ports");
     assert!(router["status"]["ports"].as_array().unwrap().iter().all(|p| p["role"].is_null()));

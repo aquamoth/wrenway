@@ -19,6 +19,7 @@ async function withWifi(testbed: Testbed): Promise<Page> {
   await testbed.activate()
   const ap = await testbed.found('attic-ap')
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${ap.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(ap.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
   return testbed.phone({ signedIn: true })
 }

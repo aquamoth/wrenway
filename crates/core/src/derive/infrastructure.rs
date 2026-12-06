@@ -48,9 +48,10 @@ fn item(
             adoptable: false,
             check: Some(match checks.get(&seen.id) {
                 None => Check::Unchecked,
-                Some(true) => Check::Passed,
-                Some(false) => Check::Failed,
+                Some(Ok(())) => Check::Passed,
+                Some(Err(_)) => Check::Failed,
             }),
+            check_failure: checks.get(&seen.id).and_then(|c| c.clone().err()),
             first_seen: Some(seen.first_seen),
             last_seen: Some(seen.last_seen),
             ports: wiring
@@ -61,8 +62,11 @@ fn item(
             // One whose ports by role aren't known gets every other step, but none in the Black hole.
             hand_setup: match planned {
                 Some(planned) => Some(planned.hand_setup.clone()),
-                None => (!spec(state, seen).black_hole)
-                    .then(|| HandSetup { extender: wiring.over_wifi(&seen.id), ..plan.unwired.clone() }),
+                None => (!spec(state, seen).black_hole).then(|| HandSetup {
+                    extender: wiring.over_wifi(&seen.id),
+                    mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
+                    ..plan.unwired.clone()
+                }),
             },
         },
     }
@@ -125,6 +129,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
             kind: seen.kind,
             asked_radius: asked.contains_key(&seen.id),
             connected_unasked: seen.connected_unasked.is_some(),
+            mac_authentication: crate::profiles::mac_authentication(seen.model.as_deref()),
         })
         .collect();
     let network = state.infrastructure_network;
@@ -146,6 +151,7 @@ pub fn plan(state: &State, infrastructure: &[SeenInfrastructure], wiring: &Wirin
         infrastructure: network,
         radius_server: radius_server.as_deref(),
         radius_secret: state.radius_secret.as_deref(),
+        snmp_community: state.snmp_community.as_deref(),
         accepted: &state.accepted_anomalies,
         black_holed: &black_holed,
     })
@@ -183,6 +189,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
             online: hal,
             adoptable: false,
             check: None,
+            check_failure: None,
             first_seen: None,
             last_seen: None,
             ports,
@@ -222,6 +229,7 @@ fn inferred(
             online: inferred.heard.iter().any(|a| online.contains(a)),
             adoptable: false,
             check: None,
+            check_failure: None,
             first_seen: None,
             last_seen: None,
             ports: Vec::new(),
@@ -461,8 +469,35 @@ mod tests {
     }
 
     #[test]
+    fn a_model_known_to_lack_mac_authentication_says_so_in_its_steps_before_it_is_trusted_and_after() {
+        use crate::resources::MacAuthentication;
+        let gs1900 = SeenInfrastructure { model: Some("GS1900-10HP".into()), ..seen(InfrastructureKind::Switch, None) };
+        let other = seen(InfrastructureKind::Switch, None);
+        let steps = |state: &State, seen: &SeenInfrastructure| {
+            infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default())
+                .status
+                .hand_setup
+                .unwrap()
+                .mac_authentication
+        };
+        let mut trusted = State::default();
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole: false, trusted: true };
+        trusted.infrastructure.insert(InfrastructureId("1".into()), intent);
+
+        assert_eq!(steps(&State::default(), &gs1900), MacAuthentication::Unsupported);
+        assert_eq!(steps(&trusted, &gs1900), MacAuthentication::Unsupported, "its ports aren't read yet");
+        assert_eq!(steps(&State::default(), &other), MacAuthentication::Unknown);
+        let reported = plan(&trusted, std::slice::from_ref(&gs1900), &Wiring::default()).anomalies;
+        assert_eq!(reported, vec![], "nothing to show before a device connects on it");
+    }
+
+    #[test]
     fn its_status_says_how_the_latest_check_went() {
-        let item = |check: Option<bool>| {
+        let failed = crate::resources::CheckFailure {
+            reason: crate::resources::CheckReason::Public,
+            why: "It still answers the SNMP community public. Turn public off.".into(),
+        };
+        let item = |check: Option<Result<(), crate::resources::CheckFailure>>| {
             let checks: Checks = check.map(|c| (InfrastructureId("1".into()), c)).into_iter().collect();
             infrastructure_item(
                 &State::default(),
@@ -472,12 +507,14 @@ mod tests {
                 &Wiring::default(),
             )
             .status
-            .check
         };
+        let (unchecked, passed, failing) = (item(None), item(Some(Ok(()))), item(Some(Err(failed.clone()))));
         assert_eq!(
-            (item(None), item(Some(true)), item(Some(false))),
+            (unchecked.check, passed.check, failing.check),
             (Some(Check::Unchecked), Some(Check::Passed), Some(Check::Failed))
         );
+        assert_eq!((unchecked.check_failure, passed.check_failure), (None, None));
+        assert_eq!(failing.check_failure, Some(failed), "why it failed");
     }
 
     #[test]

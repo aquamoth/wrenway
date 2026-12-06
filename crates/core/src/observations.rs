@@ -112,13 +112,13 @@ pub struct Ports {
     pub dropped: Vec<DroppedVlan>,
 }
 
-/// Whether the appliance's latest check of each switch and access point passed, by its id: one it
-/// hasn't checked since the core started has no entry.
+/// How the appliance's latest check of each switch and access point went, by its id: passed, or
+/// failed with why (#194). One it hasn't checked since the core started has no entry.
 ///
 /// This is live state, like [`Online`]: what the appliance read just now, kept in memory, never in
 /// the store. A check confirms the hand setup of an item the owner trusted; trust stays (that is in
 /// the state document), and after a restart the item is simply not checked yet.
-pub type Checks = BTreeMap<InfrastructureId, bool>;
+pub type Checks = BTreeMap<InfrastructureId, Result<(), crate::resources::CheckFailure>>;
 
 /// What the appliance keeps in memory of the switches and access points' wiring: the latest reading
 /// over SNMP of each one that answered, reported or not trusted yet, by its id: its ports, LLDP

@@ -94,6 +94,7 @@ use {accounts::*, jobs::*, window::*, write::*};
 
 use crate::{
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
+    community,
     configuration::{self, Origin},
     credentials,
     derive::{self, Desired},
@@ -112,7 +113,7 @@ use crate::{
     revert_notice,
     rules::{self, Verdict},
     snapshot::{self, Snapshot},
-    snmp::{Found, SnmpReader},
+    snmp::{self, Found, SnmpReader},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
@@ -213,6 +214,9 @@ pub struct Engine {
     /// The latest reading over SNMP of each switch and access point found, since the core started:
     /// live state, in memory only (see [`Readings`]).
     readings: Mutex<Readings>,
+    /// Which community each switch and access point last answered its reading with, or that it
+    /// answered none, since the core started, so that a change is logged once ([`Engine::read_infrastructure`], #194).
+    answered: Mutex<std::collections::BTreeMap<InfrastructureId, Option<crate::snmp::Community>>>,
     /// Told when the switches and access points may have changed, so they are read again at
     /// once ([`Engine::keep_reading`]).
     read_soon: tokio::sync::Notify,
@@ -294,6 +298,7 @@ impl Engine {
             jobs: Mutex::new(Jobs::default()),
             checks: Mutex::new(Checks::new()),
             readings: Mutex::new(Readings::new()),
+            answered: Mutex::new(std::collections::BTreeMap::new()),
             read_soon: tokio::sync::Notify::new(),
             read_shortly: tokio::sync::Notify::new(),
             files: std::sync::OnceLock::new(),

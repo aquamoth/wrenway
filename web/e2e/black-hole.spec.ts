@@ -110,6 +110,7 @@ test('an access point in the Black hole behind a trusted switch has what the swi
   const hall = await testbed.found('hall-switch')
   const attic = await testbed.found('attic-ap')
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(hall.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
   type Link = { status: { ends: { item: string; port: number | null }[] } }
   const way = async () => ((await testbed.get('/api/v1/links')).body as { items: Link[] }).items.find((l) => l.status.ends[1].item === attic.id)?.status.ends[0]
@@ -170,6 +171,7 @@ async function anAccessPointHeldInTheBlackHole(testbed: Testbed) {
   const hall = await testbed.found('hall-switch')
   const attic = await testbed.found('attic-ap')
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
+  await testbed.setUpByHand(hall.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
   await expect.poll(() => wayTo(testbed, attic.id)).toEqual([{ item: hall.id, port: 4 }])
   expect((await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { black_hole: true } })).status).toBe(200)

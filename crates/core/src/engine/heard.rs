@@ -66,10 +66,18 @@ impl Engine {
         });
     }
 
-    /// Reads what answers at `ip_address`, heard by `address`, and keeps it.
+    /// Reads what answers at `ip_address`, heard by `address`, and keeps it: with `public`, or for a
+    /// switch or an access point the owner trusted, the router's community first (#194).
     async fn ask(&self, address: &str, ip_address: Ipv4Addr, at: jiff::Timestamp) {
         let Some(snmp) = &self.snmp else { return };
-        let Some(found) = snmp.read(ip_address, Some(address)).await else { return };
+        let communities = match self.communities_of(address) {
+            Ok(communities) => communities,
+            Err(e) => {
+                tracing::warn!("how to ask {address} at {ip_address} what it is couldn't be told: {e}");
+                crate::snmp::Communities::public()
+            }
+        };
+        let Some((found, _)) = snmp.read(ip_address, Some(address), &communities).await else { return };
         // Anything but a switch or an access point is the device it was heard as.
         let found = match found.kind {
             Some(_) => found,
