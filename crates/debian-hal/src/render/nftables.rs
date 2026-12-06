@@ -1096,7 +1096,10 @@ pub(crate) mod tests {
         let inet = chain(table(&ruleset, Family::Inet), "prerouting");
         let on =
             |interface: &str, chain: &str| vec![is(meta("iifname"), json!(interface)), ct_state_new(), jump(chain)];
-        assert_eq!(inet.rules[1..4], [on("lan.10", "group_home"), on("lan.20", "group_iot"), on("lan.30", "group_iot")]);
+        assert_eq!(
+            inet.rules[1..4],
+            [on("lan.10", "group_home"), on("lan.20", "group_iot"), on("lan.30", "group_iot")]
+        );
         assert_eq!(inet.rules[4][0], is(meta("iifname"), json!("lan")), "on the LAN untagged, by hardware address");
         let bridge = table(&ruleset, Family::Bridge);
         let tagged = |vlan: u16, chain: &str| vec![vlan_id(vlan), ct_state_new(), jump(chain)];
