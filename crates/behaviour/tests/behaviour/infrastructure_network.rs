@@ -4,8 +4,9 @@
 //! in the Infrastructure subnet by DHCP, reaches the box's DNS and RADIUS and the internet, but no
 //! household device; only a group with management access reaches it. Before Activate the group VLANs
 //! aren't handed, so a trunk carries the Infrastructure VLAN alone, and a device on the LAN and a
-//! switch on the Infrastructure VLAN each find `router.local` at the box's address in their own
-//! subnet.
+//! switch on the Infrastructure VLAN each find `router.local` and `router.home.arpa` at the box's
+//! address in their own subnet. So does every device after Activate, whether its group has
+//! management access or not.
 
 use wrenway_behaviour::{Client, Core, INTERNET, Probe, RadiusAnswer, Testbed};
 use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Radius, RadiusDevice};
@@ -119,6 +120,15 @@ async fn a_trusted_switch_on_the_infrastructure_vlan_reaches_the_box_and_the_int
         "the switch reaches the internet and the box's DNS, no device and no management; Home reaches it, Visitors don't"
     );
 
+    // The box's name from each, at the box's address in its own subnet: neither the switch nor the
+    // phone has management access, and each finds it all the same, as it finds router.local.
+    let found = [
+        bed.look_up(&management, INFRASTRUCTURE, "router.home.arpa").await,
+        bed.look_up(&phone, VISITORS, "router.home.arpa").await,
+        bed.look_up(&tablet, HOME, "router.home.arpa").await,
+    ];
+    assert_eq!(found, [INFRASTRUCTURE, VISITORS, HOME].map(|at| Ok(vec![at.parse().unwrap()])));
+
     let radius = Radius {
         secret: SECRET.into(),
         clients: vec![managements.clone()],
@@ -147,7 +157,7 @@ async fn before_activate_a_trunk_carries_the_infrastructure_vlan_alone() {
 }
 
 #[tokio::test]
-async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_vlan_each_find_router_local_in_their_own_subnet()
+async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_vlan_each_find_the_box_by_name_in_their_own_subnet()
  {
     let (bed, _core) = the_box(false).await;
     let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
@@ -160,7 +170,11 @@ async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_
     // device takes an answer only from the box's address in its own.
     let laptop_finds = router_local_as_a_desktop(&bed, &laptop, LAN).await;
     let switch_finds = router_local_as_a_desktop(&bed, &management, INFRASTRUCTURE).await;
+    let laptop_looks_up = bed.look_up(&laptop, LAN, "router.home.arpa").await;
+    let switch_looks_up = bed.look_up(&management, INFRASTRUCTURE, "router.home.arpa").await;
 
     assert_eq!(laptop_finds, Ok(vec![LAN.parse().unwrap()]), "the laptop, in the LAN subnet");
     assert_eq!(switch_finds, Ok(vec![INFRASTRUCTURE.parse().unwrap()]), "the switch, on the Infrastructure VLAN");
+    assert_eq!(laptop_looks_up, Ok(vec![LAN.parse().unwrap()]), "router.home.arpa, in the LAN subnet");
+    assert_eq!(switch_looks_up, Ok(vec![INFRASTRUCTURE.parse().unwrap()]), "and on the Infrastructure VLAN");
 }

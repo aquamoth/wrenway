@@ -139,6 +139,23 @@ impl Testbed {
         self.run(&format!("systemctl stop wrenway-isp-dhcp\n{}", isp_dhcp(dns))).await;
     }
 
+    /// The names the ISP's DNS servers were asked for so far, one per query, lowercase, as they
+    /// logged them: what the box sent upstream.
+    pub async fn asked_upstream(&self) -> Vec<String> {
+        let log = self
+            .run(
+                "journalctl --sync\n\
+                 journalctl --no-pager --quiet --output=cat -u wrenway-isp-dns0 -u wrenway-isp-dns1 || true\n",
+            )
+            .await;
+        // `query[A] www.example.com from 198.51.100.100`
+        log.lines()
+            .filter_map(|line| line.strip_prefix("query["))
+            .filter_map(|rest| rest.split_whitespace().nth(1))
+            .map(str::to_ascii_lowercase)
+            .collect()
+    }
+
     /// The fake internet serves HTTPS for [`CHECK_HOST`] on [`INTERNET`]'s port 443 with
     /// `certificate` from now on, in place of what it served before.
     pub async fn serve_https(&self, certificate: Https) {

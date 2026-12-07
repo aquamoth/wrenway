@@ -1,8 +1,8 @@
 //! The resolver and the appliance's names, standing rules: a client on the LAN resolves names
 //! through the box, which forwards to the DNS servers the WAN lease names, and `router.home.arpa`
-//! to the appliance; `router.local` answers over mDNS on the LAN and never on the WAN; and the
-//! resolver keeps going through new DNS servers (with its cache), its own crash and a HAL restart,
-//! and so does `router.local`.
+//! to the appliance, with nothing in `home.arpa` asked upstream; `router.local` answers over mDNS
+//! on the LAN and never on the WAN; and the resolver keeps going through new DNS servers (with its
+//! cache), its own crash and a HAL restart, and so does `router.local`.
 
 use std::{
     net::Ipv4Addr,
@@ -57,6 +57,24 @@ async fn a_client_on_the_lan_resolves_names_through_the_box_and_router_home_arpa
     assert_eq!(name, Ok(vec![ip(EXAMPLE_AT[0])]));
     assert_eq!(appliance, Ok(vec![ip(LAN)]));
     assert_eq!(elsewhere, Err("NXDOMAIN".into()), "the box answers for home.arpa itself");
+}
+
+#[tokio::test]
+async fn nothing_in_home_arpa_is_asked_upstream() {
+    let (bed, _core, tablet, _) = the_box().await;
+    resolves_through(&bed, &tablet, 0).await;
+
+    let appliance = bed.look_up(&tablet, LAN, "router.home.arpa").await;
+    let elsewhere = bed.look_up(&tablet, LAN, "printer.home.arpa").await;
+    // A name the box does forward, asked last: the ISP's log has caught up once it has this one.
+    let forwarded = bed.look_up(&tablet, LAN, "last.example.com").await;
+    let asked = bed.asked_upstream().await;
+
+    assert_eq!(appliance, Ok(vec![ip(LAN)]));
+    assert_eq!(elsewhere, Err("NXDOMAIN".into()));
+    assert_eq!(forwarded, Ok(vec![ip(EXAMPLE_AT[0])]));
+    assert!(asked.iter().any(|name| name == "last.example.com"), "the ISP logs what the box forwards: {asked:?}");
+    assert!(!asked.iter().any(|name| name.ends_with("home.arpa")), "home.arpa stays in the box: {asked:?}");
 }
 
 #[tokio::test]
