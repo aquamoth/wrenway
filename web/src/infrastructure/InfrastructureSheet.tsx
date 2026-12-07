@@ -21,9 +21,13 @@
 // instead: "Connected to" the item and port its cable leads to, a link that follows the cable on the map (`follow`, which
 // only the Network tab hands it), the speed it runs at and whether it is online; an extender's (#174), the
 // access point whose Wi-Fi it joined, "over Wi-Fi", and the signal that one hears it at. An access
-// point's sheet lists its Wi-Fi clients under that (WifiClients), extenders among them. Last in its action bar, Forget this switch (or access
-// point), which asks in a confirmation dialog before it forgets it, with its links (#163, #178,
-// devices/ForgetDialog.tsx).
+// point's sheet lists its Wi-Fi clients under that (WifiClients), extenders among them.
+// Its action bar: Move to the Black hole, then Untrust while it is trusted (#208). Untrusted, it is
+// back where one nobody trusted yet is, with Trust in the bar at its foot, so the action bar has no
+// Trust of its own: Untrust is away, holding its place, so Trust and Check settings never move.
+// Untrust is risky (its port loses its trunk): the core opens the confirm window, as for the Black
+// hole. It has no Forget: one forgotten online is heard again at once, and one untrusted offline is
+// hidden (devices/shown.ts).
 //
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by hand, so their sheet has only their name, the router's port panel or
@@ -35,7 +39,7 @@
 // panel opens on the port it arrived on (`port`).
 //
 // State lives in the controls. The sheet reads the item live by id, so it follows the appliance.
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { api, MAX_NAME, type Infrastructure, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
@@ -59,7 +63,6 @@ import { TrustBar } from './TrustBar'
 import { onePort, connectedTo } from './connectedTo'
 import { WifiClients } from './WifiClients'
 import { Signal } from '../devices/Signal'
-import { ForgetDialog } from '../devices/ForgetDialog'
 import { Address } from '../ui/CopyButton'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
@@ -74,17 +77,14 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   const infrastructure = useLive('infrastructure')
   const links = useLive('links')
   const item = infrastructure?.find((i) => i.id === id)
-  const [forgetting, setForgetting] = useState(false)
   if (!item) return null
   if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} port={port} follow={follow} />
 
-  const what = item.spec.kind === 'access_point' ? 'access point' : 'switch'
   const holed = item.spec.black_hole === true
 
-  let actions: Action[] = holed
+  const actions: Action[] = holed
     ? [{ label: 'Done', primary: true, leaves: true }, { label: 'Take it out of the Black hole', onClick: () => change(item, { black_hole: false }) }]
-    : [{ label: 'Move to the Black hole', onClick: () => change(item, { black_hole: true }) }]
-  actions = [...actions, { label: `Forget this ${what}`, local: true, onClick: () => setForgetting(true) }]
+    : [{ label: 'Move to the Black hole', onClick: () => change(item, { black_hole: true }) }, { label: 'Untrust', away: !item.spec.trusted, onClick: () => change(item, { trusted: false }) }]
   // Out of the Black hole, Trust and Check settings, pinned above the rest.
   const bar = holed ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
 
@@ -105,7 +105,6 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
       <ItemAnomalies item={item} />
       <Details item={item} follow={follow} />
       {item.spec.kind === 'access_point' && <WifiClients id={item.id} follow={follow} />}
-      <ForgetDialog kind={item.spec.kind === 'access_point' ? 'access_point' : 'switch'} id={item.id} name={item.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
 }

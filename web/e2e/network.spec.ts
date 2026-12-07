@@ -12,7 +12,9 @@
 // (#175), and trust goes outward from the router. A switch
 // in the Black hole stays on the map where it was, greyed, with its group under its name, and its sheet
 // takes it out again (what it cuts off: black-hole.spec.ts);
-// a device in Untrusted, or a switch nobody trusted, is hidden while it is offline (#166). A hub's
+// a device in Untrusted, or a switch nobody trusted, is hidden while it is offline (#166). A switch's
+// sheet has Untrust, no Forget: untrusted, its port is no trunk, Trust brings it back, and one that is
+// gone goes from the map (#208). A hub's
 // sheet shows its ports, opening on its link toward the router, and a cable is followed from it, or
 // from a device's Connected to: the sheet switches and the map's focus moves (#172). The
 // household's Wi-Fi is on the Home tab (home-wifi.spec.ts). Where each item sits, where its
@@ -554,8 +556,7 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
 })
 
 test('a switch moved to the Black hole stays on the map with its group under its name, the Black hole’s filter hides it, and its sheet takes it out again', async ({ testbed }) => {
-  // The owner's case: a switch heard again after a Forget is new, trusted by cable (#203), and the
-  // owner moves it to the Black hole, which wins over trust.
+  // A switch trusted by cable (#203) that the owner moves to the Black hole, which wins over trust.
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.activate()
@@ -593,6 +594,82 @@ test('a switch moved to the Black hole stays on the map with its group under its
   await page.keyboard.press('Escape')
   await expect(trusted).toBeVisible()
   await expect(holed).toHaveCount(0)
+})
+
+/** Where `control` sits on the page, once nothing slides any more. */
+const place = async (control: ReturnType<Page['locator']>) => {
+  await control.page().waitForFunction(() => document.getAnimations().length === 0)
+  const box = await control.boundingBox()
+  return box && { x: Math.round(box.x), y: Math.round(box.y) }
+}
+
+/** The box's ports the simulator was last handed as trunks: a reported switch or access point behind each. */
+const trunks = async (testbed: Testbed) => (JSON.parse(await testbed.sim('show')) as { networks: { trunks: number[] } }).networks.trunks
+
+test('a switch’s sheet has Untrust and no Forget: Untrust drops it back to the untrusted state, its port no trunk, and Trust brings it back (#208)', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await testbed.found('hall-switch')
+  await expect.poll(() => trunks(testbed)).toEqual([3])
+  const page = await networkTab(testbed)
+  await select(page, 'hall-switch')
+  await hub(page, 'hall-switch').click()
+  const sheet = page.getByRole('dialog', { name: 'hall-switch' })
+  const actions = sheet.getByRole('button', { name: /^(Move to the Black hole|Untrust|Forget this switch)$/ })
+  await expect(actions).toHaveText(['Move to the Black hole', 'Untrust'])
+  await expect(sheet.getByRole('link', { name: 'Open settings' })).toBeVisible()
+  const check = sheet.getByRole('button', { name: /^(Check settings|Check again)/ })
+  const checkAt = await place(check)
+
+  await sheet.getByRole('button', { name: 'Untrust' }).click()
+
+  // Untrusted: Trust in the bar at its foot where Open settings was, no steps, and Untrust away.
+  const trust = sheet.getByRole('button', { name: 'Trust', exact: true })
+  await expect(trust).toBeVisible()
+  await expect(sheet.getByRole('link', { name: 'Open settings' })).toHaveCount(0)
+  await expect(actions).toHaveText(['Move to the Black hole'])
+  await expect(sheet.getByText('Trust it first: its hand-setup steps follow.')).toBeVisible()
+  // Trust and Check settings stay where they were: Untrust holds its place in the action bar.
+  expect(await place(check)).toEqual(checkAt)
+  await expect(sheet.getByRole('img', { name: 'Switch, not trusted yet' })).toBeVisible()
+  await expect.poll(() => trunks(testbed)).toEqual([])
+  // A risky change, which this page confirms as it reaches the router: it stays.
+  await expect.poll(async () => (await testbed.get('/api/v1/changesets/pending')).status).toBe(404)
+  expect(((await testbed.get('/api/v1/infrastructure')).body as { items: { spec: { trusted: boolean | null } }[] }).items.map((i) => i.spec.trusted)).toContain(false)
+  await page.keyboard.press('Escape')
+  await expect(item(page, 'hall-switch Untrusted')).toBeVisible()
+
+  // Trust brings it back, trusted, with Open settings.
+  await hub(page, 'hall-switch Untrusted').click()
+  await trust.click()
+  await expect(sheet.getByRole('link', { name: 'Open settings' })).toBeVisible()
+  await expect(actions).toHaveText(['Move to the Black hole', 'Untrust'])
+  await expect.poll(() => trunks(testbed)).toEqual([3])
+  await page.keyboard.press('Escape')
+  await expect(item(page, 'hall-switch')).toBeVisible()
+})
+
+test('a switch that is gone, untrusted from its sheet, goes from the map (#208)', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await testbed.found('hall-switch')
+  // Unplugged for good: trusted, it stays on the map, offline.
+  await testbed.sim('leave', HALL_SWITCH)
+  const page = await networkTab(testbed)
+  await expect(unreachable(item(page, 'hall-switch'))).toBeVisible()
+  await select(page, 'hall-switch')
+  await hub(page, 'hall-switch').click()
+  const sheet = page.getByRole('dialog', { name: 'hall-switch' })
+
+  await sheet.getByRole('button', { name: 'Untrust' }).click()
+
+  await expect(sheet.getByRole('button', { name: 'Trust', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(item(page, /^hall-switch/)).toHaveCount(0)
 })
 
 test('an extender nobody trusted is hidden while it is offline, and shows again once it is back; a device in Untrusted too', async ({ testbed }) => {

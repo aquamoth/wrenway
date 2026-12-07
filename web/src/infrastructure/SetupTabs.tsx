@@ -15,7 +15,7 @@ import { cx } from '../ui/cx'
 import { useOpenSheet } from '../ui/sheets'
 import { Adoption } from './Adoption'
 import { HandSetupSheet, HandSetupSteps } from './HandSetupSheet'
-import { waitsForTrust } from './trust'
+import { offersTrust } from './trust'
 import { OpenSettings } from './TrustBar'
 
 type Tab = 'adoption' | 'hand'
@@ -82,7 +82,7 @@ function ByHand({ item, trusted, confirmed }: { item: Infrastructure; trusted: b
   }
   return (
     <div className="rounded-2xl bg-white p-4 shadow-sm">
-      {waitsForTrust(item) && (
+      {offersTrust(item) && (
         <div className="mb-3 grid">
           <OpenSettings item={item} />
         </div>

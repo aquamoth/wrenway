@@ -1,18 +1,18 @@
 // A switch or an access point reached by cable is trusted from the moment the router finds it (#203):
-// it has no Trust, and the bar at the foot of its sheet opens its own settings page instead
-// (`settingsPage`). One reached over Wi-Fi, an extender or one behind it, waits for the owner's Trust
-// (`waitsForTrust`), and trust goes outward from the router, one hop at a time (#170, #175): one behind
-// a switch or an access point nobody trusted yet waits for it, and its Trust button says so ("Trust
-// Office switch first"). Its way up is the links the router worked out, each from the end nearer the
-// router.
+// the bar at the foot of its sheet opens its own settings page (`settingsPage`) where Trust would be.
+// One reached over Wi-Fi, an extender or one behind it, waits for the owner's Trust, and so does one
+// the owner untrusted (#208): the bar offers Trust in its place (`offersTrust`). Trust goes outward
+// from the router, one hop at a time (#170, #175): one behind a switch or an access point nobody
+// trusted yet waits for it, and its Trust button says so ("Trust Office switch first"). Its way up is
+// the links the router worked out, each from the end nearer the router.
 //
 // And a word or two for why a check failed, on Check settings itself (`checkFailed`, #194, #199).
 import type { Infrastructure, Schemas } from '../api/client'
 import { isSetUpByHand } from './InfrastructureRow'
 
-/** Whether `item` waits for the owner's Trust: it was reached over Wi-Fi (#203). One reached by cable is trusted from the moment it is found. */
-export function waitsForTrust(item: Infrastructure): boolean {
-  return item.status.over_wifi
+/** Whether the bar offers Trust for `item`: reached over Wi-Fi (#203), or untrusted by the owner (#208). Otherwise it is trusted by cable. */
+export function offersTrust(item: Infrastructure): boolean {
+  return item.status.over_wifi || item.spec.trusted === false
 }
 
 /** Where `item`'s own settings page is, at its address now, if it has one: the owner sets it up by hand there. */
