@@ -163,11 +163,21 @@ mod tests {
         state.activated = true;
         assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&["02:00:00:00:00:21"]));
 
-        let trusted = crate::state::InfrastructureIntent { name: "attic".into(), black_hole: false, trusted: true, untrusted: false };
+        let trusted = crate::state::InfrastructureIntent {
+            name: "attic".into(),
+            black_hole: false,
+            trusted: true,
+            untrusted: false,
+        };
         state.infrastructure.insert(access_point.id.clone(), trusted);
         assert_eq!(rate_limits(&state, &[], std::slice::from_ref(&access_point)), untrusted(&[]), "Infrastructure");
 
-        let intent = crate::state::InfrastructureIntent { name: "attic".into(), black_hole: true, trusted: false, untrusted: false };
+        let intent = crate::state::InfrastructureIntent {
+            name: "attic".into(),
+            black_hole: true,
+            trusted: false,
+            untrusted: false,
+        };
         state.infrastructure.insert(access_point.id.clone(), intent);
         assert_eq!(rate_limits(&state, &[], &[access_point]), untrusted(&[]));
     }

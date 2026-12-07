@@ -549,7 +549,7 @@ async fn an_access_point_that_asked_for_an_address_is_listed_only_as_infrastruct
 
 #[tokio::test]
 async fn a_switch_found_by_cable_is_untrusted_on_request_as_a_risky_change_stays_so_heard_again_and_trust_brings_it_back()
-{
+ {
     let mut core = TestCore::activated().await;
     let (switch, path) = found_switch(&mut core).await;
     core.mock.report(Observation::presence(Presence::online(HALL_SWITCH, Some("127.0.5.2".into()))));

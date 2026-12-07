@@ -6,10 +6,7 @@ use serde_json::{Value, json};
 
 use wrenway_hal::{Observation, Presence};
 
-use crate::{
-    links::the_household,
-    support::TestCore,
-};
+use crate::{links::the_household, support::TestCore};
 
 const TABLET: &str = "02:00:00:00:00:01";
 

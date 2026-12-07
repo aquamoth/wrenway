@@ -26,9 +26,9 @@ use crate::{
     refusal::Refusal,
     resources::{AnomalySpecPatch, Difference, RevisionId, Wan, WanId},
     state::{
-        AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureIntent,
-        InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State,
-        WanSpecPatch, WifiSpec, WifiSpecPatch,
+        AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId,
+        InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec,
+        ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
     },
 };
 

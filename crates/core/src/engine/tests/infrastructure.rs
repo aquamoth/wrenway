@@ -77,7 +77,8 @@ pub(super) async fn a_stored_trusted_false_counts_for_nothing_by_cable() {
     let (engine, mock, switch) = with_a_switch().await;
     // An intent stored before #203, when the owner renamed it and nobody trusted it.
     let mut state = engine.store().state().unwrap();
-    let intent = state::InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false };
+    let intent =
+        state::InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false };
     state.infrastructure.insert(switch.id.clone(), intent);
     engine.store().save_state(&state).unwrap();
 

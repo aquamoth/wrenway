@@ -304,7 +304,12 @@ mod tests {
         let subnet = LanSubnet::slash_24(192, 168, 61);
         state.infrastructure_network = Some(crate::state::InfrastructureNetwork { subnet, vlan: 99 });
         for (id, black_hole) in [("2", false), ("3", true)] {
-            let intent = crate::state::InfrastructureIntent { name: format!("switch {id}"), black_hole, trusted: true, untrusted: false };
+            let intent = crate::state::InfrastructureIntent {
+                name: format!("switch {id}"),
+                black_hole,
+                trusted: true,
+                untrusted: false,
+            };
             state.infrastructure.insert(crate::state::InfrastructureId(id.into()), intent);
         }
         let items = ["1", "2", "3"].map(|n| item(n, &format!("02:00:00:00:00:2{n}")));

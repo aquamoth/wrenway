@@ -125,7 +125,12 @@ impl InfrastructureSpec {
     /// What people set in it, for the state document; whether the owner untrusted one reached by
     /// cable (`untrusted`) only the changeset knows, which knows how it is reached.
     pub fn intent(&self) -> InfrastructureIntent {
-        InfrastructureIntent { name: self.name.clone(), black_hole: self.black_hole, trusted: self.trusted, untrusted: false }
+        InfrastructureIntent {
+            name: self.name.clone(),
+            black_hole: self.black_hole,
+            trusted: self.trusted,
+            untrusted: false,
+        }
     }
 
     /// What changed from `before` to this spec, as a revision's summary says it. `black_hole` is the
@@ -258,9 +263,16 @@ mod tests {
         let intent: InfrastructureIntent =
             serde_json::from_value(serde_json::json!({ "name": "Hall switch" })).unwrap();
 
-        assert_eq!(intent, InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false });
+        assert_eq!(
+            intent,
+            InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false }
+        );
         let written = serde_json::to_value(&intent).unwrap();
-        assert_eq!(written, serde_json::json!({ "name": "Hall switch", "black_hole": false, "trusted": false }), "untrusted left out");
+        assert_eq!(
+            written,
+            serde_json::json!({ "name": "Hall switch", "black_hole": false, "trusted": false }),
+            "untrusted left out"
+        );
     }
 
     #[test]
