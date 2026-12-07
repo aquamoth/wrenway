@@ -52,8 +52,8 @@ impl DevicesInterface {
     /// `signal_dbm`, which the access point lists with its Wi-Fi clients (-50 dBm until given).
     /// Its address is on the computer's loopback, from 127.0.2.100 up, so a browser can come from it
     /// (`browse`); with `in_subnet`, it is from the subnet the box serves it from now (its group's
-    /// from Activate on, the LAN's before), host 100 up, as a real device's is, and no browser can
-    /// come from it.
+    /// from Activate on, Untrusted's for a device the core hasn't placed yet, the LAN's before), host
+    /// 100 up, as a real device's is, and no browser can come from it.
     async fn lease(
         &self,
         hardware_address: String,

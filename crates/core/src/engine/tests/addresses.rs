@@ -77,6 +77,31 @@ pub(super) async fn after_activate_a_device_on_the_lan_is_moving_to_its_groups_s
 }
 
 #[tokio::test]
+pub(super) async fn after_activate_a_new_devices_first_address_is_in_untrusteds_subnet_where_it_stays() {
+    let (engine, mock) = engine_with_password().await;
+    clock_at(&engine, &mock, "2030-01-07T12:00:00Z").await;
+    engine.activate(root_on_the_web()).await.unwrap();
+    let networks = mock.networks().unwrap();
+    let untrusted = networks.groups.iter().find(|g| g.id == "untrusted").unwrap().address.clone();
+    assert_eq!(mock.dhcp().unwrap().newcomers.as_deref(), Some("untrusted"), "newcomers from Untrusted's (#206)");
+    let bounced_before = mock.calls().iter().filter(|c| matches!(c, Call::BouncePort(_))).count();
+
+    let (observed, log) = logged(async {
+        engine.observed(tablet_granted(&host(&untrusted, 23), "2030-01-07T12:00:10Z")).await?;
+        engine.observed(presence(TABLET, true)).await
+    })
+    .await;
+    observed.unwrap();
+
+    let tablet = engine.devices().unwrap()[0].clone();
+    assert_eq!(tablet.spec.group, GroupId::untrusted());
+    assert_eq!(tablet.status.moving, None, "served from the subnet its first address is in");
+    assert!(!log.contains("is served from"), "no move to log:\n{log}");
+    let bounced = mock.calls().iter().filter(|c| matches!(c, Call::BouncePort(_))).count();
+    assert_eq!(bounced, bounced_before, "nothing to bounce");
+}
+
+#[tokio::test]
 pub(super) async fn a_device_still_on_its_old_subnet_past_its_leases_end_is_overdue() {
     let (engine, mock, tablet, _) = tablet_on_the_lan().await;
     engine.activate(root_on_the_web()).await.unwrap();

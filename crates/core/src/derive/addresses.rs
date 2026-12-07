@@ -65,6 +65,26 @@ pub fn lan_group(state: &State) -> Option<GroupId> {
     state.group_ids().into_iter().find(|id| group_subnet(state, id) == Some(lan))
 }
 
+/// The access group whose subnet serves a newcomer: a device the core hasn't placed yet (one it
+/// hasn't heard of, a switch or an access point nobody trusted yet), which the DHCP area lists in no
+/// group ([`super::dhcp`]). From Activate on, Untrusted, where a new device lands, when it has a subnet
+/// (#206): so a newcomer's very first address is in Untrusted's subnet, and never in Home's unless it
+/// is placed in Home. Before Activate, none: the LAN subnet, which is Home's on a box set up since
+/// #203, where every device found then is placed.
+pub fn newcomers(state: &State) -> Option<GroupId> {
+    let untrusted = GroupId::untrusted();
+    (state.activated && group_subnet(state, &untrusted).is_some()).then_some(untrusted)
+}
+
+/// Where a newcomer is served from ([`newcomers`]), with the group that is: the LAN subnet, with
+/// its group ([`lan_group`]), when no group serves newcomers.
+pub fn newcomers_served(state: &State) -> Option<Served> {
+    match newcomers(state) {
+        Some(group) => group_subnet(state, &group).map(|subnet| Served { group: Some(group), subnet }),
+        None => state.lan.map(|subnet| Served { group: lan_group(state), subnet }),
+    }
+}
+
 /// Every subnet the appliance hands out addresses from, each with the access group it is (`None` for
 /// the LAN subnet and the Infrastructure network's). The LAN subnet is listed once: as its group's
 /// when it is one's ([`lan_group`]).

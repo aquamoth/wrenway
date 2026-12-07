@@ -26,9 +26,18 @@ use crate::{
 /// subnet** (`infrastructure`, #179), before Activate as after, as soon as the appliance has picked
 /// it: one in the Black hole isn't, until Activate is in the setup group.
 ///
-/// Everything else stays on the LAN subnet: every device before Activate (so a device found during setup,
-/// in Home, whose subnet is the LAN subnet, keeps its address through Activate, #203), the switches and access points nobody trusted yet, the
-/// one device the recovery admits (`admitted`), and any device the core hasn't heard of yet.
+/// **The one device the recovery admits** (`admitted`) is served from the LAN subnet while the
+/// recovery lasts, from Activate on: it is listed in the recovery group (`recovery`), which has no
+/// subnet. It is alone with the box, so it shares that subnet with nobody, and the recovery sign-in
+/// moves it into Home, whose subnet is the LAN subnet on a box set up since #203: there it keeps its
+/// address, and its page the router.
+///
+/// **A newcomer**, a device the core hasn't placed yet (one it hasn't heard of, a switch or an access
+/// point nobody trusted yet), is listed in no group: it is served from the subnet of the group the
+/// area names for it (`newcomers`, [`super::newcomers`]). From Activate on that is
+/// Untrusted's, from its very first address, so it never shares Home's subnet unless it is placed in
+/// Home (#206). Before Activate it is the LAN subnet, as for every device then: so a device found
+/// during setup, in Home, whose subnet is the LAN subnet, keeps its address through Activate (#203).
 ///
 /// **Leases are short**, so an address follows a move by itself: 2 minutes on the LAN subnet
 /// ([`moves::LAN_LEASE_SECONDS`]) and 4 on a group subnet ([`moves::GROUP_LEASE_SECONDS`]), before
@@ -73,12 +82,15 @@ pub fn dhcp(
         addresses.dedup();
         groups.push(DhcpGroup { id: GroupId::infrastructure().0, devices: addresses });
     }
+    if let Some(address) = admitted.filter(|_| state.activated) {
+        groups.push(DhcpGroup { id: GroupId::recovery().0, devices: vec![address.to_string()] });
+    }
     Dhcp {
         ports: served.collect(),
         groups,
         lan_lease_seconds: Some(moves::LAN_LEASE_SECONDS),
         group_lease_seconds: Some(moves::GROUP_LEASE_SECONDS),
-        newcomers: None,
+        newcomers: super::newcomers(state).map(|group| group.0),
     }
 }
 
@@ -220,12 +232,28 @@ mod tests {
     }
 
     #[test]
-    fn the_device_the_recovery_admits_stays_on_the_lan_subnet() {
+    fn the_device_the_recovery_admits_is_served_from_the_lan_subnet_in_the_recovery_group() {
         let (state, seen) = with_group_subnets(true);
 
         let area = dhcp(&state, &ports(&[]), &seen, &[], Some("02:00:00:00:00:02"));
 
         assert_eq!(area.groups[2], DhcpGroup { id: "untrusted".into(), devices: vec![] });
+        let recovery = DhcpGroup { id: "recovery".into(), devices: vec!["02:00:00:00:00:02".into()] };
+        assert_eq!(area.groups.last(), Some(&recovery), "a group with no subnet: the LAN subnet, not Untrusted's");
+        let (before, seen) = with_group_subnets(false);
+        assert!(dhcp(&before, &ports(&[]), &seen, &[], Some("02:00:00:00:00:02")).groups.is_empty(), "before Activate");
+    }
+
+    #[test]
+    fn a_newcomer_is_served_from_the_lan_subnet_before_activate_and_from_untrusteds_after() {
+        let (before, seen) = with_group_subnets(false);
+        let (after, _) = with_group_subnets(true);
+        let (mut no_subnet, _) = with_group_subnets(true);
+        no_subnet.groups.get_mut(&GroupId::untrusted()).unwrap().subnet = None;
+
+        assert_eq!(dhcp(&before, &ports(&[]), &seen, &[], None).newcomers, None, "Home's, the LAN subnet (#203)");
+        assert_eq!(dhcp(&after, &ports(&[]), &seen, &[], None).newcomers.as_deref(), Some("untrusted"), "#206");
+        assert_eq!(dhcp(&no_subnet, &ports(&[]), &seen, &[], None).newcomers, None, "Untrusted with no subnet");
     }
 
     #[test]

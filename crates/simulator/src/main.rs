@@ -98,7 +98,8 @@ enum Command {
         #[arg(long, value_name = "DBM", allow_hyphen_values = true)]
         signal: Option<i32>,
         /// Its address comes from the subnet the box serves it from now, as a real device's does: its
-        /// group's from Activate on, the LAN's before. Without it, the address is on this computer's
+        /// group's from Activate on (Untrusted's for one the core hasn't placed yet), the LAN's before.
+        /// Without it, the address is on this computer's
         /// loopback so that a browser can come from it (`browse`); with it, none can.
         #[arg(long)]
         in_subnet: bool,
