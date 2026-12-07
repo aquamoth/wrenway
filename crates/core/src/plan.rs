@@ -44,12 +44,17 @@
 //! SNMP ([`crate::readings::PortVlans`], in [`Wiring::vlans`]), each port with a role is checked
 //! against it ([`differences`]), and one that differs is an anomaly on the port. A switch that
 //! doesn't tell them isn't checked.
+//!
+//! **The management** (#199): a reported item the box hears answering on the LAN untagged
+//! ([`Wiring::untagged`]), while its last step moves its management onto the Infrastructure network's
+//! VLAN (once that is picked), is an anomaly on the item, a fault. **Its check** ([`verdict`]) fails
+//! while either stands on it, its ports first, so "Settings OK" never claims more than was checked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     readings::PortVlans,
-    resources::{HandSetup, MacAuthentication, PortRole},
+    resources::{CheckFailure, CheckReason, HandSetup, MacAuthentication, PortRole},
     state::{AnomalyKey, AnomalyKind, InfrastructureId, InfrastructureKind, InfrastructureNetwork, ItemPort},
     wiring::Wiring,
 };
@@ -150,6 +155,7 @@ const KINDS: &[(AnomalyKind, Finds)] = &[
     (AnomalyKind::VlanSettings, vlan_settings),
     (AnomalyKind::BlackHoleLink, black_hole_link),
     (AnomalyKind::DroppedVlan, dropped_vlan),
+    (AnomalyKind::ManagementVlan, management_vlan),
 ];
 
 /// The plan the facts say.
@@ -522,6 +528,60 @@ fn dropped_vlan(facts: &Facts) -> Vec<Found> {
         .collect()
 }
 
+/// A reported switch or access point the box hears answering on the LAN untagged ([`Wiring::untagged`],
+/// #199), while its last step moves its management onto the Infrastructure network's VLAN: once that
+/// is picked. A fault, which clears once the box hears it on that VLAN.
+fn management_vlan(facts: &Facts) -> Vec<Found> {
+    let Some(network) = facts.infrastructure else { return Vec::new() };
+    let vlan = network.vlan;
+    facts
+        .reported
+        .iter()
+        .filter(|r| facts.wiring.untagged.contains(&r.id))
+        .map(|r| Found {
+            on: ItemPort { item: r.id.clone(), port: None },
+            why: format!("Its management is on the LAN untagged, not on the Infrastructure VLAN ({vlan})."),
+            fix: Some(format!("Set its management VLAN to {vlan}, as its last step says.")),
+        })
+        .collect()
+}
+
+/// How a check of the reported switch or access point `id` goes on what the plan tells of it (#199):
+/// it fails while a step the router can read back isn't done, so "Settings OK" never claims more than
+/// was checked. First its ports, while any has its VLAN settings other than its steps say
+/// (`vlan_settings`), naming the first, with what to do; then its management, while it is on the LAN
+/// untagged rather than the Infrastructure VLAN (`management_vlan`).
+pub fn verdict(plan: &Plan, id: &InfrastructureId) -> Result<(), CheckFailure> {
+    let on_it = |kind: AnomalyKind| plan.anomalies.iter().filter(move |a| a.key.kind == kind && a.key.on.item == *id);
+    let ports: Vec<&Anomaly> = on_it(AnomalyKind::VlanSettings).collect();
+    if let Some(first) = ports.first() {
+        let numbers: Vec<u32> = ports.iter().filter_map(|a| a.key.on.port).collect();
+        let others: Vec<String> = numbers.iter().skip(1).map(u32::to_string).collect();
+        let too = match others.as_slice() {
+            [] => String::new(),
+            [one] => format!(" Port {one} differs too."),
+            [rest @ .., last] => format!(" Ports {} and {last} differ too.", rest.join(", ")),
+        };
+        let fix = first.fix.as_deref().map(|fix| format!(" {fix}")).unwrap_or_default();
+        return Err(CheckFailure {
+            reason: CheckReason::Ports,
+            why: format!("{}{fix}{too}", first.why),
+            ports: numbers,
+            vlan: None,
+        });
+    }
+    if let Some(management) = on_it(AnomalyKind::ManagementVlan).next() {
+        let fix = management.fix.as_deref().map(|fix| format!(" {fix}")).unwrap_or_default();
+        return Err(CheckFailure {
+            reason: CheckReason::ManagementVlan,
+            why: format!("{}{fix}", management.why),
+            ports: Vec::new(),
+            vlan: plan.unwired.infrastructure_vlan,
+        });
+    }
+    Ok(())
+}
+
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -621,6 +681,7 @@ mod tests {
             trunks: vec![3],
             cut_off: crate::wiring::CutOff::default(),
             dropped: Vec::new(),
+            untagged: BTreeSet::new(),
         }
     }
 
@@ -645,20 +706,7 @@ mod tests {
     }
 
     fn planned(wiring: &Wiring, reported: &[Reported], accepted: &[AnomalyKey]) -> Plan {
-        plan(Facts {
-            wiring,
-            reported,
-            vlans: &[10, 20, 30, 40, 99],
-            infrastructure: Some(InfrastructureNetwork {
-                subnet: crate::state::LanSubnet::slash_24(192, 168, 61),
-                vlan: 99,
-            }),
-            radius_server: Some("192.168.61.1"),
-            radius_secret: Some("abc23def45ghj67kmn89pqrs"),
-            snmp_community: Some("kx7mq2r9tw4hb8np"),
-            accepted,
-            black_holed: &[],
-        })
+        plan(Facts { accepted, ..facts_of(wiring, reported) })
     }
 
     fn open(plan: &Plan) -> Vec<String> {
@@ -1328,5 +1376,98 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// The household, with `untagged` heard answering on the LAN untagged.
+    fn heard_untagged(untagged: &[InfrastructureId]) -> Wiring {
+        Wiring { untagged: untagged.iter().cloned().collect(), ..household() }
+    }
+
+    fn management(plan: &Plan) -> Vec<(String, String, Option<String>)> {
+        plan.anomalies
+            .iter()
+            .filter(|a| a.key.kind == AnomalyKind::ManagementVlan)
+            .map(|a| (a.key.id(), a.why.clone(), a.fix.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_reported_item_whose_management_is_on_the_lan_untagged_is_a_fault_on_it_naming_the_step() {
+        let reported = [reported(hall(), InfrastructureKind::Switch, false)];
+
+        let plan = planned(&heard_untagged(&[hall(), desk()]), &reported, &[]);
+
+        assert_eq!(
+            management(&plan),
+            [(
+                "management_vlan:1".to_string(),
+                "Its management is on the LAN untagged, not on the Infrastructure VLAN (99).".to_string(),
+                Some("Set its management VLAN to 99, as its last step says.".to_string())
+            )],
+            "only on one trusted: the desk switch nobody trusted is set up once it is"
+        );
+        assert_eq!(AnomalyKind::ManagementVlan.keep(), None, "a fault");
+        let accepted = [AnomalyKey { kind: AnomalyKind::ManagementVlan, on: at(&hall(), None) }];
+        assert!(planned(&heard_untagged(&[hall()]), &reported, &accepted).anomalies.iter().all(|a| !a.accepted));
+        assert_eq!(management(&planned(&household(), &reported, &[])), [], "heard on its VLAN, or not at all");
+    }
+
+    #[test]
+    fn with_no_infrastructure_network_its_steps_leave_the_management_on_the_lan_so_untagged_is_no_fault() {
+        let reported = [reported(hall(), InfrastructureKind::Switch, false)];
+        let wiring = heard_untagged(&[hall()]);
+        let facts = Facts { infrastructure: None, ..facts_of(&wiring, &reported) };
+
+        assert_eq!(management(&plan(facts)), []);
+    }
+
+    fn facts_of<'a>(wiring: &'a Wiring, reported: &'a [Reported]) -> Facts<'a> {
+        Facts {
+            wiring,
+            reported,
+            vlans: &[10, 20, 30, 40, 99],
+            infrastructure: Some(InfrastructureNetwork {
+                subnet: crate::state::LanSubnet::slash_24(192, 168, 61),
+                vlan: 99,
+            }),
+            radius_server: Some("192.168.61.1"),
+            radius_secret: Some("abc23def45ghj67kmn89pqrs"),
+            snmp_community: Some("kx7mq2r9tw4hb8np"),
+            accepted: &[],
+            black_holed: &[],
+        }
+    }
+
+    #[test]
+    fn a_check_fails_on_the_ports_first_naming_each_then_on_the_management_and_passes_with_neither() {
+        let reported = [reported(hall(), InfrastructureKind::Switch, false)];
+        let wrong = |wiring: Wiring| Wiring {
+            vlans: BTreeMap::from([(
+                hall(),
+                BTreeMap::from([
+                    (8, vlans(1, &[10, 20], &[1])),
+                    (5, vlans(1, &[10], &[1])),
+                    (7, vlans(1, &[30], &[1])),
+                ]),
+            )]),
+            ..wiring
+        };
+
+        let ports = verdict(&planned(&wrong(heard_untagged(&[hall()])), &reported, &[]), &hall()).unwrap_err();
+        let management = verdict(&planned(&heard_untagged(&[hall()]), &reported, &[]), &hall()).unwrap_err();
+        let passes = verdict(&planned(&household(), &reported, &[]), &hall());
+
+        assert_eq!((ports.reason, ports.ports, ports.vlan), (CheckReason::Ports, vec![5, 7, 8], None));
+        assert_eq!(
+            ports.why,
+            "Port 5 isn't set up as the steps say: VLAN 10 is tagged on it. Leave port 5 on the LAN untagged, with MAC authentication (MAB) picking its VLAN. Ports 7 and 8 differ too."
+        );
+        assert_eq!((management.reason, management.vlan), (CheckReason::ManagementVlan, Some(99)));
+        assert_eq!(
+            management.why,
+            "Its management is on the LAN untagged, not on the Infrastructure VLAN (99). Set its management VLAN to 99, as its last step says."
+        );
+        assert_eq!(passes, Ok(()));
+        assert_eq!(verdict(&planned(&household(), &reported, &[]), &desk()), Ok(()), "nothing stands on one unplanned");
     }
 }

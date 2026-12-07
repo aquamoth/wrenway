@@ -58,8 +58,13 @@ pub(super) async fn trusting_the_first_access_point_brings_in_the_wifi_with_a_su
     let heard: Vec<Changed> = std::iter::from_fn(|| live.try_recv().ok()).collect();
     assert_eq!(
         heard,
-        [Changed::Infrastructure(trusted.unwrap()), Changed::Wifi(Some(wifi.clone())), Changed::Setup(setup)],
-        "clients hear the access point, the Wi-Fi and the wizard's new step"
+        [
+            Changed::Infrastructure(trusted.unwrap()),
+            Changed::Anomalies(engine.anomalies().unwrap()),
+            Changed::Wifi(Some(wifi.clone())),
+            Changed::Setup(setup)
+        ],
+        "clients hear the access point, its management still on the LAN untagged (#199), the Wi-Fi and the wizard's new step"
     );
     // Saved once: every read shows the same suggestion (a restart too: the API tests).
     assert_eq!(engine.wifi().unwrap(), Some(wifi));

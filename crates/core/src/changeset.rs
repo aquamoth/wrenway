@@ -633,6 +633,7 @@ fn anomaly_said(state: &State, context: &Context, key: &AnomalyKey) -> String {
         AnomalyKind::VlanSettings => format!("{on} isn't set up as the steps say"),
         AnomalyKind::BlackHoleLink => format!("{on} still carries what is in the Black hole"),
         AnomalyKind::DroppedVlan => format!("{on} sends tagged what the router drops"),
+        AnomalyKind::ManagementVlan => format!("the management of {on} isn't on the Infrastructure VLAN"),
     }
 }
 

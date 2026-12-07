@@ -282,6 +282,12 @@ pub fn wiring(
         asked_radius: &asked_radius,
     });
     wiring.place_dropped(&ports.dropped, &known, &untrusted, &black_holed);
+    // Heard on the LAN untagged, its management isn't on its VLAN (#199).
+    wiring.untagged = known
+        .iter()
+        .filter(|(_, hardware_address)| ports.answers_on.get(hardware_address) == Some(&None))
+        .map(|(id, _)| id.clone())
+        .collect();
     wiring
 }
 
@@ -500,10 +506,10 @@ mod tests {
 
     #[test]
     fn its_status_says_how_the_latest_check_went() {
-        let failed = crate::resources::CheckFailure {
-            reason: crate::resources::CheckReason::Public,
-            why: "It still answers the SNMP community public. Turn public off.".into(),
-        };
+        let failed = crate::resources::CheckFailure::new(
+            crate::resources::CheckReason::Public,
+            "It still answers the SNMP community public. Turn public off.".into(),
+        );
         let item = |check: Option<Result<(), crate::resources::CheckFailure>>| {
             let checks: Checks = check.map(|c| (InfrastructureId("1".into()), c)).into_iter().collect();
             infrastructure_item(

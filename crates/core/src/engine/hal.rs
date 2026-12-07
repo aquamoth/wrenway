@@ -163,6 +163,18 @@ impl Engine {
                     online.remove(&address);
                 }
             })?);
+            // The VLAN it answers on tells whether a switch's management is on its VLAN (#199).
+            let answers_on = presence.online.then_some(presence.vlan);
+            let had = self.ports().as_ref().and_then(|p| p.answers_on.get(&address).copied());
+            if had != answers_on {
+                changed.extend(self.change_ports(|known| {
+                    let known = &mut known.get_or_insert_with(Ports::default).answers_on;
+                    match answers_on {
+                        Some(vlan) => known.insert(address.clone(), vlan),
+                        None => known.remove(&address),
+                    };
+                })?);
+            }
             // A forgotten one that comes online is a new one, and one never heard before is a new
             // device; either is asked what it is when it is heard at a new address.
             if presence.online {

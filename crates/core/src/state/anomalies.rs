@@ -36,6 +36,10 @@ pub enum AnomalyKind {
     /// VLAN (#192): on the switch or access point that sends it, or that the device sending it is
     /// behind; else on the box's port. A fault: it clears once the HAL no longer hears it.
     DroppedVlan,
+    /// A reported switch or access point whose management answers the box on the LAN untagged, though
+    /// its steps move it onto the Infrastructure network's VLAN (#199). On the item. A fault: it
+    /// clears once the box hears it on that VLAN.
+    ManagementVlan,
 }
 
 impl AnomalyKind {
@@ -48,6 +52,7 @@ impl AnomalyKind {
             AnomalyKind::VlanSettings => "vlan_settings",
             AnomalyKind::BlackHoleLink => "black_hole_link",
             AnomalyKind::DroppedVlan => "dropped_vlan",
+            AnomalyKind::ManagementVlan => "management_vlan",
         }
     }
 
@@ -60,7 +65,8 @@ impl AnomalyKind {
             AnomalyKind::SlowCable
             | AnomalyKind::VlanSettings
             | AnomalyKind::BlackHoleLink
-            | AnomalyKind::DroppedVlan => None,
+            | AnomalyKind::DroppedVlan
+            | AnomalyKind::ManagementVlan => None,
         }
     }
 }

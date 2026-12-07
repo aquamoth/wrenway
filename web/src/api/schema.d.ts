@@ -1078,7 +1078,7 @@ export interface components {
          *     it keeps ([`AnomalyKind::keep`]), or a fault, which can't be accepted and clears itself once fixed.
          * @enum {string}
          */
-        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link" | "dropped_vlan";
+        AnomalyKind: "no_group_vlan" | "shared_port" | "slow_cable" | "vlan_settings" | "black_hole_link" | "dropped_vlan" | "management_vlan";
         /** @description Every anomaly the appliance worked out. */
         AnomalyList: {
             items: components["schemas"]["Anomaly"][];
@@ -1199,9 +1199,18 @@ export interface components {
          * @enum {string}
          */
         Check: "unchecked" | "passed" | "failed";
-        /** @description Why the latest check of a switch or an access point failed (#194). */
+        /** @description Why the latest check of a switch or an access point failed (#194, #199). */
         CheckFailure: {
+            /** @description For `ports`, the ports whose VLAN settings aren't as its steps say, in order; empty otherwise. */
+            ports: number[];
             reason: components["schemas"]["CheckReason"];
+            /**
+             * Format: int32
+             * @description For `management_vlan`, the Infrastructure network's VLAN its management is to be on; null
+             *     otherwise.
+             * @example 99
+             */
+            vlan?: number | null;
             /**
              * @description Why, and what to do, for people.
              * @example It still answers the SNMP community public. Turn public off.
@@ -1209,10 +1218,11 @@ export interface components {
             why: string;
         };
         /**
-         * @description What failed a check of a switch or an access point, the first that did.
+         * @description What failed a check of a switch or an access point, the first that did: what SNMP answers first,
+         *     then its ports, then its management.
          * @enum {string}
          */
-        CheckReason: "no_answer" | "something_else" | "public" | "writes";
+        CheckReason: "no_answer" | "something_else" | "public" | "writes" | "ports" | "management_vlan";
         /** @description What a client sends on the socket. */
         ClientMessage: {
             topic: components["schemas"]["Topic"];

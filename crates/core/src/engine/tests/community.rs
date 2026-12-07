@@ -121,6 +121,7 @@ pub(super) async fn the_check_fails_while_the_routers_community_can_write_and_pa
     assert_eq!(checked.status.check_failure.map(|f| f.reason), Some(crate::resources::CheckReason::Writes));
 
     answers.set_up(21, &community(&engine), false);
+    super::heard::on_the_infrastructure_vlan(&engine, 21).await;
 
     let checked = engine.check(&id).await.unwrap();
     assert_eq!((checked.status.check, checked.status.check_failure), (Some(crate::resources::Check::Passed), None));

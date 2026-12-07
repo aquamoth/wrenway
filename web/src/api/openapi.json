@@ -2503,7 +2503,8 @@
           "slow_cable",
           "vlan_settings",
           "black_hole_link",
-          "dropped_vlan"
+          "dropped_vlan",
+          "management_vlan"
         ]
       },
       "AnomalyList": {
@@ -2775,14 +2776,34 @@
       },
       "CheckFailure": {
         "type": "object",
-        "description": "Why the latest check of a switch or an access point failed (#194).",
+        "description": "Why the latest check of a switch or an access point failed (#194, #199).",
         "required": [
           "reason",
-          "why"
+          "why",
+          "ports"
         ],
         "properties": {
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "For `ports`, the ports whose VLAN settings aren't as its steps say, in order; empty otherwise."
+          },
           "reason": {
             "$ref": "#/components/schemas/CheckReason"
+          },
+          "vlan": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For `management_vlan`, the Infrastructure network's VLAN its management is to be on; null\notherwise.",
+            "example": 99,
+            "minimum": 0
           },
           "why": {
             "type": "string",
@@ -2793,12 +2814,14 @@
       },
       "CheckReason": {
         "type": "string",
-        "description": "What failed a check of a switch or an access point, the first that did.",
+        "description": "What failed a check of a switch or an access point, the first that did: what SNMP answers first,\nthen its ports, then its management.",
         "enum": [
           "no_answer",
           "something_else",
           "public",
-          "writes"
+          "writes",
+          "ports",
+          "management_vlan"
         ]
       },
       "ClientMessage": {
@@ -4871,7 +4894,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Check",
-                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at\nits address with the router's community, read-only, while it no longer answers `public`, which\nconfirms its hand setup (#194). Null for the appliance and an inferred switch."
+                "description": "The appliance's latest check of a switch or an access point since the appliance started\n(`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at\nits address with the router's community, read-only, while it no longer answers `public` (#194),\nand whether every step it can read back is done: no port of it has VLAN settings other than its\nsteps say, and its management answers on the Infrastructure VLAN, not on the LAN untagged\n(#199). That confirms its hand setup. Null for the appliance and an inferred switch."
               },
               {
                 "type": "null"

@@ -157,6 +157,10 @@ pub struct Wiring {
     /// Each VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't
     /// carry it (#192), placed ([`Wiring::place_dropped`]).
     pub dropped: Vec<Dropped>,
+    /// The reported switches and access points the box hears answering on the LAN untagged now, by
+    /// id (#199): their management isn't on the Infrastructure network's VLAN. One heard on a VLAN,
+    /// or offline, isn't.
+    pub untagged: BTreeSet<InfrastructureId>,
 }
 
 /// A VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't carry

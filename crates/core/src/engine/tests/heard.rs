@@ -41,6 +41,14 @@ pub(super) fn set_up_by_hand(engine: &Engine, answers: &Answers, n: u8) {
     answers.set_up(n, &community, false);
 }
 
+/// `02:00:00:00:00:N` has its management moved onto the Infrastructure network's VLAN, as its last
+/// step says (#199): the box hears it answer there, at `192.0.2.N`.
+pub(super) async fn on_the_infrastructure_vlan(engine: &Engine, n: u8) {
+    let vlan = engine.store().state().unwrap().infrastructure_network.expect("the router picked it").vlan;
+    let at = Presence::online(format!("02:00:00:00:00:{n:02x}"), Some(format!("192.0.2.{n}")));
+    engine.observed(Observation::presence(at.on_vlan(Some(vlan)))).await.unwrap();
+}
+
 #[async_trait::async_trait]
 impl crate::snmp::Reader for Table {
     async fn read(&self, address: std::net::Ipv4Addr, community: &str) -> Option<crate::snmp::Reading> {
@@ -259,6 +267,7 @@ pub(super) async fn a_switch_whose_interface_table_leaves_out_the_address_it_ans
 
     let trust = infrastructure_patch(None, None, Some(true));
     engine.update_infrastructure(&found[0].id, &trust, None).await.unwrap();
+    on_the_infrastructure_vlan(&engine, 21).await;
     let checked = engine.check(&found[0].id).await.unwrap();
     assert_eq!(checked.status.check, Some(crate::resources::Check::Passed), "nothing else holds its address");
 }
