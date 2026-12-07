@@ -82,7 +82,8 @@ async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
 }
 
 #[tokio::test]
-async fn a_switch_heard_on_a_port_by_its_lldp_alone_is_on_the_map_at_no_address_and_needs_a_factory_reset() {
+async fn a_switch_heard_on_a_port_by_its_lldp_is_on_the_map_at_no_address_and_needs_a_factory_reset_once_heard_tagged()
+{
     let core = TestCore::signed_in().await;
     core.mock.report(heard(&[(GS1900, 2)]));
     core.mock.report(wrenway_hal::Observation::lldp(wrenway_hal::LldpNeighbours {
@@ -109,7 +110,8 @@ async fn a_switch_heard_on_a_port_by_its_lldp_alone_is_on_the_map_at_no_address_
     assert_eq!(item["spec"]["trusted"], true);
     assert_eq!(item["status"]["ip_address"], Value::Null);
     assert_eq!(item["status"]["online"], true);
-    assert_eq!(item["status"]["adoption"]["state"], "needs_factory_reset", "{item}");
+    // By its LLDP alone it may be at its factory settings, with no lease yet: nothing said.
+    assert_eq!(item["status"]["adoption"], Value::Null, "{item}");
     assert_eq!(item["status"]["adoptable"], false);
     let (_, links) = core.get("/api/v1/links").await;
     let ends: Vec<_> = links["items"].as_array().unwrap().iter().map(|l| l["status"]["ends"].clone()).collect();
@@ -122,4 +124,11 @@ async fn a_switch_heard_on_a_port_by_its_lldp_alone_is_on_the_map_at_no_address_
     let (status, refused) =
         core.post(&format!("/api/v1/infrastructure/{}/adopt", item["id"].as_str().unwrap()), json!({})).await;
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
+
+    // Tagged on a VLAN its port doesn't carry, as no switch at its factory settings sends: reset it.
+    core.mock.report(wrenway_hal::Observation::dropped_vlans(wrenway_hal::DroppedVlans {
+        dropped: vec![wrenway_hal::DroppedVlan { port: 2, vlan: 4000, hardware_address: GS1900.into() }],
+    }));
+    let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
+    until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
 }

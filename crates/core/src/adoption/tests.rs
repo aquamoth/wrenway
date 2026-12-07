@@ -44,7 +44,15 @@ fn surveyed(fresh: Result<(), String>, firmware: Option<&str>) -> Adoptions {
 
 fn shown(item: Infrastructure, state: &State, adoptions: &Adoptions) -> Infrastructure {
     let mut items = [item];
-    annotate(&mut items, state, adoptions);
+    annotate(&mut items, state, adoptions, &BTreeSet::new());
+    let [item] = items;
+    item
+}
+
+/// As [`shown`], with the box dropping tagged frames from the switch's hardware address.
+fn shown_tagged(item: Infrastructure, state: &State, adoptions: &Adoptions) -> Infrastructure {
+    let mut items = [item];
+    annotate(&mut items, state, adoptions, &BTreeSet::from(["02:00:00:00:00:21".to_string()]));
     let [item] = items;
     item
 }
@@ -156,7 +164,7 @@ fn one_not_fresh_needs_a_factory_reset_and_one_on_untested_firmware_says_so() {
 }
 
 #[test]
-fn a_switch_nothing_could_read_heard_at_no_address_or_silent_at_one_needs_a_factory_reset_whatever_its_model() {
+fn a_switch_nothing_could_read_heard_tagged_at_no_address_or_silent_at_one_needs_a_factory_reset_whatever_its_model() {
     let state = State::default();
     // Heard on a box port by its LLDP or its tagged frames alone (#207).
     let heard = |model: Option<&str>| {
@@ -167,19 +175,28 @@ fn a_switch_nothing_could_read_heard_at_no_address_or_silent_at_one_needs_a_fact
         item
     };
 
-    let unread = shown(heard(None), &state, &Adoptions::default()).status.adoption.unwrap();
-    let gs1900 = shown(heard(Some("GS1900-10HP")), &state, &Adoptions::default()).status.adoption.unwrap();
+    let unread = shown_tagged(heard(None), &state, &Adoptions::default()).status.adoption.unwrap();
+    let gs1900 = shown_tagged(heard(Some("GS1900-10HP")), &state, &Adoptions::default()).status.adoption.unwrap();
     let mut silent_at_one = heard(None);
     silent_at_one.status.ip_address = Some("192.0.2.21".into());
     let silent = Adoptions { silent: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
 
     assert_eq!(
         (unread.state, unread.why.as_deref()),
-        (AdoptionState::NeedsFactoryReset, Some("It has no address on the LAN."))
+        (
+            AdoptionState::NeedsFactoryReset,
+            Some("It has no address on the LAN, and sends on a VLAN its port doesn't carry.")
+        )
     );
-    assert!(!shown(heard(None), &state, &Adoptions::default()).status.adoptable);
+    assert!(!shown_tagged(heard(None), &state, &Adoptions::default()).status.adoptable);
+    // Heard by its LLDP alone, at no address: it may be at its factory settings, with no lease yet.
+    assert_eq!(shown(heard(None), &state, &Adoptions::default()).status.adoption, None, "LLDP alone");
     assert_eq!(gs1900.state, AdoptionState::NeedsFactoryReset, "its LLDP named a model the router adopts");
-    assert_eq!(shown(heard(Some("Example GS-8")), &state, &Adoptions::default()).status.adoption, None, "one it can't");
+    assert_eq!(
+        shown_tagged(heard(Some("Example GS-8")), &state, &Adoptions::default()).status.adoption,
+        None,
+        "one it can't"
+    );
     assert_eq!(
         shown(silent_at_one.clone(), &state, &silent).status.adoption.map(|a| a.state),
         Some(AdoptionState::NeedsFactoryReset)

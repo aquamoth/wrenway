@@ -575,7 +575,10 @@ impl Shown {
         let mut reachable = online.clone();
         reachable.extend(ports.map(Ports::heard_on_ports).unwrap_or_default());
         let mut items = derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some());
-        adoption::annotate(&mut items, state, adoptions);
+        let tagged: std::collections::BTreeSet<String> = ports
+            .map(|p| p.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        adoption::annotate(&mut items, state, adoptions, &tagged);
         Shown {
             devices: derive::devices(state, seen, online, &wiring, handed, now),
             infrastructure: items,

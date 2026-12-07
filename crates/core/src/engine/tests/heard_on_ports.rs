@@ -39,7 +39,7 @@ fn adoption(item: &Infrastructure) -> Option<AdoptionState> {
 }
 
 #[tokio::test]
-pub(super) async fn a_switch_heard_by_its_lldp_alone_is_on_its_port_at_no_address_trusted_and_to_be_factory_reset() {
+pub(super) async fn a_switch_heard_by_lldp_alone_is_on_its_port_at_no_address_trusted_and_reset_once_heard_tagged() {
     let (engine, mock, _) = hearing(vec![]).await;
     engine.observed(super::wiring::heard(&[(SWITCH, 2)])).await.unwrap();
 
@@ -52,11 +52,16 @@ pub(super) async fn a_switch_heard_by_its_lldp_alone_is_on_its_port_at_no_addres
     assert_eq!(switch.spec.trusted, Some(true), "reached by cable (ADR 0003)");
     assert_eq!(switch.status.ip_address, None);
     assert!(switch.status.online, "heard on its port");
-    assert_eq!(adoption(switch), Some(AdoptionState::NeedsFactoryReset));
+    // By its LLDP alone it may be one at its factory settings with no lease yet: nothing said.
+    assert_eq!(adoption(switch), None, "LLDP alone");
     let links: Vec<_> = engine.links().unwrap().into_iter().map(|l| l.id).collect();
     assert_eq!(links, ["appliance:2"], "the router's port 2 leads to it");
     assert_eq!(mock.networks().expect("the networks area").trunks, [2], "its port gets the trunk");
     assert_eq!(engine.devices().unwrap(), vec![], "no device besides");
+
+    // Tagged on a VLAN its port doesn't carry, as no switch at its factory settings sends: reset it.
+    engine.observed(tagged(2, 4000, SWITCH)).await.unwrap();
+    assert_eq!(adoption(&found_items(&engine)[0]), Some(AdoptionState::NeedsFactoryReset));
 }
 
 #[tokio::test]

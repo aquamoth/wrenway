@@ -239,14 +239,20 @@ pub struct Adoptions {
 /// Each trusted switch reached by cable whose model the appliance can adopt, with its adoption as
 /// clients see it (`status.adoption`, and `status.adoptable` while it is offered), from what the
 /// state keeps (`adopted`) and what the engine read and did (`adoptions`).
-pub fn annotate(items: &mut [Infrastructure], state: &State, adoptions: &Adoptions) {
+pub fn annotate(items: &mut [Infrastructure], state: &State, adoptions: &Adoptions, tagged: &BTreeSet<String>) {
     for item in items.iter_mut() {
-        item.status.adoption = adoption_of(item, state, adoptions).map(Box::new);
+        item.status.adoption = adoption_of(item, state, adoptions, tagged).map(Box::new);
         item.status.adoptable = item.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::Offered);
     }
 }
 
-fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> Option<Adoption> {
+/// `tagged`: the hardware addresses the box drops tagged frames from now (#192), lowercase.
+fn adoption_of(
+    item: &Infrastructure,
+    state: &State,
+    adoptions: &Adoptions,
+    tagged: &BTreeSet<String>,
+) -> Option<Adoption> {
     if item.spec.kind != InfrastructureKind::Switch
         || item.spec.trusted != Some(true)
         || item.spec.black_hole == Some(true)
@@ -286,9 +292,15 @@ fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> O
                 AdoptionState::NeedsFactoryReset,
                 Some("It is set up already: it answers the router's SNMP community.".into()),
             )),
-            (None, None) if item.status.ip_address.is_none() => {
-                Some(shown(AdoptionState::NeedsFactoryReset, Some("It has no address on the LAN.".into())))
-            }
+            // At no address, only once it sends tagged on a VLAN its port doesn't carry, which a
+            // switch at its factory settings never does: one heard by its LLDP alone may be one at its
+            // factory settings that has no lease yet.
+            (None, None) if item.status.ip_address.is_none() => tagged.contains(&hardware_address).then(|| {
+                shown(
+                    AdoptionState::NeedsFactoryReset,
+                    Some("It has no address on the LAN, and sends on a VLAN its port doesn't carry.".into()),
+                )
+            }),
             (None, None)
                 if adoptions.silent.contains(&item.id) && item.status.online && item.status.ip_address.is_some() =>
             {
