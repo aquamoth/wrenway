@@ -6,7 +6,8 @@ use super::*;
 
 const TABLET: &str = "02:00:00:00:00:01";
 
-/// A lease of `address` for the tablet.
+/// A lease of `address` for the tablet, as the HAL reports one the DHCP server holds: told again,
+/// not granted just now.
 pub(super) fn tablet_at(address: &str) -> Observation {
     Observation::lease(Lease {
         hardware_address: TABLET.into(),
@@ -14,6 +15,14 @@ pub(super) fn tablet_at(address: &str) -> Observation {
         hostname: Some("tablet".into()),
         granted: None,
     })
+}
+
+/// A lease of `address` for the tablet, which the DHCP server granted at `at` (a new one, or a
+/// renewal).
+pub(super) fn tablet_granted(address: &str, at: &str) -> Observation {
+    let mut observation = tablet_at(address);
+    observation.lease.as_mut().unwrap().granted = Some(Time(utc(at)));
+    observation
 }
 
 /// The address numbered `host` in the subnet the appliance has at `address` (its own, `.1`).
@@ -150,7 +159,7 @@ pub(super) async fn a_move_and_a_group_given_another_subnet_are_the_why_of_a_dev
 
 #[tokio::test]
 pub(super) async fn a_device_that_did_not_follow_is_a_warning_past_its_leases_end_or_when_it_renews_its_old_address() {
-    let (engine, mock, _, (lan, home)) = tablet_on_the_lan().await;
+    let (engine, mock, tablet, (lan, home)) = tablet_on_the_lan().await;
     engine.activate(root_on_the_web()).await.unwrap();
 
     let (_, log) = logged(clock_at(&engine, &mock, "2030-01-07T12:02:30Z")).await;
@@ -166,7 +175,8 @@ pub(super) async fn a_device_that_did_not_follow_is_a_warning_past_its_leases_en
     let (_, log) = logged(clock_at(&engine, &mock, "2030-01-07T12:03:00Z")).await;
     assert!(!log.contains("didn't follow"), "warned once:\n{log}");
 
-    let (renewed, log) = logged(engine.observed(tablet_at(&host(&lan, 23)))).await;
+    // The DHCP server granted it a renewal of its old address after the hand-over.
+    let (renewed, log) = logged(engine.observed(tablet_granted(&host(&lan, 23), "2030-01-07T12:03:00Z"))).await;
     renewed.unwrap();
     line(
         &log,
@@ -178,4 +188,123 @@ pub(super) async fn a_device_that_did_not_follow_is_a_warning_past_its_leases_en
             subnet(&home)
         ),
     );
+    let moving = engine.device(&tablet).unwrap().status.moving.unwrap();
+    assert_eq!(moving.by.0.timestamp(), utc("2030-01-07T12:05:30Z"), "a full lease from its renewal");
+    assert!(!moving.overdue);
+}
+
+// ---- #200: no false warning from a lease that began long before the hand-over, nor from one told again ----
+
+#[tokio::test]
+pub(super) async fn a_lease_begun_long_before_activate_and_told_again_at_the_hand_over_is_no_warning_until_a_lease_after_it()
+ {
+    let (engine, mock, tablet, (lan, home)) = tablet_on_the_lan().await;
+    // Its lease came at 12:00; the device renewed it since, which dnsmasq tells nobody.
+    clock_at(&engine, &mock, "2030-01-07T15:00:00Z").await;
+
+    let (activated, log) = logged(engine.activate(root_on_the_web())).await;
+    activated.unwrap();
+    assert!(!log.contains("didn't follow"), "{log}");
+    // The hand-over restarts dnsmasq and has it read its hosts again: each time it tells every lease
+    // again. A renewal it granted just before the hand-over is heard just after it.
+    let (_, log) = logged(async {
+        for _ in 0..3 {
+            engine.observed(tablet_at(&host(&lan, 23))).await.unwrap();
+        }
+        engine.observed(tablet_granted(&host(&lan, 23), "2030-01-07T14:59:59Z")).await.unwrap();
+    })
+    .await;
+
+    assert!(!log.contains("didn't follow"), "{log}");
+    let moving = engine.device(&tablet).unwrap().status.moving.unwrap();
+    assert_eq!(moving.by.0.timestamp(), utc("2030-01-07T15:02:30Z"), "a full LAN lease after the hand-over");
+    assert!(!moving.overdue, "it is not \"Still on its old address\"");
+    assert_eq!(mock.alarm().and_then(|a| a.wake_at), Some(Time(utc("2030-01-07T15:02:30Z"))));
+    let (_, log) = logged(clock_at(&engine, &mock, "2030-01-07T15:02:29Z")).await;
+    assert!(!log.contains("didn't follow"), "{log}");
+
+    let (_, log) = logged(clock_at(&engine, &mock, "2030-01-07T15:02:30Z")).await;
+    line(
+        &log,
+        "WARN",
+        &format!(
+            "device \"tablet\" ({TABLET}) still holds {} past the end of its lease, so it didn't follow to {}",
+            host(&lan, 23),
+            subnet(&home)
+        ),
+    );
+    assert_eq!(log.matches("didn't follow").count(), 1, "once:\n{log}");
+    assert!(engine.device(&tablet).unwrap().status.moving.unwrap().overdue);
+
+    // Told again, its lease used up no why: its new address still says it.
+    let (_, log) = logged(engine.observed(tablet_granted(&host(&home, 17), "2030-01-07T15:03:00Z"))).await;
+    assert!(line(&log, "INFO", "has a new address").ends_with(": Activate"), "{log}");
+}
+
+#[tokio::test]
+pub(super) async fn a_move_long_after_a_devices_group_lease_began_and_its_lease_told_again_is_no_warning() {
+    let (engine, mock, tablet, (_, home)) = tablet_on_the_lan().await;
+    engine.activate(root_on_the_web()).await.unwrap();
+    engine.observed(tablet_granted(&host(&home, 17), "2030-01-07T12:00:00Z")).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-07T18:00:00Z").await;
+
+    let (_, log) = logged(async {
+        engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web(), None).await.unwrap();
+        // dnsmasq reads its hosts again, and tells every lease again.
+        engine.observed(tablet_at(&host(&home, 17))).await.unwrap();
+    })
+    .await;
+
+    assert!(!log.contains("didn't follow"), "{log}");
+    let moving = engine.device(&tablet).unwrap().status.moving.unwrap();
+    assert_eq!(moving.by.0.timestamp(), utc("2030-01-07T18:04:30Z"), "a full group lease after the move");
+    assert!(!moving.overdue);
+}
+
+#[tokio::test]
+pub(super) async fn after_a_restart_of_the_core_a_device_on_its_old_subnet_has_a_full_lease_from_the_first_hand_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let (lan, home) = {
+        let engine = Engine::new(SqliteStore::open(&path).unwrap());
+        let mock = MockHal::new();
+        engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
+        clock_at(&engine, &mock, "2030-01-07T12:00:00Z").await;
+        let addresses = appliance_addresses(&mock);
+        engine.observed(tablet_at(&host(&addresses.0, 23))).await.unwrap();
+        let tablet = engine.devices().unwrap()[0].id.clone();
+        engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
+        engine.activate(root_on_the_web()).await.unwrap();
+        addresses
+    };
+
+    let engine = Engine::new(SqliteStore::open(&path).unwrap());
+    let mock = MockHal::new();
+    mock.set_time(utc("2030-01-07T15:00:00Z"));
+    let (connected, log) = logged(engine.connected(mock.clone(), BOX.to_vec())).await;
+    connected.unwrap();
+    let cant_tell = line(&log, "INFO", "the core can't tell when these devices were handed over");
+    assert!(
+        cant_tell.contains(&format!(
+            "device \"tablet\" ({TABLET}) at {}, served from {}",
+            host(&lan, 23),
+            subnet(&home)
+        )),
+        "{cant_tell}"
+    );
+    // The HAL tells the leases it holds, and who is online.
+    let (_, log) = logged(async {
+        engine.observed(tablet_at(&host(&lan, 23))).await.unwrap();
+        engine.observed(presence(TABLET, true)).await.unwrap();
+    })
+    .await;
+
+    assert!(!log.contains("didn't follow"), "{log}");
+    let tablet = engine.devices().unwrap()[0].id.clone();
+    let moving = engine.device(&tablet).unwrap().status.moving.unwrap();
+    assert_eq!(moving.by.0.timestamp(), utc("2030-01-07T15:02:30Z"), "a full lease from the first hand-over");
+    assert!(!moving.overdue);
+    let (_, log) = logged(clock_at(&engine, &mock, "2030-01-07T15:02:30Z")).await;
+    line(&log, "WARN", "still holds");
 }

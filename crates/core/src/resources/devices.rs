@@ -72,8 +72,11 @@ pub struct Moving {
     /// device has its new address.
     #[schema(example = "192.168.42.1")]
     pub router_address: String,
-    /// When the lease it holds ends at the latest, with half a minute for asking again: it has its new
-    /// address by then, whatever its DHCP client does with the refusal to renew the old one.
+    /// A full lease of the subnet its address is from, with half a minute for asking again, after it
+    /// was handed over to the subnet it is served from, or after a renewal of its old address granted
+    /// since, whichever is later: the lease it holds ends by then at the latest, however long it has
+    /// held it, so it has its new address by then, whatever its DHCP client does with the refusal to
+    /// renew the old one.
     pub by: Moment,
     /// Whether `by` has passed and it still holds its old address: it didn't follow, and the appliance
     /// logs a warning. Its group's rules still apply to it, but its old address no longer answers.

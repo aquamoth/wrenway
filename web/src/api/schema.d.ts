@@ -2276,8 +2276,11 @@ export interface components {
         /** @description A device on its way to the subnet it is served from: what it waits for, and by when (#197). */
         Moving: {
             /**
-             * @description When the lease it holds ends at the latest, with half a minute for asking again: it has its new
-             *     address by then, whatever its DHCP client does with the refusal to renew the old one.
+             * @description A full lease of the subnet its address is from, with half a minute for asking again, after it
+             *     was handed over to the subnet it is served from, or after a renewal of its old address granted
+             *     since, whichever is later: the lease it holds ends by then at the latest, however long it has
+             *     held it, so it has its new address by then, whatever its DHCP client does with the refusal to
+             *     renew the old one.
              */
             by: components["schemas"]["Moment"];
             /**

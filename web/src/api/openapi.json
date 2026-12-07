@@ -5296,7 +5296,7 @@
         "properties": {
           "by": {
             "$ref": "#/components/schemas/Moment",
-            "description": "When the lease it holds ends at the latest, with half a minute for asking again: it has its new\naddress by then, whatever its DHCP client does with the refusal to renew the old one."
+            "description": "A full lease of the subnet its address is from, with half a minute for asking again, after it\nwas handed over to the subnet it is served from, or after a renewal of its old address granted\nsince, whichever is later: the lease it holds ends by then at the latest, however long it has\nheld it, so it has its new address by then, whatever its DHCP client does with the refusal to\nrenew the old one."
           },
           "overdue": {
             "type": "boolean",

@@ -2,7 +2,7 @@
 //! journal) holds it, and History holds every change people made (#186). These lines say what;
 //! journald stamps when, since the core's log lines carry no time of their own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Zoned;
 
@@ -218,6 +218,49 @@ pub(super) fn served(
     whys
 }
 
+/// Every device in `now` served from another subnet than in `before`, the last hand-over, or new
+/// since: each is handed over to where it is served from now (#200).
+pub(super) fn moved(before: &BTreeMap<DeviceId, Placed>, now: &BTreeMap<DeviceId, Placed>) -> BTreeSet<DeviceId> {
+    now.iter()
+        .filter(|(id, is)| before.get(*id).is_none_or(|was| was.served != is.served))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// A device that holds an address from another of the appliance's subnets than the one it is served
+/// from, as the log names it: `device "tablet" (02:00:00:00:00:01) at 192.168.7.23, served from
+/// 192.168.42.0/24` (#200).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Holding(String);
+
+/// Each device `state` knows of `seen` that holds an address from another of the appliance's
+/// subnets than the one it is served from.
+pub(super) fn holding(state: &State, seen: &[SeenDevice]) -> BTreeMap<DeviceId, Holding> {
+    derive::known_devices(state, seen)
+        .iter()
+        .filter_map(|seen| {
+            let to = derive::holds_old(state, seen)?;
+            let address = seen.ip_address.as_deref().unwrap_or_default();
+            Some((seen.id.clone(), Holding(format!("{} at {address}, served from {to}", device(state, seen)))))
+        })
+        .collect()
+}
+
+/// Logs that the core can't tell when the devices `holding` were handed over to the subnet each is
+/// served from: it started since (or the HAL connected again while one was moved), so it gives each
+/// a full lease from now, and warns late if one doesn't follow, never falsely (#200).
+pub(super) fn cant_tell(holding: &[&Holding]) {
+    if holding.is_empty() {
+        return;
+    }
+    let devices = holding.iter().map(|h| h.0.as_str()).collect::<Vec<_>>().join("; ");
+    tracing::info!(
+        "the core can't tell when these devices were handed over to the subnet each is served from, since it \
+         started (or the HAL connected again) after that: {devices}. Each has a full lease from now to take its \
+         new address, so a warning that one didn't follow may come late, never falsely"
+    );
+}
+
 /// The access group in where a device is served from: `access group "Home"` of `access group
 /// "Home"'s subnet 192.168.42.0/24`.
 fn group(words: &str) -> &str {
@@ -238,8 +281,9 @@ pub(super) fn new_address(state: &State, seen: &SeenDevice, old: &str, why: Opti
 }
 
 /// Logs a warning for `seen`, which renewed an address from one of the appliance's subnets other
-/// than the one it is served from (`to`): the DHCP server should have refused it, so that it asks
-/// again.
+/// than the one it is served from (`to`), after it was handed over there: the DHCP server should
+/// have refused it, so that it asks again. A lease the server only told again (as it starts or
+/// reloads, which a hand-over does) is no renewal, nor is one it granted before the hand-over (#200).
 pub(super) fn renewed_old(state: &State, seen: &SeenDevice, to: &LanSubnet) {
     let address = seen.ip_address.as_deref().unwrap_or_default();
     tracing::warn!(
