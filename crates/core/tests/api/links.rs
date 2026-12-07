@@ -323,6 +323,8 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
 
 const ATTIC_AP: &str = "02:00:00:00:00:23";
 const PHONE: &str = "02:00:00:00:00:05";
+const LANDING_EXTENDER: &str = "02:00:00:00:00:24";
+const LANDING_SWITCH: &str = "02:00:00:00:00:25";
 
 #[tokio::test]
 async fn a_device_on_an_access_points_wifi_has_the_signal_the_access_point_lists_while_it_is_online() {
@@ -388,49 +390,66 @@ async fn nobody_sets_or_confirms_a_link() {
 // ---- trust goes outward, one hop at a time (#175) ----
 
 #[tokio::test]
-async fn an_access_point_behind_a_switch_nobody_trusted_is_placed_behind_it_and_trusted_only_after_it() {
-    // The hall switch on the box's port 4 by its port 4, the attic access point on its port 2, each
-    // naming the other over LLDP; nobody trusted either. The router reads both all the same, to place
-    // them.
+async fn an_extender_on_an_access_points_wifi_and_a_switch_behind_it_wait_for_the_owners_trust_outward() {
+    // The attic access point on the box's port 4 by its port 1, cabled, listing the landing extender
+    // among its Wi-Fi clients; the landing switch on the extender's cable, which the extender learned
+    // there. The router reads all three, to place them.
     let mut core = TestCore::signed_in().await;
-    let hall_ports = [
-        switch_port(None, &[], None),
-        switch_port(Some(1000), &[ATTIC_AP], Some((ATTIC_AP, 1, "attic-ap"))),
-        switch_port(None, &[], None),
-        switch_port(Some(1000), &[THE_APPLIANCE], None),
-    ];
-    core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-4"), &hall_ports).await;
-    core.answering("127.0.5.3", Kind::AccessPoint, ATTIC_AP, "attic-ap", "Example AP-2").await;
+    let radio = Port {
+        wifi: true,
+        stations: vec![(bytes(LANDING_EXTENDER), -67)],
+        ..switch_port(None, &[LANDING_EXTENDER, LANDING_SWITCH], None)
+    };
+    let attic_ports = [switch_port(Some(1000), &[THE_APPLIANCE], None), radio];
+    core.answering_wired("127.0.5.3", Kind::AccessPoint, ATTIC_AP, ("attic-ap", "Example AP-2"), &attic_ports).await;
+    let extender_radio = Port { wifi: true, ..switch_port(None, &[THE_APPLIANCE, ATTIC_AP], None) };
+    let extender_ports = [switch_port(Some(1000), &[LANDING_SWITCH], None), extender_radio];
+    let extender = ("landing-extender", "Example AP-2");
+    core.answering_wired("127.0.5.4", Kind::AccessPoint, LANDING_EXTENDER, extender, &extender_ports).await;
+    core.answering("127.0.5.5", Kind::Switch, LANDING_SWITCH, "landing-switch", "Example GS-4").await;
     core.heard_answering().await;
-    core.mock.report(heard(&[(HALL_SWITCH, 4), (ATTIC_AP, 4)]));
+    core.mock.report(heard(&[(ATTIC_AP, 4), (LANDING_EXTENDER, 4), (LANDING_SWITCH, 4)]));
     let (_, list) = core.get("/api/v1/infrastructure").await;
     let id = |name: &str| {
         let item = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == name).unwrap();
         item["id"].as_str().unwrap().to_string()
     };
-    let (hall, attic) = (id("hall-switch"), id("attic-ap"));
+    let (attic, landing, switch) = (id("attic-ap"), id("landing-extender"), id("landing-switch"));
+    let path = |id: &str| format!("/api/v1/infrastructure/{id}");
 
-    let links = core.get_until("/api/v1/links", |links| links["items"].as_array().unwrap().len() == 2).await;
-    let ends: Vec<&Value> = links["items"].as_array().unwrap().iter().map(|l| &l["status"]["ends"]).collect();
+    // Reached over Wi-Fi, the extender and the switch behind it wait for the owner's trust (#203).
+    for id in [&landing, &switch] {
+        let item = core.get_until(&path(id), |item| item["status"]["over_wifi"] == true).await;
+        assert_eq!((&item["spec"]["trusted"], &item["status"]["hand_setup"]), (&json!(false), &Value::Null), "{id}");
+    }
+    let links = core.get("/api/v1/links").await.1;
+    let up = |id: &str| {
+        links["items"].as_array().unwrap().iter().find(|l| l["status"]["ends"][1]["item"] == id).unwrap().clone()
+    };
     assert_eq!(
-        ends,
-        [
-            &json!([{ "item": "appliance", "port": 4 }, { "item": hall, "port": 4 }]),
-            &json!([{ "item": hall, "port": 2 }, { "item": attic, "port": 1 }]),
-        ],
-        "behind the switch, not off the router"
+        (&up(&landing)["status"]["source"], &up(&landing)["status"]["ends"][0]["item"]),
+        (&json!("wifi_client"), &json!(attic))
     );
+    assert_eq!(up(&switch)["status"]["ends"][0]["item"], json!(landing), "behind the extender, not off the router");
+    // The attic access point, reached by cable, is trusted from the moment it is found.
+    let item = core.get(&path(&attic)).await.1;
+    assert_eq!((&item["spec"]["trusted"], &item["status"]["over_wifi"]), (&json!(true), &json!(false)));
 
-    let (status, refusal) =
-        core.patch(&format!("/api/v1/infrastructure/{attic}"), json!({ "spec": { "trusted": true } })).await;
+    let (status, refusal) = core.patch(&path(&switch), json!({ "spec": { "trusted": true } })).await;
     assert_eq!((status, refusal["code"].as_str()), (422, Some("behind_untrusted")));
     assert_eq!(
         refusal["message"],
-        "\"attic-ap\" is behind \"hall-switch\", which isn't trusted yet: trust \"hall-switch\" first."
+        "\"landing-switch\" is behind \"landing-extender\", which isn't trusted yet: trust \"landing-extender\" first."
     );
 
-    reported(&core, "hall-switch").await;
-    reported(&core, "attic-ap").await;
+    reported(&core, "landing-extender").await;
+    reported(&core, "landing-switch").await;
+    let (status, untrusted) = core.patch(&path(&landing), json!({ "spec": { "trusted": false } })).await;
+    assert_eq!(
+        (status, &untrusted["spec"]["trusted"]),
+        (200, &json!(false)),
+        "the owner's trust is the owner's to take back"
+    );
 }
 
 // ---- a device that turns up or moves behind a switch is placed within seconds (#182) ----

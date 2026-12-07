@@ -565,6 +565,8 @@ mod tests {
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            // Reached over Wi-Fi, so trusted only as the owner says (#203).
+            over_wifi: true,
             generation: 0,
         }
     }

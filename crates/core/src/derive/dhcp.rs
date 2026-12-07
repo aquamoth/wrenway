@@ -261,6 +261,8 @@ mod tests {
             last_seen: at,
             radius_asked: None,
             connected_unasked: None,
+            // Reached over Wi-Fi, so trusted only as the owner says (#203).
+            over_wifi: true,
             generation: 0,
         }
     }

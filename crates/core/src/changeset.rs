@@ -274,6 +274,10 @@ impl Operation {
                 if spec == current && !named {
                     return Ok(None);
                 }
+                // One reached by cable is trusted, whatever is stored (#203): the Black hole keeps it off.
+                if !spec.trusted && !seen.over_wifi {
+                    return Err(trusted_by_cable(&current));
+                }
                 // Trust goes outward, one hop at a time (#175): not behind one nobody trusted yet.
                 if spec.trusted && !current.trusted {
                     let readings = context.readings.cloned().unwrap_or_default();
@@ -600,6 +604,18 @@ pub(crate) fn not_trusted(spec: &crate::state::InfrastructureSpec) -> Refusal {
     Refusal::invalid(
         "not_trusted",
         format!("\"{}\" isn't trusted yet: trust it first, then check its settings.", spec.name),
+    )
+}
+
+/// Why trust isn't taken from a switch or an access point reached by cable (#203): it is trusted from
+/// the moment it is found, and the Black hole is how the owner keeps one off the network.
+pub(crate) fn trusted_by_cable(spec: &crate::state::InfrastructureSpec) -> Refusal {
+    Refusal::invalid(
+        "trusted_by_cable",
+        format!(
+            "\"{}\" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole.",
+            spec.name
+        ),
     )
 }
 

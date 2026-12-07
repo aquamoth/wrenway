@@ -133,6 +133,29 @@ impl Engine {
         Ok(())
     }
 
+    /// Keeps, for each switch and access point whose way up the wiring has pass over an access point's
+    /// Wi-Fi now, that it is reached over Wi-Fi (#203): it is an extender, or behind one, so it is
+    /// trusted only once the owner trusts it ([`derive::infrastructure_spec`]). Kept for good, so
+    /// trust doesn't come and go with a reading: one recabled later still waits for the owner.
+    pub(super) fn note_over_wifi(&self) -> Result<(), Error> {
+        let (state, devices, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        if infrastructure.iter().all(|seen| seen.over_wifi) {
+            return Ok(());
+        }
+        let wiring = self.wiring_in(&state, &devices, &infrastructure);
+        let reached: Vec<&SeenInfrastructure> =
+            infrastructure.iter().filter(|seen| !seen.over_wifi && wiring.reached_over_wifi(&seen.id)).collect();
+        let mut store = self.store();
+        for seen in reached {
+            tracing::info!("item {} is reached over Wi-Fi: it waits for the owner's trust", seen.id);
+            store.record_over_wifi(&seen.id)?;
+        }
+        Ok(())
+    }
+
     /// Has the switches and access points read again at once, when they may have changed.
     pub(super) fn read_soon(&self) {
         self.read_soon.notify_one();

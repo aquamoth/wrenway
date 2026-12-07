@@ -227,7 +227,8 @@ pub(super) async fn at_a_first_boot_the_hal_has_heard_nobody_and_the_first_netwo
     assert!(engine.links().unwrap().is_empty());
 }
 
-/// Reads the hall switch, `02:00:00:00:00:15` at `192.0.2.21`, and counts each reading of its wiring.
+/// Reads the hall switch, `02:00:00:00:00:15` at `192.0.2.21`, and counts each reading of its wiring:
+/// each ends with `public`, which it never answers, after the router's own community for one trusted.
 struct HallSwitch(Arc<std::sync::atomic::AtomicUsize>);
 
 #[async_trait::async_trait]
@@ -237,12 +238,10 @@ impl crate::snmp::Reader for HallSwitch {
         (address == at).then_some(reading)
     }
 
-    async fn read_wiring(
-        &self,
-        _address: std::net::Ipv4Addr,
-        _community: &str,
-    ) -> Option<crate::readings::ItemReading> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    async fn read_wiring(&self, _address: std::net::Ipv4Addr, community: &str) -> Option<crate::readings::ItemReading> {
+        if community == wrenway_snmp::PUBLIC {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         None
     }
 }

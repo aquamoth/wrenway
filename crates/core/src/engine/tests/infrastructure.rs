@@ -27,13 +27,89 @@ pub(super) fn infrastructure_patch(
     InfrastructureSpecPatch { name: name.map(Into::into), black_hole, trusted }
 }
 
+/// The reachability area before Activate with these addresses in the Infrastructure network, and
+/// nobody in the setup group.
+pub(super) fn in_infrastructure_before_activate(items: &[&str]) -> Reachability {
+    let mut area = in_setup(&[]);
+    area.groups[3].devices = items.iter().map(|d| d.to_string()).collect();
+    area
+}
+
+/// The built-in groups that route (see [`routed`]), with these addresses in the Infrastructure
+/// network.
+pub(super) fn routed_with_infrastructure(items: &[&str]) -> Vec<AccessGroup> {
+    let mut groups = routed(&[], &[], &[]);
+    groups[3].devices = items.iter().map(|d| d.to_string()).collect();
+    groups
+}
+
 #[tokio::test]
-pub(super) async fn a_switch_heard_is_not_trusted_yet_and_in_the_setup_group_at_the_hal_until_activate_then_untrusted()
-{
+pub(super) async fn a_switch_heard_is_trusted_by_cable_with_its_steps_and_in_the_infrastructure_network_before_activate_and_after()
+ {
     let (engine, mock, switch) = with_a_switch().await;
+
+    assert_eq!((switch.spec.black_hole, switch.spec.trusted), (Some(false), Some(true)), "trusted at once (#203)");
+    assert!(!switch.status.over_wifi);
+    assert!(switch.status.hand_setup.is_some(), "its steps at once");
+    assert_eq!(mock.reachability(), Some(in_infrastructure_before_activate(&["02:00:00:00:00:15"])));
+    assert_eq!(mock.rate_limits(), Some(throttled(&[])), "never throttled");
+    let checked = engine.check(&switch.id).await.unwrap();
+    assert_eq!(checked.status.check, Some(crate::resources::Check::Passed), "checked with no Trust first");
+    let served = mock.dhcp().unwrap();
+    let served =
+        served.groups.iter().find(|g| g.id == GroupId::infrastructure().0).expect("the Infrastructure network");
+    assert_eq!(
+        served.devices,
+        ["02:00:00:00:00:15"],
+        "served from its subnet from the moment it is found, so it changes no address at Trust (#201)"
+    );
+
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+
+    let area = activated_area(routed_with_infrastructure(&["02:00:00:00:00:15"]), &[]);
+    assert_eq!(mock.reachability(), Some(area));
+    assert_eq!(mock.rate_limits(), Some(throttled(&[])));
+}
+
+#[tokio::test]
+pub(super) async fn a_stored_trusted_false_counts_for_nothing_by_cable_and_trust_isnt_taken_from_one() {
+    let (engine, mock, switch) = with_a_switch().await;
+    // An intent stored before #203, when the owner renamed it and nobody trusted it.
+    let mut state = engine.store().state().unwrap();
+    let intent = state::InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false };
+    state.infrastructure.insert(switch.id.clone(), intent);
+    engine.store().save_state(&state).unwrap();
+
+    let item = engine.infrastructure_item(&switch.id).unwrap();
+    assert_eq!((item.spec.name.as_str(), item.spec.trusted), ("Hall switch", Some(true)));
+    mock.clear_calls();
+
+    let untrust = infrastructure_patch(None, None, Some(false));
+    let Err(Error::Refused(refusal)) = engine.update_infrastructure(&switch.id, &untrust, None).await else {
+        panic!("refused")
+    };
+    assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "trusted_by_cable"));
+    assert_eq!(
+        refusal.message(),
+        "\"Hall switch\" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole."
+    );
+    let trust = infrastructure_patch(None, None, Some(true));
+    assert_eq!(engine.update_infrastructure(&switch.id, &trust, None).await.unwrap(), item, "trusted already");
+    assert_eq!(mock.calls(), vec![], "nothing changed");
+}
+
+#[tokio::test]
+pub(super) async fn one_reached_over_wifi_is_not_trusted_yet_and_in_the_setup_group_at_the_hal_until_activate_then_untrusted()
+ {
+    let (engine, mock, switch) = with_a_switch().await;
+    engine.reached_over_wifi(&switch.id).await;
+    let switch = engine.infrastructure_item(&switch.id).unwrap();
 
     assert_eq!(switch.spec.black_hole, Some(false));
     assert_eq!(switch.spec.trusted, Some(false));
+    assert!(switch.status.over_wifi);
+    assert_eq!(switch.status.hand_setup, None, "no steps before it is trusted (#191)");
     assert_eq!(switch.status.check, Some(crate::resources::Check::Unchecked));
     assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:15"])));
     assert_eq!(mock.rate_limits(), Some(throttled(&[])));
@@ -53,13 +129,20 @@ pub(super) async fn a_switch_is_reachable_while_the_hal_sees_its_hardware_addres
     let mut live = engine.subscribe();
 
     engine.observed(presence("02:00:00:00:00:15", true)).await.unwrap();
-    let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("the switch was announced") };
+    let first = live.try_recv();
+    let Ok(Changed::Infrastructure(item)) = first else { panic!("the switch was announced: {first:?}") };
     assert!(item.status.online);
     assert_eq!(found_items(&engine), [item]);
+    // Trusted by cable, it answers on the LAN untagged until its last step moves it (#199, #203).
+    let Ok(Changed::Anomalies(anomalies)) = live.try_recv() else { panic!("its management is untagged") };
+    assert_eq!(anomalies.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["management_vlan:1"]);
 
     engine.observed(presence("02:00:00:00:00:15", false)).await.unwrap();
-    let Ok(Changed::Infrastructure(item)) = live.try_recv() else { panic!("the switch was announced") };
+    let first = live.try_recv();
+    let Ok(Changed::Infrastructure(item)) = first else { panic!("the switch was announced: {first:?}") };
     assert!(!item.status.online);
+    let Ok(Changed::Anomalies(anomalies)) = live.try_recv() else { panic!("offline, it answers nowhere") };
+    assert_eq!(anomalies, vec![]);
     assert!(live.try_recv().is_err(), "and nothing else");
     assert_eq!(mock.calls(), vec![], "nothing the HAL is handed depends on it");
 }
@@ -85,6 +168,8 @@ pub(super) async fn when_the_hal_goes_away_a_switch_is_unreachable_until_a_hal_s
 #[tokio::test]
 pub(super) async fn trust_needs_no_check_and_makes_it_reported_and_only_then_is_it_checked() {
     let (engine, _mock, switch) = with_a_switch().await;
+    // Reached over Wi-Fi, so it waits for the owner's trust (#203).
+    engine.reached_over_wifi(&switch.id).await;
 
     let Err(Error::Refused(refusal)) = engine.check(&switch.id).await else { panic!("refused") };
     assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "not_trusted"));
@@ -166,7 +251,11 @@ pub(super) async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_which_
 
     let out = infrastructure_patch(None, Some(false), None);
     engine.update_infrastructure(&switch.id, &out, root()).await.unwrap();
-    assert_eq!(mock.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:15"]));
+    assert_eq!(
+        mock.reachability().unwrap().groups,
+        routed_with_infrastructure(&["02:00:00:00:00:15"]),
+        "trusted by cable"
+    );
     assert_eq!(engine.infrastructure_item(&switch.id).unwrap().spec.name, "Hall switch");
 }
 
@@ -176,6 +265,8 @@ pub(super) async fn after_activate_a_change_to_a_switch_is_a_revision_and_a_roll
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.activate(root()).await.unwrap();
 
+    // Reached over Wi-Fi, so it waits for the owner's trust (#203).
+    engine.reached_over_wifi(&switch.id).await;
     let both = infrastructure_patch(Some("Hall switch"), None, Some(true));
     engine.update_infrastructure(&switch.id, &both, root()).await.unwrap();
 
@@ -207,8 +298,8 @@ pub(super) async fn an_access_point_that_asked_for_an_address_is_no_device_once_
         heard.push(changed);
     }
     assert!(heard.contains(&Changed::Devices(vec![])), "clients drop it from the devices");
-    // At the HAL it is placed once, as infrastructure: in the setup group, until Activate.
-    assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:16"])));
+    // At the HAL it is placed once, as infrastructure: trusted by cable, in the Infrastructure network (#203).
+    assert_eq!(mock.reachability(), Some(in_infrastructure_before_activate(&["02:00:00:00:00:16"])));
     // Its next lease is no device's either: it is where the access point is now.
     let mut live = engine.subscribe();
     engine.observed(lease("02:00:00:00:00:16", "attic-ap")).await.unwrap();
@@ -220,8 +311,9 @@ pub(super) async fn an_access_point_that_asked_for_an_address_is_no_device_once_
 // ---- trust goes outward, one hop at a time (#175) ----
 
 /// An engine that heard the hall switch (`02:00:00:00:00:15`) and the attic access point
-/// (`02:00:00:00:00:16`) on the box's port 3, nobody trusting either, the access point on the
-/// switch's port 2 as the switch's reading tells, and both as clients see them.
+/// (`02:00:00:00:00:16`) on the box's port 3, nobody trusting either (both once reached over Wi-Fi,
+/// so trust is the owner's, #203), the access point on the switch's port 2 as the switch's reading
+/// tells, and both as clients first saw them.
 async fn an_access_point_behind_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infrastructure, Infrastructure) {
     use crate::readings::{ItemReading, Learned, ReadPort};
     let (engine, mock, _) =
@@ -243,6 +335,9 @@ async fn an_access_point_behind_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infras
     };
     engine.readings().items.insert(switch.id.clone(), reading);
     engine.observed(super::wiring::heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:16", 3)])).await.unwrap();
+    // Both once reached over Wi-Fi, so trust is the owner's (#203).
+    engine.reached_over_wifi(&switch.id).await;
+    engine.reached_over_wifi(&access_point.id).await;
     (engine, mock, switch, access_point)
 }
 
@@ -292,50 +387,78 @@ pub(super) async fn an_item_behind_a_switch_nobody_trusted_cant_be_trusted_until
 }
 
 #[tokio::test]
-pub(super) async fn an_extender_on_the_wifi_of_an_access_point_nobody_trusted_waits_for_it() {
+pub(super) async fn an_extender_found_on_an_access_points_wifi_waits_for_the_owners_trust_and_its_access_point_doesnt()
+{
     use crate::readings::{ItemReading, Learned, ReadPort, Station};
-    let (engine, _mock, _) =
-        hearing(vec![answering(22, 78, true, "attic-ap"), answering(23, 78, true, "landing-extender")]).await;
+    let (engine, _mock, _) = hearing(vec![
+        answering(22, 78, true, "attic-ap"),
+        answering(23, 78, true, "landing-extender"),
+        answering(24, 2, false, "landing-switch"),
+    ])
+    .await;
     hear(&engine, 22).await;
     hear(&engine, 23).await;
+    hear(&engine, 24).await;
     let items = found_items(&engine);
     let attic = items.iter().find(|i| i.spec.name == "attic-ap").unwrap().clone();
     let extender = items.iter().find(|i| i.spec.name == "landing-extender").unwrap().clone();
-    // The attic lists the extender among its Wi-Fi clients.
-    let reading = ItemReading {
-        ports: vec![
+    let landing = items.iter().find(|i| i.spec.name == "landing-switch").unwrap().clone();
+    assert!(items.iter().all(|i| i.spec.trusted == Some(true)), "each counts as reached by cable as it is found");
+    let ports = || {
+        vec![
             ReadPort { port: 1, speed_mbps: Some(1000), both_can_mbps: None, wifi: false },
             ReadPort { port: 2, speed_mbps: None, both_can_mbps: None, wifi: true },
-        ],
-        learned: vec![
-            Learned { hardware_address: "02:00:00:00:ff:fe".into(), port: 1 },
-            Learned { hardware_address: "02:00:00:00:00:17".into(), port: 2 },
-        ],
+        ]
+    };
+    let learned = |entries: &[(&str, u32)]| {
+        entries.iter().map(|(a, port)| Learned { hardware_address: a.to_string(), port: *port }).collect()
+    };
+    // The attic lists the extender among its Wi-Fi clients; the extender learned the landing switch on
+    // its cable, and the box over its radio.
+    let attic_reading = ItemReading {
+        ports: ports(),
+        learned: learned(&[("02:00:00:00:ff:fe", 1), ("02:00:00:00:00:17", 2), ("02:00:00:00:00:18", 2)]),
         stations: vec![Station { hardware_address: "02:00:00:00:00:17".into(), signal_dbm: -67 }],
         ..ItemReading::default()
     };
-    engine.readings().items.insert(attic.id.clone(), reading);
-    engine.observed(super::wiring::heard(&[("02:00:00:00:00:16", 3), ("02:00:00:00:00:17", 3)])).await.unwrap();
+    let extender_reading = ItemReading {
+        ports: ports(),
+        learned: learned(&[("02:00:00:00:ff:fe", 2), ("02:00:00:00:00:16", 2), ("02:00:00:00:00:18", 1)]),
+        ..ItemReading::default()
+    };
+    engine.readings().items.insert(attic.id.clone(), attic_reading);
+    engine.readings().items.insert(extender.id.clone(), extender_reading);
+    let heard = [("02:00:00:00:00:16", 3), ("02:00:00:00:00:17", 3), ("02:00:00:00:00:18", 3)];
+    engine.observed(super::wiring::heard(&heard)).await.unwrap();
 
-    // Placed on the attic's Wi-Fi, though nobody trusted either.
-    let over_wifi =
-        engine.links().unwrap().into_iter().find(|l| l.status.ends[1].item == extender.id).expect("its link");
-    assert_eq!(over_wifi.status.ends[0].item, attic.id);
-    assert_eq!(over_wifi.status.source, crate::resources::LinkSource::WifiClient);
+    // Placed on the attic's Wi-Fi, and the landing switch behind it.
+    let links = engine.links().unwrap();
+    let up = |id: &InfrastructureId| links.iter().find(|l| l.status.ends[1].item == *id).expect("its link").clone();
+    assert_eq!(up(&extender.id).status.ends[0].item, attic.id);
+    assert_eq!(up(&extender.id).status.source, crate::resources::LinkSource::WifiClient);
+    assert_eq!(up(&landing.id).status.ends[0].item, extender.id);
 
+    // Reached over Wi-Fi, each now waits for the owner's trust, and keeps waiting (#203); the attic,
+    // reached by cable, doesn't.
+    let item = |id: &InfrastructureId| engine.infrastructure_item(id).unwrap();
+    assert_eq!((item(&attic.id).spec.trusted, item(&attic.id).status.over_wifi), (Some(true), false));
+    for id in [&extender.id, &landing.id] {
+        assert_eq!((item(id).spec.trusted, item(id).status.over_wifi), (Some(false), true), "{id}");
+        assert_eq!(item(id).status.hand_setup, None, "no steps before it is trusted (#191)");
+    }
     let trust = infrastructure_patch(None, None, Some(true));
-    let Err(Error::Refused(refusal)) = engine.update_infrastructure(&extender.id, &trust, None).await else {
+    let Err(Error::Refused(refusal)) = engine.update_infrastructure(&landing.id, &trust, None).await else {
         panic!("refused")
     };
     assert_eq!(
         (refusal.code(), refusal.message()),
         (
             "behind_untrusted",
-            "\"landing-extender\" is behind \"attic-ap\", which isn't trusted yet: trust \"attic-ap\" first."
+            "\"landing-switch\" is behind \"landing-extender\", which isn't trusted yet: trust \"landing-extender\" first."
         )
     );
-    engine.update_infrastructure(&attic.id, &trust, None).await.unwrap();
     assert_eq!(engine.update_infrastructure(&extender.id, &trust, None).await.unwrap().spec.trusted, Some(true));
+    assert_eq!(engine.update_infrastructure(&landing.id, &trust, None).await.unwrap().spec.trusted, Some(true));
 }
 
 #[tokio::test]

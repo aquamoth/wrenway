@@ -73,7 +73,7 @@ async fn get_infrastructure(
     responses(
         (status = 200, description = "The switch or access point, changed", body = Infrastructure),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time; or taking trust from one reached by cable (`trusted_by_cable`), which is trusted from the moment it is found", body = ApiError)
     )
 )]
 async fn update_infrastructure(

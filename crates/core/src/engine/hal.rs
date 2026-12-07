@@ -61,6 +61,9 @@ impl Engine {
             }
             (false, None) => {}
         }
+        // A store from before #203 may have an access point trusted now, by cable: it brings the Wi-Fi
+        // in, stamped by the clock just read.
+        changed.extend(self.bring_in_wifi()?);
         conn.connected_since_start = true;
         self.announce_all(changed);
         let handing = self.handing()?;

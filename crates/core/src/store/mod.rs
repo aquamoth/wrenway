@@ -203,4 +203,8 @@ pub trait Store: Send {
     /// while it had never asked the appliance's RADIUS server: the evidence that it doesn't put devices
     /// on their group's VLAN. The first time is kept; later ones change nothing.
     fn record_connected_unasked(&mut self, id: &InfrastructureId, at: jiff::Timestamp) -> Result<(), StoreError>;
+    /// Records that the wiring had the way up to the switch or access point `id` pass over an access
+    /// point's Wi-Fi (#203): it is an extender, or behind one, so it waits for the owner's trust. It
+    /// stays so, whatever the wiring has later.
+    fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError>;
 }

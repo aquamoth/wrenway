@@ -155,7 +155,7 @@ pub(super) async fn one_heard_without_an_address_is_a_device_too_and_one_that_le
 }
 
 #[tokio::test]
-pub(super) async fn a_switch_and_an_access_point_heard_online_are_infrastructure_untrusted_and_no_device() {
+pub(super) async fn a_switch_and_an_access_point_heard_online_are_infrastructure_trusted_by_cable_and_no_device() {
     let (engine, mock, _) =
         hearing(vec![answering(21, 2, false, "hall-switch"), answering(22, 78, true, "attic-ap")]).await;
     let heard_at: jiff::Timestamp = "2031-06-07T08:09:10Z".parse().unwrap();
@@ -170,11 +170,12 @@ pub(super) async fn a_switch_and_an_access_point_heard_online_are_infrastructure
         kinds,
         [("hall-switch", state::InfrastructureKind::Switch), ("attic-ap", state::InfrastructureKind::AccessPoint)]
     );
-    assert!(found.iter().all(|i| i.spec.black_hole == Some(false) && i.spec.trusted == Some(false)));
+    assert!(found.iter().all(|i| i.spec.black_hole == Some(false) && i.spec.trusted == Some(true)), "by cable (#203)");
     assert!(found.iter().all(|i| i.status.first_seen == Some(heard_at) && i.status.online));
     assert_eq!(found[0].status.ip_address.as_deref(), Some("192.0.2.21"));
     assert_eq!(engine.devices().unwrap(), vec![], "a switch or an access point is no device");
-    assert_eq!(mock.reachability(), Some(in_setup(&["02:00:00:00:00:15", "02:00:00:00:00:16"])));
+    let in_infrastructure = super::infrastructure::in_infrastructure_before_activate;
+    assert_eq!(mock.reachability(), Some(in_infrastructure(&["02:00:00:00:00:15", "02:00:00:00:00:16"])));
 }
 
 #[tokio::test]

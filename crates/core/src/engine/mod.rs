@@ -364,8 +364,11 @@ impl Engine {
 
     /// What the HAL is handed now: every area's desired state, and where each device is, which says
     /// what follows a move. The link to each switch or access point in the Black hole is kept first
-    /// ([`Engine::hold_black_holed`]), so the wiring keeps it from then on.
+    /// ([`Engine::hold_black_holed`]), so the wiring keeps it from then on; and each switch or access
+    /// point the wiring now reaches over Wi-Fi is kept as such before that ([`Engine::note_over_wifi`]),
+    /// so it waits for the owner's trust in what the HAL is handed.
     fn handing(&self) -> Result<Handing<'_>, Error> {
+        self.note_over_wifi()?;
         self.hold_black_holed()?;
         // Copied before the store is locked: the readings' lock is never held with another, nor is
         // when each device was handed over.
