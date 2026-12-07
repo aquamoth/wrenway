@@ -76,10 +76,14 @@ pub struct InfrastructureStatus {
     /// among its Wi-Fi clients, and stays true from then on. False for the appliance and an inferred
     /// switch.
     pub over_wifi: bool,
-    /// Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
-    /// needs an adoption plugin, which comes later, so every switch and access point is set up by
-    /// hand.
+    /// Whether the appliance can adopt it now, and so set it up itself (`POST
+    /// /infrastructure/{id}/adopt`): `adoption.state` is `offered`.
     pub adoptable: bool,
+    /// Adoption (#205), for a trusted switch reached by cable whose model the appliance can adopt (a
+    /// GS1900, by its device profile), once it has read it: whether it is offered, why not, how one
+    /// under way or past went, and the admin password the appliance gave it. Null for any other, and
+    /// for one not read yet.
+    pub adoption: Option<Box<Adoption>>,
     /// The appliance's latest check of a switch or an access point since the appliance started
     /// (`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at
     /// its address with the router's community, read-only, while it no longer answers `public` (#194),
@@ -281,4 +285,43 @@ pub enum CheckReason {
     /// Its management answers the box on the LAN untagged, not on the Infrastructure network's VLAN
     /// (#199): the anomaly `management_vlan` is on it. `vlan` names that VLAN.
     ManagementVlan,
+}
+
+/// Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
+/// the owner by hand, by the same steps, each read back, and saves only once the switch answers
+/// through the router on the Infrastructure VLAN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Adoption {
+    pub state: AdoptionState,
+    /// Why it isn't offered, or why the last adoption failed and what to do, for people; null while
+    /// it is offered, under way or adopted.
+    #[schema(example = "It isn't at its factory settings: adopting it needs a factory reset first.")]
+    pub why: Option<String>,
+    /// Its firmware, as it tells it over SNMP, where it does.
+    #[schema(example = "V2.90(AAZI.3)")]
+    pub firmware: Option<String>,
+    /// The adoption under way, or the last one since the appliance started, by its job's id.
+    #[schema(value_type = Option<String>)]
+    pub job: Option<crate::resources::JobId>,
+    /// The admin password the appliance gave it, kept in the appliance's settings, so the owner can
+    /// still sign in to its own settings page (as `admin`); null until it is adopted.
+    pub admin_password: Option<String>,
+}
+
+/// Where a switch stands with adoption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptionState {
+    /// It is at its factory settings, on firmware tested for adoption: the owner may adopt it.
+    Offered,
+    /// An adoption runs (`job`).
+    Adopting,
+    /// The appliance adopted it, and saved its settings on it.
+    Adopted,
+    /// The last adoption failed, and nothing was saved on it: `why` says what failed and what to do.
+    Failed,
+    /// It isn't at its factory settings, so it isn't offered: set it up by hand, or reset it first.
+    NeedsFactoryReset,
+    /// Its firmware isn't one adoption was tested with, so it isn't offered: set it up by hand.
+    UntestedFirmware,
 }

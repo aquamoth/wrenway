@@ -1,0 +1,211 @@
+//! Adoption, as pure decisions: which switch is offered and why not, the password it gets, the
+//! ports' memberships, and what a rollback keeps.
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::resources::{InfrastructureStatus, ItemSpec as Spec};
+
+const FIRMWARE: &str = "V2.90(AAZI.3) | 10/05/2026";
+
+fn switch(model: &str) -> Infrastructure {
+    Infrastructure {
+        id: InfrastructureId("2".into()),
+        spec: Spec {
+            kind: InfrastructureKind::Switch,
+            name: "Hall switch".into(),
+            black_hole: Some(false),
+            trusted: Some(true),
+        },
+        status: InfrastructureStatus {
+            model: Some(model.into()),
+            hardware_address: Some("02:00:00:00:00:21".into()),
+            ip_address: Some("192.0.2.21".into()),
+            online: true,
+            over_wifi: false,
+            adoptable: false,
+            adoption: None,
+            check: None,
+            check_failure: None,
+            first_seen: None,
+            last_seen: None,
+            ports: Vec::new(),
+            hand_setup: None,
+        },
+    }
+}
+
+fn surveyed(fresh: Result<(), String>, firmware: Option<&str>) -> Adoptions {
+    Adoptions {
+        surveys: BTreeMap::from([(InfrastructureId("2".into()), Survey { firmware: firmware.map(Into::into), fresh })]),
+        ..Adoptions::default()
+    }
+}
+
+fn shown(item: Infrastructure, state: &State, adoptions: &Adoptions) -> Infrastructure {
+    let mut items = [item];
+    annotate(&mut items, state, adoptions);
+    let [item] = items;
+    item
+}
+
+fn factory_signs() -> FactorySigns {
+    FactorySigns {
+        public_writes: Some(true),
+        communities: vec!["public".into()],
+        vlans: vec![1],
+        pvids: [1].into(),
+        name: Some("GS1900".into()),
+        location: Some("Location".into()),
+        contact: Some("Contact".into()),
+    }
+}
+
+#[test]
+fn a_switch_is_fresh_only_with_every_factory_sign() {
+    let factory = gs1900::FACTORY;
+    assert_eq!(factory_signs().fresh(&factory), Ok(()));
+    for (signs, why) in [
+        (FactorySigns { public_writes: Some(false), ..factory_signs() }, "public can't change"),
+        (FactorySigns { public_writes: None, ..factory_signs() }, "public can't change"),
+        (
+            FactorySigns { communities: vec!["public".into(), "other".into()], ..factory_signs() },
+            "another SNMP community",
+        ),
+        (FactorySigns { vlans: vec![1, 10], ..factory_signs() }, "VLANs besides VLAN 1"),
+        (FactorySigns { pvids: [1, 10].into(), ..factory_signs() }, "PVID other than 1"),
+        (FactorySigns { location: Some("Hall".into()), ..factory_signs() }, "name, location or contact"),
+    ] {
+        let not = signs.fresh(&factory).unwrap_err();
+        assert!(not.contains(why) && not.ends_with("adopting it needs a factory reset first."), "{not}");
+    }
+}
+
+#[test]
+fn a_trusted_cabled_fresh_gs1900_on_tested_firmware_is_offered() {
+    let item = shown(switch("GS1900-10HP"), &State::default(), &surveyed(Ok(()), Some(FIRMWARE)));
+    let adoption = item.status.adoption.unwrap();
+    assert_eq!(adoption.state, AdoptionState::Offered);
+    assert_eq!(adoption.firmware.as_deref(), Some(FIRMWARE));
+    assert!(item.status.adoptable);
+}
+
+#[test]
+fn nothing_else_is_offered() {
+    let adoptions = surveyed(Ok(()), Some(FIRMWARE));
+    let state = State::default();
+    let mut untrusted = switch("GS1900-10HP");
+    untrusted.spec.trusted = Some(false);
+    let mut black_hole = switch("GS1900-10HP");
+    black_hole.spec.black_hole = Some(true);
+    let mut over_wifi = switch("GS1900-10HP");
+    over_wifi.status.over_wifi = true;
+    let mut access_point = switch("GS1900-10HP");
+    access_point.spec.kind = InfrastructureKind::AccessPoint;
+    for item in [untrusted, black_hole, over_wifi, access_point, switch("Example GS-8")] {
+        let item = shown(item, &state, &adoptions);
+        assert_eq!(item.status.adoption, None, "{item:?}");
+        assert!(!item.status.adoptable);
+    }
+    // One not read yet has no adoption either.
+    assert_eq!(shown(switch("GS1900-10HP"), &state, &Adoptions::default()).status.adoption, None);
+}
+
+#[test]
+fn one_not_fresh_needs_a_factory_reset_and_one_on_untested_firmware_says_so() {
+    let state = State::default();
+    let not_fresh = shown(
+        switch("GS1900-10HP"),
+        &state,
+        &surveyed(Err("It isn't at its factory settings.".into()), Some(FIRMWARE)),
+    );
+    let adoption = not_fresh.status.adoption.unwrap();
+    assert_eq!(
+        (adoption.state, adoption.why.as_deref()),
+        (AdoptionState::NeedsFactoryReset, Some("It isn't at its factory settings."))
+    );
+    assert!(!not_fresh.status.adoptable);
+
+    let untested = shown(switch("GS1900-10HP"), &state, &surveyed(Ok(()), Some("V2.80(AAZI.1) | 01/02/2024")));
+    let adoption = untested.status.adoption.unwrap();
+    assert_eq!(adoption.state, AdoptionState::UntestedFirmware);
+    assert_eq!(
+        adoption.why.as_deref(),
+        Some("Its firmware V2.80(AAZI.1) isn't tested for adoption: set it up by hand.")
+    );
+    assert!(!untested.status.adoptable);
+
+    let own = Adoptions { own: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
+    let set_up = shown(switch("GS1900-10HP"), &state, &own).status.adoption.unwrap();
+    assert_eq!(set_up.state, AdoptionState::NeedsFactoryReset);
+}
+
+#[test]
+fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_password() {
+    let mut adoptions = surveyed(Ok(()), Some(FIRMWARE));
+    adoptions.running = Some((InfrastructureId("2".into()), JobId("7".into())));
+    let adopting = shown(switch("GS1900-10HP"), &State::default(), &adoptions).status.adoption.unwrap();
+    assert_eq!((adopting.state, adopting.job), (AdoptionState::Adopting, Some(JobId("7".into()))));
+
+    adoptions.running = None;
+    adoptions.surveys.clear();
+    adoptions.ended.insert(InfrastructureId("2".into()), (JobId("7".into()), Some("Setting its ports failed.".into())));
+    let failed = shown(switch("GS1900-10HP"), &State::default(), &adoptions).status.adoption.unwrap();
+    assert_eq!((failed.state, failed.why.as_deref()), (AdoptionState::Failed, Some("Setting its ports failed.")));
+
+    let mut state = State::default();
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    adoptions.ended.insert(InfrastructureId("2".into()), (JobId("7".into()), None));
+    let adopted = shown(switch("GS1900-10HP"), &state, &adoptions).status.adoption.unwrap();
+    assert_eq!(adopted.state, AdoptionState::Adopted);
+    assert_eq!(adopted.admin_password.as_deref(), Some("k7mq2xv9pt4hn3wa"));
+}
+
+#[test]
+fn an_admin_password_has_sixteen_characters_with_a_letter_and_a_digit() {
+    let mut n = 0;
+    // Digits alone at first: drawn again until it has a letter too.
+    let password = admin_password(|len| {
+        n += 1;
+        if n <= PASSWORD_LENGTH { len - 1 } else { n % len }
+    });
+    assert_eq!(password.len(), PASSWORD_LENGTH);
+    assert!(password.chars().any(|c| c.is_ascii_digit()) && password.chars().any(|c| c.is_ascii_alphabetic()));
+    assert_ne!(admin_password(crate::random::below), admin_password(crate::random::below));
+}
+
+#[test]
+fn a_rollback_keeps_the_admin_password_of_every_switch_adopted_since() {
+    let mut current = State::default();
+    adopt(&mut current, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    let kept = kept_from(State::default(), &current);
+    assert_eq!(kept.adopted, current.adopted);
+}
+
+#[test]
+fn an_admin_password_never_shows_in_a_debug_print() {
+    let mut state = State::default();
+    adopt(&mut state, "02:00:00:00:00:21", "k7mq2xv9pt4hn3wa");
+    assert!(!format!("{state:?}").contains("k7mq2xv9pt4hn3wa"));
+}
+
+#[test]
+fn vlans_are_named_for_the_infrastructure_network_and_their_group() {
+    assert_eq!(vlan_name(99, 99), "infrastructure");
+    assert_eq!(vlan_name(20, 99), "wrenway-20");
+}
+
+#[test]
+fn a_port_s_memberships_follow_its_role_and_leave_the_rest_alone() {
+    use gs1900::memberships;
+    let roles = BTreeMap::from([(1, PortRole::Trunk), (2, PortRole::Untagged), (3, PortRole::Disabled)]);
+    let mut all = vec![0u8; 128];
+    all[0] = 0xff;
+    all[124] = 0x01;
+    // The LAN: the trunk and the untagged port untagged; the disabled port and the LAGs as they were.
+    let (egress, untagged) = memberships(&all, &all, &roles, 1);
+    assert_eq!((egress[0], untagged[0], egress[124]), (0xff, 0xff, 0x01));
+    // Another VLAN: the trunk tagged, the untagged port out of it, the disabled one as it was.
+    let (egress, untagged) = memberships(&all, &all, &roles, 10);
+    assert_eq!((egress[0], untagged[0]), (0b1011_1111, 0b0011_1111));
+}

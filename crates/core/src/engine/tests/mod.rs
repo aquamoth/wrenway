@@ -5,6 +5,7 @@ use super::*;
 
 mod activate;
 mod addresses;
+mod adoption;
 mod anomalies;
 mod changesets;
 mod check;

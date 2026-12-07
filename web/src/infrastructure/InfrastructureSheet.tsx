@@ -1,7 +1,9 @@
 // One switch or access point in a bottom sheet, grown from `UnitSheet` on
 // prototype/first-boot-journey: its disc as the map draws it, greyed while nobody trusted it (#176),
 // and its name as an inline field, then what to do with it.
-// Nothing is adoptable in this build, so each is set up by hand from its own settings page. One
+// A factory-fresh switch the router can adopt (a GS1900, #205) offers Adopt above its hand-setup steps
+// (Adoption), and shows the adoption's steps while it runs, then the admin password it got; any other is
+// set up by hand from its own settings page. One
 // reached by cable is trusted from the moment the router finds it (#203): its sheet shows its steps at
 // once, and the bar at its foot offers Open settings, its own settings page in a new tab, beside Check
 // settings (TrustBar). One reached over Wi-Fi, an extender or one behind it, waits for the owner's
@@ -48,6 +50,7 @@ import type { Follow } from './follow'
 import { isSetUpByHand } from './InfrastructureRow'
 import { HubDisc } from '../pages/network/art'
 import { itemNode } from '../pages/network/tree'
+import { Adoption } from './Adoption'
 import { HandSetupSheet, HandSetupSteps } from './HandSetupSheet'
 import { ItemAnomalies } from './ItemAnomalies'
 import { FollowLink } from './FollowLink'
@@ -84,6 +87,9 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   const trusted = !!item.spec.trusted
   const confirmed = trusted && item.status.check === 'passed'
   const holed = item.spec.black_hole === true
+  // Adopted, or being adopted: the router sets it up, so the hand-setup line and steps give way.
+  const adoption = item.status.adoption?.state
+  const byRouter = adoption === 'adopting' || adoption === 'adopted'
 
   let actions: Action[] = holed
     ? [{ label: 'Done', primary: true, leaves: true }, { label: 'Take it out of the Black hole', onClick: () => change(item, { black_hole: false }) }]
@@ -99,16 +105,22 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
         <InlineField label="Name" value={item.spec.name} save={(name) => change(item, { name })} maxLength={MAX_NAME} className="min-w-0 flex-1" />
       </div>
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
-      <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
-        {holed ? (
-          <p className="text-slate-600">In the Black hole. It seems online, but everything it sends, and everything through it, is logged and dropped.</p>
-        ) : (
-          <>
-            <p className="text-slate-600">The router can't change this {what}'s settings: set it up by hand, from its own settings page.{!trusted && ' Trust it first: its hand-setup steps follow.'}</p>
-            {trusted && !confirmed && <HandSetupSteps item={item} className="mt-3" />}
-          </>
-        )}
-      </div>
+      {!holed && <Adoption item={item} />}
+      {(holed || !byRouter) && (
+        <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
+          {holed ? (
+            <p className="text-slate-600">In the Black hole. It seems online, but everything it sends, and everything through it, is logged and dropped.</p>
+          ) : (
+            <>
+              <p className="text-slate-600">
+                {adoption === 'offered' ? 'Or set it up by hand, from its own settings page.' : `The router can't change this ${what}'s settings: set it up by hand, from its own settings page.`}
+                {!trusted && ' Trust it first: its hand-setup steps follow.'}
+              </p>
+              {trusted && !confirmed && <HandSetupSteps item={item} className="mt-3" />}
+            </>
+          )}
+        </div>
+      )}
       <ItemAnomalies item={item} />
       {confirmed && !holed && item.status.hand_setup && (
         <button type="button" onClick={() => openSheet((sheet) => <HandSetupSheet id={item.id} {...sheet} />)} className={`mt-4 ${ROW}`}>

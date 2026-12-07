@@ -81,6 +81,12 @@ pub struct SetManagement {
     pub vlan: Option<u16>,
 }
 
+/// What `power_cycle` did.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct PowerCycled {
+    pub on: String,
+}
+
 /// How many ports a switch has unless told: eight, as many small switches.
 const SWITCH_PORTS: u32 = 8;
 
@@ -168,6 +174,68 @@ impl SnmpInterface {
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering SNMP: {}", serde_json::to_string(&answering).unwrap_or_default());
         Ok(Answered { answering })
+    }
+
+    /// A GS1900-10HP as it comes from the factory answers at `ip_address` (on the computer's
+    /// loopback), with the hardware address `hardware_address`, as `answer` has a switch answer with
+    /// 10 ports, its uplink port 10, plugged in as `answer` says: its system group, firmware, VLANs
+    /// and `public` read-write as the factory leaves them, so the core offers to adopt it (#205); and
+    /// its web UI on the simulator's switch web ports, which the core adopts it through. Its
+    /// management moving onto a VLAN by its web UI is heard there.
+    async fn gs1900(
+        &self,
+        ip_address: String,
+        hardware_address: String,
+        box_port: Option<u32>,
+        on: Option<String>,
+        on_port: Option<u32>,
+    ) -> Result<Answered, SnmpError> {
+        if let Some(port) = box_port.filter(|p| !PORTS.contains(p)) {
+            return Err(SnmpError::InvalidPort { port });
+        }
+        let address = ip_address
+            .parse::<Ipv4Addr>()
+            .ok()
+            .filter(Ipv4Addr::is_loopback)
+            .ok_or(SnmpError::NotOnTheLoopback { ip_address: ip_address.clone() })?;
+        let hardware_address =
+            normalise(&hardware_address).ok_or(SnmpError::InvalidHardwareAddress { hardware_address })?;
+        let on = match on {
+            Some(on) => Some(normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on })?),
+            None => None,
+        };
+        if let Some(on) = &on {
+            self.0.plug_check(&hardware_address, &(on.clone(), on_port)).map_err(SnmpError::from)?;
+        }
+        let answering = Answering {
+            hardware_address,
+            name: "GS1900".into(),
+            model: "GS1900-10HP".into(),
+            on_port: on.as_ref().and(on_port),
+            on,
+            ports: Some(10),
+            uplink: Some(10),
+            lldp: true,
+            ..Answering::default()
+        };
+        let answering = self
+            .0
+            .answer_gs1900(address, answering, box_port)
+            .await
+            .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
+        println!("answering as a factory GS1900: {}", serde_json::to_string(&answering).unwrap_or_default());
+        Ok(Answered { answering })
+    }
+
+    /// The GS1900 with the hardware address `on` (one `gs1900` runs) loses power and starts again on
+    /// what it last saved: as it came from the factory, until an adoption saved it.
+    async fn power_cycle(&self, on: String) -> Result<PowerCycled, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        if !self.0.power_cycle(&item) {
+            return Err(SnmpError::NoSuchSwitch);
+        }
+        println!("power cycled: {item}");
+        Ok(PowerCycled { on: item })
     }
 
     /// Port `port` of the switch with the hardware address `on` (one `answer` runs) is set to carry
@@ -269,6 +337,15 @@ pub trait SnmpProxy {
         public: Option<bool>,
     ) -> zlink::Result<Result<SetCommunity, SnmpError>>;
     async fn management(&mut self, on: &str, vlan: Option<u16>) -> zlink::Result<Result<SetManagement, SnmpError>>;
+    async fn gs1900(
+        &mut self,
+        ip_address: &str,
+        hardware_address: &str,
+        box_port: Option<u32>,
+        on: Option<&str>,
+        on_port: Option<u32>,
+    ) -> zlink::Result<Result<Answered, SnmpError>>;
+    async fn power_cycle(&mut self, on: &str) -> zlink::Result<Result<PowerCycled, SnmpError>>;
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]
@@ -284,7 +361,8 @@ pub enum SnmpError {
     CantAnswer { reason: String },
     /// The simulated box has no such port (its ports are 1 to 4), or the switch has no such port.
     InvalidPort { port: u32 },
-    /// The simulator runs no switch or access point with the hardware address `on` names.
+    /// The simulator runs no switch or access point with the hardware address `on` names (for
+    /// `power_cycle`, no GS1900).
     NoSuchSwitch,
     /// The switch `on` names has no such port, or none was given; an access point takes things on its
     /// Wi-Fi, with no port.

@@ -4,8 +4,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddr},
-    sync::{Mutex, MutexGuard},
-    time::Instant,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 use crate::control::snmp::Answering;
@@ -46,6 +46,8 @@ struct Answer {
     agent: wrenway_snmp::Agent,
     /// Started once its agent answers for what it is.
     task: Option<tokio::task::JoinHandle<()>>,
+    /// A factory GS1900 (`gs1900`): the fake whose agent it is, and the tasks that serve its web UI.
+    gs1900: Option<(wrenway_fakes::gs1900::Gs1900, Vec<tokio::task::JoinHandle<()>>)>,
 }
 
 /// The signal a device on an access point's Wi-Fi is heard at until `lease --signal` says otherwise,
@@ -63,6 +65,9 @@ pub struct World {
     core_https: SocketAddr,
     /// The port its switches, access points and printers answer SNMP on.
     snmp_port: u16,
+    /// The ports a GS1900 serves its web UI on, HTTPS and HTTP: the core's `--switch-https-port`
+    /// and `--switch-http-port`.
+    switch_web: (u16, u16),
     /// Observations as they happen, to every core that is observing.
     live: broadcast::Sender<Observation>,
     /// Told whenever the alarm or the clock changes, so the alarm is set again (`run_alarm`).
@@ -219,6 +224,7 @@ impl World {
             inner: Mutex::new(Inner::default()),
             core_https,
             snmp_port,
+            switch_web: (1443, 1080),
             live: broadcast::channel(256).0,
             rearm: Notify::new(),
             power: watch::channel(Power::On).0,
@@ -319,7 +325,11 @@ impl World {
             (presence, stopped)
         };
         // Its socket is closed once the task has stopped, so it can answer there again at once.
-        for task in stopped.into_iter().filter_map(|answer| answer.task) {
+        let tasks: Vec<_> = stopped
+            .into_iter()
+            .flat_map(|answer| answer.gs1900.map(|(_, web)| web).unwrap_or_default().into_iter().chain(answer.task))
+            .collect();
+        for task in tasks {
             task.abort();
             let _ = task.await;
         }
@@ -360,12 +370,24 @@ impl World {
         &self,
         kind: wrenway_snmp::Kind,
         address: Ipv4Addr,
+        answering: Answering,
+        box_port: Option<u32>,
+    ) -> std::io::Result<Answering> {
+        self.answer_as(kind, address, answering, box_port, wrenway_snmp::Agent::default(), None).await
+    }
+
+    /// As [`World::answer_snmp`], with `agent`, and the fake GS1900 it is the agent of, if any.
+    async fn answer_as(
+        &self,
+        kind: wrenway_snmp::Kind,
+        address: Ipv4Addr,
         mut answering: Answering,
         box_port: Option<u32>,
+        agent: wrenway_snmp::Agent,
+        gs1900: Option<(wrenway_fakes::gs1900::Gs1900, Vec<tokio::task::JoinHandle<()>>)>,
     ) -> std::io::Result<Answering> {
         bytes(&answering.hardware_address).ok_or_else(|| std::io::Error::other("a hardware address of six bytes"))?;
         let socket = tokio::net::UdpSocket::bind((address, self.snmp_port)).await?;
-        let agent = wrenway_snmp::Agent::default();
         answering.kind = kind.name().to_string();
         answering.ip_address = address.to_string();
         answering.port = self.snmp_port;
@@ -377,7 +399,7 @@ impl World {
         if let Some((item, port)) = inner.behind.get(&hardware_address) {
             (answering.on, answering.on_port) = (Some(item.clone()), *port);
         }
-        inner.snmp.push(Answer { answering: answering.clone(), agent: agent.clone(), task: None });
+        inner.snmp.push(Answer { answering: answering.clone(), agent: agent.clone(), task: None, gs1900 });
         self.heard_at(&mut inner, hardware_address, address.to_string());
         self.settle(&mut inner);
         // It answers once its agent holds what it is.
@@ -385,6 +407,64 @@ impl World {
             answer.task = Some(tokio::spawn(agent.serve(socket)));
         }
         Ok(answering)
+    }
+
+    /// A GS1900-10HP as it comes from the factory (`wrenway-fakes`) answers at `address`, as
+    /// [`World::answer_snmp`] has a switch answer, its wiring as the simulator has it: its system group,
+    /// firmware, VLANs and `public` read-write as the factory leaves them, so the core offers to adopt
+    /// it; and its web UI on the switch web ports (HTTPS and HTTP), which the core adopts it through.
+    /// Its management moving to a VLAN by its web UI is heard there, as by `management`; a power cycle
+    /// ([`World::power_cycle`]) brings back what it last saved.
+    pub async fn answer_gs1900(
+        self: &Arc<Self>,
+        address: Ipv4Addr,
+        answering: Answering,
+        box_port: Option<u32>,
+    ) -> std::io::Result<Answering> {
+        use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
+        let hardware_address = bytes(&answering.hardware_address)
+            .ok_or_else(|| std::io::Error::other("a hardware address of six bytes"))?;
+        let ports = answering.ports.unwrap_or(10);
+        // A real one's writes show 0.5 to 4 seconds later; the simulator's a little sooner.
+        let switch =
+            Gs1900::factory(hardware_address, &answering.model, TESTED_FIRMWARE, ports, Duration::from_millis(300));
+        let (https, http) = self.switch_web;
+        let https = tokio::net::TcpListener::bind((address, https)).await?;
+        let http = tokio::net::TcpListener::bind((address, http)).await?;
+        let tasks =
+            vec![tokio::spawn(switch.clone().serve_https(https)), tokio::spawn(switch.clone().serve_http(http))];
+        let (world, item) = (Arc::downgrade(self), answering.hardware_address.clone());
+        switch.on_management(move |vlan| {
+            if let Some(world) = world.upgrade() {
+                world.set_management(&item, (vlan != 1).then_some(vlan));
+            }
+        });
+        let agent = switch.agent();
+        let kind = wrenway_snmp::Kind::Switch;
+        self.answer_as(kind, address, answering, box_port, agent, Some((switch, tasks))).await
+    }
+
+    /// The GS1900 `item` (`gs1900`) loses power and starts again on what it last saved: `false` when
+    /// the simulator runs no such GS1900.
+    pub fn power_cycle(&self, item: &str) -> bool {
+        let switch = {
+            let inner = self.lock();
+            let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == item);
+            answer.and_then(|a| a.gs1900.as_ref()).map(|(switch, _)| switch.clone())
+        };
+        match switch {
+            Some(switch) => {
+                switch.power_cycle();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Its GS1900s serve their web UI on these ports, HTTPS and HTTP.
+    pub fn with_switch_web(mut self, https: u16, http: u16) -> Self {
+        self.switch_web = (https, http);
+        self
     }
 
     /// What answers SNMP on the network.

@@ -15,6 +15,8 @@
 #[cfg(feature = "agent")]
 mod agent;
 mod client;
+#[cfg(feature = "agent")]
+mod switch_config;
 
 use std::fmt;
 
@@ -25,8 +27,10 @@ use rasn_snmp::{
 };
 
 #[cfg(feature = "agent")]
-pub use agent::{Access, Agent, Kind, Neighbour, Port, Vlans};
+pub use agent::{Access, Agent, Hook, Kind, Neighbour, Port, Vlans};
 pub use client::{Client, Error};
+#[cfg(feature = "agent")]
+pub use switch_config::{Quirks, StaticVlan, SwitchConfig, in_list, port_list};
 
 /// The community most switches and access points answer out of the box, often read-write. The
 /// router reads one it hasn't been set up with by it, and its check fails while one still answers
@@ -48,6 +52,11 @@ pub mod mib {
     /// `sysLocation.0`: where it is, as text, which a community that may write can set. The check
     /// writes it back as it is, which a read-only community must be refused (#194).
     pub const SYS_LOCATION: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 6, 0];
+    /// `sysContact.0`: whom to ask about it, as text.
+    pub const SYS_CONTACT: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 4, 0];
+    /// The `ifAdminStatus` column (IF-MIB, read-write): whether each interface is turned on
+    /// ([`UP`]) or off ([`DOWN`]) by its settings.
+    pub const IF_ADMIN_STATUS: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 7];
     /// The `ifType` column of the interface table (IF-MIB): what each interface is.
     pub const IF_TYPE: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 3];
     /// The `ifPhysAddress` column: each interface's hardware address.
@@ -82,6 +91,33 @@ pub mod mib {
     /// The `dot1qVlanStaticUntaggedPorts` column (a `PortList`): those of the ports that send each
     /// VLAN's frames untagged.
     pub const DOT1Q_VLAN_STATIC_UNTAGGED_PORTS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 4];
+    /// The `dot1qVlanStaticName` column: each VLAN's name, as text.
+    pub const DOT1Q_VLAN_STATIC_NAME: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 1];
+    /// The `dot1qVlanStaticRowStatus` column (a `RowStatus`, RFC 2579): [`ROW_ACTIVE`] once a VLAN
+    /// is made; a write of [`CREATE_AND_GO`] makes one, [`DESTROY`] takes it away.
+    pub const DOT1Q_VLAN_STATIC_ROW_STATUS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 5];
+    /// The whole of `dot1qVlanStaticTable`.
+    pub const DOT1Q_VLAN_STATIC_TABLE: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3];
+    /// `RowStatus` `active`.
+    pub const ROW_ACTIVE: i64 = 1;
+    /// `RowStatus` `createAndGo`: make the row and put it in use at once.
+    pub const CREATE_AND_GO: i64 = 4;
+    /// `RowStatus` `destroy`.
+    pub const DESTROY: i64 = 6;
+
+    /// The `snmpCommunityName` column (SNMP-COMMUNITY-MIB's `snmpCommunityTable`, RFC 3584): each
+    /// community the agent answers, as text.
+    pub const SNMP_COMMUNITY_NAME: &[u32] = &[1, 3, 6, 1, 6, 3, 18, 1, 1, 1, 2];
+
+    /// Zyxel's ES family (ZYXEL-ES-COMMON, `esSysInfo` under `.890.1.15.3.1`), which the GS1900
+    /// answers: `sysSwVersionString.0`, its firmware, as `V2.90(AAZI.3) | 10/05/2026`.
+    pub const ZYXEL_SYS_SW_VERSION_STRING: &[u32] = &[1, 3, 6, 1, 4, 1, 890, 1, 15, 3, 1, 6, 0];
+    /// `sysProductModel.0`: its model, as `GS1900-10HP`.
+    pub const ZYXEL_SYS_PRODUCT_MODEL: &[u32] = &[1, 3, 6, 1, 4, 1, 890, 1, 15, 3, 1, 11, 0];
+    /// `sysMgmtReboot.0` (`esSysMgmt` under `.890.1.15.3.2`, read-write): 1 restarts it.
+    pub const ZYXEL_SYS_MGMT_REBOOT: &[u32] = &[1, 3, 6, 1, 4, 1, 890, 1, 15, 3, 2, 1, 0];
+    /// `sysMgmtConfigSave.0` (read-write): 1 saves its running configuration as its startup one.
+    pub const ZYXEL_SYS_MGMT_CONFIG_SAVE: &[u32] = &[1, 3, 6, 1, 4, 1, 890, 1, 15, 3, 2, 2, 0];
 
     /// The `lldpRemChassisIdSubtype` column (LLDP-MIB's `lldpRemTable`): what each neighbour's chassis
     /// id is ([`CHASSIS_MAC`], …). The table is indexed by `lldpRemTimeMark`, `lldpRemLocalPortNum`

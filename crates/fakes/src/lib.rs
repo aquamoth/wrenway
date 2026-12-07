@@ -1,0 +1,8 @@
+//! Fakes of real devices, which behave as the real ones were found to on the bench, for the core's
+//! tests and the hardware simulator, so that no test needs the real device. Never in the core
+//! itself, and never in an image.
+//!
+//! - [`gs1900`]: a GS1900-class switch as it comes from the factory, with its SNMP agent's quirks and
+//!   its web UI (`research/gs1900-adoption`), which the core can adopt.
+
+pub mod gs1900;

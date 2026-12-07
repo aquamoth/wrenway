@@ -286,6 +286,42 @@ impl TestCore {
         agent
     }
 
+    /// A GS1900-10HP at `ip_address`, as it comes from the factory (`wrenway-fakes`), telling of
+    /// `ports` as its wiring: its SNMP agent on the core's port, its web UI over HTTP and HTTPS on
+    /// ports of its own, which the core's adoption driver is told of. Its management moving to a VLAN
+    /// is heard by the HAL there, at the same address. Gives the switch.
+    pub async fn gs1900(&mut self, ip_address: &str, mac: &str, ports: &[Port]) -> wrenway_fakes::gs1900::Gs1900 {
+        use wrenway_core::adoption::{Real, Timing, WebPorts};
+        use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
+        self.answering.push((ip_address.into(), Kind::Switch, mac.into(), "GS1900".into()));
+        let at: IpAddr = ip_address.parse().unwrap();
+        let switch = Gs1900::factory(bytes(mac), "GS1900-10HP", TESTED_FIRMWARE, 10, Duration::from_millis(20));
+        switch.wire(bytes(mac), "GS1900-10HP", ports);
+        let port = self.snmp_port.local_addr().unwrap().port();
+        let socket = tokio::net::UdpSocket::bind((at, port)).await.unwrap();
+        self.served.push((ip_address.into(), switch.agent()));
+        self.agents.push(tokio::spawn(switch.agent().serve(socket)));
+        let (http, https) = (
+            tokio::net::TcpListener::bind((at, 0)).await.unwrap(),
+            tokio::net::TcpListener::bind((at, 0)).await.unwrap(),
+        );
+        let web = WebPorts { http: http.local_addr().unwrap().port(), https: https.local_addr().unwrap().port() };
+        self.agents.push(tokio::spawn(switch.clone().serve_http(http)));
+        self.agents.push(tokio::spawn(switch.clone().serve_https(https)));
+        let (mock, mac, ip_address) = (self.mock.clone(), mac.to_string(), ip_address.to_string());
+        switch.on_management(move |vlan| {
+            let at = Presence::online(mac.as_str(), Some(ip_address.clone())).on_vlan(Some(vlan));
+            mock.report(Observation::presence(at));
+        });
+        let timing = Timing {
+            read_back: Duration::from_secs(3),
+            poll: Duration::from_millis(25),
+            answer: Duration::from_millis(500),
+        };
+        self.engine.adopts_with(Arc::new(Real { snmp_port: port, web, timing }));
+        switch
+    }
+
     /// Everything `answering` put on the network stops answering, as a switch does that was unplugged
     /// or had SNMP turned off.
     pub fn stop_answering(&mut self) {

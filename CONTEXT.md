@@ -99,7 +99,7 @@ The appliance and the household's switches and access points, which devices conn
 _Avoid_: network gear, equipment, unit, node (one item is simply a switch or an access point)
 
 **Adopted**:
-A switch or access point whose model is on the supported list, so the appliance fully controls its configuration; the owner only connects it. A hand edit is reverted at once and the owner is told. When the appliance loses control, after a factory reset or a changed password, the adoption is **broken** until the owner adopts it again. An owner who wants to configure it by hand un-adopts it first. A plugin extends the list.
+A switch or access point the appliance set up itself: its model has an adoption driver, and the owner chose **Adopt** for it while it was trusted, reached by cable and at its factory settings. The appliance sets its VLANs, ports, admin password, SNMP community and management, reads each back, and has it save only once it answers on the Infrastructure VLAN; until then a restart or a power cycle brings back its factory settings. The appliance keeps the admin password it picked and shows it to the owner. One not at its factory settings needs a factory reset before it can be adopted. Later builds: a hand edit is reverted at once and the owner is told; when the appliance loses control, after a factory reset or a changed password, the adoption is **broken** until the owner adopts it again; an owner who wants to configure it by hand un-adopts it first.
 _Avoid_: managed (a managed switch is one that can do VLANs), taken over
 
 **Reported**:
@@ -233,9 +233,13 @@ _Avoid_: daemon (the OS component's own programs), agent (taken by AI agents), a
 What a plugin adds to the web UI. A plugin whose settings the core can show by itself has none.
 _Avoid_: bundle, web part, extension
 
+**Adoption driver**:
+The core's own code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI), named by its models' device profile. It becomes an adoption plugin once that pays off.
+_Avoid_: recipe, infrastructure adapter
+
 **Adoption plugin**:
 A plugin that adopts one family of switch or access point models.
-_Avoid_: recipe, driver, infrastructure adapter
+_Avoid_: recipe, infrastructure adapter
 
 **Changeset**:
 Several changes applied together, all or none, as one revision. It can be previewed first: a dry run that says what would change and what it may cut off, and keeps nothing on the appliance. A single change is a changeset of one.
@@ -254,7 +258,8 @@ Returning the appliance to an earlier revision, exactly as it was then. A rollba
 _Avoid_: undo (alone), restore (kept for backups), fallback (kept for system versions)
 
 **Risky change**:
-A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, adoption, moving a switch or an access point into the Black hole, a restore on a router with History, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
+A change that may cut someone off from the appliance's management: a rollback, the WAN, a group's management access, moving a switch or an access point into the Black hole, a restore on a router with History, or anything a preview says may cut the caller's own management access. It is applied at once and stays pending in the confirm window.
+Adopting a switch is not one: it changes the switch, not the appliance, and confirms itself there, saved only once the appliance reaches it on the Infrastructure VLAN.
 _Avoid_: dangerous change, unsafe change
 
 **Confirm window**:

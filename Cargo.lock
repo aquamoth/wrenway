@@ -4115,6 +4115,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "windows-sys 0.61.2",
+ "wrenway-fakes",
  "wrenway-hal",
  "wrenway-snmp",
  "x509-parser",
@@ -4148,6 +4149,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrenway-fakes"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "wrenway-snmp",
+]
+
+[[package]]
 name = "wrenway-hal"
 version = "0.1.0"
 dependencies = [
@@ -4178,6 +4190,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "wrenway-core",
+ "wrenway-fakes",
  "wrenway-hal",
  "wrenway-snmp",
  "zlink-core",

@@ -12,15 +12,38 @@ use rasn::types::Integer;
 use rasn_snmp::v2::{Pdu, Pdus, Response, VarBind, VarBindValue};
 use tokio::net::UdpSocket;
 
-use crate::{Answer, Oid, PUBLIC, Value, answer_of, message, mib, object_identifier, syntax};
+use crate::{
+    Answer, Oid, PUBLIC, Value, answer_of, message, mib, object_identifier,
+    switch_config::{Quirks, SwitchConfig, Writable},
+    syntax,
+};
 
 /// An agent and the values it holds, and the communities it answers. A clone is the same agent:
 /// [`Agent::replace`] or [`Agent::communities`] on either changes what both answer, as a switch's
 /// tables change while it runs, and as its owner sets it up.
-#[derive(Debug, Clone)]
+///
+/// Given a switch configuration ([`Agent::switch_config`]), it answers the static VLANs, PVIDs and
+/// `ifAdminStatus` from it and takes writes to them, with the quirks of a real switch's agent; a
+/// [`Hook`] takes over the writes of one value, as a GS1900's save and restart.
+#[derive(Clone)]
 pub struct Agent {
     values: Arc<RwLock<BTreeMap<Oid, Value>>>,
     communities: Arc<RwLock<BTreeMap<Vec<u8>, Access>>>,
+    config: Arc<std::sync::Mutex<Option<Writable>>>,
+    /// The values under these stay as they are when [`Agent::replace`] replaces the rest.
+    keep: Arc<RwLock<Vec<Oid>>>,
+    hooks: Arc<RwLock<BTreeMap<Oid, Hook>>>,
+    /// Whether it answers SNMP-COMMUNITY-MIB's `snmpCommunityName`, from its communities.
+    community_table: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What a write of one value does instead of setting it: `Err` with an error-status refuses it.
+pub type Hook = Arc<dyn Fn(&Value) -> Result<(), u32> + Send + Sync>;
+
+impl std::fmt::Debug for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Agent").field("values", &self.values.read().map(|v| v.len()).ok()).finish_non_exhaustive()
+    }
 }
 
 /// What a community may do.
@@ -130,7 +153,87 @@ impl Agent {
         Agent {
             values: Arc::new(RwLock::new(values.into_iter().collect())),
             communities: Arc::new(RwLock::new(communities)),
+            config: Arc::default(),
+            keep: Arc::default(),
+            hooks: Arc::default(),
+            community_table: Arc::default(),
         }
+    }
+
+    /// From now on it answers its static VLANs, PVIDs and `ifAdminStatus` from `config`, and takes
+    /// writes to them as `quirks` say; `None` takes it back to its table of values.
+    pub fn switch_config(&self, config: Option<SwitchConfig>, quirks: Quirks) {
+        *self.config.lock().unwrap_or_else(|p| p.into_inner()) =
+            config.map(|config| Writable { config, quirks, pending: Vec::new() });
+    }
+
+    /// Its switch configuration as its tables show it now, writes not applied yet left out.
+    pub fn config(&self) -> Option<SwitchConfig> {
+        let mut config = self.config.lock().unwrap_or_else(|p| p.into_inner());
+        config.as_mut().map(|w| {
+            w.settle();
+            w.config.clone()
+        })
+    }
+
+    /// Its switch configuration becomes `config`, and the writes not applied yet are dropped, as a
+    /// switch that restarts on its saved configuration.
+    pub fn restore_config(&self, config: SwitchConfig) {
+        if let Some(w) = self.config.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            w.config = config;
+            w.pending.clear();
+        }
+    }
+
+    /// The values under `oid` stay as they are, set or written, when [`Agent::replace`] replaces the
+    /// rest.
+    pub fn keep(&self, oid: Oid) {
+        self.keep.write().unwrap_or_else(|p| p.into_inner()).push(oid);
+    }
+
+    /// Sets the value at `oid`, as the switch itself changes it.
+    pub fn set_value(&self, oid: Oid, value: Value) {
+        self.values.write().unwrap_or_else(|p| p.into_inner()).insert(oid, value);
+    }
+
+    /// A write of `oid`, or of any value under it, runs `hook` instead of setting it; `None` takes
+    /// the hook away.
+    pub fn on_write(&self, oid: Oid, hook: Option<Hook>) {
+        let mut hooks = self.hooks.write().unwrap_or_else(|p| p.into_inner());
+        match hook {
+            Some(hook) => hooks.insert(oid, hook),
+            None => hooks.remove(&oid),
+        };
+    }
+
+    /// Whether it answers SNMP-COMMUNITY-MIB's `snmpCommunityName` from its communities, to any of
+    /// them, as a GS1900 does to `public`.
+    pub fn community_table(&self, answers: bool) {
+        self.community_table.store(answers, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The communities it answers, and how.
+    pub fn answers(&self) -> Vec<(String, Access)> {
+        let communities = self.communities.read().unwrap_or_else(|p| p.into_inner());
+        communities.iter().map(|(c, a)| (String::from_utf8_lossy(c).into_owned(), *a)).collect()
+    }
+
+    /// Every value it answers now: its table, with its switch configuration's and its communities' in
+    /// place of the table's where it has them.
+    fn view(&self) -> BTreeMap<Oid, Value> {
+        let mut values = self.values.read().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(config) = self.config() {
+            values.retain(|oid, _| !SwitchConfig::holds(oid));
+            values.extend(config.values());
+        }
+        if self.community_table.load(std::sync::atomic::Ordering::Relaxed) {
+            for (community, _) in self.answers() {
+                // INDEX { IMPLIED snmpCommunityIndex }: the index is the name's octets.
+                let index: Vec<u32> = community.bytes().map(u32::from).collect();
+                values.insert(Oid::new(mib::SNMP_COMMUNITY_NAME).child(&index), Value::text(&community));
+            }
+        }
+        values
     }
 
     /// From now on, it answers `communities`, each as it may, and no other: as its owner sets it
@@ -171,8 +274,14 @@ impl Agent {
 
     /// From now on, it answers with the values `other` holds; its communities stay as they are.
     pub fn replace(&self, other: &Agent) {
-        let values = other.values.read().unwrap_or_else(|p| p.into_inner()).clone();
-        *self.values.write().unwrap_or_else(|p| p.into_inner()) = values;
+        let mut values = other.values.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let keep = self.keep.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut mine = self.values.write().unwrap_or_else(|p| p.into_inner());
+        values.retain(|oid, _| !keep.iter().any(|k| k.contains(oid)));
+        values.extend(
+            mine.iter().filter(|(oid, _)| keep.iter().any(|k| k.contains(oid))).map(|(o, v)| (o.clone(), v.clone())),
+        );
+        *mine = values;
     }
 
     /// Answers every request that arrives on `socket`, for as long as the socket is open.
@@ -206,7 +315,7 @@ impl Agent {
 
     /// The answer to a `GET`, or with `next` a `GETNEXT`.
     fn read(&self, pdu: Pdu, next: bool) -> Pdu {
-        let values = self.values.read().unwrap_or_else(|p| p.into_inner());
+        let values = self.view();
         let variable_bindings = pdu
             .variable_bindings
             .into_iter()
@@ -234,12 +343,42 @@ impl Agent {
         if access == Access::ReadOnly {
             return refused(Pdu::ERROR_STATUS_NO_ACCESS, 0);
         }
-        let mut values = self.values.write().unwrap_or_else(|p| p.into_inner());
-        let mut set = Vec::new();
+        let mut binds = Vec::new();
         for (at, bind) in pdu.variable_bindings.iter().enumerate() {
             let Answer::Value(oid, value) = answer_of(bind.clone()) else {
                 return refused(Pdu::ERROR_STATUS_WRONG_TYPE, at);
             };
+            binds.push((at, oid, value));
+        }
+        // A hook takes over its value's write.
+        let hooks = self.hooks.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let hooked = binds.iter().find_map(|(at, oid, value)| {
+            hooks.iter().find(|(under, _)| under.contains(oid)).map(|(_, hook)| (at, value, hook))
+        });
+        if let Some((at, value, hook)) = hooked {
+            return match hook(value) {
+                Ok(()) => Pdu { error_status: Pdu::ERROR_STATUS_NO_ERROR, error_index: 0, ..pdu },
+                Err(status) => refused(status, *at),
+            };
+        }
+        // The switch configuration's values, as its quirks say.
+        {
+            let mut config = self.config.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(writable) = config.as_mut()
+                && binds.iter().any(|(_, oid, _)| SwitchConfig::holds(oid))
+            {
+                if let Some((at, ..)) = binds.iter().find(|(_, oid, _)| !SwitchConfig::holds(oid)) {
+                    return refused(Pdu::ERROR_STATUS_NOT_WRITABLE, *at);
+                }
+                return match writable.write(&binds) {
+                    Ok(()) => Pdu { error_status: Pdu::ERROR_STATUS_NO_ERROR, error_index: 0, ..pdu },
+                    Err((status, at)) => refused(status, at),
+                };
+            }
+        }
+        let mut values = self.values.write().unwrap_or_else(|p| p.into_inner());
+        let mut set = Vec::new();
+        for (at, oid, value) in binds {
             match values.get(&oid) {
                 None => return refused(Pdu::ERROR_STATUS_NOT_WRITABLE, at),
                 Some(held) if std::mem::discriminant(held) != std::mem::discriminant(&value) => {

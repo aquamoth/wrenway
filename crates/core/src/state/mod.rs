@@ -122,6 +122,13 @@ pub struct State {
     /// HAL first connects, as it picks the RADIUS secret, and keeps it. `None` until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snmp_community: Option<String>,
+    /// The switches the appliance adopted (#205), by hardware address (lowercase), each with the
+    /// admin password it gave it ([`crate::adoption`]): kept as the RADIUS secret is, since the switch
+    /// keeps it whatever the appliance does, so a rollback, a revert or a restore to before keeps it
+    /// too, and a switch forgotten and found again still has it. Left out of the document while there
+    /// are none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub adopted: std::collections::BTreeMap<String, AdoptedSwitch>,
     /// The anomalies the owner accepted as the household's proper configuration, which closes them
     /// (see [`AnomalyKey`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -219,5 +226,20 @@ impl Done {
             text += &next.then;
         }
         Some(text)
+    }
+}
+
+/// A switch the appliance adopted, as the state keeps it (#205).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedSwitch {
+    /// The admin password the appliance gave it: the owner signs in to its own settings page with
+    /// it, as `admin`.
+    pub admin_password: String,
+}
+
+impl std::fmt::Debug for AdoptedSwitch {
+    /// Never the password, should the state ever be written out.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdoptedSwitch").finish_non_exhaustive()
     }
 }

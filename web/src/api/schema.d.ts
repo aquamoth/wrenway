@@ -410,6 +410,36 @@ export interface paths {
         patch: operations["update_infrastructure"];
         trace?: never;
     };
+    "/api/v1/infrastructure/{id}/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
+         *     for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
+         *     settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
+         *     `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
+         *     topic), step by step (`status.step`), each read back before the next: the router's port toward
+         *     it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
+         *     password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
+         *     management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
+         *     only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
+         *     saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
+         *     either brings back its factory settings. Once adopted, `status.adoption` shows the admin password
+         *     the router gave it, and the router checks it as it would one set up by hand.
+         */
+        post: operations["adopt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/infrastructure/{id}/check": {
         parameters: {
             query?: never;
@@ -1053,6 +1083,43 @@ export interface components {
         AccountUpdate: {
             spec: components["schemas"]["AccountSpecPatch"];
         };
+        /**
+         * @description Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than
+         *     the owner by hand, by the same steps, each read back, and saves only once the switch answers
+         *     through the router on the Infrastructure VLAN.
+         */
+        Adoption: {
+            /**
+             * @description The admin password the appliance gave it, kept in the appliance's settings, so the owner can
+             *     still sign in to its own settings page (as `admin`); null until it is adopted.
+             */
+            admin_password?: string | null;
+            /**
+             * @description Its firmware, as it tells it over SNMP, where it does.
+             * @example V2.90(AAZI.3)
+             */
+            firmware?: string | null;
+            /** @description The adoption under way, or the last one since the appliance started, by its job's id. */
+            job?: string | null;
+            state: components["schemas"]["AdoptionState"];
+            /**
+             * @description Why it isn't offered, or why the last adoption failed and what to do, for people; null while
+             *     it is offered, under way or adopted.
+             * @example It isn't at its factory settings: adopting it needs a factory reset first.
+             */
+            why?: string | null;
+        };
+        /**
+         * @description Where a switch stands with adoption.
+         * @enum {string}
+         */
+        AdoptionState: "offered" | "adopting" | "adopted" | "failed" | "needs_factory_reset" | "untested_firmware";
+        /**
+         * @description How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
+         *     before the next, and nothing is saved on the switch before the last.
+         * @enum {string}
+         */
+        AdoptionStep: "way_up" | "vlans" | "ports" | "password" | "snmp" | "management" | "reached" | "save";
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
@@ -2047,11 +2114,11 @@ export interface components {
         /** @description What the appliance observes about an item of infrastructure. Only the appliance writes it. */
         InfrastructureStatus: {
             /**
-             * @description Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
-             *     needs an adoption plugin, which comes later, so every switch and access point is set up by
-             *     hand.
+             * @description Whether the appliance can adopt it now, and so set it up itself (`POST
+             *     /infrastructure/{id}/adopt`): `adoption.state` is `offered`.
              */
             adoptable: boolean;
+            adoption?: components["schemas"]["Adoption"] | null;
             check?: components["schemas"]["Check"] | null;
             check_failure?: components["schemas"]["CheckFailure"] | null;
             /**
@@ -2202,7 +2269,7 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "install";
+        JobKind: "install" | "adopt";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
@@ -2212,6 +2279,8 @@ export interface components {
         JobStatus: {
             /** @description Why it failed, when it did. */
             error?: string | null;
+            /** @description The switch or access point an adoption adopts, by id: null for any other job. */
+            item?: string | null;
             /** @description What it does. */
             kind: components["schemas"]["JobKind"];
             phase?: components["schemas"]["InstallPhase"] | null;
@@ -2225,6 +2294,7 @@ export interface components {
             started_by?: components["schemas"]["Author"] | null;
             /** @description Whether it runs, is done, or failed. */
             state: components["schemas"]["JobState"];
+            step?: components["schemas"]["AdoptionStep"] | null;
         };
         /**
          * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
@@ -3994,6 +4064,55 @@ export interface operations {
                 };
             };
             /** @description The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time; or taking trust from one reached by cable (`trusted_by_cable`), which is trusted from the moment it is found */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    adopt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The adoption, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description An adoption runs already (`adopting`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;
