@@ -66,6 +66,10 @@ _Avoid_: rescue group, admin group
 The access group whose rules the HAL applies to a hardware address the appliance hasn't placed yet, such as a new device whose lease the core hasn't heard: the setup group before Activate, Untrusted after. So a new device's first DHCP request and first captive-portal probe never fall into a gap.
 _Avoid_: fallback group, catch-all
 
+**Newcomer**:
+A hardware address the appliance hasn't placed in an access group or the Infrastructure network yet: a new device until the core hears its lease, or a switch or an access point not trusted yet. It gets the default group's rules, and its address before Activate from the LAN subnet, which is Home's, and from Activate on from Untrusted's subnet, from its very first DHCP request, so it never shares Home's subnet unless it is placed in Home ([#206](https://github.com/aquamoth/wrenway/issues/206)). The one device a recovery admits isn't one: it is on the LAN subnet while the recovery lasts.
+_Avoid_: unknown device, stranger
+
 **Promotion**:
 Moving a device from Untrusted into another access group, done by a person from a phone.
 _Avoid_: validation, approval
@@ -112,7 +116,7 @@ The network of the trusted switches and access points, built in, with a subnet a
 _Avoid_: management VLAN (as its name), infrastructure group, untrusted switch (a switch not trusted yet is not in this network)
 
 **LAN subnet**:
-The appliance's own network on its LAN side, untagged, and the first network the box serves: from first boot it is Home's group subnet too. The appliance takes its first address. Its DHCP server hands out addresses from it to every device before Activate, to Home's devices, to a hardware address the appliance hasn't placed yet (a new device until the core hears its lease), to a switch or an access point not trusted yet, and to the recovery group. From Activate on every other access group has a group subnet of its own. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one, and Home's subnet goes with it; an owner's new subnet for Home before Activate takes the LAN subnet along the same way. From Activate on it stays, and a new subnet for Home leaves it where it is. A router activated before this was decided keeps Home on a group subnet apart from the LAN subnet ([ADR 0004](docs/adr/0004-homes-subnet-is-the-first-network.md)).
+The appliance's own network on its LAN side, untagged, and the first network the box serves: from first boot it is Home's group subnet too. The appliance takes its first address. Its DHCP server hands out addresses from it to every device before Activate, newcomers included, to Home's devices, and to the recovery group. From Activate on every other access group has a group subnet of its own, and a newcomer gets its address from Untrusted's, never from this one. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one, and Home's subnet goes with it; an owner's new subnet for Home before Activate takes the LAN subnet along the same way. From Activate on it stays, and a new subnet for Home leaves it where it is. A router activated before this was decided keeps Home on a group subnet apart from the LAN subnet ([ADR 0004](docs/adr/0004-homes-subnet-is-the-first-network.md)).
 _Avoid_: LAN range, local network (as a name for it)
 
 **Group subnet**:

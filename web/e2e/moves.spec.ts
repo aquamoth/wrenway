@@ -111,8 +111,14 @@ test('a device on its old subnet says it is moving to its group until it renews 
   await testbed.start()
   await testbed.sim('clock', '2030-01-07T12:00:00Z')
   await testbed.activate()
-  // New, it gets an address from the LAN subnet, as the core hasn't heard of it yet: it is moving to Untrusted.
+  // New, it gets its very first address from Untrusted's subnet, where the core places it: it isn't moving (#206).
   await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--port', '2', '--in-subnet')
+  await expect.poll(() => servedIn(testbed, 'untrusted')).toBe(true)
+  expect((await moving(testbed))?.moving ?? null).toBeNull()
+  const id = ((await testbed.get('/api/v1/devices')).body as { items: { id: string; spec: { name: string } }[] }).items.find((d) => d.spec.name === 'laptop')!.id
+
+  // Moved to Visitors, it holds its address from Untrusted's subnet until it renews: it is moving.
+  expect((await testbed.request('PATCH', `/api/v1/devices/${id}`, { spec: { group: 'visitors' } })).status).toBe(200)
   await expect.poll(async () => (await moving(testbed))?.moving?.overdue).toBe(false)
   const by = (await moving(testbed))!.moving!.by
   const old = (await moving(testbed))!.ip_address!
@@ -120,7 +126,7 @@ test('a device on its old subnet says it is moving to its group until it renews 
   await page.goto('/')
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Devices' }).click()
   const row = page.getByRole('main').getByRole('button', { name: /laptop/ })
-  await expect(row).toContainText(`Moving to Untrusted · new address by ${by.split('T')[1].slice(0, 5)}`)
+  await expect(row).toContainText(`Moving to Visitors · new address by ${by.split('T')[1].slice(0, 5)}`)
   await row.click()
   const sheet = page.getByRole('dialog', { name: 'laptop' })
   await expect(sheet).toContainText(`${old} (old)`)
@@ -128,16 +134,15 @@ test('a device on its old subnet says it is moving to its group until it renews 
 
   // On the map, its group's mark says so.
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Network' }).click()
-  await expect(page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /^laptop Untrusted · moving, by / })).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /^laptop Visitors · moving, by / })).toBeVisible()
 
-  // It renews into Untrusted's subnet: it has arrived.
-  await expect.poll(() => servedIn(testbed, 'untrusted')).toBe(true)
+  // It renews into Visitors' subnet: it has arrived.
+  await expect.poll(() => servedIn(testbed, 'visitors')).toBe(true)
   await testbed.sim('lease', LAPTOP, '--in-subnet')
   await expect.poll(async () => (await moving(testbed))?.moving ?? null).toBeNull()
-  await expect(page.getByRole('list', { name: 'Network' }).getByRole('button', { name: 'laptop Untrusted', exact: true })).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Network' }).getByRole('button', { name: 'laptop Visitors', exact: true })).toBeVisible()
 
   // Moved to Home, it never renews: past its lease end it didn't follow.
-  const id = ((await testbed.get('/api/v1/devices')).body as { items: { id: string; spec: { name: string } }[] }).items.find((d) => d.spec.name === 'laptop')!.id
   expect((await testbed.request('PATCH', `/api/v1/devices/${id}`, { spec: { group: 'home' } })).status).toBe(200)
   await expect.poll(async () => (await moving(testbed))?.moving?.overdue).toBe(false)
   const due = new Date(Date.parse((await moving(testbed))!.moving!.by) + 60_000).toISOString()

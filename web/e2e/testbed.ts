@@ -627,12 +627,14 @@ export function networksArea(wan: number | null, activated = false) {
  * The DHCP area as the core hands it to the simulator: the ports it serves, and from Activate on
  * (`served` given) the devices it serves from each access group's subnet, by hardware address,
  * and how long its leases last: 2 minutes on the LAN subnet, 4 on a group subnet. Before Activate
- * it serves every device from the LAN subnet. The trusted switches and access points (`trusted`,
- * none unless given) it serves from the Infrastructure network's subnet, before Activate too.
+ * it serves every device from the LAN subnet. A device it lists in no group, a newcomer, it serves
+ * from Untrusted's subnet from Activate on (#206), from the LAN subnet before. The trusted switches
+ * and access points (`trusted`, none unless given) it serves from the Infrastructure network's
+ * subnet, before Activate too.
  */
 export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS)[number], string[]>>, trusted: string[] = []) {
   const groups = served ? GROUPS.map((id) => ({ id, devices: served[id] ?? [] })) : []
-  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 240 }
+  return { ports, groups: [...groups, { id: 'infrastructure', devices: trusted }], lan_lease_seconds: 120, group_lease_seconds: 240, newcomers: served ? 'untrusted' : null }
 }
 
 /**

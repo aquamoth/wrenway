@@ -161,9 +161,9 @@ pub(super) struct Placed {
     /// `device "tablet" (02:00:00:00:00:01)`.
     device: String,
     served: derive::Served,
-    /// Whether that is the LAN subnet, where a device the core hasn't heard of yet gets its first
-    /// address, whichever group it is (Home's on a box set up since #203).
-    lan: bool,
+    /// Whether that is where a newcomer is served from, where a device the core hasn't heard of yet
+    /// gets its first address: Untrusted's subnet from Activate on (#206), the LAN subnet before.
+    newcomers: bool,
     /// `access group "Home"'s subnet 192.168.42.0/24`.
     words: String,
 }
@@ -175,8 +175,8 @@ pub(super) fn placed(state: &State, seen: &[SeenDevice]) -> BTreeMap<DeviceId, P
         .filter_map(|seen| {
             let served = derive::served(state, seen)?;
             let words = derive::served_words(state, &served);
-            let lan = state.lan == Some(served.subnet);
-            Some((seen.id.clone(), Placed { device: device(state, seen), served, lan, words }))
+            let newcomers = derive::newcomers_served(state).as_ref() == Some(&served);
+            Some((seen.id.clone(), Placed { device: device(state, seen), served, newcomers, words }))
         })
         .collect()
 }
@@ -191,8 +191,9 @@ pub(super) fn device(state: &State, seen: &SeenDevice) -> String {
 /// `activated` or not), and why: Activate, a move to another access group, its group given another
 /// subnet. Gives that why for each, which the line of its new address repeats once it has one
 /// ([`new_address`]). A device new since then logs nothing here, since its first lease is logged, but
-/// one served from another subnet than the LAN subnet got that first lease from the LAN subnet,
-/// before the core knew it, which is its why. A device that stays in Home through Activate, on a box
+/// one served from another subnet than newcomers are got that first lease where newcomers are served
+/// (Untrusted's subnet from Activate on, #206, the LAN subnet before), before the core knew it,
+/// which is its why. A device that stays in Home through Activate, on a box
 /// whose LAN subnet is Home's (#203), is served from where it was, and logs nothing.
 pub(super) fn served(
     (before, was_activated): (&BTreeMap<DeviceId, Placed>, bool),
@@ -201,8 +202,9 @@ pub(super) fn served(
     let mut whys = Vec::new();
     for (id, is) in now {
         let Some(was) = before.get(id) else {
-            if !is.lan {
-                whys.push((id.clone(), "it was new, so its first address came from the LAN subnet".to_string()));
+            if !is.newcomers {
+                let why = "it was new, so its first address came from where newcomers are served";
+                whys.push((id.clone(), why.to_string()));
             }
             continue;
         };

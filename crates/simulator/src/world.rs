@@ -252,8 +252,9 @@ impl World {
     }
 
     /// As [`World::lease`], but with `in_subnet` the address is one from the subnet the box serves the
-    /// device from now, as the core last handed the networks and DHCP areas: its access group's subnet
-    /// when the DHCP area lists it in a group the networks area names, and the LAN subnet otherwise.
+    /// device from now, as the core last handed the networks and DHCP areas ([`served_subnet`]): its
+    /// access group's subnet, the newcomers' group's for a device it lists in no group (#206), or the
+    /// LAN subnet.
     /// That is the address a real device gets, and how a test sees a device follow a move (or not
     /// yet); a browser can't come from it, since it isn't on the computer's loopback. The host part is
     /// 100 up, one per device, as on the loopback. Refused while the core has handed no networks.
@@ -1039,12 +1040,18 @@ fn presence_of(inner: &Inner, hardware_address: &str, at: Option<String>) -> Pre
 /// long as the lease lasts.
 /// The 100th address of the subnet the box serves this device from now, as the core last handed the
 /// networks and DHCP areas: its group's subnet when the DHCP area lists it in a group the networks
-/// area names, the LAN subnet otherwise. `None` while no networks were handed.
+/// area names; when it lists it in no group, a newcomer, the subnet of the group the area names for
+/// newcomers (Untrusted's from Activate on, #206); the LAN subnet otherwise. `None` while no
+/// networks were handed.
 fn served_subnet(areas: &Areas, hardware_address: &str) -> Option<Ipv4Addr> {
     let networks = areas.networks.as_ref()?;
     let group =
         areas.dhcp.iter().flat_map(|dhcp| &dhcp.groups).find(|g| g.devices.iter().any(|d| d == hardware_address));
-    let named = group.and_then(|g| networks.groups.iter().find(|n| n.id == g.id));
+    let id = match group {
+        Some(group) => Some(&group.id),
+        None => areas.dhcp.as_ref().and_then(|dhcp| dhcp.newcomers.as_ref()),
+    };
+    let named = id.and_then(|id| networks.groups.iter().find(|n| &n.id == id));
     let (address, prefix) = named.map_or((&networks.lan_address, networks.lan_prefix), |n| (&n.address, n.prefix));
     let address = address.parse::<Ipv4Addr>().ok()?;
     let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
@@ -1366,6 +1373,34 @@ mod tests {
         let in_home = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
         assert_eq!(in_home.ip_address, "198.51.100.100");
         assert_eq!(world.lease_from(LAPTOP.into(), None, None, None, true).unwrap().ip_address, "192.0.2.101");
+    }
+
+    #[test]
+    fn from_activate_on_a_newcomer_leased_in_its_subnet_gets_an_address_from_untrusteds() {
+        let world = world();
+        world.handed_networks(Networks {
+            lan_address: "192.0.2.1".into(),
+            lan_prefix: 24,
+            groups: vec![wrenway_hal::GroupNetwork {
+                id: "untrusted".into(),
+                address: "198.51.100.1".into(),
+                prefix: 24,
+                vlan: None,
+            }],
+            ..Networks::default()
+        });
+        world.handed_dhcp(Dhcp {
+            ports: vec![1],
+            groups: vec![wrenway_hal::DhcpGroup { id: "recovery".into(), devices: vec![TABLET.into()] }],
+            newcomers: Some("untrusted".into()),
+            ..Dhcp::default()
+        });
+
+        let newcomer = world.lease_from(LAPTOP.into(), None, None, None, true).unwrap();
+        let admitted = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
+
+        assert_eq!(newcomer.ip_address, "198.51.100.100", "listed in no group: a newcomer, served from Untrusted's");
+        assert_eq!(admitted.ip_address, "192.0.2.101", "in a group with no subnet: the LAN subnet");
     }
 
     #[tokio::test]

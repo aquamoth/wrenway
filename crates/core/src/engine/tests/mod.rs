@@ -136,8 +136,8 @@ pub(super) fn leasing() -> Dhcp {
 }
 
 /// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
-/// hardware addresses served from Home's, Visitors' and Untrusted's subnets, and nobody from the
-/// Black hole's or the Infrastructure network's.
+/// hardware addresses served from Home's, Visitors' and Untrusted's subnets, nobody from the Black
+/// hole's or the Infrastructure network's, and newcomers from Untrusted's (#206).
 pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Dhcp {
     let group = |id: &str, devices: &[&str]| DhcpGroup {
         id: id.into(),
@@ -152,6 +152,7 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
             group("black_hole", &[]),
             group("infrastructure", &[]),
         ],
+        newcomers: Some("untrusted".into()),
         ..leasing()
     }
 }

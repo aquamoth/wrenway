@@ -26,8 +26,8 @@ mod wifi;
 
 pub use accounts::account;
 pub use addresses::{
-    FOLLOW_GRACE, HandedOver, Served, group_subnet, group_words, holds_old, lan_group, served, served_from,
-    served_words, subnet_words, subnets,
+    FOLLOW_GRACE, HandedOver, Served, group_subnet, group_words, holds_old, lan_group, newcomers, newcomers_served,
+    served, served_from, served_words, subnet_words, subnets,
 };
 pub use alarm::alarm;
 pub use confirm_window::confirm_window;
