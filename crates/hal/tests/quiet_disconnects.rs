@@ -44,6 +44,7 @@ fn lease(n: u8) -> Observation {
         ip_address: "192.0.2.10".into(),
         hostname: None,
         granted: None,
+        asked_again: false,
     })
 }
 
