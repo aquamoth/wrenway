@@ -78,6 +78,7 @@ pub fn dhcp(
         groups,
         lan_lease_seconds: Some(moves::LAN_LEASE_SECONDS),
         group_lease_seconds: Some(moves::GROUP_LEASE_SECONDS),
+        newcomers: None,
     }
 }
 

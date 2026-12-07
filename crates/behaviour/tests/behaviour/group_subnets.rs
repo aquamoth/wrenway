@@ -1,12 +1,15 @@
 //! Group subnets: each access group's subnet on the LAN bridge, beside the LAN subnet. A device the
-//! DHCP area names is served from its group's subnet, every other device from the LAN subnet (so
+//! DHCP area names is served from its group's subnet, every other device from the LAN subnet or the
+//! newcomers' group's (below) (so
 //! before Activate, when the core names none, every device stays on the LAN subnet); a device moved
 //! to another group is served from its new group's subnet when it asks again; traffic between two
 //! groups' subnets is routed through the box and follows the groups' rules; and the resolver answers
 //! `router.home.arpa`, and mDNS `router.local`, with the box's address in the asking device's own
 //! subnet, from that address, so a device that checks where the answer comes from takes it. A
 //! group whose subnet is the LAN subnet itself, as Home's is from first boot (#203), is served from
-//! the LAN subnet.
+//! the LAN subnet. A newcomer, a device the DHCP area names in no group, is served from the subnet of
+//! the group it names for newcomers: Untrusted's from Activate on, from its very first address, so it
+//! never shares Home's (#206).
 
 use std::{
     net::Ipv4Addr,
@@ -199,4 +202,64 @@ async fn a_group_on_the_lan_subnet_itself_is_served_from_the_lan_subnet_and_find
     assert!(in_subnet_of(&phones, VISITORS), "the phone, in Visitors: {phones}");
     assert!(in_subnet_of(&moved, LAN), "the phone, moved to Home: {moved}");
     assert_eq!(tablet_finds, Ok(vec![LAN.parse().unwrap()]));
+}
+
+/// The box's address in Untrusted's subnet, `192.168.44.0/24`.
+const UNTRUSTED: &str = "192.168.44.1";
+
+#[tokio::test]
+async fn from_activate_on_a_newcomers_first_address_is_in_untrusteds_subnet_never_in_homes() {
+    // Home's subnet is the LAN subnet (#203), Untrusted's one of its own. Behind an unmanaged switch:
+    // Home's tablet, a laptop found before Activate, and from Activate on a stranger nobody placed
+    // and a device the recovery admits (#206).
+    let networks = Networks {
+        groups: vec![
+            GroupNetwork { id: "home".into(), address: LAN.into(), prefix: 24, vlan: None },
+            GroupNetwork { id: "untrusted".into(), address: UNTRUSTED.into(), prefix: 24, vlan: None },
+        ],
+        ..networks()
+    };
+    let group = |id: &str, devices: &[&str]| DhcpGroup {
+        id: id.into(),
+        devices: devices.iter().map(|d| d.to_string()).collect(),
+    };
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(2).await;
+    let tablet = bed.plug_dhcp_client_into(&switch, "tablet", TABLET).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", PHONE).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks).await.expect("the networks area converges");
+    let mut reachability = reachability(&[TABLET], &[]);
+    reachability.groups[1].id = "untrusted".into();
+    reachability.default_group = "untrusted".into();
+    core.apply_reachability(reachability).await.unwrap();
+
+    // Before Activate the core names nobody, and newcomers are served from the LAN subnet: Home's.
+    core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.expect("the DHCP area converges");
+    let laptops_before = address_of(&bed, &laptop).await;
+    // Activate: the tablet stays in Home, and newcomers are served from Untrusted's subnet.
+    let recovered = "02:00:00:00:00:03";
+    let activated = Dhcp {
+        ports: vec![2, 3],
+        groups: vec![group("home", &[TABLET]), group("untrusted", &[]), group("recovery", &[recovered])],
+        newcomers: Some("untrusted".into()),
+        ..Dhcp::default()
+    };
+    core.apply_dhcp(activated).await.unwrap();
+    let stranger = bed.plug_dhcp_client_into(&switch, "stranger", "02:00:00:00:00:04").await;
+    let strangers = address_of(&bed, &stranger).await;
+    let admitted = bed.plug_dhcp_client_into(&switch, "admitted", recovered).await;
+    let admitteds = address_of(&bed, &admitted).await;
+    let tablets = address_of(&bed, &tablet).await;
+    // The laptop, not placed yet, holds a LAN address, which it is refused when it asks again.
+    let laptops_after = address_of(&bed, &laptop).await;
+    let stranger_finds = bed.look_up(&stranger, UNTRUSTED, "router.home.arpa").await;
+
+    assert!(in_subnet_of(&laptops_before, LAN), "before Activate, in Home's: {laptops_before}");
+    assert!(in_subnet_of(&strangers, UNTRUSTED), "its very first address, in Untrusted's: {strangers}");
+    assert!(in_subnet_of(&laptops_after, UNTRUSTED), "a newcomer, once it asks again: {laptops_after}");
+    assert!(in_subnet_of(&tablets, LAN), "Home's tablet keeps Home's subnet: {tablets}");
+    assert!(in_subnet_of(&admitteds, LAN), "the recovery's device, in a group with no subnet: {admitteds}");
+    assert_eq!(stranger_finds, Ok(vec![UNTRUSTED.parse().unwrap()]), "it finds the box in its own subnet");
 }

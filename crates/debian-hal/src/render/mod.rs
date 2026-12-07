@@ -281,6 +281,10 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let groups = group_subnets(networks)?;
     let group_lans: Vec<networkd::Lan> = groups.iter().map(|(_, l)| *l).collect();
     let served_groups: BTreeSet<&str> = groups.iter().map(|(id, _)| id.as_str()).collect();
+    // The newcomers' group's subnet (#206): none, the LAN subnet, for a group the networks area doesn't
+    // name or the group whose subnet is the LAN subnet.
+    let newcomers = desired.dhcp.newcomers.as_deref().and_then(|id| groups.iter().find(|(g, _)| g == id));
+    let newcomers = newcomers.map(|(_, subnet)| subnet);
     let vlans = group_vlans(networks)?;
     let bridge_vlans: Vec<networkd::Vlan> = vlans.iter().map(|(_, v)| *v).collect();
     let lan_side = nftables::LanSide::of(&vlans);
@@ -349,7 +353,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         rules,
         firewall,
         shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
-        dnsmasq: dnsmasq::config(&lan, &groups, &vlans, dnsmasq::Leases::of(&desired.dhcp)?),
+        dnsmasq: dnsmasq::config(&lan, &groups, &vlans, newcomers, dnsmasq::Leases::of(&desired.dhcp)?),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
         sysctls: sysctls(ports, &lan_side),
     })
@@ -685,12 +689,34 @@ pub(crate) mod tests {
         let held: Vec<String> = os.bridge.groups.iter().map(|g| format!("{}/{}", g.address, g.prefix)).collect();
         assert_eq!(held, ["192.168.43.1/24"], "the bridge holds the LAN address once, as the LAN's");
         assert!(!os.dnsmasq.contains("tag:group-home"), "Home's devices are served from the LAN's range");
+        assert!(os.dnsmasq.contains("dhcp-range=tag:lan-subnet,192.168.37.2,192.168.37.254,255.255.255.0"));
         assert!(os.dnsmasq.contains("dhcp-range=tag:!known,192.168.37.2,192.168.37.254,255.255.255.0"));
         assert!(os.dnsmasq.contains("dhcp-range=tag:lan.10,192.168.37.2,192.168.37.254,255.255.255.0"));
         assert_eq!(os.dnsmasq.matches("dhcp-range=192.168.37.0,static,255.255.255.0\n").count(), 1);
-        assert_eq!(dnsmasq::host_lines(&os.dnsmasq_hosts), ["02:00:00:00:00:02,set:group-visitors"]);
+        assert_eq!(
+            dnsmasq::host_lines(&os.dnsmasq_hosts),
+            ["02:00:00:00:00:01,set:lan-subnet", "02:00:00:00:00:02,set:group-visitors"]
+        );
         let vlans: Vec<(u16, String)> = os.bridge.vlans.iter().map(|v| (v.id, v.address.address.to_string())).collect();
         assert_eq!(vlans, [(10, "192.168.37.1".to_string()), (20, "192.168.43.1".to_string())]);
+    }
+
+    #[test]
+    fn a_newcomer_is_served_from_the_subnet_of_the_group_the_dhcp_area_names_else_from_the_lan() {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.networks.groups = vec![group("home", "192.168.37.1", 24), group("untrusted", "192.168.44.1", 24)];
+        let newcomers_from = |group: Option<&str>| {
+            let mut desired = desired.clone();
+            desired.dhcp.newcomers = group.map(str::to_string);
+            let os = render(&desired, &ports()).unwrap();
+            let line = os.dnsmasq.lines().find(|line| line.starts_with("dhcp-range=tag:!known,")).unwrap();
+            line.trim_start_matches("dhcp-range=tag:!known,").split(',').next().unwrap().to_string()
+        };
+
+        assert_eq!(newcomers_from(Some("untrusted")), "192.168.44.2", "Untrusted's, from Activate on (#206)");
+        assert_eq!(newcomers_from(None), "192.168.37.2", "the LAN subnet, before Activate");
+        assert_eq!(newcomers_from(Some("home")), "192.168.37.2", "Home's is the LAN subnet");
+        assert_eq!(newcomers_from(Some("garage")), "192.168.37.2", "a group with no subnet");
     }
 
     #[test]

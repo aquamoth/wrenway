@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 /// **A group on the LAN subnet** (contract version 31, #203): one group's subnet may be the LAN subnet
 /// itself, its `address` the LAN address and its `prefix` the LAN's, as Home's is on a box set up
 /// since #203, whose first network is Home's. It is the LAN: the appliance holds that address once,
-/// and the DHCP server serves the group's devices from the LAN subnet as it serves every device it
-/// names in no group ([`crate::Dhcp`]). Its group VLAN, when it has one, carries the LAN subnet too,
-/// as a group VLAN carries its group's subnet. Any other overlap is refused.
+/// and the DHCP server serves the group's devices from the LAN subnet ([`crate::Dhcp`]). Its group
+/// VLAN, when it has one, carries the LAN subnet too, as a group VLAN carries its group's subnet.
+/// Any other overlap is refused.
 ///
 /// **Group VLANs.** Each group subnet also has a group VLAN ([`GroupNetwork::vlan`]). The LAN is
 /// untagged on VLAN 1 on every port the DHCP server serves; only the `trunks` carry the group VLANs

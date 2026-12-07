@@ -23,9 +23,16 @@
 //!
 //! **The group subnets** share the bridge with the LAN subnet, each a secondary address of it, so one
 //! dnsmasq serves them all and picks the range by tags (dnsmasq(8), "The tag system"): each device
-//! the DHCP area serves from its group's subnet is a line of the hosts file, which sets its group's
-//! tag (`group-<id>`); a host that matches a line is `known` to dnsmasq. Each group subnet's range
-//! goes with its tag, and the LAN subnet's range only to a device that isn't `known`.
+//! the DHCP area lists is a line of the hosts file, which sets its group's tag (`group-<id>`), or
+//! `lan-subnet` for one served from the LAN subnet (one of the group whose subnet is the LAN subnet,
+//! or of a group with no subnet of its own); a host that matches a line is `known` to dnsmasq. Each
+//! group subnet's range goes with its tag, and the LAN subnet's with `lan-subnet`.
+//!
+//! **A newcomer**, a device the DHCP area lists in no group, isn't `known`: the range of the subnet
+//! that serves newcomers goes to a device that isn't (`tag:!known`), the newcomers' group's when the
+//! DHCP area names one with a subnet of its own (Untrusted's from Activate on, #206), else the LAN
+//! subnet's. So from Activate on a device the core hasn't placed yet gets its very first address in
+//! Untrusted's subnet, never in Home's.
 //!
 //! **A group VLAN's device** holds the appliance's address in its group's subnet, so a request that
 //! comes in on it can only be served from that subnet; dnsmasq tags each request with the interface
@@ -40,8 +47,9 @@
 //! **A device that moved is told no** when it asks to renew an address it may no longer have: each
 //! range is only for its tag, so dnsmasq finds no range of the device's for its old address and
 //! sends a DHCPNAK, at once, being authoritative. That holds for a device moved from one group to
-//! another, and for one served from a group subnet that still holds an address from the LAN subnet
-//! (`tag:!known`). It then asks again and gets one where it is served now.
+//! another, for one served from a group subnet that still holds an address from the LAN subnet, and
+//! for a newcomer that holds one from the LAN subnet once newcomers are served from a group subnet
+//! (Activate). It then asks again and gets one where it is served now.
 //!
 //! **The refusal names the server the lease came from.** Each subnet served (the LAN subnet, each
 //! group subnet) also has a range for every device that hands out nothing (`static`, with no tag),
@@ -74,9 +82,13 @@ pub const LEASE_FILE: &str = "/var/lib/misc/dnsmasq.leases";
 /// The image's unit that runs dnsmasq. The HAL starts it through PID 1; it isn't tied to the HAL.
 pub const UNIT: &str = "wrenway-dnsmasq.service";
 
-/// The tag dnsmasq sets on a host that matches a line of the hosts file: one served from a group
-/// subnet, never from the LAN subnet.
+/// The tag dnsmasq sets on a host that matches a line of the hosts file: one the DHCP area lists in a
+/// group. A host without it is a newcomer.
 const KNOWN: &str = "known";
+
+/// The tag the hosts file sets on a device served from the LAN subnet by name. Neither a group's tag
+/// (`group-<id>`) nor an interface's, which dnsmasq sets too (`lan`, `lan.<id>`).
+const LAN_SUBNET: &str = "lan-subnet";
 
 /// How long dnsmasq's leases last, in seconds: on the LAN subnet and on a group subnet. `None`
 /// leaves it to dnsmasq (an hour).
@@ -105,9 +117,16 @@ impl Leases {
 }
 
 /// The configuration for the LAN at `lan` (a prefix from 1 to 30, as the renderer checks first),
-/// the group subnets in `groups` and the group VLANs in `vlans`, each with its group's id, with
-/// leases lasting `leases` (a group VLAN's as its group subnet's).
-pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)], leases: Leases) -> String {
+/// the group subnets in `groups` and the group VLANs in `vlans`, each with its group's id, serving a
+/// newcomer from `newcomers`, one of the group subnets, or from the LAN subnet when it is none, with
+/// leases lasting `leases` (a group VLAN's as its group subnet's, a newcomer's as its subnet's).
+pub fn config(
+    lan: &Lan,
+    groups: &[(String, Lan)],
+    vlans: &[(String, Vlan)],
+    newcomers: Option<&Lan>,
+    leases: Leases,
+) -> String {
     let mut text = String::from(
         "# Written by the Wrenway HAL: the DHCP server on the LAN bridge and the group VLANs. Anything\n\
          # else here is drift, which the HAL puts back.\n",
@@ -116,8 +135,13 @@ pub fn config(lan: &Lan, groups: &[(String, Lan)], vlans: &[(String, Vlan)], lea
     for (_, vlan) in vlans {
         text.push_str(&format!("interface={}\n", vlan_interface(vlan.id)));
     }
-    // The LAN subnet, only for a device the hosts file doesn't name.
+    // The LAN subnet, for a device the hosts file names as served from it.
     for range in ranges(lan, leases.lan) {
+        text.push_str(&format!("dhcp-range=tag:{LAN_SUBNET},{range}\n"));
+    }
+    // A newcomer, a device the hosts file doesn't name.
+    let (subnet, lease) = newcomers.map_or((lan, leases.lan), |group| (group, leases.group));
+    for range in ranges(subnet, lease) {
         text.push_str(&format!("dhcp-range=tag:!{KNOWN},{range}\n"));
     }
     // The appliance, at its address in the subnet the device is served from.
@@ -187,22 +211,28 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// The hosts file for `dhcp`: a line per device of each of its groups that has a subnet (`served`,
-/// by id), setting the group's tag. A device in a group that has none isn't named, so it is served
-/// from the LAN subnet. Refuses a hardware address that isn't one, or one in two groups.
+/// The hosts file for `dhcp`: a line per device of each of its groups, setting the group's tag when
+/// the group has a subnet of its own (`served`, by id), and `lan-subnet` otherwise: a device of the
+/// group whose subnet is the LAN subnet, or of a group with none, is served from the LAN subnet. A
+/// device in no group isn't named: it is a newcomer. Refuses a hardware address that isn't one, or
+/// one in two groups.
 pub fn hosts(dhcp: &Dhcp, served: &BTreeSet<&str>) -> Result<String, String> {
     let mut text = String::from(
         "# Written by the Wrenway HAL: the devices the DHCP server serves from their access group's\n\
-         # subnet. Anything else here is drift, which the HAL puts back.\n",
+         # subnet, or from the LAN subnet. Anything else here is drift, which the HAL puts back.\n",
     );
     let mut named = BTreeSet::new();
-    for group in dhcp.groups.iter().filter(|g| served.contains(g.id.as_str())) {
+    for group in &dhcp.groups {
+        let tag = match served.contains(group.id.as_str()) {
+            true => tag(&group.id),
+            false => LAN_SUBNET.to_string(),
+        };
         for device in &group.devices {
             let address = hardware_address(device)?;
             if !named.insert(address.clone()) {
                 return Err(format!("the DHCP area serves {address} from two groups"));
             }
-            text.push_str(&format!("{address},set:{}\n", tag(&group.id)));
+            text.push_str(&format!("{address},set:{tag}\n"));
         }
     }
     Ok(text)
@@ -231,19 +261,29 @@ pub fn host_lines(text: &str) -> Vec<&str> {
 /// is. A lease from before then names addresses a device can no longer use. With no file before,
 /// dnsmasq has served nobody since the box booted, so nothing moves. The group subnets and VLANs
 /// aren't the LAN: a new one moves nobody, since nobody was served from it. Nor does a new lease
-/// time: a device keeps its address. A range that hands out nothing (`static`) is no range here.
+/// time: a device keeps its address, nor where newcomers are served from (Activate, #206). A range
+/// that hands out nothing (`static`) is no range here. The LAN's range is the one for `lan-subnet`; a
+/// file from before newcomers (#206) has none, and its LAN range is the one for a device that isn't
+/// `known`, or the one with no tag from before group subnets.
 pub fn moves(on_disk: Option<&str>, rendered: &str) -> bool {
     let lan = |text: &str| -> Vec<String> {
-        settings(text)
+        let handing_out: Vec<String> = settings(text)
             .into_iter()
             .filter(|(key, value)| key == "dhcp-range" && !value.split(',').any(|part| part == "static"))
-            .filter(|(_, value)| value.starts_with("tag:!") || !value.starts_with("tag:"))
-            .map(|(_, value)| {
-                let value = value.strip_prefix(&format!("tag:!{KNOWN},")).map(str::to_string).unwrap_or(value);
-                // first,last,netmask, without the lease time after them.
-                value.split(',').take(3).collect::<Vec<_>>().join(",")
-            })
-            .collect()
+            .map(|(_, value)| value)
+            .collect();
+        let (named, unknown) = (format!("tag:{LAN_SUBNET},"), format!("tag:!{KNOWN},"));
+        let ranges: Vec<&str> = match handing_out.iter().any(|value| value.starts_with(&named)) {
+            true => handing_out.iter().filter_map(|value| value.strip_prefix(&named)).collect(),
+            false => handing_out
+                .iter()
+                .filter_map(|value| {
+                    value.strip_prefix(&unknown).or((!value.starts_with("tag:")).then_some(value.as_str()))
+                })
+                .collect(),
+        };
+        // first,last,netmask, without the lease time after them.
+        ranges.iter().map(|range| range.split(',').take(3).collect::<Vec<_>>().join(",")).collect()
     };
     on_disk.is_some_and(|before| lan(before) != lan(rendered))
 }
@@ -257,7 +297,7 @@ mod tests {
     }
 
     fn lan(address: &str, prefix: u8) -> String {
-        config(&subnet(address, prefix), &[], &[], Leases::default())
+        config(&subnet(address, prefix), &[], &[], None, Leases::default())
     }
 
     /// The LAN at 192.168.37.1, with Home's subnet at 192.168.42.0/24 and Visitors' at 192.168.43.0/24, and
@@ -266,7 +306,7 @@ mod tests {
         let groups =
             [("home".to_string(), subnet("192.168.42.1", 24)), ("visitors".to_string(), subnet("192.168.43.1", 24))];
         let vlans = [("home".to_string(), Vlan { id: 10, address: subnet("192.168.42.1", 24) })];
-        config(&subnet("192.168.37.1", 24), &groups, &vlans, Leases::default())
+        config(&subnet("192.168.37.1", 24), &groups, &vlans, None, Leases::default())
     }
 
     fn values<'a>(settings: &'a [(String, String)], key: &str) -> Vec<&'a str> {
@@ -288,7 +328,14 @@ mod tests {
         let settings = settings(&lan("192.168.37.1", 24));
 
         assert_eq!(values(&settings, "interface"), ["lan"]);
-        assert_eq!(handing_out(&settings), ["tag:!known,192.168.37.2,192.168.37.254,255.255.255.0"]);
+        assert_eq!(
+            handing_out(&settings),
+            [
+                "tag:lan-subnet,192.168.37.2,192.168.37.254,255.255.255.0",
+                "tag:!known,192.168.37.2,192.168.37.254,255.255.255.0"
+            ],
+            "to a device served from it by name, and to a newcomer"
+        );
         assert_eq!(values(&settings, "dhcp-option"), ["option:router,0.0.0.0", "option:dns-server,0.0.0.0"]);
         assert_eq!(values(&settings, "dhcp-leasefile"), ["/var/lib/misc/dnsmasq.leases"]);
     }
@@ -299,7 +346,12 @@ mod tests {
 
         assert_eq!(
             handing_out(&settings),
-            ["tag:!known,10.1.2.1,10.1.2.99,255.255.255.0", "tag:!known,10.1.2.101,10.1.2.254,255.255.255.0"]
+            [
+                "tag:lan-subnet,10.1.2.1,10.1.2.99,255.255.255.0",
+                "tag:lan-subnet,10.1.2.101,10.1.2.254,255.255.255.0",
+                "tag:!known,10.1.2.1,10.1.2.99,255.255.255.0",
+                "tag:!known,10.1.2.101,10.1.2.254,255.255.255.0"
+            ]
         );
     }
 
@@ -307,7 +359,10 @@ mod tests {
     fn the_smallest_subnet_leaves_one_address_to_hand_out() {
         let settings = settings(&lan("192.0.2.1", 30));
 
-        assert_eq!(handing_out(&settings), ["tag:!known,192.0.2.2,192.0.2.2,255.255.255.252"]);
+        assert_eq!(
+            handing_out(&settings),
+            ["tag:lan-subnet,192.0.2.2,192.0.2.2,255.255.255.252", "tag:!known,192.0.2.2,192.0.2.2,255.255.255.252"]
+        );
     }
 
     /// The locked shape: DHCPv4 only, with no DNS, and none of what 2026's CVEs were in. Renewals go
@@ -364,13 +419,14 @@ mod tests {
     }
 
     #[test]
-    fn each_group_subnet_is_served_to_its_groups_tag_and_its_vlan_and_the_lan_only_to_the_unknown() {
+    fn each_group_subnet_is_served_to_its_groups_tag_and_its_vlan_and_the_lan_to_its_own_and_newcomers() {
         let settings = settings(&with_groups());
 
         assert_eq!(values(&settings, "interface"), ["lan", "lan.10"]);
         assert_eq!(
             handing_out(&settings),
             [
+                "tag:lan-subnet,192.168.37.2,192.168.37.254,255.255.255.0",
                 "tag:!known,192.168.37.2,192.168.37.254,255.255.255.0",
                 "tag:group-home,192.168.42.2,192.168.42.254,255.255.255.0",
                 "tag:group-visitors,192.168.43.2,192.168.43.254,255.255.255.0",
@@ -388,11 +444,13 @@ mod tests {
     #[test]
     fn leases_last_as_long_as_the_dhcp_area_says_on_the_lan_subnet_and_on_each_group_subnet() {
         let groups = [("home".to_string(), subnet("192.168.42.1", 24))];
-        let written = config(&subnet("192.168.37.1", 24), &groups, &[], Leases { lan: Some(120), group: Some(600) });
+        let written =
+            config(&subnet("192.168.37.1", 24), &groups, &[], None, Leases { lan: Some(120), group: Some(600) });
 
         assert_eq!(
             handing_out(&settings(&written)),
             [
+                "tag:lan-subnet,192.168.37.2,192.168.37.254,255.255.255.0,120",
                 "tag:!known,192.168.37.2,192.168.37.254,255.255.255.0,120",
                 "tag:group-home,192.168.42.2,192.168.42.254,255.255.255.0,600",
             ]
@@ -412,12 +470,12 @@ mod tests {
     #[test]
     fn a_new_lease_time_moves_nobody() {
         let before = lan("192.168.37.1", 24);
-        let leasing = config(&subnet("192.168.37.1", 24), &[], &[], Leases { lan: Some(120), group: Some(600) });
+        let leasing = config(&subnet("192.168.37.1", 24), &[], &[], None, Leases { lan: Some(120), group: Some(600) });
 
         assert!(!moves(Some(&before), &leasing));
         assert!(moves(
             Some(&before),
-            &config(&subnet("192.168.38.1", 24), &[], &[], Leases { lan: Some(120), group: None })
+            &config(&subnet("192.168.38.1", 24), &[], &[], None, Leases { lan: Some(120), group: None })
         ));
     }
 
@@ -433,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_file_sets_each_devices_group_tag_and_leaves_out_a_group_without_a_subnet() {
+    fn the_hosts_file_sets_each_devices_group_tag_and_names_one_without_a_subnet_of_its_own_as_on_the_lan() {
         let area = dhcp(&[
             ("home", &["02:00:00:00:00:0A"]),
             ("visitors", &["02:00:00:00:00:02"]),
@@ -442,7 +500,14 @@ mod tests {
 
         let text = hosts(&area, &["home", "visitors"].into()).unwrap();
 
-        assert_eq!(host_lines(&text), ["02:00:00:00:00:0a,set:group-home", "02:00:00:00:00:02,set:group-visitors"]);
+        assert_eq!(
+            host_lines(&text),
+            [
+                "02:00:00:00:00:0a,set:group-home",
+                "02:00:00:00:00:02,set:group-visitors",
+                "02:00:00:00:00:03,set:lan-subnet"
+            ]
+        );
         assert_eq!(host_lines(&hosts(&Dhcp::default(), &BTreeSet::new()).unwrap()), Vec::<&str>::new());
     }
 
@@ -460,10 +525,62 @@ mod tests {
         let before = lan("192.168.37.1", 24);
 
         assert!(!moves(Some(&before), &with_groups()), "the LAN stays");
-        let untagged = before.replace("tag:!known,", "");
+        let only_unknown = before_newcomers(&before);
+        assert!(!moves(Some(&only_unknown), &before), "a file from before newcomers (#206) is the same LAN");
+        let untagged = only_unknown.replace("tag:!known,", "");
         assert!(!moves(Some(&untagged), &before), "a file from before group subnets is the same LAN");
         let unrefusing: String = before.lines().filter(|l| !l.contains(",static,")).map(|l| format!("{l}\n")).collect();
         assert!(!moves(Some(&unrefusing), &before), "a file from before the static ranges is the same LAN");
+    }
+
+    /// `text` as the HAL wrote it before newcomers (#206): the LAN subnet's range only for a device
+    /// that isn't `known`, and none by name.
+    fn before_newcomers(text: &str) -> String {
+        text.lines().filter(|l| !l.contains("tag:lan-subnet,")).map(|l| format!("{l}\n")).collect()
+    }
+
+    /// The LAN at 192.168.37.1, as on a box set up since #203, where it is Home's subnet too, with
+    /// Visitors' subnet at 192.168.43.0/24 and Untrusted's at 192.168.44.0/24, serving newcomers from
+    /// Untrusted's, as from Activate on (#206).
+    fn newcomers_in_untrusted(lan: &str) -> String {
+        let untrusted = subnet("192.168.44.1", 24);
+        let groups = [("visitors".to_string(), subnet("192.168.43.1", 24)), ("untrusted".to_string(), untrusted)];
+        config(&subnet(lan, 24), &groups, &[], Some(&untrusted), Leases { lan: Some(120), group: Some(240) })
+    }
+
+    #[test]
+    fn a_newcomer_is_served_from_the_newcomers_subnet_and_the_lan_only_to_a_device_named_there() {
+        let settings = settings(&newcomers_in_untrusted("192.168.37.1"));
+
+        assert_eq!(
+            handing_out(&settings),
+            [
+                "tag:lan-subnet,192.168.37.2,192.168.37.254,255.255.255.0,120",
+                "tag:!known,192.168.44.2,192.168.44.254,255.255.255.0,240",
+                "tag:group-visitors,192.168.43.2,192.168.43.254,255.255.255.0,240",
+                "tag:group-untrusted,192.168.44.2,192.168.44.254,255.255.255.0,240",
+            ],
+            "nobody unknown gets the LAN subnet"
+        );
+        assert_eq!(
+            refusing(&settings),
+            [
+                "192.168.37.0,static,255.255.255.0",
+                "192.168.43.0,static,255.255.255.0",
+                "192.168.44.0,static,255.255.255.0"
+            ],
+            "a newcomer holding a LAN address is refused in the LAN subnet's name"
+        );
+    }
+
+    #[test]
+    fn serving_newcomers_from_a_group_subnet_moves_nobody_on_the_lan() {
+        let activated = newcomers_in_untrusted("192.168.37.1");
+
+        assert!(!moves(Some(&lan("192.168.37.1", 24)), &activated), "Activate");
+        assert!(!moves(Some(&before_newcomers(&lan("192.168.37.1", 24))), &activated), "a file from before #206");
+        assert!(!moves(Some(&activated), &activated));
+        assert!(moves(Some(&activated), &newcomers_in_untrusted("192.168.38.1")), "another LAN subnet");
     }
 
     #[test]
