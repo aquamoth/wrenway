@@ -1,0 +1,340 @@
+//! Adoption (#205): the appliance sets up a factory-fresh switch itself, rather than the owner by
+//! hand, once the owner chooses to (`POST /infrastructure/{id}/adopt`). ADR 0004 says why it is
+//! shaped so.
+//!
+//! - **Which switches.** A model whose device profile names an adoption [`Driver`]
+//!   ([`crate::profiles`]), trusted and reached by cable, that the appliance found at its factory
+//!   settings ([`FactorySigns`], read over SNMP with `public` alone, as it came), on a firmware
+//!   adoption was tested with. Nothing else is tried before the owner presses Adopt: the factory
+//!   admin password above all.
+//! - **The order** ([`crate::resources::AdoptionStep`]), each step read back before the next: the
+//!   router's port toward it carries the Infrastructure VLAN; its VLANs, then its ports by role; a new
+//!   admin password; the router's SNMP community, read-only, and `public` removed; its management on
+//!   the Infrastructure VLAN, by DHCP, last; then the router waits until it answers through the router
+//!   there; and only then saves. Every change applies to the switch's running configuration at once,
+//!   and a restart or a power cycle brings back the last saved one, so until the save the way back is
+//!   always there: on a failure the appliance stops, saves nothing, and restarts it where it still can
+//!   ([`Session::undo`]), or says to power-cycle it.
+//! - **Credentials.** The admin password the appliance picks ([`admin_password`]) is kept in the
+//!   state ([`crate::state::AdoptedSwitch`]), as the RADIUS secret and the SNMP community are, never
+//!   logged, and kept across a rollback, a revert and a restore ([`kept_from`]).
+//! - **Drivers.** A model's channels, its SNMP agent and its web UI, are behind [`Driver`] and
+//!   [`Session`], so another model is one more driver; the engine runs the order
+//!   (`engine/adoption.rs`) and knows nothing of either. [`gs1900`] is the first.
+//!
+//! What the engine read of each switch for adoption is live state, in memory ([`Adoptions`]); what
+//! clients see of it is [`annotate`]d onto each item.
+
+pub mod gs1900;
+pub mod http;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+    sync::Arc,
+    time::Duration,
+};
+
+use crate::{
+    profiles,
+    resources::{Adoption, AdoptionState, Infrastructure, JobId, PortRole},
+    state::{AdoptedSwitch, InfrastructureId, InfrastructureKind, State},
+};
+
+/// What a switch tells of itself over SNMP with `public`, as it came, that says whether it is at its
+/// factory settings (`research/gs1900-adoption`, section 4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FactorySigns {
+    /// Whether `public` may write: a write of `sysLocation` as it is was taken. `None` when it
+    /// can't be told.
+    pub public_writes: Option<bool>,
+    /// Every community it answers, as its community table lists them.
+    pub communities: Vec<String>,
+    /// Its static VLANs.
+    pub vlans: Vec<u16>,
+    /// Every PVID any of its ports has.
+    pub pvids: BTreeSet<u16>,
+    pub name: Option<String>,
+    pub location: Option<String>,
+    pub contact: Option<String>,
+}
+
+/// What a model's system group says as it comes from the factory.
+#[derive(Debug, Clone, Copy)]
+pub struct Factory {
+    pub name: &'static str,
+    pub location: &'static str,
+    pub contact: &'static str,
+}
+
+impl FactorySigns {
+    /// Whether these are a switch at `factory`'s settings, and if not, why not, in words.
+    pub fn fresh(&self, factory: &Factory) -> Result<(), String> {
+        let not = |why: &str| {
+            Err(format!("It isn't at its factory settings ({why}): adopting it needs a factory reset first."))
+        };
+        if self.communities.iter().any(|c| c != wrenway_snmp::PUBLIC) {
+            return not("it has another SNMP community");
+        }
+        if self.vlans != [1] {
+            return not("it has VLANs besides VLAN 1");
+        }
+        if self.pvids.iter().any(|p| *p != 1) {
+            return not("a port has a PVID other than 1");
+        }
+        let same = |read: &Option<String>, factory: &str| read.as_deref() == Some(factory);
+        if !same(&self.name, factory.name)
+            || !same(&self.location, factory.location)
+            || !same(&self.contact, factory.contact)
+        {
+            return not("its name, location or contact was changed");
+        }
+        if self.public_writes != Some(true) {
+            return not("the SNMP community public can't change its settings");
+        }
+        Ok(())
+    }
+}
+
+/// What the appliance read of a switch it can adopt, as it answered `public`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Survey {
+    /// Its firmware, as it tells it; `None` when it doesn't.
+    pub firmware: Option<String>,
+    /// Whether it is at its factory settings, and if not, why not.
+    pub fresh: Result<(), String>,
+}
+
+/// Why a step failed, in words that say what the switch did: "VLAN 20 wasn't made within 10
+/// seconds".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure(pub String);
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Failure {
+    pub fn new(why: impl Into<String>) -> Failure {
+        Failure(why.into())
+    }
+}
+
+/// A model's adoption driver: what reads a switch for adoption, and starts one.
+#[async_trait::async_trait]
+pub trait Driver: Send + Sync {
+    /// What the switch at `at` tells over SNMP with `public`: its firmware, and whether it is at its
+    /// factory settings. `None` when it doesn't answer `public`.
+    async fn survey(&self, at: Ipv4Addr) -> Option<Survey>;
+
+    /// An adoption of the switch at `at`, step by step.
+    async fn session(&self, at: Ipv4Addr) -> Box<dyn Session>;
+}
+
+/// An adoption under way: each step reads back what it set before it returns, and none saves but
+/// [`Session::save`].
+#[async_trait::async_trait]
+pub trait Session: Send {
+    /// Makes each of `vlans`, with its name, that it hasn't.
+    async fn vlans(&mut self, vlans: &[(u16, String)]) -> Result<(), Failure>;
+
+    /// Sets each port of `roles` as its role says: a trunk the LAN untagged and every one of `vlans`
+    /// tagged; an untagged port (or a MAB one: it does no MAB) the LAN alone; a disabled one off.
+    async fn ports(&mut self, roles: &BTreeMap<u32, PortRole>, vlans: &[u16]) -> Result<(), Failure>;
+
+    /// Signs in with its factory admin password, and sets `password` in its place.
+    async fn admin_password(&mut self, password: &str) -> Result<(), Failure>;
+
+    /// Adds the community `own`, read-only, then removes `public`.
+    async fn community(&mut self, own: &str) -> Result<(), Failure>;
+
+    /// Moves its management onto `vlan`, its address by DHCP. It may answer no more at its address.
+    async fn management(&mut self, vlan: u16) -> Result<(), Failure>;
+
+    /// Whether it answers SNMP with the community `own` at `at`.
+    async fn answers(&mut self, at: Ipv4Addr, own: &str) -> bool;
+
+    /// Saves its settings, as it is reached at `at` now, so a restart keeps them.
+    async fn save(&mut self, at: Ipv4Addr) -> Result<(), Failure>;
+
+    /// Restarts it, reached at `at` or where it was, so it goes back to its last saved settings;
+    /// `false` when it can't, and the owner must power-cycle it.
+    async fn undo(&mut self, at: Ipv4Addr) -> bool;
+}
+
+/// The drivers there are, by [`profiles::Driver`].
+pub trait Drivers: Send + Sync {
+    fn driver(&self, driver: profiles::Driver) -> Option<Arc<dyn Driver>>;
+
+    /// How long the appliance waits for an adopted switch to answer on the Infrastructure VLAN once
+    /// its management moved there: the bench switch had its lease within 15 seconds.
+    fn reached_within(&self) -> Duration {
+        Duration::from_secs(90)
+    }
+}
+
+/// Where a switch's web UI answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebPorts {
+    pub https: u16,
+    pub http: u16,
+}
+
+impl WebPorts {
+    /// A switch's: 443 and 80.
+    pub const STANDARD: WebPorts = WebPorts { https: 443, http: 80 };
+    /// The hardware simulator's switches': ports anyone may bind.
+    pub const DEVELOPMENT: WebPorts = WebPorts { https: 1443, http: 1080 };
+}
+
+/// How long a driver waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// For a write to show when it is read back: a GS1900's take 0.5 to 4 seconds.
+    pub read_back: Duration,
+    /// Between two reads back.
+    pub poll: Duration,
+    /// For each answer, over SNMP or its web UI.
+    pub answer: Duration,
+}
+
+impl Timing {
+    pub const REAL: Timing =
+        Timing { read_back: Duration::from_secs(10), poll: Duration::from_millis(250), answer: Duration::from_secs(5) };
+}
+
+/// The drivers of the appliance itself: each model's, reached on these ports.
+pub struct Real {
+    pub snmp_port: u16,
+    pub web: WebPorts,
+    pub timing: Timing,
+}
+
+impl Drivers for Real {
+    fn driver(&self, driver: profiles::Driver) -> Option<Arc<dyn Driver>> {
+        match driver {
+            profiles::Driver::Gs1900 => {
+                Some(Arc::new(gs1900::Gs1900 { snmp_port: self.snmp_port, web: self.web, timing: self.timing }))
+            }
+        }
+    }
+}
+
+/// What the engine read and did for adoption since it started: live state, in memory.
+#[derive(Debug, Clone, Default)]
+pub struct Adoptions {
+    /// What each switch it can adopt told when last read with `public`.
+    pub surveys: BTreeMap<InfrastructureId, Survey>,
+    /// The adoption under way, if any: one at a time.
+    pub running: Option<(InfrastructureId, JobId)>,
+    /// The last adoption of each switch that ended, with why it failed, if it did.
+    pub ended: BTreeMap<InfrastructureId, (JobId, Option<String>)>,
+    /// The switches that answered the router's own community when last read: set up already.
+    pub own: BTreeSet<InfrastructureId>,
+}
+
+/// Each trusted switch reached by cable whose model the appliance can adopt, with its adoption as
+/// clients see it (`status.adoption`, and `status.adoptable` while it is offered), from what the
+/// state keeps (`adopted`) and what the engine read and did (`adoptions`).
+pub fn annotate(items: &mut [Infrastructure], state: &State, adoptions: &Adoptions) {
+    for item in items.iter_mut() {
+        item.status.adoption = adoption_of(item, state, adoptions).map(Box::new);
+        item.status.adoptable = item.status.adoption.as_ref().is_some_and(|a| a.state == AdoptionState::Offered);
+    }
+}
+
+fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> Option<Adoption> {
+    if item.spec.kind != InfrastructureKind::Switch
+        || item.spec.trusted != Some(true)
+        || item.spec.black_hole == Some(true)
+        || item.status.over_wifi
+    {
+        return None;
+    }
+    let profile = profiles::adoption(item.status.model.as_deref())?;
+    let hardware_address = item.status.hardware_address.as_deref()?.to_ascii_lowercase();
+    let adopted = state.adopted.get(&hardware_address);
+    let survey = adoptions.surveys.get(&item.id);
+    let ended = adoptions.ended.get(&item.id);
+    let failed = ended.and_then(|(_, why)| why.clone());
+    let running = adoptions.running.as_ref().filter(|(id, _)| *id == item.id).map(|(_, job)| job.clone());
+    let shown = |state: AdoptionState, why: Option<String>| Adoption {
+        state,
+        why,
+        firmware: survey.and_then(|s| s.firmware.clone()),
+        job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
+        admin_password: (state == AdoptionState::Adopted).then(|| adopted.map(|a| a.admin_password.clone())).flatten(),
+    };
+    if running.is_some() {
+        return Some(shown(AdoptionState::Adopting, None));
+    }
+    let Some(survey) = survey else {
+        return match (failed, adopted) {
+            (Some(why), _) => Some(shown(AdoptionState::Failed, Some(why))),
+            (None, Some(_)) => Some(shown(AdoptionState::Adopted, None)),
+            (None, None) if adoptions.own.contains(&item.id) => Some(shown(
+                AdoptionState::NeedsFactoryReset,
+                Some("It is set up already: adopting it needs a factory reset first.".into()),
+            )),
+            (None, None) => None,
+        };
+    };
+    let untested = match survey.firmware.as_deref() {
+        None => {
+            Some("Its firmware version can't be read, so the router can't adopt it: set it up by hand.".to_string())
+        }
+        Some(firmware) if !profile.tested(firmware) => {
+            let version = firmware.split('|').next().unwrap_or(firmware).trim();
+            Some(format!("Its firmware {version} isn't tested for adoption: set it up by hand."))
+        }
+        Some(_) => None,
+    };
+    Some(match (&survey.fresh, untested, failed, adopted) {
+        (_, Some(why), ..) => shown(AdoptionState::UntestedFirmware, Some(why)),
+        (Ok(()), None, ..) => shown(AdoptionState::Offered, None),
+        (Err(_), None, Some(why), _) => shown(AdoptionState::Failed, Some(why)),
+        (Err(_), None, None, Some(_)) => shown(AdoptionState::Adopted, None),
+        (Err(why), None, None, None) => shown(AdoptionState::NeedsFactoryReset, Some(why.clone())),
+    })
+}
+
+/// How many characters the admin password the appliance gives a switch has: 16, about 79 bits.
+pub const PASSWORD_LENGTH: usize = 16;
+
+/// A new admin password for a switch, from `draw`, which draws a random number below the one it is
+/// given ([`crate::random::below`]): letters and digits none easily taken for another, as the RADIUS
+/// secret's, at least one of each, since a switch may ask for both.
+pub fn admin_password(mut draw: impl FnMut(usize) -> usize) -> String {
+    let alphabet = crate::radius::ALPHABET;
+    loop {
+        let password: String = (0..PASSWORD_LENGTH).map(|_| char::from(alphabet[draw(alphabet.len())])).collect();
+        if password.chars().any(|c| c.is_ascii_digit()) && password.chars().any(|c| c.is_ascii_alphabetic()) {
+            return password;
+        }
+    }
+}
+
+/// The name a VLAN gets on an adopted switch: `infrastructure` for the Infrastructure network's,
+/// `wrenway-N` for group VLAN N. Unique, as a GS1900 needs them, and plain ASCII.
+pub fn vlan_name(vlan: u16, infrastructure: u16) -> String {
+    if vlan == infrastructure { "infrastructure".into() } else { format!("wrenway-{vlan}") }
+}
+
+/// `state` with every adopted switch `current` has that it hasn't: a rollback, a revert or a restore
+/// to before an adoption keeps the admin password the switch has now.
+pub fn kept_from(mut state: State, current: &State) -> State {
+    for (address, adopted) in &current.adopted {
+        state.adopted.entry(address.clone()).or_insert_with(|| adopted.clone());
+    }
+    state
+}
+
+/// `state` with `hardware_address` adopted, with `password`.
+pub fn adopt(state: &mut State, hardware_address: &str, password: &str) {
+    state.adopted.insert(hardware_address.to_ascii_lowercase(), AdoptedSwitch { admin_password: password.to_string() });
+}
+
+#[cfg(test)]
+mod tests;

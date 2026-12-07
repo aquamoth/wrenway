@@ -31,6 +31,7 @@ serde_json.workspace = true
 tar.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -46,13 +47,14 @@ sd-notify.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# A GS1900 to adopt, its SNMP agent and its web UI (adoption/gs1900).
+wrenway-fakes.workspace = true
 wrenway-hal = { workspace = true, features = ["mock"] }
 wrenway-snmp = { workspace = true, features = ["agent"] }
 reqwest = { workspace = true, features = ["rustls-no-provider", "multipart"] }
 tempfile.workspace = true
 # A paused clock, for a test of what waits for a while (engine/tests/wiring.rs).
 tokio = { workspace = true, features = ["test-util"] }
-tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
 tower.workspace = true
 x509-parser.workspace = true

@@ -61,6 +61,7 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_as_they_an
                 "online": true,
                 "over_wifi": false,
                 "adoptable": false,
+                "adoption": null,
                 "check": "unchecked",
                 "check_failure": null,
                 "first_seen": switch["status"]["first_seen"],

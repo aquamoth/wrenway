@@ -43,6 +43,7 @@
 //! - [`web`]: the web server: HTTPS with the appliance's own certificate for the API and the
 //!   built web UI, and the doorway on plain HTTP.
 
+pub mod adoption;
 pub mod api;
 pub mod changeset;
 pub mod community;

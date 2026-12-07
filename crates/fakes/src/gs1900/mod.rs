@@ -72,13 +72,16 @@ pub(crate) struct Inner {
     tokens: u64,
 }
 
+/// What is told of its management's VLAN.
+type Told = Arc<dyn Fn(u16) + Send + Sync>;
+
 /// A fake GS1900. A clone is the same switch.
 #[derive(Clone)]
 pub struct Gs1900 {
     agent: Agent,
     inner: Arc<Mutex<Inner>>,
     /// Told whenever its management moves to another VLAN, as the box hears it answer there.
-    on_management: Arc<Mutex<Option<Arc<dyn Fn(u16) + Send + Sync>>>>,
+    on_management: Arc<Mutex<Option<Told>>>,
 }
 
 impl Gs1900 {

@@ -14,8 +14,8 @@ use crate::{
 /// reachable: the HAL sees its hardware address on the network (`online`), as it sees a device's;
 /// its ports as `wiring` has them, from its latest reading over SNMP (none until it is reported
 /// and read), each with its role in the plan, and what the plan has it set to by hand (once
-/// trusted: every step but its ports by role while those aren't known; none in the Black hole). Nothing is adoptable
-/// in this build.
+/// trusted: every step but its ports by role while those aren't known; none in the Black hole). Adoption is
+/// added afterwards, from what the engine read ([`crate::adoption::annotate`]).
 pub fn infrastructure_item(
     state: &State,
     seen: &SeenInfrastructure,
@@ -47,6 +47,7 @@ fn item(
             online: online.contains(&seen.hardware_address),
             over_wifi: seen.over_wifi,
             adoptable: false,
+            adoption: None,
             check: Some(match checks.get(&seen.id) {
                 None => Check::Unchecked,
                 Some(Ok(())) => Check::Passed,
@@ -192,6 +193,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
             online: hal,
             over_wifi: false,
             adoptable: false,
+            adoption: None,
             check: None,
             check_failure: None,
             first_seen: None,
@@ -233,6 +235,7 @@ fn inferred(
             online: inferred.heard.iter().any(|a| online.contains(a)),
             over_wifi: false,
             adoptable: false,
+            adoption: None,
             check: None,
             check_failure: None,
             first_seen: None,

@@ -39,6 +39,12 @@ pub struct JobStatus {
     pub started_at: jiff::Timestamp,
     /// How far an install has come: null for any other job.
     pub phase: Option<InstallPhase>,
+    /// The switch or access point an adoption adopts, by id: null for any other job.
+    #[schema(value_type = Option<String>)]
+    pub item: Option<crate::state::InfrastructureId>,
+    /// The step an adoption is at, or failed at: null for any other job. `progress.done` counts
+    /// the steps done.
+    pub step: Option<AdoptionStep>,
     /// Why it failed, when it did.
     pub error: Option<String>,
 }
@@ -49,6 +55,8 @@ pub struct JobStatus {
 pub enum JobKind {
     /// Installing the system onto the box's disk, from the install stick, carrying the setup.
     Install,
+    /// Adopting a switch: the router sets it up itself, step by step (`step`).
+    Adopt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -79,4 +87,60 @@ pub enum InstallPhase {
     Finishing,
     /// The disk is ready: pull the USB stick, and the box restarts from its disk.
     RemoveStick,
+}
+
+/// How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back
+/// before the next, and nothing is saved on the switch before the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptionStep {
+    /// The router's port toward it carries the Infrastructure VLAN, and so does every switch between.
+    WayUp,
+    /// Its VLANs: every group VLAN and the Infrastructure VLAN, over SNMP.
+    Vlans,
+    /// Its ports by role, over SNMP: trunks, the LAN untagged, disabled.
+    Ports,
+    /// A new admin password, which the router picked, over its web UI.
+    Password,
+    /// The router's SNMP community, read-only, and `public` removed, over its web UI.
+    Snmp,
+    /// Its management on the Infrastructure VLAN, by DHCP, over its web UI.
+    Management,
+    /// The router waits until it answers through the router on the Infrastructure VLAN.
+    Reached,
+    /// Its settings saved, which a restart then keeps.
+    Save,
+}
+
+impl AdoptionStep {
+    /// Every step, in order.
+    pub const ALL: [AdoptionStep; 8] = [
+        AdoptionStep::WayUp,
+        AdoptionStep::Vlans,
+        AdoptionStep::Ports,
+        AdoptionStep::Password,
+        AdoptionStep::Snmp,
+        AdoptionStep::Management,
+        AdoptionStep::Reached,
+        AdoptionStep::Save,
+    ];
+
+    /// Its number, from 1.
+    pub fn number(self) -> u32 {
+        AdoptionStep::ALL.iter().position(|s| *s == self).map_or(0, |at| at as u32 + 1)
+    }
+
+    /// What it does, as a log line and a failure say it.
+    pub fn doing(self) -> &'static str {
+        match self {
+            AdoptionStep::WayUp => "Checking its way up",
+            AdoptionStep::Vlans => "Making its VLANs",
+            AdoptionStep::Ports => "Setting its ports",
+            AdoptionStep::Password => "Setting its admin password",
+            AdoptionStep::Snmp => "Setting its SNMP community",
+            AdoptionStep::Management => "Moving its management",
+            AdoptionStep::Reached => "Waiting for it on the Infrastructure VLAN",
+            AdoptionStep::Save => "Saving its settings",
+        }
+    }
 }
