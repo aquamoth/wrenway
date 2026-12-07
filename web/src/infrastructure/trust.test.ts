@@ -44,9 +44,9 @@ describe('what an item’s Trust waits for', () => {
 })
 
 describe('why a check failed, on Check settings itself', () => {
-  const failed = (reason: Schemas['CheckReason'] | undefined): Infrastructure => ({
+  const failed = (reason: Schemas['CheckReason'] | undefined, on: { ports?: number[]; vlan?: number } = {}): Infrastructure => ({
     ...item('hall', 'switch', true),
-    status: { adoptable: false, online: true, ports: [], check: 'failed', check_failure: reason && { reason, why: 'Why it failed.' } },
+    status: { adoptable: false, online: true, ports: [], check: 'failed', check_failure: reason && { reason, why: 'Why it failed.', ports: on.ports ?? [], vlan: on.vlan } },
   })
 
   it('names each reason in a word or two', () => {
@@ -56,6 +56,13 @@ describe('why a check failed, on Check settings itself', () => {
       'public on',
       'can write',
     ])
+  })
+
+  it('names the ports that differ from the steps, and the VLAN the management is to be on (#199)', () => {
+    expect(checkFailed(failed('ports', { ports: [10] }))).toBe('port 10')
+    expect(checkFailed(failed('ports', { ports: [3, 10] }))).toBe('ports 3, 10')
+    expect(checkFailed(failed('ports', { ports: [3, 5, 10] }))).toBe('3 ports')
+    expect(checkFailed(failed('management_vlan', { vlan: 99 }))).toBe('VLAN 99')
   })
 
   it('says no answer when the router gave no reason', () => {

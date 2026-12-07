@@ -10,8 +10,10 @@
 // - Check settings is greyed until it is trusted, ruled out in the appliance's words (it refuses
 //   `not_trusted`). Then it is the primary, shows a spinner while the router reads it, and says how it
 //   went: "Settings OK ✓", outlined green, or "Check again · …", outlined orange, with a word or two
-//   of why (`checkFailed`): no answer, another device, public on, or can write (#194). The full why,
-//   with what to do, goes to the notification bar after a check that failed. A tap checks again.
+//   of why (`checkFailed`): no answer, another device, public on, or can write (#194); the port whose
+//   VLANs differ from the steps ("port 10"), or the VLAN its management is still to move onto ("VLAN
+//   99", #199), since the check covers every step the router can read back. The full why, with what
+//   to do, goes to the notification bar after a check that failed. A tap checks again.
 //
 // Like every control that sends, both are greyed while the page can't reach the router (ui/send.ts).
 import { api, type Infrastructure } from '../api/client'
