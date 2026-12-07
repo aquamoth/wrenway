@@ -365,16 +365,36 @@ export class Testbed {
 
   /**
    * The switch or access point with the id `id`, as the REST API lists it, is set up by hand as its
-   * first step says (#194): it answers the router's SNMP community, read-only, and no longer `public`
-   * (`wrenway-sim community`), so its check passes. Until then it answers `public`, read-write, as
-   * many come, and its check fails. Needs a session once the password is saved.
+   * steps say: it answers the router's SNMP community, read-only, and no longer `public` (#194,
+   * `wrenway-sim community`), and, unless `management` is false, its management is on the
+   * Infrastructure network's VLAN, as its last step says (#199, `wrenway-sim management`), once the
+   * router hears it there. Then its check passes, as long as no port of it differs from its steps.
+   * Until then it answers `public`, read-write, as many come, and its check fails. Needs a session
+   * once the password is saved.
    */
-  async setUpByHand(id: string) {
-    type Item = { status: { hardware_address?: string | null; hand_setup?: { snmp_community?: string | null } | null } }
+  async setUpByHand(id: string, { management = true }: { management?: boolean } = {}) {
+    type Item = {
+      status: { hardware_address?: string | null; hand_setup?: { snmp_community?: string | null; infrastructure_vlan?: number | null } | null }
+    }
     const item = (await this.get(`/api/v1/infrastructure/${id}`)).body as Item
     const community = item.status.hand_setup?.snmp_community
     expect(community, 'the router picked its SNMP community').toBeTruthy()
     await this.sim('community', item.status.hardware_address!, community!)
+    const vlan = item.status.hand_setup?.infrastructure_vlan
+    if (management && vlan != null) await this.moveManagement(id, vlan)
+  }
+
+  /**
+   * The switch or access point with the id `id` has its management moved onto `vlan` (none: back on the
+   * LAN untagged), as its last step says (#199, `wrenway-sim management`): this resolves once the
+   * router holds it there, by its `management_vlan` anomaly. Needs a session once the password is saved.
+   */
+  async moveManagement(id: string, vlan?: number) {
+    type Item = { status: { hardware_address?: string | null } }
+    const item = (await this.get(`/api/v1/infrastructure/${id}`)).body as Item
+    await this.sim('management', item.status.hardware_address!, ...(vlan == null ? [] : [String(vlan)]))
+    const untagged = async () => ((await this.get('/api/v1/anomalies')).body as { items: { id: string }[] }).items.some((a) => a.id === `management_vlan:${id}`)
+    await expect.poll(untagged, { message: `the router hears ${id}'s management ${vlan == null ? 'untagged' : `on VLAN ${vlan}`}` }).toBe(vlan == null)
   }
 
   /** The web UI's address for a browser on the device with this hardware address, from `wrenway-sim browse`. */
