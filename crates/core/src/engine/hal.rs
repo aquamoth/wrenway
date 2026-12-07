@@ -460,12 +460,24 @@ impl Engine {
         let readings = self.readings().clone();
         let handed = self.handed_over().clone();
         let now = self.now();
+        let adoptions = self.adoptions().clone();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
         };
         let shown = |ports: Option<&Ports>| {
-            Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings, &handed, now.as_ref())
+            Shown::of(
+                &state,
+                &devices,
+                &infrastructure,
+                ports,
+                &checks,
+                &online,
+                &readings,
+                &handed,
+                now.as_ref(),
+                &adoptions,
+            )
         };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
         Ok(changed)
@@ -483,6 +495,7 @@ impl Engine {
         let checks = self.checks().clone();
         let readings = self.readings().clone();
         let handed = self.handed_over().clone();
+        let adoptions = self.adoptions().clone();
         let (before, after) = {
             let mut online = self.online();
             let before = online.clone();
@@ -502,6 +515,7 @@ impl Engine {
                 &readings,
                 &handed,
                 now.as_ref(),
+                &adoptions,
             )
         };
         Ok(shown(&before).changes(shown(&after)))

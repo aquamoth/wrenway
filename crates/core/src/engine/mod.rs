@@ -73,6 +73,7 @@ use tokio::sync::broadcast;
 use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observation, RadiusRequest};
 
 mod accounts;
+mod adopting;
 mod changesets;
 mod hal;
 mod heard;
@@ -95,6 +96,7 @@ pub(crate) use window::not_pending;
 use {accounts::*, jobs::*, window::*, write::*};
 
 use crate::{
+    adoption::{self, Adoptions},
     changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
     community,
     configuration::{self, Origin},
@@ -254,6 +256,12 @@ pub struct Engine {
     /// The sign-in each device may hand to a page of its own at the router's address in its new
     /// subnet, in memory only, at most one per device (#195, [`Engine::hand_off`]).
     handoffs: Mutex<BTreeMap<DeviceId, accounts::Handoff>>,
+    /// What the engine read and did for adoption since it started (#205): live state, in memory only
+    /// (see [`Adoptions`]).
+    adoptions: Mutex<Adoptions>,
+    /// The adoption drivers, once the core named them ([`Engine::adopts_with`]); an engine with none
+    /// adopts nothing.
+    drivers: std::sync::OnceLock<Arc<dyn adoption::Drivers>>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -335,6 +343,8 @@ impl Engine {
             installing: std::sync::atomic::AtomicBool::new(false),
             revert_notice: Mutex::new(None),
             handoffs: Mutex::new(BTreeMap::new()),
+            adoptions: Mutex::new(Adoptions::default()),
+            drivers: std::sync::OnceLock::new(),
         })
     }
 
@@ -512,7 +522,19 @@ impl Engine {
         let readings = self.readings().clone();
         let handed = self.handed_over().clone();
         let now = self.now();
-        Ok(Shown::of(state, &seen, &infrastructure, ports.as_ref(), &checks, &online, &readings, &handed, now.as_ref()))
+        let adoptions = self.adoptions().clone();
+        Ok(Shown::of(
+            state,
+            &seen,
+            &infrastructure,
+            ports.as_ref(),
+            &checks,
+            &online,
+            &readings,
+            &handed,
+            now.as_ref(),
+            &adoptions,
+        ))
     }
 
     /// Everything clients see of what the appliance observes, as it is now.
@@ -545,11 +567,14 @@ impl Shown {
         readings: &Readings,
         handed: &derive::HandedOver,
         now: Option<&Zoned>,
+        adoptions: &Adoptions,
     ) -> Shown {
         let wiring = derive::wiring(state, seen, infrastructure, ports, readings);
+        let mut items = derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some());
+        adoption::annotate(&mut items, state, adoptions);
         Shown {
             devices: derive::devices(state, seen, online, &wiring, handed, now),
-            infrastructure: derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some()),
+            infrastructure: items,
             links: derive::links(&wiring),
             anomalies: derive::anomalies(&derive::plan(state, infrastructure, &wiring)),
         }

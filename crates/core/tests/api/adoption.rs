@@ -1,0 +1,82 @@
+//! `POST /api/v1/infrastructure/{id}/adopt` (#205): the router sets up a factory-fresh GS1900 itself,
+//! here a fake one on the computer's loopback, over SNMP and its web UI.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::{
+    links::{THE_APPLIANCE, heard, switch_port},
+    support::{INFRASTRUCTURE_VLAN, TestCore},
+};
+
+const GS1900: &str = "02:00:00:00:00:41";
+
+/// A GS1900 at `127.0.5.41`, as it comes or (`set_up`) with another community too, on the box's port 4, its port 10 the uplink, heard and found: gives the
+/// core, the switch and its id.
+async fn a_gs1900(set_up: bool) -> (TestCore, wrenway_fakes::gs1900::Gs1900, String) {
+    let mut core = TestCore::signed_in().await;
+    let mut ports: Vec<_> = (1..=9).map(|_| switch_port(None, &[], None)).collect();
+    ports.push(switch_port(Some(1000), &[THE_APPLIANCE], None));
+    let switch = core.gs1900("127.0.5.41", GS1900, &ports).await;
+    if set_up {
+        let communities = [("public", wrenway_snmp::Access::ReadWrite), ("another", wrenway_snmp::Access::ReadOnly)];
+        switch.agent().communities(communities);
+    }
+    core.mock.report(heard(&[(GS1900, 4)]));
+    core.heard_answering().await;
+    let (_, list) = core.get("/api/v1/infrastructure").await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == GS1900).unwrap();
+    let id = item["id"].as_str().unwrap().to_string();
+    (core, switch, id)
+}
+
+/// `GET path` again and again, for up to 20 seconds, until its answer passes `check`.
+async fn until(core: &TestCore, path: &str, check: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..400 {
+        let (_, answer) = core.get(path).await;
+        if check(&answer) {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{path} never answered as expected: {}", core.get(path).await.1);
+}
+
+#[tokio::test]
+async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check() {
+    let (core, switch, id) = a_gs1900(false).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
+    assert_eq!(item["status"]["adoptable"], true);
+    assert_eq!(item["status"]["adoption"]["firmware"], wrenway_fakes::gs1900::TESTED_FIRMWARE);
+
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    assert_eq!((job["status"]["kind"].as_str(), job["status"]["item"].as_str()), (Some("adopt"), Some(id.as_str())));
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    assert_eq!(job["status"]["progress"], json!({ "done": 8, "total": 8 }));
+
+    let saved = switch.saved();
+    assert_eq!((saved.management_vlan, saved.dhcp), (INFRASTRUCTURE_VLAN, true));
+    assert_eq!(saved.communities.len(), 1, "the router's community alone");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted");
+    assert_eq!(item["status"]["adoption"]["admin_password"], saved.password.as_str());
+    assert_eq!(item["status"]["adoptable"], false);
+}
+
+#[tokio::test]
+async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
+    let (core, switch, id) = a_gs1900(true).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
+    assert!(item["status"]["adoption"]["why"].as_str().unwrap().contains("needs a factory reset"));
+
+    let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
+    assert!(switch.log().is_empty(), "nothing tried on it: {:?}", switch.log());
+}

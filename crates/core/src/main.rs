@@ -75,6 +75,16 @@ struct Cli {
     /// hardware. The default is the hardware simulator's, since binding 161 needs privileges.
     #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
     snmp_port: u16,
+
+    /// The port the core reaches an adopted switch's web UI on over HTTPS: 443 on real hardware. The
+    /// default is the hardware simulator's, since binding 443 needs privileges.
+    #[arg(long, value_name = "PORT", default_value_t = wrenway_core::adoption::WebPorts::DEVELOPMENT.https)]
+    switch_https_port: u16,
+
+    /// The port the core reaches an adopted switch's web UI on over plain HTTP, where it serves no
+    /// HTTPS: 80 on real hardware, the simulator's unless given.
+    #[arg(long, value_name = "PORT", default_value_t = wrenway_core::adoption::WebPorts::DEVELOPMENT.http)]
+    switch_http_port: u16,
 }
 
 #[derive(Debug, Subcommand)]
@@ -198,6 +208,11 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
     engine.erases(files);
     tracing::info!("SNMP: port {}", cli.snmp_port);
+    engine.adopts_with(std::sync::Arc::new(wrenway_core::adoption::Real {
+        snmp_port: cli.snmp_port,
+        web: wrenway_core::adoption::WebPorts { https: cli.switch_https_port, http: cli.switch_http_port },
+        timing: wrenway_core::adoption::Timing::REAL,
+    }));
 
     let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let certificate = Certificate::load_or_create(store_dir)?;

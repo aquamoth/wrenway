@@ -76,11 +76,15 @@ impl Engine {
                 .iter()
                 .filter(|seen| !derive::black_holed(&state, seen))
                 .filter(|seen| only.is_none_or(|id| seen.id == *id))
-                .map(|seen| Reads {
-                    id: seen.id.clone(),
-                    kind: seen.kind,
-                    address: seen.ip_address.parse().ok(),
-                    communities: communities_for(&state, seen).answered_last(self.answered_last(&seen.id)),
+                .map(|seen| {
+                    let communities = communities_for(&state, seen).answered_last(self.answered_last(&seen.id));
+                    Reads {
+                        id: seen.id.clone(),
+                        kind: seen.kind,
+                        address: seen.ip_address.parse().ok(),
+                        driver: self.surveys(&state, seen, &communities),
+                        communities,
+                    }
                 })
                 .collect();
             (known.into_iter().map(|seen| seen.id).collect::<Vec<_>>(), found)
@@ -90,8 +94,15 @@ impl Engine {
                 Some(address) => snmp.read_wiring(address, &reads.communities).await,
                 None => None,
             };
-            self.log_answered(reads, reading.as_ref().map(|(_, community)| *community));
-            (reads.id.clone(), reading.map(|(reading, _)| reading))
+            let answered = reading.as_ref().map(|(_, community)| *community);
+            self.log_answered(reads, answered);
+            // One that answered public, the router adopts its model and nobody adopts it now: read for
+            // adoption too (#205).
+            let survey = match (&reads.driver, reads.address, answered) {
+                (Some(driver), Some(address), Some(crate::snmp::Community::Public)) => driver.survey(address).await,
+                _ => None,
+            };
+            (reads.id.clone(), reading.map(|(reading, _)| reading), answered, survey)
         }))
         .await;
         // Kept, handed and told under the connection lock (not held for the reads themselves, which
@@ -102,7 +113,10 @@ impl Engine {
         {
             let mut readings = self.readings();
             readings.items.retain(|id, _| known.contains(id));
-            readings.items.extend(read.into_iter().filter_map(|(id, reading)| Some((id, reading?))));
+            readings.items.extend(read.iter().filter_map(|(id, reading, ..)| Some((id.clone(), reading.clone()?))));
+        }
+        for (id, _, answered, survey) in read {
+            self.note_surveyed(&id, answered, survey);
         }
         hand_over_saved(&mut conn, self.handing()?).await;
         self.announce_all(before.changes(self.shown()?));
@@ -209,6 +223,8 @@ struct Reads {
     kind: state::InfrastructureKind,
     address: Option<std::net::Ipv4Addr>,
     communities: crate::snmp::Communities,
+    /// The adoption driver it is read for adoption with too, if any.
+    driver: Option<Arc<dyn crate::adoption::Driver>>,
 }
 
 /// The communities `seen` is read with (#194): the router's, then `public`, once the owner trusted
@@ -265,5 +281,24 @@ impl Engine {
                 tracing::warn!("{what} doesn't answer SNMP with public, so its wiring isn't read until it is trusted")
             }
         }
+    }
+}
+
+impl Engine {
+    /// The driver `seen` is read for adoption with besides its wiring (#205): for a switch the owner
+    /// trusted, read with `public` too, whose model the router adopts, while no adoption runs.
+    fn surveys(
+        &self,
+        state: &state::State,
+        seen: &SeenInfrastructure,
+        communities: &crate::snmp::Communities,
+    ) -> Option<Arc<dyn crate::adoption::Driver>> {
+        if seen.kind != state::InfrastructureKind::Switch || !communities.trusted() || seen.over_wifi {
+            return None;
+        }
+        if self.adoptions().running.is_some() || derive::black_holed(state, seen) {
+            return None;
+        }
+        self.driver_for(seen.model.as_deref())
     }
 }

@@ -1128,6 +1128,67 @@
         }
       }
     },
+    "/api/v1/infrastructure/{id}/adopt": {
+      "post": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only\nfor a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory\nsettings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and\n`status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`\ntopic), step by step (`status.step`), each read back before the next: the router's port toward\nit carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin\npassword, the router's SNMP community, read-only, and `public` removed, through its web UI; its\nmanagement on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and\nonly then has it save its settings. A step that fails stops it with why (`status.error`), nothing\nsaved on the switch, which the router restarts where it can, or asks the owner to power-cycle:\neither brings back its factory settings. Once adopted, `status.adoption` shows the admin password\nthe router gave it, and the router checks it as it would one set up by hand.",
+        "operationId": "adopt",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The adoption, running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An adoption runs already (`adopting`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/infrastructure/{id}/check": {
       "post": {
         "tags": [
@@ -2471,6 +2532,74 @@
           }
         },
         "additionalProperties": false
+      },
+      "Adoption": {
+        "type": "object",
+        "description": "Adoption of a switch the appliance can adopt (#205): it sets the switch up itself, rather than\nthe owner by hand, by the same steps, each read back, and saves only once the switch answers\nthrough the router on the Infrastructure VLAN.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "admin_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The admin password the appliance gave it, kept in the appliance's settings, so the owner can\nstill sign in to its own settings page (as `admin`); null until it is adopted."
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its firmware, as it tells it over SNMP, where it does.",
+            "example": "V2.90(AAZI.3)"
+          },
+          "job": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The adoption under way, or the last one since the appliance started, by its job's id."
+          },
+          "state": {
+            "$ref": "#/components/schemas/AdoptionState"
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it isn't offered, or why the last adoption failed and what to do, for people; null while\nit is offered, under way or adopted.",
+            "example": "It isn't at its factory settings: adopting it needs a factory reset first."
+          }
+        }
+      },
+      "AdoptionState": {
+        "type": "string",
+        "description": "Where a switch stands with adoption.",
+        "enum": [
+          "offered",
+          "adopting",
+          "adopted",
+          "failed",
+          "needs_factory_reset",
+          "untested_firmware"
+        ]
+      },
+      "AdoptionStep": {
+        "type": "string",
+        "description": "How far an adoption has come, in order (`POST /infrastructure/{id}/adopt`): each step is read back\nbefore the next, and nothing is saved on the switch before the last.",
+        "enum": [
+          "way_up",
+          "vlans",
+          "ports",
+          "password",
+          "snmp",
+          "management",
+          "reached",
+          "save"
+        ]
       },
       "Anomaly": {
         "type": "object",
@@ -4889,7 +5018,18 @@
         "properties": {
           "adoptable": {
             "type": "boolean",
-            "description": "Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting\nneeds an adoption plugin, which comes later, so every switch and access point is set up by\nhand."
+            "description": "Whether the appliance can adopt it now, and so set it up itself (`POST\n/infrastructure/{id}/adopt`): `adoption.state` is `offered`."
+          },
+          "adoption": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Adoption",
+                "description": "Adoption (#205), for a trusted switch reached by cable whose model the appliance can adopt (a\nGS1900, by its device profile), once it has read it: whether it is offered, why not, how one\nunder way or past went, and the admin password the appliance gave it. Null for any other, and\nfor one not read yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "check": {
             "oneOf": [
@@ -5123,7 +5263,8 @@
         "type": "string",
         "description": "What a job does.",
         "enum": [
-          "install"
+          "install",
+          "adopt"
         ]
       },
       "JobList": {
@@ -5165,6 +5306,13 @@
             ],
             "description": "Why it failed, when it did."
           },
+          "item": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The switch or access point an adoption adopts, by id: null for any other job."
+          },
           "kind": {
             "$ref": "#/components/schemas/JobKind",
             "description": "What it does."
@@ -5203,6 +5351,17 @@
           "state": {
             "$ref": "#/components/schemas/JobState",
             "description": "Whether it runs, is done, or failed."
+          },
+          "step": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdoptionStep",
+                "description": "The step an adoption is at, or failed at: null for any other job. `progress.done` counts\nthe steps done."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

@@ -34,8 +34,10 @@ impl Engine {
         };
         // A revision from before group subnets, the RADIUS secret or the SNMP community keeps the ones
         // there are now.
-        let state =
-            community::kept_from(radius::kept_from(group_addressing::kept_from(state, &before), &before), &before);
+        let state = adoption::kept_from(
+            community::kept_from(radius::kept_from(group_addressing::kept_from(state, &before), &before), &before),
+            &before,
+        );
         if state == before {
             // The page rules it out, by the revision's `same_as_now`; this is the backstop.
             let message = format!("Nothing would change: the router is already set up as at revision {}.", to.0);
@@ -134,8 +136,11 @@ impl Engine {
             let after = store
                 .revision_state(reverts_to)?
                 .ok_or_else(|| StoreError::new(format!("revision {} to revert to is gone", reverts_to.0)))?;
-            let after = community::kept_from(
-                radius::kept_from(group_addressing::kept_from(after, &current), &current),
+            let after = adoption::kept_from(
+                community::kept_from(
+                    radius::kept_from(group_addressing::kept_from(after, &current), &current),
+                    &current,
+                ),
                 &current,
             );
             let last = window.status.revisions.last().map_or(window.id, |revision| revision.id);

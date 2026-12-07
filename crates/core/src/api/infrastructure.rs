@@ -10,7 +10,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use super::error::{ApiError, Json, Path, Rejection};
 use crate::{
     engine::Engine,
-    resources::{Author, Infrastructure},
+    resources::{Author, Infrastructure, Job},
     state::{InfrastructureId, InfrastructureSpecPatch},
 };
 
@@ -19,6 +19,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(list_infrastructure))
         .routes(routes!(get_infrastructure, update_infrastructure, forget_infrastructure))
         .routes(routes!(check))
+        .routes(routes!(adopt))
 }
 
 /// Every switch and access point the appliance has found.
@@ -134,4 +135,37 @@ async fn forget_infrastructure(
 )]
 async fn check(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Result<Json<Infrastructure>, Rejection> {
     Ok(Json(engine.check(&InfrastructureId(id)).await?))
+}
+
+/// Adopt a switch (#205): the router sets it up itself, rather than the owner by hand. Offered only
+/// for a trusted switch reached by cable, of a model the router adopts (a GS1900), at its factory
+/// settings and on a firmware adoption was tested with: `status.adoption.state` is `offered` (and
+/// `status.adoptable` true). It runs on by itself as a job (`kind` `adopt`, followed on the `jobs`
+/// topic), step by step (`status.step`), each read back before the next: the router's port toward
+/// it carries the Infrastructure VLAN; its VLANs, then its ports by role, over SNMP; a new admin
+/// password, the router's SNMP community, read-only, and `public` removed, through its web UI; its
+/// management on the Infrastructure VLAN by DHCP; then the router waits until it answers there, and
+/// only then has it save its settings. A step that fails stops it with why (`status.error`), nothing
+/// saved on the switch, which the router restarts where it can, or asks the owner to power-cycle:
+/// either brings back its factory settings. Once adopted, `status.adoption` shows the admin password
+/// the router gave it, and the router checks it as it would one set up by hand.
+#[utoipa::path(
+    post,
+    path = "/infrastructure/{id}/adopt",
+    tag = "infrastructure",
+    params(("id" = String, Path, description = "The switch's id")),
+    responses(
+        (status = 202, description = "The adoption, running", body = Job),
+        (status = 404, body = ApiError),
+        (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
+        (status = 422, description = "It isn't offered for adoption, with why (`not_adoptable`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+    )
+)]
+async fn adopt(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Job>), Rejection> {
+    let job = engine.adopt(&InfrastructureId(id), by.map(|Extension(author)| author)).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }
