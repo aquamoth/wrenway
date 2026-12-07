@@ -1,7 +1,8 @@
 //! The doorway: a plain-HTTP request for one of the appliance's own names lands on one page, which
-//! moves the browser on to `https://router.local`. Before Activate it is the way into setup and
-//! warns about the certificate warning to come; from Activate on it is the way in to manage the
-//! router. A request for any other host, a captive-portal probe among them, is redirected to it.
+//! moves the browser on to the appliance over HTTPS: as `router.local` when it came by that name,
+//! and as `router.home.arpa` otherwise. Before Activate it is the way into setup and warns about
+//! the certificate warning to come; from Activate on it is the way in to manage the router. A
+//! request for any other host, a captive-portal probe among them, is redirected to it.
 
 use reqwest::header::{CACHE_CONTROL, CONTENT_TYPE, HOST, LOCATION};
 use wrenway_core::state::LanSubnet;
@@ -30,8 +31,13 @@ async fn a_request_for_the_appliances_own_name_answers_with_the_doorway_whatever
         pages.push(response.text().await.unwrap());
     }
 
+    let by_mdns = format!("href=\"https://router.local:{}/\"", web.https.port());
+    let by_dns = format!("href=\"https://router.home.arpa:{}/\"", web.https.port());
     assert!(pages[0].contains("Set up your router"));
-    assert!(pages.iter().all(|page| *page == pages[0]), "every request gets the same page");
+    assert!(pages[0].contains(&by_mdns), "on by the name it came by: {}", pages[0]);
+    assert!(pages[1].contains(&by_dns), "on by the name the box's own DNS answers: {}", pages[1]);
+    assert_eq!(pages[2], pages[1], "an address goes on by that name too, whatever its path");
+    assert_eq!(pages[3], pages[0], "whatever its path or method");
 }
 
 /// The captive-portal probes of Windows, Android, Apple's systems and Firefox, and a site.
@@ -45,7 +51,7 @@ const PROBES: [(&str, &str); 5] = [
 
 /// Every request for another host is redirected to the doorway by its name, and never cached.
 async fn redirects_every_probe(web: &TestWeb) {
-    let to = format!("http://router.local:{}/", web.http.port());
+    let to = format!("http://router.home.arpa:{}/", web.http.port());
     for (host, path) in PROBES {
         let response = web.http_client().get(web.http_url(path)).header(HOST, host).send().await.unwrap();
 
@@ -84,7 +90,7 @@ async fn the_doorway_warns_about_the_certificate_and_waits_before_it_moves_on_to
     let page = response.text().await.unwrap();
     assert!(page.contains(WARNING), "{page}");
     assert!(!page.contains("http-equiv=\"refresh\""), "it doesn't move on by itself");
-    let continue_to = format!("href=\"https://router.local:{}/\"", web.https.port());
+    let continue_to = format!("href=\"https://router.home.arpa:{}/\"", web.https.port());
     assert!(page.contains(&continue_to), "Continue goes to the appliance over HTTPS: {page}");
 }
 

@@ -121,9 +121,14 @@ impl TestWeb {
 
     /// A client that reaches `router.local` at this server and trusts only `certificate`.
     pub fn https_client(&self, certificate: &str) -> reqwest::Client {
+        self.https_client_as("router.local", certificate)
+    }
+
+    /// A client that reaches `name` at this server and trusts only `certificate`.
+    pub fn https_client_as(&self, name: &str, certificate: &str) -> reqwest::Client {
         reqwest::Client::builder()
             .use_preconfigured_tls(trusting(certificate))
-            .resolve("router.local", self.https)
+            .resolve(name, self.https)
             .build()
             .unwrap()
     }

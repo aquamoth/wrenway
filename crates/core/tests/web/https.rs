@@ -67,6 +67,20 @@ async fn a_browser_that_arrives_over_https_gets_the_web_ui_and_never_the_doorway
 }
 
 #[tokio::test]
+async fn the_appliance_is_served_at_router_home_arpa_too_with_the_same_certificate() {
+    let web = TestWeb::start().await;
+    let client = web.https_client_as("router.home.arpa", web.certificate());
+    let url = |path: &str| format!("https://router.home.arpa:{}{path}", web.https.port());
+
+    let page = client.get(url("/")).send().await.expect("the certificate names router.home.arpa");
+    let api = client.get(url("/api/v1/devices")).send().await.unwrap();
+
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.text().await.unwrap(), INDEX_HTML);
+    assert_eq!(api.json::<Value>().await.unwrap(), json!({ "items": [] }));
+}
+
+#[tokio::test]
 async fn a_restarted_core_serves_the_certificate_it_made_on_its_first_start() {
     let store_dir = tempfile::tempdir().unwrap();
     let first = TestWeb::start_in(store_dir.path()).await;

@@ -30,11 +30,19 @@ pub const PRIVATE_KEY_FILE: &str = "private-key.pem";
 /// left without its certificate is replaced at the next start, but not the other way round.
 pub const FILES: [&str; 2] = [CERTIFICATE_FILE, PRIVATE_KEY_FILE];
 
-/// The names the certificate covers. Browsers reach the appliance as `router.local` (over mDNS),
-/// and its own DNS also answers `router.home.arpa`. `localhost` and the loopback addresses are
-/// for a browser or tool on the same computer, as in development. No LAN address: the LAN subnet
-/// may move, and the certificate stays.
-pub(super) const NAMES: [&str; 5] = ["router.local", "router.home.arpa", "localhost", "127.0.0.1", "::1"];
+/// The appliance's name in its own DNS (RFC 8375's `home.arpa`), which every device on the LAN
+/// side resolves, whatever its system: the name that works everywhere (#202).
+pub(super) const NAME: &str = "router.home.arpa";
+
+/// The appliance's name over mDNS: shorter, but only for a system that resolves `.local` over
+/// mDNS, which a sandboxed browser or an Android phone may not.
+pub(super) const MDNS_NAME: &str = "router.local";
+
+/// The names the certificate covers: both of the appliance's names, [`MDNS_NAME`] and [`NAME`]
+/// (every certificate the core ever made names both, so none needs making again). `localhost` and
+/// the loopback addresses are for a browser or tool on the same computer, as in development. No
+/// LAN address: the LAN subnet may move, and the certificate stays.
+pub(super) const NAMES: [&str; 5] = [MDNS_NAME, NAME, "localhost", "127.0.0.1", "::1"];
 
 #[derive(Debug, thiserror::Error)]
 #[error("the certificate in {dir}: {reason}")]

@@ -1,16 +1,19 @@
 //! The doorway: the one page served over plain HTTP.
 //!
 //! A device that opens any web address on a fresh appliance lands here (the captive portal), and
-//! so does anyone who types `http://router.local` later. Its one button moves the browser to
-//! `https://router.local`. What it says follows the appliance: until Activate it is the way into
-//! setup, and warns that the next page needs a certificate warning accepted, so the warning doesn't
-//! look like an attack; from Activate on it is the way in to manage the router, and mentions the
-//! warning only in case the browser shows one.
+//! so does anyone who types `http://router.home.arpa` or `http://router.local` later. Its one button
+//! moves the browser on to the appliance over HTTPS, by the name it came by: `router.local` for a
+//! browser that came by it, and `router.home.arpa` for every other, since the appliance's own DNS
+//! answers that name on every system, where `.local` needs mDNS, which sandboxed browsers and
+//! Android may not have (#202). What it says follows the appliance: until Activate it is the way
+//! into setup, and warns that the next page needs a certificate warning accepted, so the warning
+//! doesn't look like an attack; from Activate on it is the way in to manage the router, and
+//! mentions the warning only in case the browser shows one.
 //!
-//! A request for one of the appliance's own names (`router.local`, `router.home.arpa`, its LAN
+//! A request for one of the appliance's own names (`router.home.arpa`, `router.local`, its LAN
 //! address, or this computer's) gets the page, whatever its path or method. A request for any other
 //! host is a captive device's request for some other site, its system's captive-portal probe
-//! among them: it gets `302 Found` to `http://router.local/`, and so lands on the page. Windows,
+//! among them: it gets `302 Found` to `http://router.home.arpa/`, and so lands on the page. Windows,
 //! Android and Apple's systems report "sign in to this network" only when their probe is
 //! redirected; a page in its place reads as no internet (`docs/design/first-boot.md`, Doorway).
 //! Before Activate this is every web address of a captive device; from Activate on the HAL
@@ -30,7 +33,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::certificate::NAMES;
+use super::certificate::{MDNS_NAME, NAME, NAMES};
 use crate::engine::Engine;
 
 /// The page, with `{{title}}`, `{{note}}`, `{{action}}` and `{{continue}}` (the HTTPS address) to
@@ -61,40 +64,56 @@ const MANAGE: Wording = Wording {
     action: "Open",
 };
 
-/// Where the button goes: the appliance by its name, over HTTPS.
-fn https_address(port: u16) -> String {
+/// Where the button goes: the appliance by `name`, over HTTPS.
+fn https_address(name: &str, port: u16) -> String {
     match port {
-        443 => "https://router.local/".to_owned(),
-        port => format!("https://router.local:{port}/"),
+        443 => format!("https://{name}/"),
+        port => format!("https://{name}:{port}/"),
     }
 }
 
-/// The page for an appliance that is `activated` or not, sending browsers to `https_port`.
-fn page(activated: bool, https_port: u16) -> String {
+/// The page for an appliance that is `activated` or not, sending browsers to `name` on
+/// `https_port`.
+fn page(activated: bool, name: &str, https_port: u16) -> String {
     let Wording { title, note, action } = if activated { MANAGE } else { SETUP };
     PAGE.replace("{{title}}", title)
         .replace("{{note}}", note)
         .replace("{{action}}", action)
-        .replace("{{continue}}", &https_address(https_port))
+        .replace("{{continue}}", &https_address(name, https_port))
 }
 
-/// Where a request for another host is sent: the doorway itself, by the appliance's name, on the
-/// plain-HTTP listener.
+/// Where a request for another host is sent: the doorway itself, by the name the appliance's own
+/// DNS answers on every system, on the plain-HTTP listener. A captive device's DNS gets the
+/// appliance for any name, but a system that resolves `.local` only over mDNS, or not at all, never
+/// asks DNS for `router.local`.
 fn doorway_address(port: u16) -> String {
     match port {
-        80 => "http://router.local/".to_owned(),
-        port => format!("http://router.local:{port}/"),
+        80 => format!("http://{NAME}/"),
+        port => format!("http://{NAME}:{port}/"),
     }
 }
 
-/// Whether `host` (a `Host` header: a name or address, maybe with a port) is one of the
-/// appliance's own names: one its certificate covers, or its address on the LAN (`lan`). Case and
-/// a trailing dot don't matter.
-fn is_own(host: &str, lan: Option<IpAddr>) -> bool {
-    let Ok(authority) = host.parse::<Authority>() else { return false };
+/// The name in `host` (a `Host` header: a name or address, maybe with a port), lowercase, without
+/// a trailing dot or an IPv6 address's brackets. None for what isn't a host.
+fn name_in(host: &str) -> Option<String> {
+    let authority = host.parse::<Authority>().ok()?;
     let name = authority.host().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
-    let name = name.to_ascii_lowercase();
+    Some(name.to_ascii_lowercase())
+}
+
+/// Whether `host` (a `Host` header) is one of the appliance's own names: one its certificate
+/// covers, or its address on the LAN (`lan`). Case and a trailing dot don't matter.
+fn is_own(host: &str, lan: Option<IpAddr>) -> bool {
+    let Some(name) = name_in(host) else { return false };
     NAMES.contains(&name.as_str()) || lan.is_some_and(|lan| name.parse::<IpAddr>() == Ok(lan))
+}
+
+/// The name the button sends a browser that asked for `host` on to: `router.local` when it came by
+/// that name, which it resolves then; `router.home.arpa` for any other, an address or none
+/// included, since the appliance's own DNS answers it whatever the browser's system. The
+/// certificate covers both.
+fn name_to_open(host: Option<&str>) -> &'static str {
+    if host.and_then(name_in).as_deref() == Some(MDNS_NAME) { MDNS_NAME } else { NAME }
 }
 
 /// The host a request asks for: its `Host` header, or the host of an absolute URI. None for an
@@ -115,17 +134,18 @@ pub(super) fn router(engine: Arc<Engine>, http_port: u16, https_port: u16) -> Ro
     let headers = [(CONTENT_TYPE, "text/html; charset=utf-8"), (CACHE_CONTROL, "no-store")];
     Router::new().fallback(move |request: Request| {
         let lan = engine.lan_address().ok().flatten().map(IpAddr::V4);
-        let response: Response = match asked_for(&request) {
+        let host = asked_for(&request);
+        let response: Response = match host {
             Some(host) if !is_own(&host, lan) => {
                 let to = doorway_address(http_port);
                 let body = format!("<!doctype html><a href=\"{to}\">{to}</a>\n");
                 (StatusCode::FOUND, [(LOCATION, to.clone())], headers, body).into_response()
             }
-            _ => {
+            host => {
                 // A store that can't be read leaves the setup page, whose button leads to HTTPS all
                 // the same.
                 let activated = engine.activated().unwrap_or(false);
-                (headers, page(activated, https_port)).into_response()
+                (headers, page(activated, name_to_open(host.as_deref()), https_port)).into_response()
             }
         };
         async move { response }
@@ -138,10 +158,20 @@ mod tests {
 
     #[test]
     fn the_button_names_the_https_port_only_when_it_is_not_the_standard_one() {
-        assert!(page(false, 443).contains(r#"<a href="https://router.local/">Continue</a>"#));
-        assert!(page(false, 8443).contains(r#"<a href="https://router.local:8443/">Continue</a>"#));
-        assert!(page(true, 443).contains(r#"<a href="https://router.local/">Open</a>"#));
-        assert!(page(true, 8443).contains(r#"<a href="https://router.local:8443/">Open</a>"#));
+        assert!(page(false, NAME, 443).contains(r#"<a href="https://router.home.arpa/">Continue</a>"#));
+        assert!(page(false, NAME, 8443).contains(r#"<a href="https://router.home.arpa:8443/">Continue</a>"#));
+        assert!(page(true, NAME, 443).contains(r#"<a href="https://router.home.arpa/">Open</a>"#));
+        assert!(page(true, MDNS_NAME, 8443).contains(r#"<a href="https://router.local:8443/">Open</a>"#));
+    }
+
+    #[test]
+    fn the_button_keeps_router_local_for_a_browser_that_came_by_it_and_names_router_home_arpa_for_any_other() {
+        for host in ["router.local", "ROUTER.local:80", "router.local."] {
+            assert_eq!(name_to_open(Some(host)), "router.local", "{host}");
+        }
+        for host in [Some("router.home.arpa"), Some("192.168.37.1:8080"), Some("localhost"), Some("[::1]"), None] {
+            assert_eq!(name_to_open(host), "router.home.arpa", "{host:?}");
+        }
     }
 
     #[test]
@@ -181,13 +211,13 @@ mod tests {
 
     #[test]
     fn a_request_for_another_host_is_sent_to_the_doorway_by_name_on_its_own_port() {
-        assert_eq!(doorway_address(80), "http://router.local/");
-        assert_eq!(doorway_address(8080), "http://router.local:8080/");
+        assert_eq!(doorway_address(80), "http://router.home.arpa/");
+        assert_eq!(doorway_address(8080), "http://router.home.arpa:8080/");
     }
 
     #[test]
     fn before_activate_it_is_the_way_into_setup() {
-        let page = page(false, 443);
+        let page = page(false, NAME, 443);
 
         assert!(page.contains("<title>Set up your router</title>"), "{page}");
         assert!(page.contains("<h1>Set up your router</h1>"), "{page}");
@@ -197,7 +227,7 @@ mod tests {
 
     #[test]
     fn once_activated_it_is_the_way_in_to_manage_the_router() {
-        let page = page(true, 443);
+        let page = page(true, NAME, 443);
 
         assert!(page.contains("<title>Open your router</title>"), "{page}");
         assert!(page.contains("<h1>Open your router</h1>"), "{page}");
