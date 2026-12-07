@@ -217,7 +217,7 @@ async fn the_core_takes_its_ports_from_systemd_by_name() {
     let core = place.start("systemd-socket-activate", &args);
 
     let doorway = core.doorway(http).await;
-    assert!(doorway.contains(&format!("https://router.local:{}/", https.port())), "{doorway}");
+    assert!(doorway.contains(&format!("https://router.home.arpa:{}/", https.port())), "{doorway}");
     assert_eq!(core.web_ui(https).await, INDEX_HTML);
 }
 
@@ -229,7 +229,7 @@ async fn without_ports_from_systemd_the_core_binds_its_own() {
     let core = place.start(CORE, &args.to_vec());
 
     let doorway = core.doorway(args.http).await;
-    assert!(doorway.contains(&format!("https://router.local:{}/", args.https.port())), "{doorway}");
+    assert!(doorway.contains(&format!("https://router.home.arpa:{}/", args.https.port())), "{doorway}");
     assert_eq!(core.web_ui(args.https).await, INDEX_HTML);
 }
 

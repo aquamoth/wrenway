@@ -1,12 +1,12 @@
 // A page that follows its device to the router's address in its new subnet (#195,
 // docs/design/first-boot.md: "A page opened at the router's address follows its device").
 //
-// `router.local` follows a device's move by itself; an address doesn't. A page opened at the router's
-// IPv4 address (the boot screen offers it to devices that can't resolve `.local` names) loses the
-// router once its device takes its address in another subnet, at Activate or at a move of its own
-// device. While the appliance says this page's device is moving (`status.moving`), the page asks for
-// a one-time sign-in to hand over (`POST /accounts/{id}/handoffs`), and asks again before it runs
-// out. Once it has lost the router, it opens the router's address in the new subnet, carrying the
+// A name, `router.home.arpa` or `router.local`, follows a device's move by itself: the box answers
+// either with its address in the device's own subnet. An address doesn't. A page opened at the
+// router's IPv4 address (the boot screen offers it under the names) loses the router once its
+// device takes its address in another subnet, at Activate or at a move of its own device. While
+// the appliance says this page's device is moving (`status.moving`), the page asks for a one-time
+// sign-in to hand over (`POST /accounts/{id}/handoffs`), and asks again before it runs out. Once it has lost the router, it opens the router's address in the new subnet, carrying the
 // token in the address's fragment, which no request sends anywhere. There the page takes the token
 // out of its address at once, and, without a session at that address (a session's cookie belongs to
 // the address it was set at), signs in with it; should that be refused, the sign-in page says why.
@@ -29,7 +29,7 @@ export function isAddress(host: string): boolean {
 /**
  * The router's address this page is to follow its device to: its address in the subnet the device
  * is moving to, while this page was opened at another of the router's addresses. None for a page
- * opened at a name, such as `router.local`, which follows by itself.
+ * opened at a name, `router.home.arpa` or `router.local`, which follows by itself.
  */
 export function followTo(host: string, devices: Device[] | undefined): string | undefined {
   if (!isAddress(host)) return undefined

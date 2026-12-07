@@ -42,7 +42,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **In development** the Vite dev server serves the UI with hot reload and forwards API calls to a running Rust service, on the developer's computer or in the hands-on lab.
 - **React, Vite, Tailwind and pnpm.** The prototypes grow into production code. Preact stays possible if bundle size ever matters.
 - **Generated client.** TypeScript types and the API client are generated from the OpenAPI document. Native apps generate theirs from the same document.
-- **Served over HTTPS** at `router.local` with a self-signed certificate (see Identity). Chrome blocks service workers on it, so the web UI is not an installable app.
+- **Served over HTTPS** at `router.home.arpa` and `router.local` with a self-signed certificate (see Identity). Chrome blocks service workers on it, so the web UI is not an installable app.
 
 ### MCP server
 
@@ -77,7 +77,7 @@ Settled in [Grilling: the web UI stack and where TypeScript runs](https://github
 - **Job:** who may manage the appliance, and how a device stays signed in.
 - **Boundaries:** accounts, not people. For now there is the root account (the owner), and the manager role from the daily jobs. Every change in a revision records who made it.
 - **Decided** in [Grilling: how an appliance gets its name and certificate](https://github.com/aquamoth/wrenway/issues/19):
-  - The appliance is reached at `router.local` over mDNS, and its own DNS also answers `router.home.arpa`.
+  - The appliance is reached at `router.local` over mDNS, and its own DNS also answers `router.home.arpa`. `router.home.arpa` is the name shown first, since every system asks DNS for it; `router.local` fails where `.local` needs mDNS the device lacks, as in a sandboxed browser or on Android ([#202](https://github.com/aquamoth/wrenway/issues/202)).
   - It is served over HTTPS from first boot with a plain self-signed certificate, never plain HTTP. The certificate covers both names but no LAN address, so a new LAN subnet keeps it ([Grilling: what the contract gains for the alpha](https://github.com/aquamoth/wrenway/issues/70)). It is valid for many years, is kept in the backup and is replaced by a factory reset.
   - Sign-in is a password, suggested at first boot, followed by a long-lived session cookie per device, so nobody types it again. There are no passkeys for now.
 - **Contracts:** the first-boot rules in [`design/first-boot.md`](design/first-boot.md), the `accounts` and `agents` resources and authentication in [`design/rest-api.md`](design/rest-api.md).
