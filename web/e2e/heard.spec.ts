@@ -47,12 +47,13 @@ test('the step draws the switches and access points heard, live, and a printer h
   await testbed.answering('printer', '127.0.3.12', '02:00:00:00:00:31', 'office-printer', 'Example LP-1')
   const page = await onTheStep(testbed)
 
-  await expect(item(page, /hall-switch/)).toHaveAccessibleName('hall-switch Untrusted')
+  // Reached by cable, it is trusted from the moment it is found (#203).
+  await expect(item(page, /hall-switch/)).toHaveAccessibleName('hall-switch')
   const { body } = await testbed.get('/api/v1/infrastructure')
   // The router itself, and the inferred switch its port 1 has (every simulated device is heard there),
   // are infrastructure too, but no switch or access point heard on the network.
   const found = (body as { items: { spec: { kind: string }; status: { adoptable: boolean } }[] }).items.filter((i) => ['switch', 'access_point'].includes(i.spec.kind))
-  expect(found).toEqual([expect.objectContaining({ spec: { kind: 'switch', name: 'hall-switch', black_hole: false, trusted: false } })])
+  expect(found).toEqual([expect.objectContaining({ spec: { kind: 'switch', name: 'hall-switch', black_hole: false, trusted: true } })])
   expect(found[0].status.adoptable).toBe(false)
 
   // One connected while the step is open appears by itself.
@@ -64,6 +65,9 @@ test('the step draws the switches and access points heard, live, and a printer h
 
   // The printer has a fixed address and never asked for one: it is among the devices, named as it
   // names itself, in Untrusted, and in the setup group by its hardware address, like every device.
+  // The access point, trusted by cable, brought the Wi-Fi in, whose step comes first (#203).
+  await button(page, 'Next').click()
+  await expect(page.getByRole('heading', { name: 'Your Wi-Fi' })).toBeVisible()
   await button(page, 'Next').click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await expect(page.getByRole('button', { name: /office-printer/ })).toContainText('Untrusted')

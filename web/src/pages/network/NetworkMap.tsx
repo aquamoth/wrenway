@@ -14,7 +14,7 @@
 //
 // A switch or an access point that waits for trust (`Node.dim`, #175) is greyed, its line too; one in
 // the Black hole is greyed with its group's mark, and so is everything it cuts off, devices too (#180),
-// each with its own mark; first boot's map (`tapOpens`, `ticks`) opens a hub's sheet at the first tap, and ticks each one trusted.
+// each with its own mark; first boot's map (`tapOpens`, `ticks`) opens a hub's sheet at the first tap, and ticks each one the owner trusted (one reached over Wi-Fi: one reached by cable is trusted from the start, #203).
 //
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is

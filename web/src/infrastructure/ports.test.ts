@@ -11,7 +11,7 @@ type Port = Schemas['Port']
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, ports: Partial<Port>[] = []): Infrastructure => ({
   id,
   spec: { kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null },
-  status: { adoptable: false, online: true, model: null, ports: ports.map((p) => ({ port: 1, wan: false, wifi: false, ...p })) },
+  status: { adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((p) => ({ port: 1, wan: false, wifi: false, ...p })) },
 })
 const numbered = (n: number, extra: Record<number, Partial<Port>> = {}) => Array.from({ length: n }, (_, i) => ({ port: i + 1, ...extra[i + 1] }))
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Schemas['Link'] => ({

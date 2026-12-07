@@ -1,13 +1,15 @@
 // A switch's or an access point's bottom sheet, at phone width, from first boot's Your network step
-// (its map). Trust comes first (#170): it needs no check, and makes it Reported. Then every
-// hand-setup step it needs, SNMP with the router's own community first, VLANs and RADIUS included,
-// shown only once it is trusted (#191), and then the router's check (it reads the switch over SNMP),
-// which is ruled out until it is trusted and fails, saying why, until the switch answers only the
-// router's community, read-only (#194), its ports are set as its steps say and its management is on
-// the Infrastructure VLAN (#199): the check covers every step the router can read back. Trust and
-// Check settings sit side by side at the foot of the sheet and never move, each showing its own
-// state. Its name is edited in place, and the Black hole works through its access group, which the
-// simulator is handed from Activate on. Nothing is adoptable in this build.
+// (its map). One reached by cable is trusted from the moment the router finds it (#203): Reported, in
+// the Infrastructure network, with every hand-setup step it needs at once, SNMP with the router's own
+// community first, VLANs and RADIUS included, and then the router's check (it reads the switch over
+// SNMP), which fails, saying why, until the switch answers only the router's community, read-only
+// (#194), its ports are set as its steps say and its management is on the Infrastructure VLAN
+// (#199): the check covers every step the router can read back. Open settings, its own settings page
+// in a new tab, and Check settings sit side by side at the foot of the sheet and never move, each
+// showing its own state. One reached over Wi-Fi, an extender, waits for the owner's Trust instead,
+// which takes Open settings' place (#170), and trust goes outward (#175). Every address shown has a
+// copy icon after it. Its name is edited in place, and the Black hole works through its access group,
+// which the simulator is handed from Activate on. Nothing is adoptable in this build.
 import type { Locator, Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -62,66 +64,67 @@ const place = async (control: Locator) => {
   return box && { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width) }
 }
 
-test('a found switch is trusted with no check first, then its hand-setup steps, then Check settings confirms them, with both buttons in their places throughout', async ({ testbed }) => {
+/** What the clipboard holds once `copy` was pressed. Needs the clipboard permissions. */
+async function copied(copy: Locator): Promise<string> {
+  await copy.click()
+  return copy.page().evaluate(() => navigator.clipboard.readText())
+}
+
+test('a switch found by cable is trusted at once: its steps and Check settings straight away, and Open settings where Trust was, with both buttons in their places throughout (#203)', async ({ testbed }) => {
   await testbed.start()
   const page = await heard(testbed)
-  await expect(row(page, /hall-switch/)).toHaveAccessibleName('hall-switch Untrusted')
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
+  // Trusted by cable, it has its colour on the map, and no tick: nobody had to trust it.
+  await expect(row(page, /hall-switch/)).toHaveAccessibleName('hall-switch')
+  await expect(ticked(row(page, /hall-switch/))).toHaveCount(0)
+  const { id } = await hallSwitch(testbed)
+  expect((await hallSwitch(testbed)).spec.trusted).toBe(true)
+  // Served from the Infrastructure network's subnet from the moment it is found, before Activate
+  // too, so its address never changes at a Trust (#201).
+  await expect.poll(() => inNetwork(testbed)).toEqual({ inSetup: false, infrastructure: [SWITCH], served: [SWITCH] })
+  // Its trust can't be taken away: the Black hole keeps it off the network instead.
+  const kept = await testbed.request('PATCH', `/api/v1/infrastructure/${id}`, { spec: { trusted: false } })
+  expect([kept.status, (kept.body as { code: string }).code]).toEqual([422, 'trusted_by_cable'])
+  expect((kept.body as { message: string }).message).toBe('"hall-switch" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole.')
 
   await row(page, /hall-switch/).click()
 
   const sheet = page.getByRole('dialog')
   const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
-  // Not trusted yet, it has no hand-setup steps (#191): the last moves its management onto VLAN 99,
-  // which its way up carries only once it is trusted. The appliance offers none either.
-  await expect(sheet).toContainText('Trust it first: its hand-setup steps follow.')
-  await expect(steps).toHaveCount(0)
-  await expect(sheet.getByRole('button', { name: 'Copy secret' })).toHaveCount(0)
-  await expect(sheet.getByRole('button', { name: 'Copy community' })).toHaveCount(0)
-  expect(((await testbed.get('/api/v1/infrastructure')).body as { items: { status: { hand_setup: unknown } }[] }).items[0].status.hand_setup).toBeNull()
-  await expect(sheet.getByText('127.0.3.10')).toBeVisible()
-  await expect(sheet.getByText('Example GS-8')).toBeVisible()
-  // Beside its name, the map's disc: the known model's picture, greyed until it is trusted (#176).
-  const disc = sheet.getByRole('img', { name: 'Switch, not trusted yet' })
-  await expect(disc).toHaveCSS('filter', 'grayscale(1)')
-  await expect(disc).toHaveCSS('opacity', '0.4')
-  const trust = button(page, 'Trust')
-  const check = button(page, 'Check settings')
-  // Check settings is ruled out until it is trusted, in the appliance's words, which refuses it too.
-  const notTrusted = '"hall-switch" isn\'t trusted yet: trust it first, then check its settings.'
-  await expect(check).toHaveAttribute('title', notTrusted)
-  const { id } = await hallSwitch(testbed)
-  const refused = await testbed.request('POST', `/api/v1/infrastructure/${id}/check`)
-  expect([refused.status, (refused.body as { message: string }).message]).toEqual([422, notTrusted])
-  const trustAt = await place(trust)
-  const checkAt = await place(check)
-
-  await trust.click()
-
-  // Trust turns into a greyed Trusted ✓ in place, and Check settings opens up beside it.
-  const trusted = button(page, 'Trusted ✓')
-  await expect(trusted).toBeDisabled()
-  // Trusted, its disc gets its colour back.
+  // Beside its name, the map's disc in its colour; no Trust, and nothing waits for one.
   await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
-  await expect(ticked(row(page, /hall-switch/))).toBeVisible()
-  expect((await hallSwitch(testbed)).spec.trusted).toBe(true)
-  await expect(check).not.toHaveAttribute('title')
-  expect([await place(trusted), await place(check)]).toEqual([trustAt, checkAt])
-  // Trusted, its steps show between the two, by role once the router has read its ports: SNMP first,
-  // with the router's own community, then the RADIUS server with its secret (both with the copy icon,
-  // as the Wi-Fi password has), conditional on MAB for a model not known either way (#193), and the
-  // management VLAN last.
+  await expect(button(page, 'Trust')).toHaveCount(0)
   await expect(sheet).not.toContainText('Trust it first')
+  // Its address, with the copy icon after it, which copies the bare address.
+  const details = sheet.getByRole('region', { name: 'Details' })
+  await expect(details).toContainText('127.0.3.10')
+  expect(await copied(details.getByRole('button', { name: 'Copy address' }))).toBe('127.0.3.10')
+  await expect(details.getByText('Example GS-8')).toBeVisible()
+  // Open settings opens its own settings page, at its address, in a new tab.
+  const open = page.getByRole('link', { name: 'Open settings' })
+  await expect(open).toHaveAttribute('href', 'http://127.0.3.10')
+  await expect(open).toHaveAttribute('target', '_blank')
+  const check = button(page, 'Check settings')
+  await expect(check).not.toHaveAttribute('title')
+  const openAt = await place(open)
+  const checkAt = await place(check)
+  // Its steps at once, by role once the router has read its ports: SNMP first, with the router's own
+  // community, then the RADIUS server at its address with its secret (each with the copy icon, as the
+  // Wi-Fi password has), conditional on MAB for a model not known either way (#193), and the
+  // management VLAN last, its subnet with the copy icon too.
   await expect(steps.first()).toHaveText(/^Turn off the SNMP community public\. Turn on SNMP v2c, read-only, with this community:[a-z2-9]{16}$/)
-  await expect(steps.filter({ hasText: /^If it supports MAB, the RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/ })).toHaveCount(1)
+  const radius = steps.filter({ hasText: /^If it supports MAB, the RADIUS server: [\d.]+, port 1812, with this secret:[a-z0-9]{24}$/ })
+  await expect(radius).toHaveCount(1)
+  expect(await copied(radius.getByRole('button', { name: 'Copy address' }))).toMatch(/^\d+\.\d+\.\d+\.\d+$/)
   await expect(sheet.getByRole('button', { name: 'Copy secret' })).toBeVisible()
   await expect(sheet.getByRole('button', { name: 'Copy community' })).toBeVisible()
   await expect(steps.last()).toHaveText(/^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/)
-  // It has no access group to offer: trusted, it is in the Infrastructure network, served from its subnet.
+  expect(await copied(steps.last().getByRole('button', { name: 'Copy subnet' }))).toMatch(/^192\.168\.\d{1,3}\.0\/24$/)
+  // It has no access group to offer: trusted, it is in the Infrastructure network.
   await expect(sheet.getByRole('radio')).toHaveCount(0)
-  await expect.poll(() => inNetwork(testbed)).toEqual({ inSetup: false, infrastructure: [SWITCH], served: [SWITCH] })
 
-  // Set up as it came, it answers public, read-write: the check fails, says why in a word on its
-  // button, and in full, with what to do, in the notification bar.
+  // As it came from the factory, it answers public, read-write: the check fails, says why in a word
+  // on its button, and in full, with what to do, in the notification bar.
   await check.click()
 
   const failed = button(page, 'Check again · public on')
@@ -129,7 +132,7 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   await expect(page.getByRole('alert')).toHaveText(
     "It answers the SNMP community public, which can change its settings, not the router's. Set the router's community, read-only, as the steps say, and turn public off.",
   )
-  expect([await place(trusted), await place(failed)]).toEqual([trustAt, checkAt])
+  expect([await place(open), await place(failed)]).toEqual([openAt, checkAt])
   // Its SNMP set up as the steps say, but its management still on the LAN untagged: the check covers
   // every step the router can read back (#199), so it fails on the last one, naming its VLAN.
   await testbed.setUpByHand(id, { management: false })
@@ -151,22 +154,107 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
 
   const ok = button(page, 'Settings OK ✓')
   await expect(ok).toBeVisible()
-  expect([await place(trusted), await place(ok)]).toEqual([trustAt, checkAt])
+  expect([await place(open), await place(ok)]).toEqual([openAt, checkAt])
   // Confirmed, its steps fold into a row of their own.
   await expect(steps).toHaveCount(0)
   await sheet.getByRole('button', { name: 'Hand-setup steps' }).click()
   await expect(page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem').last()).toHaveText(/^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/)
 })
 
+const [LIVING_ROOM_AP, HALLWAY_EXTENDER, ATTIC_EXTENDER] = ['02:00:00:00:00:22', '02:00:00:00:00:24', '02:00:00:00:00:26']
+
+/**
+ * The living room access point on the router's port 3, by cable; the hallway extender on its Wi-Fi,
+ * and the attic extender on the hallway extender's. A signed-in phone on the Your network step, once
+ * the router knows both extenders are reached over Wi-Fi.
+ */
+async function extended(testbed: Testbed): Promise<Page> {
+  await testbed.sim('snmp', 'access-point', '127.0.3.11', LIVING_ROOM_AP, '--name', 'living-room-ap', '--model', 'Example AP-2', '--port', '3')
+  await testbed.sim('snmp', 'access-point', '127.0.3.12', HALLWAY_EXTENDER, '--name', 'hallway-extender', '--model', 'Example AP-2', '--on', LIVING_ROOM_AP, '--signal', '-67')
+  await testbed.sim('snmp', 'access-point', '127.0.3.13', ATTIC_EXTENDER, '--name', 'attic-extender', '--model', 'Example AP-2', '--on', HALLWAY_EXTENDER, '--signal', '-70')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  type Item = { spec: { name: string }; status: { over_wifi: boolean } }
+  const overWifi = async () =>
+    ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items
+      .filter((i) => i.status.over_wifi)
+      .map((i) => i.spec.name)
+      .sort()
+  await expect.poll(overWifi).toEqual(['attic-extender', 'hallway-extender'])
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  return page
+}
+
+test('an extender reached over Wi-Fi waits for the owner’s Trust, and one behind it waits for that one first; the access point it joined, found by cable, doesn’t (#170, #175, #203)', async ({ testbed }) => {
+  await testbed.start()
+  const page = await extended(testbed)
+  await expect(row(page, /living-room-ap/)).toHaveAccessibleName('living-room-ap')
+  await expect(row(page, /hallway-extender/)).toHaveAccessibleName('hallway-extender Untrusted')
+  await expect(row(page, /attic-extender/)).toHaveAccessibleName('attic-extender Untrusted')
+
+  // The attic extender's Trust waits for the hallway extender's, and the router refuses it too.
+  await row(page, /attic-extender/).click()
+  await expect(button(page, 'Trust hallway-extender first')).toBeDisabled()
+  const attic = await testbed.found('attic-extender')
+  const refused = await testbed.request('PATCH', `/api/v1/infrastructure/${attic.id}`, { spec: { trusted: true } })
+  expect([refused.status, (refused.body as { code: string }).code]).toEqual([422, 'behind_untrusted'])
+  expect((refused.body as { message: string }).message).toBe('"attic-extender" is behind "hallway-extender", which isn\'t trusted yet: trust "hallway-extender" first.')
+  await page.keyboard.press('Escape')
+
+  await row(page, /hallway-extender/).click()
+
+  const sheet = page.getByRole('dialog')
+  const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
+  // Not trusted yet, it has no hand-setup steps (#191), and no Open settings: Trust is in its place.
+  await expect(sheet).toContainText('Trust it first: its hand-setup steps follow.')
+  await expect(steps).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Open settings' })).toHaveCount(0)
+  // Beside its name, the map's disc: the known model's picture, greyed until it is trusted (#176).
+  const disc = sheet.getByRole('img', { name: 'Access point, not trusted yet' })
+  await expect(disc).toHaveCSS('filter', 'grayscale(1)')
+  await expect(disc).toHaveCSS('opacity', '0.4')
+  const trust = button(page, 'Trust')
+  const check = button(page, 'Check settings')
+  // Check settings is ruled out until it is trusted, in the appliance's words, which refuses it too.
+  const notTrusted = '"hallway-extender" isn\'t trusted yet: trust it first, then check its settings.'
+  await expect(check).toHaveAttribute('title', notTrusted)
+  const hallway = await testbed.found('hallway-extender')
+  const unchecked = await testbed.request('POST', `/api/v1/infrastructure/${hallway.id}/check`)
+  expect([unchecked.status, (unchecked.body as { message: string }).message]).toEqual([422, notTrusted])
+  const trustAt = await place(trust)
+  const checkAt = await place(check)
+
+  await trust.click()
+
+  // Trust turns into a greyed Trusted ✓ in place, and Check settings opens up beside it.
+  const trusted = button(page, 'Trusted ✓')
+  await expect(trusted).toBeDisabled()
+  await expect(check).not.toHaveAttribute('title')
+  expect([await place(trusted), await place(check)]).toEqual([trustAt, checkAt])
+  // Trusted, its disc gets its colour back, the map its tick, and its steps show.
+  await expect(sheet.getByRole('img', { name: 'Access point', exact: true })).toHaveCSS('filter', 'none')
+  await expect(ticked(row(page, /hallway-extender/))).toBeVisible()
+  await expect(sheet).not.toContainText('Trust it first')
+  await expect(steps.filter({ hasText: 'Extender mode' })).toHaveCount(1)
+  await page.keyboard.press('Escape')
+
+  // Then the attic extender's Trust opens up.
+  await row(page, /attic-extender/).click()
+  await button(page, 'Trust').click()
+  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(ticked(row(page, /attic-extender/))).toBeVisible()
+})
+
 test('a check fails while a port differs from the steps, naming it, and passes once it is set as they say', async ({ testbed }) => {
   await testbed.start()
   const page = await heard(testbed)
   await row(page, /hall-switch/).click()
-  await button(page, 'Trust').click()
-  await expect(button(page, 'Trusted ✓')).toBeVisible()
   const { id } = await hallSwitch(testbed)
-  const { body } = await testbed.get(`/api/v1/infrastructure/${id}`)
-  const { vlans } = (body as { status: { hand_setup: { vlans: number[] } } }).status.hand_setup
+  type Setup = { status: { hand_setup: { vlans: number[] } | null } }
+  await expect.poll(async () => ((await testbed.get(`/api/v1/infrastructure/${id}`)).body as Setup).status.hand_setup).not.toBeNull()
+  const { vlans } = ((await testbed.get(`/api/v1/infrastructure/${id}`)).body as Setup).status.hand_setup!
   // Its SNMP and its management set up as the steps say, but its uplink, port 8, left as it came:
   // the LAN alone, which the switch tells over Q-BRIDGE-MIB (#199).
   await testbed.setUpByHand(id)
@@ -191,22 +279,21 @@ test('a check that gets no answer says so in its own button, and passes once the
   await testbed.start()
   const page = await heard(testbed)
   await row(page, /hall-switch/).click()
-  await button(page, 'Trust').click()
-  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  await expect(button(page, 'Check settings')).toBeEnabled()
   // A fresh simulator answers for nothing: the switch is as good as unplugged.
   await testbed.restartSimulator()
 
   await button(page, 'Check settings').click()
 
   await expect(button(page, 'Check again · no answer')).toBeVisible()
-  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open settings' })).toBeVisible()
   await testbed.answering('switch', '127.0.3.10', SWITCH, 'hall-switch', 'Example GS-8')
   await testbed.setUpByHand((await hallSwitch(testbed)).id)
   await button(page, 'Check again · no answer').click()
   await expect(button(page, 'Settings OK ✓')).toBeVisible()
 })
 
-test('a switch is named in place, sent to the Black hole and taken out again, and stays in the setup group until Activate', async ({ testbed }) => {
+test('a switch is named in place, sent to the Black hole and taken out again: trusted by cable it is in the Infrastructure network before Activate, in the Black hole the setup group', async ({ testbed }) => {
   await testbed.start()
   const page = await heard(testbed)
   await row(page, /hall-switch/).click()
@@ -217,35 +304,39 @@ test('a switch is named in place, sent to the Black hole and taken out again, an
   await name.fill('Hall switch')
   await name.press('Enter')
   await expect(row(page, /Hall switch/)).toBeVisible()
-  // Before Activate one nobody trusted is in the setup group at the HAL: the router reads it all the same.
-  expect(await inSetup(testbed)).toEqual({ setup: [SWITCH], black_hole: [] })
+  // Before Activate one trusted is in the Infrastructure network at the HAL.
+  await expect.poll(async () => (await inNetwork(testbed)).infrastructure).toEqual([SWITCH])
 
   await button(page, 'Move to the Black hole').click()
 
   await expect(sheet.getByText('In the Black hole.')).toBeVisible()
   await expect(row(page, /Hall switch/)).toContainText('Black hole')
   expect((await hallSwitch(testbed)).spec.black_hole).toBe(true)
-  expect(await inSetup(testbed)).toEqual({ setup: [SWITCH], black_hole: [] })
+  // The Black hole wins over trust; until Activate it is in the setup group, as every one but a trusted one.
+  await expect.poll(() => inSetup(testbed)).toEqual({ setup: [SWITCH], black_hole: [] })
 
   await button(page, 'Take it out of the Black hole').click()
-  await expect(row(page, /Hall switch/)).toHaveAccessibleName('Hall switch Untrusted')
+  await expect(row(page, /Hall switch/)).toHaveAccessibleName('Hall switch')
   expect((await hallSwitch(testbed)).spec.black_hole).toBe(false)
+  await expect.poll(async () => (await inNetwork(testbed)).infrastructure).toEqual([SWITCH])
   await button(page, 'Move to the Black hole').click()
   await expect(row(page, /Hall switch/)).toContainText('Black hole')
 })
 
 test('names, trust and the Black hole survive a restart of the core', async ({ testbed }) => {
   await testbed.start()
-  await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  const page = await heard(testbed)
-  await row(page, /attic-ap/).click()
-  await page.getByRole('dialog').getByRole('textbox', { name: 'Name' }).fill('Attic')
-  await button(page, 'Trust').click()
-  await expect(button(page, 'Trusted ✓')).toBeVisible()
-  // Trusted, an access point's own rule for its port and its Wi-Fi.
+  await testbed.answering('switch', '127.0.3.10', SWITCH, 'hall-switch', 'Example GS-8')
+  const page = await extended(testbed)
+  await row(page, /living-room-ap/).click()
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Name' }).fill('Living room')
+  // Trusted by cable, an access point's own rule for its port and its Wi-Fi, at once.
   await expect(page.getByRole('dialog').getByRole('list', { name: 'Hand-setup steps' })).toContainText('Wi-Fi: a VLAN per client from RADIUS')
   await page.keyboard.press('Escape')
-  await expect(ticked(row(page, /Attic/))).toBeVisible()
+  await row(page, /hallway-extender/).click()
+  await button(page, 'Trust').click()
+  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(ticked(row(page, /hallway-extender/))).toBeVisible()
   await row(page, /hall-switch/).click()
   await button(page, 'Move to the Black hole').click()
   await expect(row(page, /hall-switch/)).toContainText('Black hole')
@@ -254,52 +345,11 @@ test('names, trust and the Black hole survive a restart of the core', async ({ t
   await page.reload()
 
   await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
-  await expect(ticked(row(page, /Attic/))).toBeVisible()
+  await expect(row(page, /Living room/)).toHaveAccessibleName('Living room')
+  await expect(ticked(row(page, /hallway-extender/))).toBeVisible()
+  await expect(row(page, /attic-extender/)).toHaveAccessibleName('attic-extender Untrusted')
   await expect(row(page, /hall-switch/)).toContainText('Black hole')
   // From Activate on it is black-holed at the HAL.
   await testbed.activate()
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).reachability.black_hole).toEqual([SWITCH])
-})
-
-test('an access point behind a switch nobody trusted yet hangs behind it on the map, and its Trust waits for the switch (#175)', async ({ testbed }) => {
-  await testbed.start()
-  // The office switch on the router's port 4, the living room access point on its port 1.
-  await testbed.sim('snmp', 'switch', '127.0.3.10', SWITCH, '--name', 'office-switch', '--model', 'Example GS-8', '--port', '4')
-  await testbed.sim('snmp', 'access-point', '127.0.3.11', '02:00:00:00:00:22', '--name', 'living-room-ap', '--model', 'Example AP-2', '--on', SWITCH, '--port', '1')
-  await testbed.savePassword()
-  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
-  const page = await testbed.phone({ signedIn: true })
-  await page.goto('/')
-  const office = await testbed.found('office-switch')
-  const ap = await testbed.found('living-room-ap')
-  // The router reads the switch nobody trusted yet too, to place what is behind it.
-  await expect
-    .poll(async () => ((await testbed.get('/api/v1/links')).body as { items: { status: { ends: { item: string; port: number | null }[] } }[] }).items.map((l) => l.status.ends.map((e) => e.item)))
-    .toEqual([
-      ['appliance', office.id],
-      [office.id, ap.id],
-    ])
-  await expect(row(page, /office-switch/)).toHaveAccessibleName('office-switch Untrusted')
-  await expect(row(page, /living-room-ap/)).toHaveAccessibleName('living-room-ap Untrusted')
-
-  // The access point's Trust waits for the switch, and the router refuses it too.
-  await row(page, /living-room-ap/).click()
-  const waits = button(page, 'Trust office-switch first')
-  await expect(waits).toBeDisabled()
-  const refused = await testbed.request('PATCH', `/api/v1/infrastructure/${ap.id}`, { spec: { trusted: true } })
-  expect([refused.status, (refused.body as { code: string; message: string }).code]).toEqual([422, 'behind_untrusted'])
-  expect((refused.body as { message: string }).message).toBe('"living-room-ap" is behind "office-switch", which isn\'t trusted yet: trust "office-switch" first.')
-  await page.keyboard.press('Escape')
-
-  // Trusted, the switch gets its colour back and its tick, and the access point's Trust opens up.
-  await row(page, /office-switch/).click()
-  await button(page, 'Trust').click()
-  await expect(button(page, 'Trusted ✓')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(ticked(row(page, /office-switch/))).toBeVisible()
-  await row(page, /living-room-ap/).click()
-  await button(page, 'Trust').click()
-  await expect(button(page, 'Trusted ✓')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(ticked(row(page, /living-room-ap/))).toBeVisible()
 })

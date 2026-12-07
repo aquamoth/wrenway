@@ -36,8 +36,8 @@ async function readAgain(testbed: Testbed, hall: Switch) {
 /**
  * An activated appliance with the hall switch, reported, on the box's port 3 by its port 8: the
  * desktop alone on its port 1, the laptop and the printer behind an unmanaged switch on its port 2.
- * The switch hasn't asked the router's RADIUS server yet; `setUp` runs before it is checked and
- * trusted. Gives the phone on the Network tab, moved to the hall switch, and the switch as the API
+ * Reached by cable, it is trusted from the moment it is found (#203), and it hasn't asked the
+ * router's RADIUS server yet; `setUp` runs before it is set up by hand and checked. Gives the phone on the Network tab, moved to the hall switch, and the switch as the API
  * has it.
  */
 async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise<{ page: Page; hall: Switch }> {
@@ -49,13 +49,10 @@ async function household(testbed: Testbed, setUp?: () => Promise<void>): Promise
   await testbed.sim('lease', LAPTOP, '--hostname', 'laptop', '--on', HALL_SWITCH, '--port', '2')
   await testbed.sim('lease', PRINTER, '--hostname', 'printer', '--on', HALL_SWITCH, '--port', '2')
   await setUp?.()
-  // The core has heard each of them come online before the switch is trusted, so none of them
-  // connected on it since.
   type Device = { status: { online: boolean; hardware_addresses: string[] } }
   const online = async () => ((await testbed.get('/api/v1/devices')).body as { items: Device[] }).items.filter((d) => d.status.online).flatMap((d) => d.status.hardware_addresses)
   await expect.poll(online).toEqual(expect.arrayContaining([DESKTOP, LAPTOP, PRINTER]))
   const listed = await testbed.found('hall-switch')
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${listed.id}`, { spec: { trusted: true } })).status).toBe(200)
   await testbed.setUpByHand(listed.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${listed.id}/check`)).status).toBe(200)
   const path = `/api/v1/infrastructure/${listed.id}`
@@ -98,14 +95,10 @@ async function reconnect(testbed: Testbed) {
 
 test('the owner sees anomalies in orange on the switch and the shared port’s cable, and keeps one, which closes it', async ({ testbed }) => {
   const { page, hall } = await household(testbed)
-  // The laptop and the printer share the switch's port 2. Nobody has connected on the switch since it
-  // was trusted, so nothing shows yet that it doesn't put devices on their group's VLAN.
+  // The laptop and the printer share the switch's port 2. Trusted from the moment it was found
+  // (#203), the switch has had devices connect on it without asking the router's RADIUS server, so
+  // it shows at once that it doesn't put devices on their group's VLAN.
   await expect(orangeCables(page)).toHaveCount(1)
-  await expect(outlined(page)).toHaveCount(0)
-
-  // The desktop connects again, and the switch never asks the router's RADIUS server.
-  await reconnect(testbed)
-
   await expect(outlined(page)).toHaveCount(1)
   await tap(page, 'hall-switch')
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })

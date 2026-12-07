@@ -1,21 +1,23 @@
 // One switch or access point in a bottom sheet, grown from `UnitSheet` on
 // prototype/first-boot-journey: its disc as the map draws it, greyed while nobody trusted it (#176),
 // and its name as an inline field, then what to do with it.
-// Nothing is adoptable in this build, so each is set up by hand from its own settings page. Trust
-// comes first, then the hand setup, then the check that confirms it (#170, reversing #158's order):
-// Trust and Check settings sit side by side at the foot of the sheet and never move (TrustBar). Until
-// it is trusted the sheet shows no steps, only that they follow once it is (#191): the last of them
-// moves its management onto the Infrastructure VLAN, which its way up carries only once it is
-// trusted, so a switch set up first is cut off; the appliance offers none before either. Trusted,
-// until the check has passed the sheet lists every step it needs between them, VLANs and RADIUS
-// included (HandSetupSteps). Once it has, the steps are a row that opens a sheet of their own
-// (HandSetupSheet).
+// Nothing is adoptable in this build, so each is set up by hand from its own settings page. One
+// reached by cable is trusted from the moment the router finds it (#203): its sheet shows its steps at
+// once, and the bar at its foot offers Open settings, its own settings page in a new tab, beside Check
+// settings (TrustBar). One reached over Wi-Fi, an extender or one behind it, waits for the owner's
+// Trust, then the hand setup, then the check that confirms it (#170): Trust takes Open settings'
+// place, and the buttons never move. Until it is trusted the sheet shows no steps, only that they
+// follow once it is (#191): the last of them moves its management onto the Infrastructure VLAN, which
+// its way up carries only once it is trusted, so a switch set up first is cut off; the appliance
+// offers none before either. Trusted, until the check has passed the sheet lists every step it needs
+// between them, VLANs and RADIUS included (HandSetupSteps). Once it has, the steps are a row that
+// opens a sheet of their own (HandSetupSheet).
 // Any of them can be sent to the Black hole instead, and taken out again, through its access group.
 // One with more than one port for a cable shows its port panel first, right under its name (PortPanel,
 // #172), so a cable followed to it shows the port it arrives on. Under the rest, its anomalies
-// (ItemAnomalies) and what the router knows of it: its address is where its own settings page is. One
-// with a single port, such as most access points (#173), reads like a device's instead: "Connected
-// to" the item and port its cable leads to, a link that follows the cable on the map (`follow`, which
+// (ItemAnomalies) and what the router knows of it: its address, with the copy icon, is where its own
+// settings page is. One with a single port, such as most access points (#173), reads like a device's
+// instead: "Connected to" the item and port its cable leads to, a link that follows the cable on the map (`follow`, which
 // only the Network tab hands it), the speed it runs at and whether it is online; an extender's (#174), the
 // access point whose Wi-Fi it joined, "over Wi-Fi", and the signal that one hears it at. An access
 // point's sheet lists its Wi-Fi clients under that (WifiClients), extenders among them. Last in its action bar, Forget this switch (or access
@@ -25,7 +27,8 @@
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by hand, so their sheet has only their name, the router's port panel or
 // an inferred switch's links, and for an inferred switch what it may be and the anomaly on the port it
-// is on; the router's has a row that shows the Settings tab (`onSettings`).
+// is on; the router's has its address, with the copy icon, and a row that shows the Settings tab
+// (`onSettings`).
 //
 // On the Network tab a name at the other end of a cable follows it (`follow`, ./follow.ts), and the
 // panel opens on the port it arrived on (`port`).
@@ -57,6 +60,7 @@ import { onePort, connectedTo } from './connectedTo'
 import { WifiClients } from './WifiClients'
 import { Signal } from '../devices/Signal'
 import { ForgetDialog } from '../devices/ForgetDialog'
+import { Address } from '../ui/CopyButton'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
@@ -137,6 +141,16 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
       )}
       <ItemAnomalies item={item} />
       {!hasPanel(item) && <ItemLinks item={item} follow={follow} />}
+      {item.spec.kind === 'appliance' && item.status.ip_address && (
+        <Section title="Details">
+          <div className="flex justify-between gap-4 rounded-2xl bg-white px-4 py-3 text-sm shadow-sm">
+            <span className="text-slate-500">Address</span>
+            <span className="min-w-0 font-medium">
+              <Address address={item.status.ip_address} />
+            </span>
+          </div>
+        </Section>
+      )}
       {onSettings && (
         <button type="button" onClick={settings} className={`mt-6 ${ROW}`}>
           <span className="min-w-0 flex-1 font-medium">Settings</span>
@@ -166,7 +180,7 @@ function Details({ item, follow }: { item: Infrastructure; follow?: Follow }) {
     if (up.signal !== undefined && item.status.online) rows.push(['Signal', <Signal dbm={up.signal} />])
   }
   if (single) rows.push(['State', item.status.online ? 'Online' : 'Offline'])
-  rows.push(['Model', item.status.model ?? '—'], ['Address', item.status.ip_address ?? '—'], ['Hardware address', item.status.hardware_address ?? '—'])
+  rows.push(['Model', item.status.model ?? '—'], ['Address', item.status.ip_address ? <Address address={item.status.ip_address} /> : '—'], ['Hardware address', item.status.hardware_address ?? '—'])
   return (
     <Section title="Details">
       <div className="divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 text-sm shadow-sm">

@@ -158,6 +158,12 @@ test('the router is selected, with the Internet on its WAN port’s interface, a
   const sheet = page.getByRole('dialog', { name: 'desktop' })
   await expect(sheet.getByText('Router, port 2')).toBeVisible()
   await expect(sheet.getByText('Strong')).toBeVisible()
+  // Its address, with the copy icon after it, which copies the bare address.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
+  await sheet.getByRole('button', { name: 'Copy address' }).click()
+  const address = await page.evaluate(() => navigator.clipboard.readText())
+  expect(address).toMatch(/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/)
+  await expect(sheet.getByText(address, { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
 
   // The router's own sheet shows its ports, opening on the Internet's, and the Settings tab.
@@ -285,12 +291,12 @@ test('each trusted switch and access point shows whether it is reachable, live, 
   await testbed.sim('upstream', '1', '--internet')
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 2)
   await plugged(testbed, 'access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2', 3)
-  await plugged(testbed, 'switch', '127.0.3.12', '02:00:00:00:00:23', 'desk-switch', 'Example GS-5', 4)
+  await testbed.sim('snmp', 'access-point', '127.0.3.12', '02:00:00:00:00:23', '--name', 'desk-extender', '--model', 'Example AP-2', '--on', '02:00:00:00:00:22', '--signal', '-70')
   await testbed.answering('switch', '127.0.3.13', '02:00:00:00:00:24', 'old-switch', 'Example GS-4')
   await testbed.activate()
-  // The desk switch is found but never trusted: it hangs on port 4, where it was heard, greyed, with
-  // nothing under its name (#175). The old one is trusted but in the Black hole: it hangs off the
-  // router with its group's mark.
+  // The desk extender, on the attic access point's Wi-Fi, is found but never trusted (#203): it hangs
+  // off the access point, greyed, with nothing under its name (#175). The old switch, trusted by
+  // cable, is in the Black hole: it hangs off the router with its group's mark.
   await trustFound(testbed, ['hall-switch', 'attic-ap'], ['old-switch'])
   const page = await networkTab(testbed)
 
@@ -301,14 +307,14 @@ test('each trusted switch and access point shows whether it is reachable, live, 
     await expect(reachable(item(page, name))).toBeVisible()
   }
   // One apart opens its sheet as it is selected: there is nothing on it to look at.
-  for (const name of ['desk-switch Untrusted', 'old-switch Black hole']) {
+  for (const name of ['desk-extender Untrusted', 'old-switch Black hole']) {
     await hub(page, name).click()
     await expect(page.getByRole('dialog', { name: name.split(' ')[0] })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(selected(page)).toHaveAttribute('aria-label', name)
     await expect(reachable(item(page, name))).toBeVisible()
   }
-  await expect(item(page, 'desk-switch Untrusted')).not.toContainText('Untrusted')
+  await expect(item(page, 'desk-extender Untrusted')).not.toContainText('Untrusted')
   await expect(item(page, 'old-switch Black hole')).toContainText('Black hole')
 
   await select(page, 'hall-switch')
@@ -506,7 +512,7 @@ test('a cable is followed from a device’s Connected to and from a hub’s port
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('a switch plugged in after Activate shows up on the Network tab by itself, untrusted, and its sheet sets it up, checks it and trusts it; a printer joins the devices in Untrusted', async ({ testbed }) => {
+test('a switch plugged in after Activate shows up on the Network tab by itself, trusted by cable, and its sheet has its steps, Open settings and Check settings at once; a printer joins the devices in Untrusted', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.activate()
@@ -516,50 +522,49 @@ test('a switch plugged in after Activate shows up on the Network tab by itself, 
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
   await testbed.answering('printer', '127.0.3.12', PRINTER, 'office-printer', 'Example LP-1')
 
-  // Untrusted, it hangs on the router's port 3, where it was heard, greyed, with nothing under its
-  // name, until it is trusted (#175).
-  const found = item(page, 'hall-switch Untrusted')
-  await expect(found).toBeVisible()
-  await expect(found).not.toContainText('Untrusted')
+  // Reached by cable, it is trusted from the moment it is found (#203): reported, in its colour, on
+  // the router's port 3, where it was heard.
+  await expect(item(page, 'hall-switch')).toBeVisible()
+  await expect(item(page, 'hall-switch Untrusted')).toHaveCount(0)
   await expectInterfaces(item(page, 'Router'), ['1', '3'])
   await expect(device(page, 'office-printer')).toHaveAttribute('aria-label', 'office-printer Untrusted')
 
-  // A tap opens its sheet: Trust, then the hand-setup steps, which show only once it is trusted (#191),
-  // then Check settings.
-  await hub(page, 'hall-switch Untrusted').click()
+  // A tap opens its sheet: its hand-setup steps at once, with Open settings and Check settings, and no Trust.
+  await select(page, 'hall-switch')
+  await hub(page, 'hall-switch').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   const steps = sheet.getByRole('list', { name: 'Hand-setup steps' }).getByRole('listitem')
-  await expect(steps).toHaveCount(0)
-  // Beside its name, the map's disc, greyed until it is trusted (#176).
-  await expect(sheet.getByRole('img', { name: 'Switch, not trusted yet' })).toHaveCSS('filter', 'grayscale(1)')
-  await sheet.getByRole('button', { name: 'Trust', exact: true }).click()
-  await expect(sheet.getByRole('button', { name: 'Trusted ✓' })).toBeVisible()
   await expect(steps.last()).toHaveText(/^Management VLAN/)
   await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
+  await expect(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', 'http://127.0.3.10')
+  await expect(page.getByRole('button', { name: 'Check settings' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Trust', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
-
-  // Trusted, it is reported, with its colour back, on the router's port 3.
-  await expect(item(page, 'hall-switch')).toBeVisible()
-  await expect(found).toHaveCount(0)
-  await expectInterfaces(item(page, 'Router'), ['1', '3'])
   await select(page, 'Router')
   await hub(page, 'Router').click()
   const ports = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Ports' })
   await ports.getByRole('button', { name: 'Port 3' }).click()
   await expect(ports).toContainText('Port 3 · hall-switch')
+  // The router's own address, with the copy icon after it, which copies the bare address.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
+  const details = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Details' })
+  await expect(details).toContainText(/Address192\.168\.\d{1,3}\.1$/)
+  await details.getByRole('button', { name: 'Copy address' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^192\.168\.\d{1,3}\.1$/)
 })
 
 test('a switch moved to the Black hole stays on the map with its group under its name, the Black hole’s filter hides it, and its sheet takes it out again', async ({ testbed }) => {
-  // The owner's case: a switch heard again after a Forget is new, in Untrusted, and the owner moves it
-  // to the Black hole.
+  // The owner's case: a switch heard again after a Forget is new, trusted by cable (#203), and the
+  // owner moves it to the Black hole, which wins over trust.
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.activate()
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
   await testbed.found('hall-switch')
   const page = await networkTab(testbed)
-  const untrusted = item(page, 'hall-switch Untrusted')
-  await hub(page, 'hall-switch Untrusted').click()
+  const trusted = item(page, 'hall-switch')
+  await select(page, 'hall-switch')
+  await hub(page, 'hall-switch').click()
   const sheet = page.getByRole('dialog', { name: 'hall-switch' })
   await sheet.getByRole('button', { name: 'Move to the Black hole' }).click()
   await expect(sheet.getByText(/^In the Black hole\./)).toBeVisible()
@@ -569,7 +574,7 @@ test('a switch moved to the Black hole stays on the map with its group under its
   const holed = item(page, 'hall-switch Black hole')
   await expect(holed).toBeVisible()
   await expect(holed).toContainText('Black hole')
-  await expect(untrusted).toHaveCount(0)
+  await expect(trusted).toHaveCount(0)
   await expectInterfaces(item(page, 'Router'), ['1', '3'])
 
   // The Black hole's switch in the filters hides it, and shows it again.
@@ -581,41 +586,44 @@ test('a switch moved to the Black hole stays on the map with its group under its
   await page.keyboard.press('Escape')
   await expect(filters).toHaveCount(0)
 
-  // A tap opens its sheet, which takes it out of the Black hole: back in Untrusted.
+  // A tap opens its sheet, which takes it out of the Black hole: trusted by cable again.
   await hub(page, 'hall-switch Black hole').click()
   await sheet.getByRole('button', { name: 'Take it out of the Black hole' }).click()
-  await expect(sheet.getByRole('button', { name: 'Trust', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open settings' })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(untrusted).toBeVisible()
+  await expect(trusted).toBeVisible()
   await expect(holed).toHaveCount(0)
 })
 
-test('a switch nobody trusted is hidden while it is offline, and shows again once it is back; a device in Untrusted too', async ({ testbed }) => {
+test('an extender nobody trusted is hidden while it is offline, and shows again once it is back; a device in Untrusted too', async ({ testbed }) => {
+  const [ATTIC_AP, EXTENDER] = ['02:00:00:00:00:22', '02:00:00:00:00:24']
+  const extender = () => testbed.sim('snmp', 'access-point', '127.0.3.12', EXTENDER, '--name', 'hallway-extender', '--model', 'Example AP-2', '--on', ATTIC_AP, '--signal', '-67')
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.activate()
-  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await plugged(testbed, 'access-point', '127.0.3.11', ATTIC_AP, 'attic-ap', 'Example AP-2', 3)
+  await extender()
   await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--port', '2')
-  await testbed.found('hall-switch')
+  await testbed.found('hallway-extender')
   const page = await networkTab(testbed)
-  const found = item(page, 'hall-switch Untrusted')
+  const found = item(page, 'hallway-extender Untrusted')
   await expect(found).toBeVisible()
   await expect(device(page, 'desktop')).toHaveAttribute('aria-label', 'desktop Untrusted')
   // Every device drawn, offline ones too: the desktop is hidden all the same.
   await showAll(page)
 
-  await testbed.sim('leave', HALL_SWITCH)
+  await testbed.sim('leave', EXTENDER)
   await testbed.sim('leave', DESKTOP)
   await expect(found).toHaveCount(0)
   await expect(device(page, 'desktop')).toHaveCount(0)
 
-  await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
+  await extender()
   await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--port', '2')
   await expect(found).toBeVisible()
   await expect(device(page, 'desktop')).toHaveAttribute('aria-label', 'desktop Untrusted')
 })
 
-test('a switch heard before Activate is on the Network tab after it, untrusted, with no scan', async ({ testbed }) => {
+test('a switch heard before Activate is on the Network tab after it, trusted by cable, with no scan', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await plugged(testbed, 'switch', '127.0.3.10', HALL_SWITCH, 'hall-switch', 'Example GS-8', 3)
@@ -624,7 +632,8 @@ test('a switch heard before Activate is on the Network tab after it, untrusted, 
   await testbed.activate()
   const page = await networkTab(testbed)
 
-  await expect(item(page, 'hall-switch Untrusted')).toBeVisible()
+  await expect(item(page, 'hall-switch')).toBeVisible()
+  await expect(item(page, 'hall-switch Untrusted')).toHaveCount(0)
 })
 
 test('an access point’s sheet reads like a device’s, with its cable followed back, and lists its online Wi-Fi clients, each followed to on the map', async ({ testbed }) => {
@@ -695,13 +704,16 @@ test('a Wi-Fi extender hangs off the access point whose Wi-Fi it joined, on a Wi
   await testbed.activate()
   await testbed.sim('lease', PHONE, '--hostname', 'phone', '--on', LIVING_ROOM_AP, '--signal', '-48')
   await testbed.sim('lease', E_READER, '--hostname', 'e-reader', '--on', EXTENDER, '--signal', '-58')
-  // Trust goes outward (#175): placed on the access point's Wi-Fi before either is trusted, the
-  // extender waits for it.
+  // Placed on the access point's Wi-Fi, the extender is reached over Wi-Fi (#203): it waits for the
+  // owner's Trust, while the access point, reached by cable, is trusted from the start.
   const extender = await testbed.found('hallway-extender')
   const overWifi = async () => ((await testbed.get('/api/v1/links')).body as { items: { status: { source: string; ends: { item: string }[] } }[] }).items.some(({ status }) => status.source === 'wifi_client' && status.ends[1].item === extender.id)
   await expect.poll(overWifi).toBe(true)
-  const refused = await testbed.request('PATCH', `/api/v1/infrastructure/${extender.id}`, { spec: { trusted: true } })
-  expect([refused.status, (refused.body as { code: string }).code]).toEqual([422, 'behind_untrusted'])
+  type Item = { spec: { trusted: boolean }; status: { over_wifi: boolean } }
+  const trust = async (id: string) => (((await testbed.get(`/api/v1/infrastructure/${id}`)).body as Item))
+  await expect.poll(async () => (await trust(extender.id)).spec.trusted).toBe(false)
+  expect((await trust(extender.id)).status.over_wifi).toBe(true)
+  expect((await trust((await testbed.found('living-room-ap')).id)).spec.trusted).toBe(true)
   await trustFound(testbed, ['living-room-ap', 'hallway-extender'])
   const page = await networkTab(testbed)
 

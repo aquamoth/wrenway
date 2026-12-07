@@ -10,7 +10,7 @@ const device = (group: string, online: boolean): Device => ({
 const item = (kind: Infrastructure['spec']['kind'], black_hole: boolean | null, trusted: boolean | null, online: boolean): Infrastructure => ({
   id: '21',
   spec: { kind, name: 'hall-switch', black_hole, trusted },
-  status: { adoptable: false, online, model: null, ports: [] },
+  status: { adoptable: false, over_wifi: false, online, model: null, ports: [] },
 })
 
 describe('what the web UI shows', () => {

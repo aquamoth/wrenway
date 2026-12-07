@@ -59,7 +59,7 @@ export type Node = {
   apart?: 'untrusted' | 'black_hole'
   /** Greyed: a switch or an access point nobody trusted yet, or an item of infrastructure behind one, which waits for it (#175); one in the Black hole, and everything behind it, devices too, which it cuts off (#180). */
   dim?: boolean
-  /** A switch or an access point the owner trusted. */
+  /** A switch or an access point the owner trusted, which waited for Trust since it was reached over Wi-Fi (#203); not one reached by cable, which is trusted from the moment it is found. */
   trusted?: boolean
   /** Whether an anomaly the owner hasn't accepted is on it. */
   attention?: boolean
@@ -132,7 +132,7 @@ export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node 
     model: item.status.model ?? undefined,
     online: item.status.online,
     apart: apartIn(item),
-    trusted: item.spec.trusted === true || undefined,
+    trusted: (item.spec.trusted === true && item.status.over_wifi) || undefined,
     ports: item.status.ports.map(({ port, wan, wifi }) => ({ port, wan, wifi, attention: open.some(({ status: { on } }) => on.port === port) })),
     attention: open.some(({ status: { on } }) => on.port == null),
     children: [],

@@ -11,14 +11,15 @@
 // router hands it one and follows it, since its lease moves it: `record_lease`), or fixed. Last, since
 // it moves it off the LAN once its way up carries that VLAN.
 //
-// Trust comes first, then these steps, then the check that confirms them (#170): until that check
+// One reached by cable is trusted from the moment it is found and has these steps at once (#203); one
+// reached over Wi-Fi gets them once the owner trusts it (#170). Then the check confirms them: until it
 // has passed, the item's own sheet lists them (HandSetupSteps); after, a row opens them in a sheet
 // of their own over its sheet (HandSetupSheet). Both read the item live by id, so the steps follow
 // the links.
 import type { Infrastructure } from '../api/client'
 import { useLive } from '../api/live'
 import { BottomSheet } from '../ui/BottomSheet'
-import { CopyButton } from '../ui/CopyButton'
+import { Address, CopyButton } from '../ui/CopyButton'
 import type { SheetProps } from '../ui/sheets'
 import { addressStep, noMacAuthentication, portSteps } from './handSetup'
 
@@ -63,7 +64,7 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
         {setup && !why && (
           <>
             <li>
-              {ifMab ? `${ifMab}the RADIUS server` : 'RADIUS server'}: {setup.radius_server ?? 'the router'}, port {setup.radius_port}, with this secret:
+              {ifMab ? `${ifMab}the RADIUS server` : 'RADIUS server'}: {setup.radius_server ? <Address address={setup.radius_server} /> : 'the router'}, port {setup.radius_port}, with this secret:
               {setup.radius_secret && <Secret secret={setup.radius_secret} label="Copy secret" />}
             </li>
             <li>
@@ -71,10 +72,23 @@ export function HandSetupSteps({ item, className }: { item: Infrastructure; clas
             </li>
           </>
         )}
-        <li>{addressStep(item)}</li>
+        <li>{withAddress(addressStep(item), setup?.infrastructure_subnet, 'Copy subnet')}</li>
       </ol>
       {why && <p className="mt-3 text-sm text-slate-600">{why}</p>}
     </div>
+  )
+}
+
+/** `text` with the address or subnet `value` in it, if it is, followed by its copy icon. */
+function withAddress(text: string, value: string | null | undefined, label: string) {
+  const at = value ? text.indexOf(value) : -1
+  if (!value || at < 0) return text
+  return (
+    <>
+      {text.slice(0, at)}
+      <Address address={value} label={label} />
+      {text.slice(at + value.length)}
+    </>
   )
 }
 
