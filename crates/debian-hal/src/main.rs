@@ -30,6 +30,7 @@ mod linux {
     };
 
     use clap::Parser;
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
@@ -40,7 +41,7 @@ mod linux {
     };
     use wrenway_hal::{
         restart::restarting,
-        varlink::{Endpoint, HalServer, Listener},
+        varlink::{Endpoint, HalServer, Listener, QuietDisconnects},
     };
 
     /// The Debian HAL. On the box systemd starts it on the core's first connection to its socket.
@@ -68,10 +69,14 @@ mod linux {
     pub fn main() -> ExitCode {
         let cli = Cli::parse();
         // The journal stamps each line, so the log has no time of its own, and colours only a terminal.
+        // The core restarting is ordinary: the socket logs it at info, and zlink's warning of it is
+        // dropped (`QuietDisconnects`).
         tracing_subscriber::fmt()
             .without_time()
             .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
             .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+            .finish()
+            .with(QuietDisconnects)
             .init();
         // One thread: a zlink server stays on the thread that runs it.
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");

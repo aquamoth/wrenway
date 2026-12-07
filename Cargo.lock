@@ -4161,6 +4161,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "tracing-subscriber",
  "wrenway-hal",
  "zlink-core",
 ]

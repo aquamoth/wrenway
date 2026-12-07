@@ -15,6 +15,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     str::FromStr,
+    sync::Arc,
 };
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -91,7 +92,7 @@ impl Endpoint {
                 Box::new(stream)
             }
         };
-        Ok(Socket(stream))
+        Ok(Socket { stream, client: None })
     }
 
     /// Listens here now, so a client can connect as soon as this returns. A Unix socket file left
@@ -103,14 +104,19 @@ impl Endpoint {
             Endpoint::Unix(path) => {
                 prepare_socket_path(path)?;
                 let listener = tokio::net::UnixListener::bind(path)?;
-                Ok(Listener { inner: Inner::Unix(listener), endpoint: self.clone(), owns_file: true })
+                Ok(Listener {
+                    inner: Inner::Unix(listener),
+                    endpoint: self.clone(),
+                    owns_file: true,
+                    clients: A_CLIENT,
+                })
             }
             #[cfg(not(unix))]
             Endpoint::Unix(_) => Err(no_unix_sockets()),
             Endpoint::Tcp(address) => {
                 let listener = tokio::net::TcpListener::bind(loopback_only(*address)?).await?;
                 let endpoint = Endpoint::Tcp(listener.local_addr()?);
-                Ok(Listener { inner: Inner::Tcp(listener), endpoint, owns_file: false })
+                Ok(Listener { inner: Inner::Tcp(listener), endpoint, owns_file: false, clients: A_CLIENT })
             }
         }
     }
@@ -199,7 +205,13 @@ trait ByteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> ByteStream for T {}
 
 /// A connection's stream, as zlink sees it: [`zlink::Connection::new`] takes it.
-pub struct Socket(Box<dyn ByteStream>);
+pub struct Socket {
+    stream: Box<dyn ByteStream>,
+    /// Who is at the other end, for a socket a [`Listener`] took, such as "the core on
+    /// unix:/run/wrenway/hal.sock": the line that says it went away names it. None for a socket
+    /// this side connected.
+    client: Option<Arc<str>>,
+}
 
 /// The connection zlink makes over a [`Socket`].
 pub type Connection = zlink::Connection<Socket>;
@@ -215,13 +227,17 @@ impl socket::Socket for Socket {
     type WriteHalf = WriteHalf;
 
     fn split(self) -> (ReadHalf, WriteHalf) {
-        let (read, write) = tokio::io::split(self.0);
-        (ReadHalf(read), WriteHalf(write))
+        let (read, write) = tokio::io::split(self.stream);
+        (ReadHalf(read), WriteHalf { half: write, client: self.client })
     }
 
     fn join(read: ReadHalf, write: WriteHalf) -> zlink::Result<Self> {
         // `unsplit` panics on the halves of two streams.
-        if read.0.is_pair_of(&write.0) { Ok(Socket(read.0.unsplit(write.0))) } else { Err(zlink::Error::SocketRead) }
+        if read.0.is_pair_of(&write.half) {
+            Ok(Socket { stream: read.0.unsplit(write.half), client: write.client })
+        } else {
+            Err(zlink::Error::SocketRead)
+        }
     }
 }
 
@@ -249,7 +265,10 @@ impl socket::ReadHalf for ReadHalf {
 }
 
 /// The half of a [`Socket`] that zlink writes to.
-pub struct WriteHalf(tokio::io::WriteHalf<Box<dyn ByteStream>>);
+pub struct WriteHalf {
+    half: tokio::io::WriteHalf<Box<dyn ByteStream>>,
+    client: Option<Arc<str>>,
+}
 
 impl fmt::Debug for WriteHalf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -257,20 +276,87 @@ impl fmt::Debug for WriteHalf {
     }
 }
 
+impl WriteHalf {
+    /// What zlink is told when a write fails. A client a listener took that went away is an
+    /// ordinary thing, which the core restarting does: an info line says so, and
+    /// [`QuietDisconnects`] drops the warning zlink logs of it next. Any other failure is zlink's to
+    /// warn of.
+    fn failed(&self, doing: &str, e: std::io::Error) -> zlink::Error {
+        let went_away = matches!(
+            e.kind(),
+            std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::NotConnected
+        );
+        match &self.client {
+            Some(client) if went_away => {
+                tracing::info!("{client} went away: {e}");
+                CLIENT_WENT_AWAY.set(true);
+            }
+            _ => tracing::debug!("{doing} a Varlink socket failed: {e}"),
+        }
+        zlink::Error::SocketWrite
+    }
+}
+
 impl socket::WriteHalf for WriteHalf {
     // `AsyncWriteExt::write` writes in one operation, so it is cancel safe, as the trait requires.
     async fn write(&mut self, buf: &[u8]) -> zlink::Result<usize> {
-        self.0.write(buf).await.map_err(|e| {
-            tracing::debug!("writing a Varlink socket failed: {e}");
-            zlink::Error::SocketWrite
-        })
+        CLIENT_WENT_AWAY.set(false);
+        self.half.write(buf).await.map_err(|e| self.failed("writing", e))
     }
 
     async fn flush(&mut self) -> zlink::Result<()> {
-        self.0.flush().await.map_err(|e| {
-            tracing::debug!("flushing a Varlink socket failed: {e}");
-            zlink::Error::SocketWrite
-        })
+        CLIENT_WENT_AWAY.set(false);
+        self.half.flush().await.map_err(|e| self.failed("flushing", e))
+    }
+}
+
+thread_local! {
+    /// Whether the last write on this thread failed because a client a listener took went away.
+    /// zlink's server writes and then logs the failure in one go, on the thread that runs it, so
+    /// this still tells of that write when [`QuietDisconnects`] sees zlink's warning of it.
+    static CLIENT_WENT_AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A `tracing` layer that drops the one warning zlink's server logs when a client went away in
+/// the ordinary way: `Error writing to client 1: SocketWrite`, as the HAL writes an observation to
+/// a core that just restarted. The socket said so already, in an info line that names the client
+/// ([`Listener::serving`]). Add it to the subscriber of a program that runs a zlink server.
+///
+/// zlink logs that warning itself, inside its server, for any failed write, and its error says
+/// nothing more than `SocketWrite`. It can't be headed off either: the server writes to an
+/// observation stream's connection without reading from it, so a core gone shows only as the write
+/// fails. Turning zlink's warnings down would hide its real errors with it. So the socket, which
+/// sees the I/O error, marks the write that failed because the client went away, and this layer
+/// drops zlink's warning only when it is of such a write. A write that failed any other way, and
+/// every other warning of zlink's, still shows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QuietDisconnects;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for QuietDisconnects {
+    fn event_enabled(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) -> bool {
+        let metadata = event.metadata();
+        if metadata.target() != "zlink_core::server" || *metadata.level() != tracing::Level::WARN {
+            return true;
+        }
+        let mut message = Message(None);
+        event.record(&mut message);
+        let of_a_write = message.0.is_some_and(|m| m.starts_with("Error writing to client"));
+        // Taken, so that the mark tells of one warning alone.
+        !(of_a_write && CLIENT_WENT_AWAY.take())
+    }
+}
+
+/// The message of a `tracing` event.
+struct Message(Option<String>);
+
+impl tracing::field::Visit for Message {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = Some(format!("{value:?}"));
+        }
     }
 }
 
@@ -283,7 +369,12 @@ pub struct Listener {
     /// Whether the socket file is this listener's to remove: true when it bound the file itself.
     #[cfg_attr(not(unix), allow(dead_code))]
     owns_file: bool,
+    /// Who its clients are, as the line that says one went away names it ([`Listener::serving`]).
+    clients: &'static str,
 }
+
+/// Whom a listener serves, unless told ([`Listener::serving`]).
+const A_CLIENT: &str = "a client";
 
 enum Inner {
     #[cfg(unix)]
@@ -305,12 +396,25 @@ impl Listener {
         })?;
         listener.set_nonblocking(true)?;
         let listener = tokio::net::UnixListener::from_std(listener)?;
-        Ok(Listener { inner: Inner::Unix(listener), endpoint: Endpoint::Unix(path), owns_file: false })
+        Ok(Listener {
+            inner: Inner::Unix(listener),
+            endpoint: Endpoint::Unix(path),
+            owns_file: false,
+            clients: A_CLIENT,
+        })
     }
 
     /// Where it listens, the port it took included, for a TCP port 0.
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    /// Names whom it serves, "the core" for the HAL's socket: a client that goes away while it is
+    /// written to is logged as "the core on unix:… went away", at info, since that is ordinary
+    /// (see [`QuietDisconnects`]). Unnamed, it is "a client".
+    pub fn serving(mut self, clients: &'static str) -> Self {
+        self.clients = clients;
+        self
     }
 
     async fn accept_stream(&self) -> std::io::Result<Box<dyn ByteStream>> {
@@ -338,7 +442,10 @@ impl zlink::Listener for Listener {
     async fn accept(&mut self) -> zlink::Result<Option<Connection>> {
         loop {
             match self.accept_stream().await {
-                Ok(stream) => return Ok(Some(Connection::new(Socket(stream)))),
+                Ok(stream) => {
+                    let client = format!("{} on {}", self.clients, self.endpoint);
+                    return Ok(Some(Connection::new(Socket { stream, client: Some(client.into()) })));
+                }
                 // A client that gave up before it was taken, which Windows reports for TCP: the
                 // server serves on, since an error here would stop it.
                 Err(e)
@@ -463,5 +570,68 @@ mod tests {
         let _first = endpoint.bind().await.unwrap();
 
         assert_eq!(endpoint.bind().await.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    /// The events a subscriber with [`QuietDisconnects`] lets through: level, target and message.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+        fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            let mut message = Message(None);
+            event.record(&mut message);
+            let metadata = event.metadata();
+            let line = (*metadata.level(), metadata.target().to_owned(), message.0.unwrap_or_default());
+            self.0.lock().unwrap().push(line);
+        }
+    }
+
+    /// Runs `f` with a subscriber that has [`QuietDisconnects`], and tells what it let through.
+    fn logged(f: impl FnOnce()) -> Vec<(tracing::Level, String, String)> {
+        use tracing_subscriber::layer::SubscriberExt;
+        let logged = Logged::default();
+        let subscriber = tracing_subscriber::registry().with(QuietDisconnects).with(logged.clone());
+        tracing::subscriber::with_default(subscriber, f);
+        logged.0.lock().unwrap().clone()
+    }
+
+    /// zlink's warning of a failed write, as its server logs it.
+    fn zlink_warns_of_a_write() {
+        tracing::warn!(target: "zlink_core::server", "Error writing to client {}: {:?}", 1, zlink::Error::SocketWrite);
+    }
+
+    #[test]
+    fn zlinks_warning_of_a_write_to_a_client_that_went_away_is_dropped() {
+        let logged = logged(|| {
+            CLIENT_WENT_AWAY.set(true);
+            zlink_warns_of_a_write();
+        });
+
+        assert_eq!(logged, []);
+    }
+
+    #[test]
+    fn zlinks_warning_of_a_write_that_failed_any_other_way_still_shows() {
+        let logged = logged(|| {
+            CLIENT_WENT_AWAY.set(false);
+            zlink_warns_of_a_write();
+        });
+
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, tracing::Level::WARN);
+        assert_eq!(logged[0].2, "Error writing to client 1: SocketWrite");
+    }
+
+    #[test]
+    fn a_client_that_went_away_quiets_one_warning_and_no_other() {
+        let logged = logged(|| {
+            CLIENT_WENT_AWAY.set(true);
+            tracing::warn!(target: "zlink_core::server", "Error writing to connection: {:?}", zlink::Error::SocketWrite);
+            zlink_warns_of_a_write();
+            zlink_warns_of_a_write();
+        });
+
+        let messages: Vec<_> = logged.iter().map(|(_, _, message)| message.as_str()).collect();
+        assert_eq!(messages, ["Error writing to connection: SocketWrite", "Error writing to client 1: SocketWrite"]);
     }
 }
