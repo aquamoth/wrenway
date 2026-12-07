@@ -12,8 +12,9 @@ use crate::control::snmp::Answering;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Drift, Heard, HeardAddress, InternetOff, Lease, Networks, Observation, PortSpeed,
-    Presence, Radius, RadiusRequest, RateLimits, Reachability, Time, Transport, Upstream, UpstreamLease,
+    Alarm, ClockReading, Dhcp, Disk, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, InternetOff, Lease,
+    LldpNeighbour, LldpNeighbours, Networks, Observation, PortSpeed, Presence, Radius, RadiusRequest, RateLimits,
+    Reachability, Time, Transport, Upstream, UpstreamLease,
 };
 
 /// The simulated box's Ethernet ports, by the numbers printed on it: four, enough for a modem, an
@@ -127,6 +128,10 @@ struct Inner {
     /// Every hardware address the HAL heard since the box booted, in the order it first did, with the
     /// port it was last heard on. A core that connects hears them first.
     heard: Vec<HeardAddress>,
+    /// The switches the box can't reach (`unreachable`, #207): the LLDP the HAL hears from each, and
+    /// the tagged frames it drops of each, on its port. A core that connects hears them first.
+    lldp: Vec<LldpNeighbour>,
+    dropped: Vec<DroppedVlan>,
     /// What each port runs at, as `speed` set it: a port it never set has no link the NIC tells of.
     /// A core that connects hears every port's first.
     speeds: BTreeMap<u32, PortSpeed>,
@@ -160,6 +165,8 @@ impl Default for Inner {
             disconnected: Vec::new(),
             since_boot: (SignedDuration::ZERO, Instant::now()),
             heard: Vec::new(),
+            lldp: Vec::new(),
+            dropped: Vec::new(),
             speeds: BTreeMap::new(),
             live: false,
             disks: Vec::new(),
@@ -645,7 +652,48 @@ impl World {
         // It has listened from the start too, and says what it heard, nobody included.
         let heard = Observation::heard(Heard { addresses: inner.heard.clone() });
         let speeds = PORTS.map(|port| Observation::port_speed(speed_of(&inner, port)));
-        (leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).collect(), self.live.subscribe())
+        let lldp = Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() });
+        let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
+        let first = leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped]);
+        (first.collect(), self.live.subscribe())
+    }
+
+    /// A switch the box can't reach is on box port `port` (#207): its management `hardware_address`
+    /// has no address on the LAN, and the HAL hears it on the port, by its LLDP when it speaks it
+    /// (`lldp`, named `name`), and by its frames tagged with `vlan` when given, which the port doesn't
+    /// carry. Every observing core hears each. Gives its LLDP and its dropped frames, as reported.
+    pub fn unreachable_switch(
+        &self,
+        hardware_address: &str,
+        port: u32,
+        lldp: bool,
+        name: Option<String>,
+        vlan: Option<u16>,
+    ) -> (Option<LldpNeighbour>, Option<DroppedVlan>) {
+        let mut inner = self.lock();
+        self.plug(&mut inner, hardware_address, Some(port), None);
+        let neighbour = lldp.then(|| LldpNeighbour {
+            port,
+            hardware_address: hardware_address.into(),
+            chassis_id: hardware_address.into(),
+            port_id: "10".into(),
+            system_name: name,
+            system_description: None,
+            management_address: None,
+            capabilities: None,
+            med_endpoint: false,
+        });
+        inner.lldp.retain(|n| n.hardware_address != hardware_address);
+        inner.lldp.extend(neighbour.clone());
+        inner.lldp.sort_by(|a, b| (a.port, &a.hardware_address).cmp(&(b.port, &b.hardware_address)));
+        let _ = self.live.send(Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() }));
+        let dropped = vlan.map(|vlan| DroppedVlan { port, vlan, hardware_address: hardware_address.into() });
+        inner.dropped.retain(|d| d.hardware_address != hardware_address);
+        inner.dropped.extend(dropped.clone());
+        inner.dropped.sort_by_key(|d| (d.port, d.vlan));
+        let _ = self.live.send(Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() }));
+        self.settle(&mut inner);
+        (neighbour, dropped)
     }
 
     /// Port `port` runs at `speed_mbps` (`None`: it has no link), and it and the far end both
@@ -905,6 +953,16 @@ impl World {
                 HeardAddress { hardware_address: address.clone(), port }
             })
             .collect();
+        // A switch it can't reach goes on talking on its port too (#207).
+        let unreachable: Vec<HeardAddress> = (inner.lldp.iter().map(|n| (&n.hardware_address, n.port)))
+            .chain(inner.dropped.iter().map(|d| (&d.hardware_address, d.port)))
+            .map(|(address, port)| HeardAddress { hardware_address: address.clone(), port })
+            .collect();
+        for address in unreachable {
+            if !inner.heard.iter().any(|h| h.hardware_address == address.hardware_address) {
+                inner.heard.push(address);
+            }
+        }
         rehear(&mut inner);
         self.rearm.notify_one();
     }

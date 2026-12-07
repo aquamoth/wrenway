@@ -222,6 +222,26 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
+    /// A switch the box can't reach is plugged into a port, as one still set up for someone else's
+    /// network: it has no address on the LAN, and the box hears it only by its LLDP and its frames
+    /// tagged with a VLAN the port doesn't carry. It prints what the box heard as JSON.
+    Unreachable {
+        /// Its management's hardware address.
+        hardware_address: String,
+        /// The port of the box it is plugged into, 1 to 4.
+        #[arg(long)]
+        port: u32,
+        /// The VLAN its management asks for an address on, tagged, such as 10. Left out, it sends
+        /// nothing tagged.
+        #[arg(long)]
+        vlan: Option<u16>,
+        /// Its name, as its LLDP gives it.
+        #[arg(long)]
+        name: Option<String>,
+        /// It speaks no LLDP: the box hears only its tagged frames (--vlan).
+        #[arg(long)]
+        no_lldp: bool,
+    },
     /// A port of a switch (one `snmp` runs) is set to carry VLANs, as the owner sets one up by hand:
     /// from then on the switch tells its VLAN settings over Q-BRIDGE-MIB, every port not set as
     /// switches come (the LAN untagged, nothing else). It prints what the port is set to as JSON.
@@ -501,6 +521,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&running.port_speed).expect("JSON"));
+            Ok(())
+        }
+        Command::Unreachable { hardware_address, port, vlan, name, no_lldp } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let heard = conn
+                .unreachable(port, &hardware_address, Some(!no_lldp), name.as_deref(), vlan)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&heard).expect("JSON"));
             Ok(())
         }
         Command::Vlan { port, on, pvid, tagged, untagged } => {

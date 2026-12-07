@@ -2,7 +2,9 @@
 // factory (`wrenway-sim gs1900`, its SNMP agent and its web UI) is offered Adopt on its sheet, beside
 // its hand-setup steps; adopting it runs each step, shown as it goes, ends "Adopted ✓" with the admin
 // password the router gave it, and the check that follows says "Settings OK ✓". One set up already
-// isn't offered: its Adoption tab warns to factory reset it, and a reset brings Adopt back.
+// isn't offered: its Adoption tab warns to factory reset it, and a reset brings Adopt back. One the
+// box hears only on its port, at no address, by its LLDP or its tagged frames (#207), is on the map,
+// and its Adoption tab warns the same.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -77,4 +79,36 @@ test('a GS1900 set up already is not offered: Adoption warns to factory reset it
   await page.getByRole('button', { name: /^Check (settings|again)/ }).click()
   await sheet.getByRole('tab', { name: 'Adoption' }).click()
   await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+})
+
+test('a switch the box hears only on its port, by its LLDP and its frames tagged on another VLAN, is on the map during setup, and its Adoption tab says to factory reset it', async ({ testbed }) => {
+  await testbed.start()
+  // At no address: its management is on VLAN 10, which the box's port 3 doesn't carry (#207).
+  await testbed.sim('unreachable', '02:00:00:00:00:43', '--port', '3', '--vlan', '10', '--name', 'hall-switch')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+
+  const row = page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /hall-switch/ })
+  await expect(row).toBeVisible()
+  await row.click()
+
+  const sheet = page.getByRole('dialog')
+  await expect(sheet.getByRole('tab', { name: 'Adoption' })).toHaveAttribute('aria-selected', 'true')
+  await expect(sheet.getByRole('tabpanel')).toHaveText('⚠ Factory reset the switch to enable adoption.')
+  await expect(button(page, 'Adopt')).toHaveCount(0)
+})
+
+test('a switch the box hears only by its tagged frames is on the map too, named for its hardware address', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('unreachable', '02:00:00:00:00:44', '--port', '2', '--vlan', '4000', '--no-lldp')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+
+  await page.getByRole('list', { name: 'Network' }).getByRole('button', { name: /Switch 00:44/ }).click()
+
+  await expect(page.getByRole('dialog').getByRole('tabpanel')).toHaveText('⚠ Factory reset the switch to enable adoption.')
 })
