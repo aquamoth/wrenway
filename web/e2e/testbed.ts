@@ -93,6 +93,7 @@ export class Testbed {
     private readonly sockets: Sockets,
     private readonly corePorts: Held,
     private readonly snmp: Held,
+    private readonly switchWeb: Held,
     readonly timeZone: string,
   ) {}
 
@@ -108,9 +109,14 @@ export class Testbed {
     return this.snmp.ports[0]
   }
 
+  /** The ports a GS1900 the simulator runs serves its web UI on (`gs1900`), HTTPS and HTTP, and the core reaches it on: held on 127.0.0.1 for the testbed's life, as the SNMP port. */
+  get switchWebPorts() {
+    return ['--switch-https-port', String(this.switchWeb.ports[0]), '--switch-http-port', String(this.switchWeb.ports[1])]
+  }
+
   static async create(out: string, transport: Transport = DEFAULT_TRANSPORT, timeZone = DEFAULT_TIME_ZONE) {
     fs.mkdirSync(out, { recursive: true })
-    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), timeZone)
+    return new Testbed(out, await sockets(transport), await holdPorts(2), await holdUdpPort(), await holdPorts(2), timeZone)
   }
 
   /** The web UI and the REST API over HTTPS, at the appliance's own name. */
@@ -135,7 +141,7 @@ export class Testbed {
    */
   async startSimulator(options: string[] = []) {
     const log = ++this.simulatorStarts === 1 ? 'simulator.log' : `simulator-${this.simulatorStarts}.log`
-    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...options]
+    const run = ['run', '--core-https', `127.0.0.1:${this.httpsPort}`, '--snmp-port', String(this.snmpPort), ...this.switchWebPorts, ...options]
     await this.sockets.held?.release()
     this.simulator = this.spawn('wrenway-sim', ['--socket', this.sockets.hal, '--control', this.sockets.control, ...run], log)
     await until('the simulator', this.sockets.controlAnswers)
@@ -353,6 +359,15 @@ export class Testbed {
   }
 
   /**
+   * A GS1900-10HP as it comes from the factory answers SNMP from `ipAddress` on the computer's loopback,
+   * with the hardware address `hardwareAddress`, and serves its web UI there (`wrenway-sim gs1900`):
+   * the core finds it, named GS1900, and offers to adopt it.
+   */
+  async gs1900(ipAddress: string, hardwareAddress: string) {
+    await this.sim('gs1900', ipAddress, hardwareAddress)
+  }
+
+  /**
    * The switch or access point named `name`, as the REST API lists it, once the core has heard it and
    * asked it what it is. Needs a session once the password is saved.
    */
@@ -518,7 +533,7 @@ export class Testbed {
     await this.stopCore()
     this.simulator?.kill('SIGTERM')
     if (this.sockets.dir) fs.rmSync(this.sockets.dir, { recursive: true, force: true })
-    await Promise.all([this.sockets.held?.release(), this.corePorts.release(), this.snmp.release()])
+    await Promise.all([this.sockets.held?.release(), this.corePorts.release(), this.snmp.release(), this.switchWeb.release()])
   }
 
   /**
@@ -529,7 +544,7 @@ export class Testbed {
     const log = `core-${++this.coreStarts}.log`
     const web = ['--https', `127.0.0.1:${this.httpsPort}`, '--http', `127.0.0.1:${this.httpPort}`, '--ui', path.join(repo, 'web/dist')]
     // The simulator's switches answer SNMP on a port of the testbed's own.
-    const snmp = ['--snmp-port', String(this.snmpPort)]
+    const snmp = ['--snmp-port', String(this.snmpPort), ...this.switchWebPorts]
     const core = this.spawn('wrenway-core', ['--db', this.db, '--hal', this.sockets.hal, ...web, ...snmp], log)
     core.once('exit', (code) => {
       if (code !== 4 || this.core !== core) return
