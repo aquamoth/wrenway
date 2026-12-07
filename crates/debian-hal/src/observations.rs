@@ -167,19 +167,28 @@ impl Observations {
     /// it: sent to every observing core when that changes what the HAL told.
     pub fn presence(&self, presence: Presence) {
         let mut known = self.lock();
-        let changed = match presence.online {
+        let (changed, before) = match presence.online {
             true => {
                 let before = known.online.insert(presence.hardware_address.clone(), presence.clone());
-                before.as_ref() != Some(&presence)
+                (before.as_ref() != Some(&presence), before)
             }
-            false => known.online.remove(&presence.hardware_address).is_some(),
+            false => (known.online.remove(&presence.hardware_address).is_some(), None),
         };
         if changed {
             let on = presence.vlan.map(|vlan| format!(" on VLAN {vlan}")).unwrap_or_default();
-            match (presence.online, &presence.ip_address) {
-                (true, Some(at)) => tracing::info!("{} is online, at {at}{on}", presence.hardware_address),
-                (true, None) => tracing::info!("{} is online", presence.hardware_address),
-                (false, _) => tracing::info!("{} is offline", presence.hardware_address),
+            // Whether a switch's management moved onto its VLAN, or back, shows in the journal (#199).
+            let named = |vlan: Option<u16>| vlan.map_or("the LAN untagged".to_string(), |vlan| format!("VLAN {vlan}"));
+            let moved = before.filter(|b| b.vlan != presence.vlan);
+            match (presence.online, &presence.ip_address, moved) {
+                (true, Some(at), Some(before)) => tracing::info!(
+                    "{} is online, at {at} on {}, no longer on {}",
+                    presence.hardware_address,
+                    named(presence.vlan),
+                    named(before.vlan)
+                ),
+                (true, Some(at), None) => tracing::info!("{} is online, at {at}{on}", presence.hardware_address),
+                (true, None, _) => tracing::info!("{} is online", presence.hardware_address),
+                (false, _, _) => tracing::info!("{} is offline", presence.hardware_address),
             }
             let _ = self.live.send(Observation::presence(presence));
         }

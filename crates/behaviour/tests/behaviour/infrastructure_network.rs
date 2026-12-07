@@ -205,3 +205,35 @@ async fn a_switch_whose_management_is_on_the_infrastructure_vlan_is_online_on_it
     assert!(on_99.is_ok(), "the switch, at {managements} on VLAN {INFRASTRUCTURE_VLAN}: {on_99:?}");
     assert!(untagged.is_ok(), "the tablet, at {tablets} untagged: {untagged:?}");
 }
+
+/// As a real switch goes through its steps (#199): its management answers on the LAN untagged
+/// first, served from the Infrastructure subnet by its hardware address, and asks for its address
+/// again from scratch, as when its settings change; then the owner moves it onto the Infrastructure
+/// VLAN, where it answers alone. Each time dnsmasq serves it, it puts it in the ARP cache itself,
+/// which leaves the entry unprobed unless the HAL makes it managed again.
+#[tokio::test]
+async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastructure_vlan_is_online_on_it() {
+    let (bed, core) = the_box(true).await;
+    let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
+    let management = bed.plug_dhcp_client_into(&switch, "management", SWITCH).await;
+    let untagged = address_of(&bed, &management).await;
+    assert!(in_subnet_of(&untagged, INFRASTRUCTURE), "{untagged}: served from the Infrastructure subnet untagged");
+    assert_eq!(bed.answered(&[(&management, Probe::Dns(INFRASTRUCTURE.into()))]).await, [true]);
+    let within = std::time::Duration::from_secs(15);
+    let heard = core.heard(0, within, |o| online_on(o, SWITCH, &untagged, None)).await;
+    assert!(heard.is_ok(), "the switch, at {untagged} untagged: {heard:?}");
+    assert_eq!(address_of(&bed, &management).await, untagged, "asked again, the same one");
+
+    let since = core.heard_so_far();
+    bed.move_to_vlan(&switch, &management, INFRASTRUCTURE_VLAN).await;
+    let tagged = address_of(&bed, &management).await;
+    assert_eq!(tagged, untagged, "the same address, on the VLAN");
+    let answered = bed.answered(&[(&management, Probe::Dns(INFRASTRUCTURE.into()))]).await;
+    assert_eq!(answered, [true], "reached on the VLAN");
+
+    // Once the bridge's entry, probed again, fails: within a minute.
+    let on_99 = core
+        .heard(since, std::time::Duration::from_secs(60), |o| online_on(o, SWITCH, &tagged, Some(INFRASTRUCTURE_VLAN)))
+        .await;
+    assert!(on_99.is_ok(), "the switch, at {tagged} on VLAN {INFRASTRUCTURE_VLAN} alone: {on_99:?}");
+}

@@ -302,6 +302,13 @@ impl Testbed {
         client
     }
 
+    /// Moves `client`, plugged into VLAN 1 of `switch` ([`Testbed::plug_dhcp_client_into`]), onto
+    /// `vlan`, as the owner moves a switch's management onto a VLAN: its port becomes an access port
+    /// of `vlan`, so its frames go in `vlan` alone from now on, which the switch tags towards the box.
+    pub async fn move_to_vlan(&self, switch: &Switch, client: &Client, vlan: u16) {
+        self.on_vlan(switch, &client.name, vlan).await;
+    }
+
     /// Makes the switch port `name`'s client is on an access port of `vlan`: its untagged frames go
     /// in `vlan`, and leave nothing of VLAN 1.
     async fn on_vlan(&self, switch: &Switch, name: &str, vlan: u16) {
