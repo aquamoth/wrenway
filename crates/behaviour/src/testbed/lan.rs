@@ -193,6 +193,73 @@ impl Testbed {
         out.lines().find_map(|line| line.strip_prefix("leased ")).map(String::from)
     }
 
+    /// Plugs a managed switch into `port` that the box can't reach (#207), as one still set up for
+    /// someone else's network: a namespace of its own (`name`), its management `hardware_address` on
+    /// `eth0`, up, with no address, and saying nothing on the LAN untagged, IPv6 off as in
+    /// [`Testbed::plug_switch`]. It says only what [`Testbed::speak_lldp`] and
+    /// [`Testbed::keep_asking_on_vlan`] have it say. `name` has at most 12 characters.
+    pub async fn plug_unreachable_switch(&self, port: u32, name: &str, hardware_address: &str) -> Client {
+        self.run(&format!(
+            "set -e\n\
+             ip netns add {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6\n\
+               echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6'\n\
+             nsenter --net=/run/netns/unplugged ip link set cable{port} netns {name}\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link set cable{port} name eth0\n\
+               ip link set eth0 address {hardware_address}\n\
+               ip link set eth0 multicast off\n\
+               ip link set eth0 up'\n\
+             {}",
+            until_forwarding(None, &format!("wp{port}"))
+        ))
+        .await;
+        Client { name: name.into() }
+    }
+
+    /// `client` ([`Testbed::plug_unreachable_switch`]) speaks LLDP, every two seconds, untagged, to
+    /// the nearest bridges, as a switch does every thirty: its chassis ID its hardware address, its
+    /// port ID `10` (locally assigned), a time to live of 120 seconds, `system_name` and the enabled
+    /// `capabilities` when given, and 802.3's MAC/PHY, as a GS1900 not at its factory settings was
+    /// heard sending it.
+    pub async fn speak_lldp(
+        &self,
+        client: &Client,
+        hardware_address: &str,
+        system_name: Option<&str>,
+        capabilities: Option<&[wrenway_hal::LldpCapability]>,
+    ) {
+        let frame = lldp_frame(hardware_address, system_name, capabilities);
+        let octal: String = frame.iter().map(|b| format!("\\{b:03o}")).collect();
+        let name = &client.name;
+        self.run(&format!(
+            "set -e\n\
+             printf '{octal}' > {TESTBED}/lldp-{name}\n\
+             systemd-run --quiet --unit=wrenway-testbed-lldp-{name} \
+               nsenter --net=/run/netns/{name} sh -c \
+               'while :; do socat -u OPEN:{TESTBED}/lldp-{name} INTERFACE:eth0; sleep 2; done'\n"
+        ))
+        .await;
+    }
+
+    /// `client` ([`Testbed::plug_unreachable_switch`]) asks for an address by DHCP on `vlan`, tagged,
+    /// again and again, as a switch whose management is on that VLAN does: from `eth0.<vlan>`, which
+    /// has its hardware address. Nothing answers where the box's port doesn't carry `vlan`.
+    pub async fn keep_asking_on_vlan(&self, client: &Client, vlan: u16) {
+        let name = &client.name;
+        self.run(&format!(
+            "set -e\n\
+             nsenter --net=/run/netns/{name} sh -ec '\
+               ip link add link eth0 name eth0.{vlan} type vlan id {vlan}\n\
+               ip link set eth0.{vlan} up'\n\
+             systemd-run --quiet --unit=wrenway-testbed-tagged-{name} \
+               nsenter --net=/run/netns/{name} sh -c \
+               'while :; do busybox udhcpc -i eth0.{vlan} -f -q -n -t 2 -T 2 -s /bin/true; done'\n"
+        ))
+        .await;
+    }
+
     /// `client` leaves the network, as a phone that walks out of an access point's range: its
     /// cable stays in, but nothing answers at its address any more.
     pub async fn leave(&self, client: &Client) {
@@ -573,6 +640,36 @@ fn watch_link(namespace: &str, interface: &str, file: &str) -> String {
          systemd-run --quiet --unit=wrenway-testbed-watch-{namespace}-{interface} \
            nsenter --net=/run/netns/{namespace} sh {script}\n"
     )
+}
+
+/// An LLDP frame from `hardware_address` to the nearest bridges, as [`Testbed::speak_lldp`] sends
+/// it.
+fn lldp_frame(
+    hardware_address: &str,
+    system_name: Option<&str>,
+    capabilities: Option<&[wrenway_hal::LldpCapability]>,
+) -> Vec<u8> {
+    let mac: Vec<u8> =
+        hardware_address.split(':').map(|o| u8::from_str_radix(o, 16).expect("a hardware address")).collect();
+    let tlv = |kind: u16, value: &[u8]| [&((kind << 9) | value.len() as u16).to_be_bytes()[..], value].concat();
+    let mut frame = [&[0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e][..], &mac, &[0x88, 0xcc]].concat();
+    frame.extend(tlv(1, &[&[4][..], &mac].concat()));
+    frame.extend(tlv(2, &[&[7][..], b"10"].concat()));
+    frame.extend(tlv(3, &120u16.to_be_bytes()));
+    if let Some(name) = system_name {
+        frame.extend(tlv(5, name.as_bytes()));
+    }
+    if let Some(capabilities) = capabilities {
+        let bits = wrenway_hal::LldpCapability::BY_BIT
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| capabilities.contains(c))
+            .fold(0u16, |bits, (bit, _)| bits | (1 << bit));
+        frame.extend(tlv(7, &[bits.to_be_bytes(), bits.to_be_bytes()].concat()));
+    }
+    frame.extend(tlv(127, &[0x00, 0x12, 0x0f, 0x01, 0x03, 0x6c, 0x00, 0x00, 0x1e]));
+    frame.extend(tlv(0, &[]));
+    frame
 }
 
 /// A shell line that waits, for up to two seconds, until `interface` (in the namespace `namespace`,

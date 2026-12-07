@@ -1,6 +1,6 @@
 //! The packet sockets (Linux): an `AF_PACKET` socket on `ETH_P_ALL`, on every interface, for the
-//! probe, for hearing and for the dropped VLANs. A thin edge: what a frame says is [`crate::probe`]'s,
-//! [`crate::hearing`]'s and [`crate::dropped_vlans`]' business.
+//! probe, for hearing, for the dropped VLANs and for LLDP. A thin edge: what a frame says is
+//! [`crate::probe`]'s, [`crate::hearing`]'s, [`crate::dropped_vlans`]' and [`crate::lldp`]'s business.
 //!
 //! A frame that comes in on a port in the bridge is handed to the bridge, and never reaches a
 //! socket of one protocol, such as a DHCP client's `ETH_P_IP` one. A socket on `ETH_P_ALL` sees it
@@ -8,7 +8,8 @@
 //! socket's user wants through, so the HAL never wakes for the rest of the box's traffic: for the
 //! probe, DHCP replies, the renewals the HAL may refuse and a device's requests for an address
 //! ([`DHCP_REPLIES_AND_REQUESTS`]); for hearing, frames from someone not heard yet; for the dropped
-//! VLANs, tagged frames on a served port that doesn't carry their VLAN ([`crate::dropped_vlans`]).
+//! VLANs, tagged frames on a served port that doesn't carry their VLAN ([`crate::dropped_vlans`]); for
+//! LLDP, its frames that came in ([`crate::lldp::FILTER`]).
 //! The socket sends whole frames, out of one interface.
 
 use std::{
@@ -111,6 +112,29 @@ impl PacketSocket {
     /// Replaces the socket's filter with `filter`.
     pub fn set_filter(&self, filter: &[(u16, u8, u8, u32)]) -> io::Result<()> {
         attach(self.0.get_ref(), filter)
+    }
+
+    /// Has the interface `index` take in frames to the group address `address` while this socket is
+    /// open, as a NIC outside the bridge, which isn't promiscuous, otherwise drops them (LLDP's,
+    /// [`crate::lldp`]).
+    pub fn take_in(&self, index: u32, address: [u8; 6]) -> io::Result<()> {
+        // SAFETY: an all-zero `packet_mreq` is valid; the fields that matter are set below.
+        let mut request: libc::packet_mreq = unsafe { zeroed() };
+        request.mr_ifindex = index as i32;
+        request.mr_type = libc::PACKET_MR_MULTICAST as u16;
+        request.mr_alen = 6;
+        request.mr_address[..6].copy_from_slice(&address);
+        // SAFETY: `request` is valid for the call; the kernel copies it.
+        let set = unsafe {
+            libc::setsockopt(
+                self.0.get_ref().as_raw_fd(),
+                libc::SOL_PACKET,
+                libc::PACKET_ADD_MEMBERSHIP,
+                (&raw const request).cast(),
+                size_of::<libc::packet_mreq>() as libc::socklen_t,
+            )
+        };
+        if set < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 
     /// Reads the next frame: where it came from, and the frame.

@@ -180,4 +180,11 @@ impl Testbed {
     pub async fn lan_hardware_address(&self) -> String {
         self.run("cat /sys/class/net/lan/address").await.trim().to_string()
     }
+
+    /// Every hardware address of the box's own: each of its interfaces', its ports' and the bridge's
+    /// among them.
+    pub async fn box_hardware_addresses(&self) -> Vec<String> {
+        let listed = self.run("cat /sys/class/net/*/address").await;
+        listed.lines().map(str::trim).filter(|a| !a.is_empty() && *a != "00:00:00:00:00:00").map(String::from).collect()
+    }
 }

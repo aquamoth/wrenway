@@ -17,6 +17,7 @@ mod hearing;
 mod infrastructure_network;
 mod internet_off;
 mod live;
+mod lldp;
 mod moves;
 mod networks;
 mod observations;

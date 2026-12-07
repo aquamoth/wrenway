@@ -58,6 +58,8 @@ const ETHERNET_HEADER: u32 = 14;
 pub struct Dropping {
     /// Each served port by its interface's index: its number, and the VLANs it carries.
     ports: BTreeMap<u32, (u32, BTreeSet<u16>)>,
+    /// The box's own hardware addresses, as the links were last listed: never heard (#207).
+    own: BTreeSet<HardwareAddress>,
     /// Each port and VLAN heard dropping frames.
     heard: BTreeMap<(u32, u16), Heard>,
 }
@@ -129,6 +131,7 @@ impl Dropping {
                 (!carried.is_empty()).then_some((l.index, (port, carried)))
             })
             .collect();
+        self.own = links.iter().filter_map(|l| l.hardware_address.as_deref()?.parse().ok()).collect();
         let dropping: BTreeSet<(u32, u16)> = self
             .ports
             .values()
@@ -150,7 +153,7 @@ impl Dropping {
     pub fn frame(&mut self, index: u32, tag: u16, source: HardwareAddress, now: Instant) -> Option<Said> {
         let vlan = tag & VLAN_ID as u16;
         let (port, carried) = self.ports.get(&index)?;
-        if vlan == 0 || carried.contains(&vlan) {
+        if vlan == 0 || carried.contains(&vlan) || self.own.contains(&source) {
             return None;
         }
         let trunk = carried.iter().any(|v| *v != 1);
@@ -329,6 +332,17 @@ mod tests {
             Some(Said::Dropping { port: 3, vlan: 4000, source: hw(SWITCH), trunk: true, new: true })
         );
         assert_eq!(dropping.report().dropped.len(), 1);
+    }
+
+    #[test]
+    fn the_box_itself_is_never_heard_dropping_frames() {
+        let mut dropping = listed();
+
+        // wp2's own hardware address, as ip lists it: the probe's frames, say.
+        let own = dropping.frame(index("wp2"), 99, hw("02:00:00:00:00:03"), Instant::now());
+
+        assert_eq!(own, None);
+        assert_eq!(dropping.report(), DroppedVlans::default());
     }
 
     #[test]

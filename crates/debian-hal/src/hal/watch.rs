@@ -326,6 +326,81 @@ impl DebianHal {
         }
     }
 
+    /// Hears each neighbour's LLDP on the ports, for as long as the HAL runs ([`crate::lldp`]): logs
+    /// each that comes, tells something else or goes, and reports them, once as soon as it listens and
+    /// again each time they change. It lists the links every [`LOOK_AT_VLANS_EVERY`], to tell which
+    /// interface is which port and the box's own hardware addresses, and has each port take in LLDP's
+    /// group address, which a NIC outside the bridge otherwise drops.
+    #[cfg(target_os = "linux")]
+    pub async fn hear_lldp(&self) {
+        use std::collections::BTreeSet;
+
+        use crate::{
+            lldp::{FILTER, NEAREST_BRIDGE, Neighbours},
+            packet::PacketSocket,
+            readback::ip,
+        };
+
+        let mut neighbours = Neighbours::default();
+        let socket = loop {
+            match PacketSocket::open(&FILTER) {
+                Ok(socket) => break socket,
+                Err(e) => tracing::warn!("can't open the packet socket to hear LLDP on: {e}"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        // The interfaces that take in LLDP's group address for this socket.
+        let mut taking_in = BTreeSet::new();
+        let mut every = tokio::time::interval(LOOK_AT_VLANS_EVERY);
+        // Whether it has told the links it can't list, since it last could.
+        let mut unlisted = false;
+        loop {
+            tokio::select! {
+                _ = every.tick() => {
+                    match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
+                        Ok(links) => {
+                            unlisted = false;
+                            neighbours.links(&self.ports(), &links);
+                            let indexes: BTreeSet<u32> = neighbours.indexes().collect();
+                            taking_in.retain(|index| indexes.contains(index));
+                            for index in indexes {
+                                if !taking_in.contains(&index) {
+                                    match socket.take_in(index, NEAREST_BRIDGE.0) {
+                                        Ok(()) => { taking_in.insert(index); }
+                                        Err(e) => tracing::warn!("interface {index} can't take in LLDP's group address: {e}"),
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) if !unlisted => {
+                            unlisted = true;
+                            tracing::warn!("can't list the links, for LLDP: {e}");
+                        }
+                        Err(_) => {}
+                    }
+                    neighbours.forget(Instant::now()).into_iter().for_each(|said| tracing::info!("{said}"));
+                }
+                received = socket.receive() => match received {
+                    Ok((received, frame)) => {
+                        if received.outgoing {
+                            continue;
+                        }
+                        match neighbours.frame(received.index, &frame, Instant::now()) {
+                            Some(said) => tracing::info!("{said}"),
+                            None => continue,
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("the packet socket LLDP is heard on: {e}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                },
+            }
+            self.observations.lldp(neighbours.report());
+        }
+    }
+
     pub(super) fn hearing(&self) -> std::sync::MutexGuard<'_, Hearing> {
         self.hearing.lock().unwrap_or_else(|p| p.into_inner())
     }

@@ -45,6 +45,10 @@ pub struct Observation {
     // their VLAN, as it is now: a new report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped_vlans: Option<DroppedVlans>,
+    // Every neighbour the HAL hears LLDP from on the box's ports now, as it is now: a new report
+    // replaces the one before (#207).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lldp: Option<LldpNeighbours>,
 }
 
 impl Observation {
@@ -82,6 +86,10 @@ impl Observation {
 
     pub fn dropped_vlans(dropped: DroppedVlans) -> Self {
         Observation { dropped_vlans: Some(dropped), ..Observation::default() }
+    }
+
+    pub fn lldp(neighbours: LldpNeighbours) -> Self {
+        Observation { lldp: Some(neighbours), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a
@@ -330,6 +338,100 @@ pub struct DroppedVlan {
     // The hardware (MAC) address the last of them came from, lowercase and colon-separated:
     // `02:00:00:00:00:01`.
     pub hardware_address: String,
+}
+
+/// Every neighbour the HAL hears LLDP from on the box's ports, as it is now (#207). A switch tells
+/// what it is by LLDP every half minute or so, untagged, whatever VLAN its management is on and
+/// whether it has an address or not: one still set up for someone else's network, whose every other
+/// frame the box drops, is heard by it. The HAL hears it on the port before anything on the box
+/// drops it, as it hears every frame ([`Heard`]), and never from the box's own hardware addresses.
+///
+/// The HAL sends a report whenever it changes: a neighbour heard anew, one that tells something else
+/// now, and one that said nothing for as long as its last word said it stands (LLDP's time to live)
+/// or said it leaves. A new report replaces the one before, and a core that starts observing hears
+/// the latest first. The HAL decides nothing from it: what it is is the core's to tell.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct LldpNeighbours {
+    // Each neighbour heard, by port, then hardware address.
+    pub neighbours: Vec<LldpNeighbour>,
+}
+
+/// One neighbour the HAL hears LLDP from: what its latest word said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct LldpNeighbour {
+    // The port it is heard on, by the number printed on the box.
+    pub port: u32,
+    // The hardware (MAC) address its LLDP came from, lowercase and colon-separated:
+    // `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // Its chassis ID: a hardware address as above, when it gives one, an address as text, or its text
+    // as it gave it; as hex digits when that isn't text.
+    pub chassis_id: String,
+    // Its port the box is cabled to, as it names it (`10`, `gi10`, a hardware address), the same way.
+    pub port_id: String,
+    // Its name (System Name), when it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_name: Option<String>,
+    // What it is (System Description): its make, model and firmware, often, when it gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_description: Option<String>,
+    // The address it is managed at, IPv4 dotted or IPv6, when it gives one: the first it gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management_address: Option<String>,
+    // What it does now (the enabled System Capabilities), when it tells: absent when its LLDP has no
+    // capabilities at all, which is not the same as empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<LldpCapability>>,
+    // Whether it says it is an endpoint by LLDP-MED (a phone, or another device at the network's
+    // edge), not network connectivity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub med_endpoint: bool,
+}
+
+/// One of LLDP's System Capabilities (IEEE 802.1AB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum LldpCapability {
+    // Something else.
+    Other,
+    // A repeater (a hub).
+    Repeater,
+    // A MAC bridge: a switch.
+    Bridge,
+    // A WLAN access point.
+    AccessPoint,
+    // A router.
+    Router,
+    // A telephone.
+    Telephone,
+    // A DOCSIS cable device: a cable modem.
+    Docsis,
+    // A station only: a computer, or another end device.
+    Station,
+    // A customer VLAN component: a VLAN-aware switch.
+    CVlan,
+    // A service VLAN component.
+    SVlan,
+    // A two-port MAC relay.
+    TwoPortMacRelay,
+}
+
+impl LldpCapability {
+    /// Each capability by its bit in the TLV, the lowest first.
+    pub const BY_BIT: [LldpCapability; 11] = [
+        LldpCapability::Other,
+        LldpCapability::Repeater,
+        LldpCapability::Bridge,
+        LldpCapability::AccessPoint,
+        LldpCapability::Router,
+        LldpCapability::Telephone,
+        LldpCapability::Docsis,
+        LldpCapability::Station,
+        LldpCapability::CVlan,
+        LldpCapability::SVlan,
+        LldpCapability::TwoPortMacRelay,
+    ];
 }
 
 /// The live part of an observation stream, from a broadcast channel: each observation sent after

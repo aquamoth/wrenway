@@ -31,6 +31,8 @@
 //!   lets the HAL hear only someone new, or someone who moved.
 //! - [`dropped_vlans`]: the tagged frames the bridge drops on a served port that doesn't carry their
 //!   VLAN, what the HAL logs and reports of them, and the filter that lets it hear only those (#192).
+//! - [`lldp`]: what each neighbour on the ports says of itself by LLDP, read from its frames, kept for
+//!   as long as it stands, and reported as `lldp` (#207).
 //! - [`bpf`]: the classic BPF instructions the packet sockets' filters are made of.
 //! - [`link_speed`]: what each port runs at, and what it and the far end advertise.
 //! - [`radius_requests`]: each request FreeRADIUS accepted, from its line in the journal.
@@ -94,6 +96,7 @@ pub mod leases;
 pub mod link_speed;
 pub mod listening;
 pub mod live;
+pub mod lldp;
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod neighbours;

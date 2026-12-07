@@ -144,6 +144,7 @@ mod linux {
             () = restarting("presence", || hal.follow_presence()) => Ok(()),
             () = restarting("hearing", || hal.hear()) => Ok(()),
             () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
+            () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }

@@ -13,8 +13,8 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, Drift, DroppedVlans, Heard, Lease, Observation, PortSpeed, Presence, RadiusRequest, Time, Upstream,
-    live_until_behind,
+    ClockReading, Drift, DroppedVlans, Heard, Lease, LldpNeighbours, Observation, PortSpeed, Presence, RadiusRequest,
+    Time, Upstream, live_until_behind,
 };
 
 use crate::leases::{self, Held};
@@ -68,6 +68,8 @@ struct Known {
     speeds: BTreeMap<u32, PortSpeed>,
     /// The tagged frames the box drops on its served ports, as last reported.
     dropped_vlans: Option<DroppedVlans>,
+    /// The neighbours heard by LLDP on the ports, as last reported.
+    lldp: Option<LldpNeighbours>,
 }
 
 impl Default for Observations {
@@ -269,6 +271,15 @@ impl Observations {
         }
     }
 
+    /// The neighbours heard by LLDP on the ports now: sent to every observing core when it changed.
+    pub fn lldp(&self, neighbours: LldpNeighbours) {
+        let mut known = self.lock();
+        if known.lldp.as_ref() != Some(&neighbours) {
+            let _ = self.live.send(Observation::lldp(neighbours.clone()));
+            known.lldp = Some(neighbours);
+        }
+    }
+
     /// The HAL found an area no longer as the core handed it, and converged it back (or tried to):
     /// sent to every observing core, and logged. It is about its moment, so nothing is kept.
     pub fn drift(&self, drift: Drift) {
@@ -296,8 +307,8 @@ impl Observations {
 
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
     /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, what
-    /// it heard on the ports, once it listens, what each port runs at, and the tagged frames it
-    /// drops), then each new thing it sees, and each reading of the clock from `clock` (subscribed by
+    /// it heard on the ports, once it listens, what each port runs at, the tagged frames it
+    /// drops, and the neighbours it hears by LLDP), then each new thing it sees, and each reading of the clock from `clock` (subscribed by
     /// the caller, so a reading is heard only by those observing then). It ends when the core falls behind either: it then observes again.
     pub async fn observe(&self, clock: broadcast::Receiver<ClockReading>) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
@@ -317,8 +328,9 @@ impl Observations {
         let heard = known.heard.clone().map(Observation::heard);
         let speeds = known.speeds.values().cloned().map(Observation::port_speed);
         let dropped = known.dropped_vlans.clone().map(Observation::dropped_vlans);
+        let lldp = known.lldp.clone().map(Observation::lldp);
         let first: Vec<Observation> =
-            leases.chain(online).chain(upstream).chain(heard).chain(speeds).chain(dropped).collect();
+            leases.chain(online).chain(upstream).chain(heard).chain(speeds).chain(dropped).chain(lldp).collect();
         let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));
         drop(known);
         let readings = live_until_behind(clock).map(Observation::clock);
