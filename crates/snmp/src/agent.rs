@@ -196,9 +196,14 @@ impl Agent {
         self.values.write().unwrap_or_else(|p| p.into_inner()).insert(oid, value);
     }
 
-    /// A write of `oid` runs `hook` instead of setting it.
-    pub fn on_write(&self, oid: Oid, hook: Hook) {
-        self.hooks.write().unwrap_or_else(|p| p.into_inner()).insert(oid, hook);
+    /// A write of `oid`, or of any value under it, runs `hook` instead of setting it; `None` takes
+    /// the hook away.
+    pub fn on_write(&self, oid: Oid, hook: Option<Hook>) {
+        let mut hooks = self.hooks.write().unwrap_or_else(|p| p.into_inner());
+        match hook {
+            Some(hook) => hooks.insert(oid, hook),
+            None => hooks.remove(&oid),
+        };
     }
 
     /// Whether it answers SNMP-COMMUNITY-MIB's `snmpCommunityName` from its communities, to any of
@@ -347,8 +352,11 @@ impl Agent {
         }
         // A hook takes over its value's write.
         let hooks = self.hooks.read().unwrap_or_else(|p| p.into_inner()).clone();
-        if let Some((at, oid, value)) = binds.iter().find(|(_, oid, _)| hooks.contains_key(oid)) {
-            return match hooks[oid](value) {
+        let hooked = binds.iter().find_map(|(at, oid, value)| {
+            hooks.iter().find(|(under, _)| under.contains(oid)).map(|(_, hook)| (at, value, hook))
+        });
+        if let Some((at, value, hook)) = hooked {
+            return match hook(value) {
                 Ok(()) => Pdu { error_status: Pdu::ERROR_STATUS_NO_ERROR, error_index: 0, ..pdu },
                 Err(status) => refused(status, *at),
             };

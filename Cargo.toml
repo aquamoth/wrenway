@@ -1,10 +1,10 @@
 # The Rust side of Wrenway. See docs/development.md for the commands.
 [workspace]
 resolver = "3"
-members = ["crates/hal", "crates/snmp", "crates/core", "crates/simulator", "crates/debian-hal", "crates/behaviour", "xtask"]
+members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal", "crates/behaviour", "xtask"]
 # `cargo build` and `cargo test` without `-p` cover the product, not the xtask runner nor the
 # behaviour suite (which needs podman: `cargo xtask test behaviour`).
-default-members = ["crates/hal", "crates/snmp", "crates/core", "crates/simulator", "crates/debian-hal"]
+default-members = ["crates/hal", "crates/snmp", "crates/fakes", "crates/core", "crates/simulator", "crates/debian-hal"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ publish = false
 wrenway-hal = { path = "crates/hal" }
 wrenway-core = { path = "crates/core" }
 wrenway-snmp = { path = "crates/snmp" }
+wrenway-fakes = { path = "crates/fakes" }
 
 # The configuration file: encrypted with a passphrase (scrypt), in the age format, so the owner can
 # open it with the `age` command too. Without the legacy decryption of old age files.

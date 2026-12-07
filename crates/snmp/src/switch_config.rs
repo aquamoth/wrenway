@@ -456,10 +456,10 @@ mod tests {
         let count = saved.clone();
         agent.on_write(
             Oid::new(mib::ZYXEL_SYS_MGMT_CONFIG_SAVE),
-            Arc::new(move |_| {
+            Some(Arc::new(move |_| {
                 *count.lock().unwrap() += 1;
                 Ok(())
-            }),
+            })),
         );
         agent.set_value(Oid::new(mib::SYS_NAME), Value::text("GS1900"));
         agent.keep(Oid::new(mib::SYS_NAME));
