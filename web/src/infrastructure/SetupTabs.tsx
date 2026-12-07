@@ -8,7 +8,9 @@
 //   are a row that opens a sheet of their own (HandSetupSheet).
 //
 // It opens on Adoption whenever that is possible, unless the owner set it up by hand already and the
-// check passed; the owner's own pick stays while the sheet is open.
+// check passed; the owner's own pick stays while the sheet is open (useSetupTab). The bar at the
+// sheet's foot (TrustBar: Trust or Open settings, and Check settings) and the item's anomalies are
+// Set up by hand's alone, so the sheet shows them only there.
 import { useId, useState } from 'react'
 import type { Infrastructure } from '../api/client'
 import { cx } from '../ui/cx'
@@ -18,18 +20,28 @@ import { HandSetupSheet, HandSetupSteps } from './HandSetupSheet'
 import { waitsForTrust } from './trust'
 import { OpenSettings } from './TrustBar'
 
-type Tab = 'adoption' | 'hand'
-
 const ROW = 'flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50'
 
-export function SetupTabs({ item }: { item: Infrastructure }) {
+export type Tab = 'adoption' | 'hand'
+
+/**
+ * Which tab `item`'s sheet shows, and the owner's pick: the sheet keeps the bar at its foot (Open
+ * settings, Check settings) and the anomalies for Set up by hand alone, so it reads it too. `item`
+ * may not be there yet: hooks come before the sheet knows.
+ */
+export function useSetupTab(item: Infrastructure | undefined): [Tab, (tab: Tab) => void] {
   const [picked, setPicked] = useState<Tab>()
+  const adoption = item?.status.adoption
+  const confirmed = !!item?.spec.trusted && item?.status.check === 'passed'
+  const opens: Tab = adoption && !(adoption.state === 'needs_factory_reset' && confirmed) ? 'adoption' : 'hand'
+  return [adoption ? (picked ?? opens) : 'hand', setPicked]
+}
+
+export function SetupTabs({ item, tab, onPick }: { item: Infrastructure; tab: Tab; onPick: (tab: Tab) => void }) {
   const id = useId()
   const adoption = item.status.adoption
   const trusted = !!item.spec.trusted
   const confirmed = trusted && item.status.check === 'passed'
-  const opens: Tab = adoption && !(adoption.state === 'needs_factory_reset' && confirmed) ? 'adoption' : 'hand'
-  const tab: Tab = adoption ? (picked ?? opens) : 'hand'
   const tabs: [Tab, string, boolean][] = [
     ['adoption', 'Adoption', !adoption],
     ['hand', 'Set up by hand', false],
@@ -47,7 +59,7 @@ export function SetupTabs({ item }: { item: Infrastructure }) {
             aria-controls={`${id}-panel`}
             aria-selected={tab === key}
             disabled={disabled}
-            onClick={() => setPicked(key)}
+            onClick={() => onPick(key)}
             className={cx('min-h-11 rounded-xl px-2 font-medium', tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600', disabled && 'cursor-not-allowed text-slate-400')}
           >
             {label}

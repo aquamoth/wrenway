@@ -31,10 +31,14 @@ test('a factory GS1900 is adopted from its sheet: each step shows as it goes, th
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
   const sheet = page.getByRole('dialog')
   // Offered: the sheet opens on Adoption, with Adopt alone; Set up by hand is the other tab.
+  // Adoption has no Open settings, no Check settings and no hand-setup warnings: those are Set up by hand's.
   await expect(sheet.getByRole('tab', { name: 'Adoption' })).toHaveAttribute('aria-selected', 'true')
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^Check / })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Open settings' })).toHaveCount(0)
   await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
+  await expect(button(page, 'Check settings')).toBeVisible()
   await expect(button(page, 'Adopt')).toHaveCount(0)
   await sheet.getByRole('tab', { name: 'Adoption' }).click()
 
@@ -55,6 +59,7 @@ test('a factory GS1900 is adopted from its sheet: each step shows as it goes, th
   await sheet.getByRole('button', { name: 'Copy admin password' }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(password)
   // The router checked it as it would one set up by hand: every step reads back.
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
 })
 
@@ -66,13 +71,14 @@ test('a GS1900 set up already is not offered: Adoption warns to factory reset it
   // Someone set it up by hand meanwhile: it answers another community besides public.
   await testbed.sim('community', GS1900, 'another-community', '--public')
 
-  // A check reads it again, and finds it set up: one warning line, and nothing else.
-  await button(page, 'Check settings').click()
-  const adoption = sheet.getByRole('tabpanel')
-  await expect(adoption).toHaveText('⚠ Factory reset the switch to enable adoption.')
-  await expect(button(page, 'Adopt')).toHaveCount(0)
+  // A check, on Set up by hand, reads it again and finds it set up: Adoption has one warning line, and nothing else.
   await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
+  await button(page, 'Check settings').click()
+  await sheet.getByRole('tab', { name: 'Adoption' }).click()
+  await expect(sheet.getByRole('tabpanel')).toHaveText('⚠ Factory reset the switch to enable adoption.')
+  await expect(button(page, 'Adopt')).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
 
   // A reset (the simulator's power cycle brings back its factory settings), and a check offers Adopt again.
   await testbed.sim('power-cycle', GS1900)

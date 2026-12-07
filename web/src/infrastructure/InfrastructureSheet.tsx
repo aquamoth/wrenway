@@ -2,7 +2,8 @@
 // prototype/first-boot-journey: its disc as the map draws it, greyed while nobody trusted it (#176),
 // and its name as an inline field, then what to do with it.
 // Under them, two tabs (SetupTabs, #205): Adoption, where the router sets it up itself, greyed for a
-// model it can't adopt, and Set up by hand, on its own settings page. One reached by cable is
+// model it can't adopt, and Set up by hand, on its own settings page, which alone has the bar at the
+// foot and the anomalies. One reached by cable is
 // trusted from the moment the router finds it (#203): its sheet shows its steps at once,
 // and the bar at its foot offers Open settings, its own settings page in a new tab, beside Check
 // settings (TrustBar). One reached over Wi-Fi, an extender or one behind it, waits for the owner's
@@ -48,7 +49,7 @@ import type { Follow } from './follow'
 import { isSetUpByHand } from './InfrastructureRow'
 import { HubDisc } from '../pages/network/art'
 import { itemNode } from '../pages/network/tree'
-import { SetupTabs } from './SetupTabs'
+import { SetupTabs, useSetupTab } from './SetupTabs'
 import { ItemAnomalies } from './ItemAnomalies'
 import { FollowLink } from './FollowLink'
 import { ItemLinks, speedText } from './ItemLinks'
@@ -75,6 +76,8 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
   const links = useLive('links')
   const item = infrastructure?.find((i) => i.id === id)
   const [forgetting, setForgetting] = useState(false)
+  // The bar at its foot and its anomalies are Set up by hand's alone: Adoption has neither.
+  const [tab, pickTab] = useSetupTab(item)
   if (!item) return null
   if (!isSetUpByHand(item)) return <WorkedOutSheet item={item} open={open} onClose={onClose} onSettings={onSettings} port={port} follow={follow} />
 
@@ -85,8 +88,9 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
     ? [{ label: 'Done', primary: true, leaves: true }, { label: 'Take it out of the Black hole', onClick: () => change(item, { black_hole: false }) }]
     : [{ label: 'Move to the Black hole', onClick: () => change(item, { black_hole: true }) }]
   actions = [...actions, { label: `Forget this ${what}`, local: true, onClick: () => setForgetting(true) }]
-  // Out of the Black hole, Trust and Check settings, pinned above the rest.
-  const bar = holed ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
+  // Out of the Black hole and on Set up by hand, Trust or Open settings, and Check settings, pinned above the rest.
+  const byHand = holed || tab === 'hand'
+  const bar = holed || tab !== 'hand' ? undefined : <TrustBar item={item} blocker={waitsFor(item, infrastructure ?? [], links ?? [])} />
 
   return (
     <BottomSheet open={open} onClose={onClose} label={item.spec.name} actions={actions} bar={bar}>
@@ -100,9 +104,9 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
           <p className="text-slate-600">In the Black hole. It seems online, but everything it sends, and everything through it, is logged and dropped.</p>
         </div>
       ) : (
-        <SetupTabs item={item} />
+        <SetupTabs item={item} tab={tab} onPick={pickTab} />
       )}
-      <ItemAnomalies item={item} />
+      {byHand && <ItemAnomalies item={item} />}
       <Details item={item} follow={follow} />
       {item.spec.kind === 'access_point' && <WifiClients id={item.id} follow={follow} />}
       <ForgetDialog kind={item.spec.kind === 'access_point' ? 'access_point' : 'switch'} id={item.id} name={item.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
