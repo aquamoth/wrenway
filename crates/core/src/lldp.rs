@@ -55,6 +55,18 @@ pub fn says_it_bridges(neighbour: &LldpNeighbour) -> bool {
     neighbour.capabilities.is_some() && heard(neighbour) != Heard::Device
 }
 
+/// The hardware address `neighbour` is known by: its chassis ID when that is a hardware address,
+/// else the one its LLDP came from, lowercase. A switch sends LLDP from each port's own hardware
+/// address, but its chassis ID is the one its management answers DHCP, ARP and SNMP from: a GS1900
+/// sends from `…:73` on its port 10 with the chassis ID `…:69` (#207), and taking the sender for
+/// it made a second item of the one switch.
+pub fn identity(neighbour: &LldpNeighbour) -> String {
+    let chassis = neighbour.chassis_id.to_ascii_lowercase();
+    let octets: Vec<&str> = chassis.split(':').collect();
+    let is_mac = octets.len() == 6 && octets.iter().all(|o| o.len() == 2 && o.chars().all(|c| c.is_ascii_hexdigit()));
+    if is_mac { chassis } else { neighbour.hardware_address.to_ascii_lowercase() }
+}
+
 /// Its model, as its system description's first line gives it.
 pub fn model(neighbour: &LldpNeighbour) -> Option<&str> {
     let first = neighbour.system_description.as_deref()?.lines().next()?.trim();

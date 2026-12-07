@@ -65,7 +65,7 @@ impl Engine {
         // Each hardware address heard, with how: its LLDP first, else the VLAN it was heard tagged on.
         let mut heard: Vec<(String, u32, Option<&wrenway_hal::LldpNeighbour>, Option<u16>)> = Vec::new();
         for neighbour in &lldp {
-            let address = neighbour.hardware_address.to_ascii_lowercase();
+            let address = lldp::identity(neighbour);
             if !heard.iter().any(|(a, ..)| *a == address) {
                 heard.push((address, neighbour.port, Some(neighbour), None));
             }

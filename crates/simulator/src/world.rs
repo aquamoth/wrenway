@@ -672,9 +672,11 @@ impl World {
     ) -> (Option<LldpNeighbour>, Option<DroppedVlan>) {
         let mut inner = self.lock();
         self.plug(&mut inner, hardware_address, Some(port), None);
+        // A real switch sends its LLDP from its port's own hardware address, its chassis ID being its
+        // management's (a GS1900: the last octet 10 higher on its port 10), so the simulator does too.
         let neighbour = lldp.then(|| LldpNeighbour {
             port,
-            hardware_address: hardware_address.into(),
+            hardware_address: port_address(hardware_address),
             chassis_id: hardware_address.into(),
             port_id: "10".into(),
             system_name: name,
@@ -683,7 +685,7 @@ impl World {
             capabilities: None,
             med_endpoint: false,
         });
-        inner.lldp.retain(|n| n.hardware_address != hardware_address);
+        inner.lldp.retain(|n| n.chassis_id != hardware_address);
         inner.lldp.extend(neighbour.clone());
         inner.lldp.sort_by(|a, b| (a.port, &a.hardware_address).cmp(&(b.port, &b.hardware_address)));
         let _ = self.live.send(Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() }));
@@ -1342,6 +1344,14 @@ fn ports_of(inner: &Inner, answering: &Answering) -> Vec<wrenway_snmp::Port> {
         });
     }
     ports
+}
+
+/// The hardware address a switch whose management is `management` sends its LLDP from on its port
+/// 10: the last octet 10 higher, as a GS1900's (#207).
+fn port_address(management: &str) -> String {
+    let (head, last) = management.rsplit_once(':').unwrap_or(("", management));
+    let last = u8::from_str_radix(last, 16).unwrap_or(0).wrapping_add(10);
+    format!("{head}:{last:02x}")
 }
 
 #[cfg(test)]

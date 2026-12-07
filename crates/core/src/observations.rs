@@ -151,9 +151,9 @@ impl Ports {
     /// Every hardware address heard on a box port now by its LLDP or by tagged frames the box drops,
     /// lowercase (#207): on the network, though it may answer at no address.
     pub fn heard_on_ports(&self) -> BTreeSet<String> {
-        let lldp = self.lldp.iter().map(|n| &n.hardware_address);
-        let dropped = self.dropped.iter().map(|d| &d.hardware_address);
-        lldp.chain(dropped).map(|a| a.to_ascii_lowercase()).collect()
+        let lldp = self.lldp.iter().map(crate::lldp::identity);
+        let dropped = self.dropped.iter().map(|d| d.hardware_address.to_ascii_lowercase());
+        lldp.chain(dropped).collect()
     }
 }
 

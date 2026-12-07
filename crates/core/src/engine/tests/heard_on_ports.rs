@@ -146,3 +146,24 @@ pub(super) async fn a_switch_found_over_snmp_already_takes_only_a_name_it_has_no
     assert_eq!(found[0].spec.name, "GS1900");
     assert_eq!(found[0].status.ip_address.as_deref(), Some("192.0.2.65"));
 }
+
+#[tokio::test]
+pub(super) async fn a_switch_known_by_its_lldp_chassis_id_not_the_port_address_it_sends_from_is_one_item() {
+    // As a GS1900 does: its LLDP comes from its port's own hardware address, its chassis ID is the
+    // one its management answers DHCP and SNMP from.
+    let (engine, _mock, _) = hearing(vec![answering(65, 2, false, "GS1900")]).await;
+    let from_its_port =
+        LldpNeighbour { hardware_address: "02:00:00:00:00:4b".into(), ..neighbour(SWITCH, 2, Some("GS1900"), None) };
+    engine.observed(lldp(&[from_its_port])).await.unwrap();
+    let heard = found_items(&engine);
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(heard[0].status.hardware_address.as_deref(), Some(SWITCH), "its chassis ID");
+
+    hear(&engine, 65).await;
+
+    let found = found_items(&engine);
+    assert_eq!(found.len(), 1, "one switch, not one per address: {found:?}");
+    assert_eq!(found[0].id, heard[0].id);
+    assert_eq!(found[0].status.ip_address.as_deref(), Some("192.0.2.65"));
+    assert_eq!(engine.devices().unwrap(), vec![], "nor a device besides");
+}
