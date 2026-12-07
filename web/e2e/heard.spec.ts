@@ -41,7 +41,7 @@ test('the step comes after the admin password, with nothing to scan, and Next go
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
 })
 
-test('the step draws the switches and access points heard, live, and a printer heard joins the devices in Untrusted', async ({ testbed }) => {
+test('the step draws the switches and access points heard, live, and a printer heard joins the devices in Home', async ({ testbed }) => {
   await testbed.start()
   await testbed.answering('switch', '127.0.3.10', '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')
   await testbed.answering('printer', '127.0.3.12', '02:00:00:00:00:31', 'office-printer', 'Example LP-1')
@@ -64,18 +64,18 @@ test('the step draws the switches and access points heard, live, and a printer h
   await expect(item(page, /office-printer/)).toHaveCount(0)
 
   // The printer has a fixed address and never asked for one: it is among the devices, named as it
-  // names itself, in Untrusted, and in the setup group by its hardware address, like every device.
+  // names itself, in Home (#203), and in the setup group by its hardware address, like every device.
   // The access point, trusted by cable, brought the Wi-Fi in, whose step comes first (#203).
   await button(page, 'Next').click()
   await expect(page.getByRole('heading', { name: 'Your Wi-Fi' })).toBeVisible()
   await button(page, 'Next').click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
-  await expect(page.getByRole('button', { name: /office-printer/ })).toContainText('Untrusted')
+  await expect(page.getByRole('button', { name: /office-printer/ })).toContainText('Home')
   const { reachability } = JSON.parse(await testbed.sim('show'))
   expect(reachability.groups.find((g: { id: string }) => g.id === 'setup').devices).toContain('02:00:00:00:00:31')
 })
 
-test('a printer heard while the Devices step is open appears there by itself, in Untrusted', async ({ testbed }) => {
+test('a printer heard while the Devices step is open appears there by itself, in Home', async ({ testbed }) => {
   await testbed.start()
   await testbed.savePassword()
   await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'devices' } })
@@ -85,7 +85,7 @@ test('a printer heard while the Devices step is open appears there by itself, in
 
   await testbed.answering('printer', '127.0.3.12', '02:00:00:00:00:31', 'office-printer', 'Example LP-1')
 
-  await expect(page.getByRole('button', { name: /office-printer/ })).toContainText('Untrusted')
+  await expect(page.getByRole('button', { name: /office-printer/ })).toContainText('Home')
   await expect(page.getByRole('button', { name: /^Scan/ })).toHaveCount(0)
 })
 

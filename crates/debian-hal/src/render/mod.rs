@@ -203,11 +203,22 @@ pub fn lan(networks: &Networks) -> Result<networkd::Lan, String> {
     Ok(networkd::Lan { address, prefix: networks.lan_prefix })
 }
 
-/// The group subnets a networks area holds, each with its group's id. Refuses one whose address isn't
-/// an IPv4 address with a prefix length from 1 to 30, whose id dnsmasq can't take as a tag
-/// ([`dnsmasq::valid_id`]) or another group has too, or whose subnet overlaps the LAN's or another
-/// group's.
+/// The group subnets a networks area holds beside the LAN subnet, each with its group's id: every
+/// group's ([`groups`]) but the one whose subnet is the LAN subnet itself (#203), which is the LAN. The
+/// bridge holds an address in each, dnsmasq serves each to the devices of its group, and Unbound
+/// answers on each.
 pub fn group_subnets(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>, String> {
+    let lan = lan(networks)?;
+    Ok(groups(networks)?.into_iter().filter(|(_, group)| *group != lan).collect())
+}
+
+/// Every group's subnet a networks area holds, each with its group's id, in the groups' order. One
+/// group's may be the LAN subnet itself, with the LAN address (Home's on a box set up since #203,
+/// contract version 31): that group is the LAN, and its VLAN, if it has one, carries the LAN subnet.
+/// Refuses one whose address isn't an IPv4 address with a prefix length from 1 to 30, whose id
+/// dnsmasq can't take as a tag ([`dnsmasq::valid_id`]) or another group has too, or whose subnet
+/// overlaps the LAN's or another group's in any other way.
+fn groups(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>, String> {
     let lan = lan(networks)?;
     let subnet = |l: &networkd::Lan| (u32::from(l.address) & (u32::MAX << (32 - l.prefix)), l.prefix);
     let overlap = |a: &networkd::Lan, b: &networkd::Lan| {
@@ -229,7 +240,8 @@ pub fn group_subnets(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>
             return Err(format!("the group id {:?} isn't letters, digits, _ and - only", group.id));
         }
         let this = networkd::Lan { address, prefix: group.prefix };
-        if overlap(&this, &lan) {
+        let is_the_lan = this == lan && !groups.iter().any(|(_, other)| *other == lan);
+        if overlap(&this, &lan) && !is_the_lan {
             return Err(format!("the subnet of group {:?} overlaps the LAN subnet", group.id));
         }
         if let Some((other, _)) = groups.iter().find(|(id, other)| *id == group.id || overlap(&this, other)) {
@@ -241,10 +253,10 @@ pub fn group_subnets(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>
 }
 
 /// The group VLANs a networks area holds, each with its group's id, in the groups' order; a group
-/// with none has none. Refuses what [`group_subnets`] refuses, and a VLAN ID out of 2 to 4094 (1 is
+/// with none has none. Refuses what [`groups`] refuses, and a VLAN ID out of 2 to 4094 (1 is
 /// the LAN's) or one two groups have.
 pub fn group_vlans(networks: &Networks) -> Result<Vec<(String, networkd::Vlan)>, String> {
-    let subnets = group_subnets(networks)?;
+    let subnets = groups(networks)?;
     let mut vlans: Vec<(String, networkd::Vlan)> = Vec::new();
     for (group, (id, address)) in networks.groups.iter().zip(subnets) {
         let Some(vlan) = group.vlan else { continue };
@@ -655,6 +667,47 @@ pub(crate) mod tests {
         assert_eq!(
             refused(vec![with_vlan("home", "192.168.42.1", 10), with_vlan("kids", "192.168.43.1", 10)]),
             "the groups \"home\" and \"kids\" have the same VLAN, 10"
+        );
+    }
+
+    #[test]
+    fn a_group_on_the_lan_subnet_itself_is_the_lan_and_its_vlan_carries_the_lan_subnet() {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.networks.groups =
+            vec![with_vlan("home", "192.168.37.1", 10), with_vlan("visitors", "192.168.43.1", 20)];
+        desired.dhcp.groups = vec![
+            wrenway_hal::DhcpGroup { id: "home".into(), devices: vec!["02:00:00:00:00:01".into()] },
+            wrenway_hal::DhcpGroup { id: "visitors".into(), devices: vec!["02:00:00:00:00:02".into()] },
+        ];
+
+        let os = render(&desired, &ports()).unwrap();
+
+        let held: Vec<String> = os.bridge.groups.iter().map(|g| format!("{}/{}", g.address, g.prefix)).collect();
+        assert_eq!(held, ["192.168.43.1/24"], "the bridge holds the LAN address once, as the LAN's");
+        assert!(!os.dnsmasq.contains("tag:group-home"), "Home's devices are served from the LAN's range");
+        assert!(os.dnsmasq.contains("dhcp-range=tag:!known,192.168.37.2,192.168.37.254,255.255.255.0"));
+        assert!(os.dnsmasq.contains("dhcp-range=tag:lan.10,192.168.37.2,192.168.37.254,255.255.255.0"));
+        assert_eq!(os.dnsmasq.matches("dhcp-range=192.168.37.0,static,255.255.255.0\n").count(), 1);
+        assert_eq!(dnsmasq::host_lines(&os.dnsmasq_hosts), ["02:00:00:00:00:02,set:group-visitors"]);
+        let vlans: Vec<(u16, String)> = os.bridge.vlans.iter().map(|v| (v.id, v.address.address.to_string())).collect();
+        assert_eq!(vlans, [(10, "192.168.37.1".to_string()), (20, "192.168.43.1".to_string())]);
+    }
+
+    #[test]
+    fn a_second_group_on_the_lan_subnet_or_one_inside_it_is_refused() {
+        let refused = |groups: Vec<wrenway_hal::GroupNetwork>| {
+            let mut bad = desired(None, &[]);
+            bad.networks.groups = groups;
+            render(&bad, &ports()).unwrap_err()
+        };
+
+        assert_eq!(
+            refused(vec![group("home", "192.168.37.1", 24), group("kids", "192.168.37.1", 24)]),
+            "the subnet of group \"kids\" overlaps the LAN subnet"
+        );
+        assert_eq!(
+            refused(vec![group("home", "192.168.37.1", 25)]),
+            "the subnet of group \"home\" overlaps the LAN subnet"
         );
     }
 

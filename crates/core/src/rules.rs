@@ -233,7 +233,8 @@ fn reaches_management(state: &State, device: &SeenDevice) -> bool {
 /// password. That device drives setup from then on: once the password is saved and until Activate,
 /// it alone is routed, in Home (see [`derive::reachability`]), and it is placed in Home, keeping its
 /// name, so that it stays there once the appliance is activated. The device that drove setup before
-/// it, if any, goes back to Untrusted, keeping its name; every other device stays where it is. Taken
+/// it, if any, loses that, and stays in the group it is in, Home unless the owner moved it, as every
+/// device found before Activate is (#203); every other device stays where it is too. Taken
 /// by no device the appliance can tell (`None`), nobody drives setup, and nothing is routed until
 /// Activate. Claimed by the device driving it already, nothing changes, so it keeps the group it was
 /// moved to on the Devices step.
@@ -242,11 +243,7 @@ pub fn claim(state: &State, caller: Option<&SeenDevice>) -> State {
     if state.driving_setup.as_ref() == caller.map(|device| &device.id) {
         return state;
     }
-    if let Some(first) = state.driving_setup.take()
-        && let Some(spec) = state.devices.get_mut(&first)
-    {
-        spec.group = GroupId::untrusted();
-    }
+    state.driving_setup = None;
     if let Some(device) = caller {
         let spec = DeviceSpec { group: GroupId::home(), ..derive::device_spec(&state, device) };
         state.devices.insert(device.id.clone(), spec);
@@ -695,26 +692,26 @@ mod tests {
     }
 
     #[test]
-    fn a_second_device_takes_over_setup_and_the_first_goes_back_to_untrusted_keeping_its_name() {
+    fn a_second_device_takes_over_setup_and_the_first_stays_in_home_keeping_its_name() {
         let mut before = driven_by(with_device(State::default(), "1", GroupId::home(), false), "1");
         before.devices.get_mut(&DeviceId("1".into())).unwrap().name = "Kitchen tablet".into();
 
         let taken = claim(&before, Some(&seen("2")));
 
         assert_eq!(taken.driving_setup, Some(DeviceId("2".into())));
-        let first = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::untrusted(), paused: false };
+        let first = DeviceSpec { name: "Kitchen tablet".into(), group: GroupId::home(), paused: false };
         let second = DeviceSpec { name: "device-2".into(), group: GroupId::home(), paused: false };
         assert_eq!(taken.devices, [(DeviceId("1".into()), first), (DeviceId("2".into()), second)].into());
     }
 
     #[test]
-    fn taken_over_from_no_device_the_appliance_can_tell_nobody_drives_setup_and_the_first_is_in_untrusted() {
-        let before = driven_by(with_device(State::default(), "1", GroupId::home(), false), "1");
+    fn taken_over_from_no_device_the_appliance_can_tell_nobody_drives_setup_and_the_first_keeps_its_group() {
+        let before = driven_by(with_device(State::default(), "1", GroupId::visitors(), false), "1");
 
         let taken = claim(&before, None);
 
         assert_eq!(taken.driving_setup, None);
-        assert_eq!(taken.devices[&DeviceId("1".into())].group, GroupId::untrusted());
+        assert_eq!(taken.devices[&DeviceId("1".into())].group, GroupId::visitors(), "moved there on the Devices step");
     }
 
     #[test]

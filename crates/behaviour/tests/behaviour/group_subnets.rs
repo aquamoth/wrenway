@@ -4,7 +4,9 @@
 //! to another group is served from its new group's subnet when it asks again; traffic between two
 //! groups' subnets is routed through the box and follows the groups' rules; and the resolver answers
 //! `router.home.arpa`, and mDNS `router.local`, with the box's address in the asking device's own
-//! subnet, from that address, so a device that checks where the answer comes from takes it.
+//! subnet, from that address, so a device that checks where the answer comes from takes it. A
+//! group whose subnet is the LAN subnet itself, as Home's is from first boot (#203), is served from
+//! the LAN subnet.
 
 use std::{
     net::Ipv4Addr,
@@ -171,4 +173,30 @@ async fn each_device_finds_the_appliance_at_its_address_in_the_devices_own_subne
     assert_eq!(tablet_finds_local, Ok(vec![HOME.parse().unwrap()]), "the tablet, in Home's subnet");
     assert_eq!(phone_finds_local, Ok(vec![LAN.parse().unwrap()]), "the phone, in the LAN subnet");
     assert_eq!(one_shot, Ok(vec![HOME.parse().unwrap()]), "a one-shot query, answered with its own subnet's too");
+}
+
+#[tokio::test]
+async fn a_group_on_the_lan_subnet_itself_is_served_from_the_lan_subnet_and_finds_the_box_there() {
+    // Home's subnet is the LAN subnet (#203): the networks area names Home at the LAN's own address.
+    let mut networks = networks();
+    networks.groups[0].address = LAN.into();
+    let bed = Testbed::start().await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let phone = bed.plug_dhcp_client(3, "phone", PHONE).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks).await.expect("the networks area converges with Home on the LAN subnet");
+    core.apply_reachability(reachability(&[TABLET], &[PHONE])).await.unwrap();
+
+    core.apply_dhcp(dhcp(&[TABLET], &[PHONE])).await.expect("the DHCP area converges");
+    let (tablets, phones) = (address_of(&bed, &tablet).await, address_of(&bed, &phone).await);
+    // Moved to Home, the phone is served from the LAN subnet when it asks again.
+    core.apply_dhcp(dhcp(&[TABLET, PHONE], &[])).await.unwrap();
+    let moved = address_of(&bed, &phone).await;
+    let tablet_finds = bed.look_up(&tablet, LAN, "router.home.arpa").await;
+
+    assert!(in_subnet_of(&tablets, LAN), "the tablet, in Home: {tablets}");
+    assert!(in_subnet_of(&phones, VISITORS), "the phone, in Visitors: {phones}");
+    assert!(in_subnet_of(&moved, LAN), "the phone, moved to Home: {moved}");
+    assert_eq!(tablet_finds, Ok(vec![LAN.parse().unwrap()]));
 }

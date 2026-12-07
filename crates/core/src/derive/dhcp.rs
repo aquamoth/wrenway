@@ -26,8 +26,8 @@ use crate::{
 /// subnet** (`infrastructure`, #179), before Activate as after, as soon as the appliance has picked
 /// it: one in the Black hole isn't, until Activate is in the setup group.
 ///
-/// Everything else stays on the LAN subnet: every device before Activate (so the device driving setup
-/// keeps its address as it moves into Home), the switches and access points nobody trusted yet, the
+/// Everything else stays on the LAN subnet: every device before Activate (so a device found during setup,
+/// in Home, whose subnet is the LAN subnet, keeps its address through Activate, #203), the switches and access points nobody trusted yet, the
 /// one device the recovery admits (`admitted`), and any device the core hasn't heard of yet.
 ///
 /// **Leases are short**, so an address follows a move by itself: 2 minutes on the LAN subnet

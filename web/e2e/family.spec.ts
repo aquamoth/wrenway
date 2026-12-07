@@ -106,8 +106,8 @@ test('Visitors, Untrusted and the Black hole keep their names, and no built-in g
 
 test('a device opened from its group is renamed in place, and the group sheet stays under it', async ({ testbed }) => {
   await testbed.start()
-  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.activate()
+  await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   const page = await onFamily(testbed)
 
   await card(page, /Untrusted/).click()

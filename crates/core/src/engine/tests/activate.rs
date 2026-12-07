@@ -22,7 +22,7 @@ pub(super) fn refusal(result: Result<Revision, Error>) -> Refusal {
 }
 
 #[tokio::test]
-pub(super) async fn the_device_that_saves_the_password_is_announced_in_home_with_setup_and_another_device_is_not() {
+pub(super) async fn the_device_that_saves_the_password_drives_setup_in_home_and_only_setup_is_announced() {
     let (engine, _mock) = connected_engine().await;
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
     engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
@@ -31,11 +31,10 @@ pub(super) async fn the_device_that_saves_the_password_is_announced_in_home_with
 
     engine.save_password(PASSWORD, None, Some(&tablet)).await.unwrap();
 
-    let Ok(Changed::Device(device)) = live.try_recv() else { panic!("the tablet is announced") };
-    assert_eq!((device.id, device.spec.group), (tablet.clone(), GroupId::home()));
-    let Ok(Changed::Setup(setup)) = live.try_recv() else { panic!("then setup") };
-    assert_eq!((setup.status.password_saved, setup.status.driven_by), (true, Some(tablet)));
-    assert!(live.try_recv().is_err(), "and nothing else");
+    let Ok(Changed::Setup(setup)) = live.try_recv() else { panic!("setup is announced") };
+    assert_eq!((setup.status.password_saved, setup.status.driven_by), (true, Some(tablet.clone())));
+    assert!(live.try_recv().is_err(), "and nothing else: the tablet was in Home already, as every device found");
+    assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
 }
 
 #[tokio::test]
@@ -99,7 +98,7 @@ pub(super) async fn devices_placed_on_the_devices_step_are_routed_by_their_group
     engine.update_setup(&SetupSpecPatch { step: Some(Step::Devices) }).unwrap();
 
     // On the Devices step: one in each group, one moved away and back to Untrusted, and the last
-    // left where it landed.
+    // left where it was found, in Home.
     engine.update_device(&ids[0], &move_to(GroupId::home()), None, None).await.unwrap();
     engine.update_device(&ids[1], &move_to(GroupId::visitors()), None, None).await.unwrap();
     engine.update_device(&ids[2], &move_to(GroupId::home()), None, None).await.unwrap();
@@ -111,7 +110,7 @@ pub(super) async fn devices_placed_on_the_devices_step_are_routed_by_their_group
 
     assert_eq!(
         mock.reachability(),
-        Some(activated_area(routed(&[macs[0]], &[macs[1]], &[macs[2], macs[4]]), &[macs[3]]))
+        Some(activated_area(routed(&[macs[0], macs[4]], &[macs[1]], &[macs[2]]), &[macs[3]]))
     );
 }
 
@@ -179,12 +178,13 @@ pub(super) fn summaries(engine: &Engine) -> Vec<String> {
     engine.revisions().unwrap().into_iter().map(|r| r.status.summary).collect()
 }
 
-/// An activated appliance with one device, `tablet`, in Untrusted, and that device's id.
+/// An activated appliance with one device, `tablet`, found after Activate, so in Untrusted, and that
+/// device's id.
 pub(super) async fn activated_with_a_tablet() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
     let (engine, mock) = engine_with_password().await;
+    engine.activate(root_on_the_web()).await.unwrap();
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
     let id = engine.devices().unwrap()[0].id.clone();
-    engine.activate(root_on_the_web()).await.unwrap();
     (engine, mock, id)
 }
 

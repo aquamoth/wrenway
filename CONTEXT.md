@@ -27,7 +27,7 @@ _Avoid_: admin, parent
 ## Devices and groups
 
 **Device**:
-A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only when the appliance has proof, such as the session of a signed-in browser; otherwise it is a new device in Untrusted.
+A phone, computer, TV or other thing of the household's that uses the network, as opposed to the infrastructure it connects through. The appliance knows a device by the hardware addresses it has used and, later, by its own Wi-Fi key. A new address counts as the same device only when the appliance has proof, such as the session of a signed-in browser; otherwise it is a new device: in Home before Activate, in Untrusted from Activate on.
 _Avoid_: client, host, station, endpoint
 
 **Access group**:
@@ -35,11 +35,11 @@ A named set of devices that share the same network rules: which other groups the
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
-The access group a device lands in when the appliance doesn't recognise it. A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it. The web UI shows a device there only while it is online: offline, it is hidden, not forgotten, and shows again as it was once it is back. A switch or an access point not trusted yet (one reached over Wi-Fi the owner hasn't trusted) is in no access group, but its own traffic gets Untrusted's rules (isolated, throttled, logged), while the traffic of the devices behind it passes as through an unmanaged switch, each device in its own group.
+The access group a device lands in when the appliance doesn't recognise it, from Activate on (before Activate a new device lands in Home). A state for observing a device, not banning it: it keeps a throttled internet connection, is isolated from every other device and from the appliance's management, and its DNS lookups are logged. It is built in: it can't be deleted, renamed or given other rules, but it can be opened, paused and scheduled, and a device can be moved back into it. The web UI shows a device there only while it is online: offline, it is hidden, not forgotten, and shows again as it was once it is back. A switch or an access point not trusted yet (one reached over Wi-Fi the owner hasn't trusted) is in no access group, but its own traffic gets Untrusted's rules (isolated, throttled, logged), while the traffic of the devices behind it passes as through an unmanaged switch, each device in its own group.
 _Avoid_: guest, quarantine, blocked, "untrusted switch" for a switch in this group (a switch is never in an access group: say a switch not trusted yet)
 
 **Forget**:
-What the owner does to a device, a switch or an access point the household no longer has: everything set for it goes, and the appliance lists it nowhere. Should it be heard again, it is a new one, in Untrusted. It is a change like any other, so a rollback to before it brings it back as it was, whether or not it was heard again since.
+What the owner does to a device, a switch or an access point the household no longer has: everything set for it goes, and the appliance lists it nowhere. Should it be heard again, it is a new one, in Untrusted (in Home before Activate). It is a change like any other, so a rollback to before it brings it back as it was, whether or not it was heard again since.
 _Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
 
 **Management access**:
@@ -55,7 +55,7 @@ The access group for devices that must stay off the network for good, such as a 
 _Avoid_: blacklist, ban, blocked
 
 **Setup group**:
-The access group every device is in before the owner activates the appliance, whatever group the owner has placed it in, and every switch and access point but a trusted one, which is in the Infrastructure network from the start. The one exception among devices is the device driving setup: once the admin password is saved it is in Home, with the internet. The setup group is captive, has management access, reaches no other device and has no internet, and its dropped traffic is logged. It is built in, nobody can move a device into it, and it exists only until Activate.
+The access group every device is in before the owner activates the appliance, whatever group the owner has placed it in, and every switch and access point but a trusted one, which is in the Infrastructure network from the start. The one exception among devices is the device driving setup: once the admin password is saved it is in Home, with the internet. Every device found before Activate is placed in Home, served from Home's subnet, and stays there at Activate, with neither a move nor a new address, unless the owner placed it elsewhere: one placed in Visitors, Untrusted or the Black hole moves at Activate. The setup group is captive, has management access, reaches no other device and has no internet, and its dropped traffic is logged. It is built in, nobody can move a device into it, and it exists only until Activate.
 _Avoid_: setup network, onboarding group
 
 **Recovery group**:
@@ -112,11 +112,11 @@ The network of the trusted switches and access points, built in, with a subnet a
 _Avoid_: management VLAN (as its name), infrastructure group, untrusted switch (a switch not trusted yet is not in this network)
 
 **LAN subnet**:
-The appliance's own network on its LAN side, untagged, which its DHCP server hands out addresses from to a switch or an access point not trusted yet, to every device before Activate, and to the recovery group; the appliance takes its first address. From Activate on every other access group has a group subnet instead. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one; from Activate on it stays.
+The appliance's own network on its LAN side, untagged, and the first network the box serves: from first boot it is Home's group subnet too. The appliance takes its first address. Its DHCP server hands out addresses from it to every device before Activate, to Home's devices, to a hardware address the appliance hasn't placed yet (a new device until the core hears its lease), to a switch or an access point not trusted yet, and to the recovery group. From Activate on every other access group has a group subnet of its own. The appliance picks it by itself, a random `192.168.x.0/24` that common home routers don't ship with. Before Activate it picks again when the network upstream turns out to be the same one, and Home's subnet goes with it; an owner's new subnet for Home before Activate takes the LAN subnet along the same way. From Activate on it stays, and a new subnet for Home leaves it where it is. A router activated before this was decided keeps Home on a group subnet apart from the LAN subnet ([ADR 0004](docs/adr/0004-homes-subnet-is-the-first-network.md)).
 _Avoid_: LAN range, local network (as a name for it)
 
 **Group subnet**:
-The subnet of one access group, which the DHCP server hands its devices addresses from by their hardware address, from Activate on. So traffic between groups passes the appliance for every device that keeps the address it was given. The appliance picks it as it picks the LAN subnet, apart from the LAN subnet and every other group's, and takes its first address; the owner sees it on request and may change it. A device moved to another group gets a new address.
+The subnet of one access group, which the DHCP server hands its devices addresses from by their hardware address, from Activate on. Home's is the LAN subnet, from first boot. So traffic between groups passes the appliance for every device that keeps the address it was given. The appliance picks it as it picks the LAN subnet, apart from every other group's and, for every group but Home, from the LAN subnet, and takes its first address; the owner sees it on request and may change it. A device moved to another group gets a new address.
 _Avoid_: group network, zone
 
 **Group VLAN**:
@@ -140,7 +140,7 @@ Whether a hardware address is on the LAN now: online once it has answered the bo
 _Avoid_: connected, active, seen (a device is seen once, for good)
 
 **Asking what it is**:
-What the appliance does with each hardware address it hears online that is new, or heard at a new IPv4 address: it reads it once over SNMP at that address, with the community `public`, as devices come. A switch or an access point becomes infrastructure, trusted at once as reached by cable until it turns out to be reached over Wi-Fi, even one that asked for an address, which is then no device; anything else stays a device. One that doesn't answer is asked again only when it is heard at a new address, never on a timer. There is no scan: whatever sends a packet shows up by itself, as a device in Untrusted, and a device that never sends one isn't found.
+What the appliance does with each hardware address it hears online that is new, or heard at a new IPv4 address: it reads it once over SNMP at that address, with the community `public`, as devices come. A switch or an access point becomes infrastructure, trusted at once as reached by cable until it turns out to be reached over Wi-Fi, even one that asked for an address, which is then no device; anything else stays a device. One that doesn't answer is asked again only when it is heard at a new address, never on a timer. There is no scan: whatever sends a packet shows up by itself, as a new device (in Home before Activate, in Untrusted after), and a device that never sends one isn't found.
 _Avoid_: scan, search, network discovery (as a feature name)
 
 **Link**:

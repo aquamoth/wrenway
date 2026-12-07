@@ -120,7 +120,7 @@ pub(super) fn root() -> Option<Author> {
 }
 
 #[tokio::test]
-pub(super) async fn a_hardware_address_heard_online_is_a_device_in_untrusted_at_its_address_and_in_the_setup_group() {
+pub(super) async fn a_hardware_address_heard_online_is_a_device_in_home_at_its_address_and_in_the_setup_group() {
     let (engine, mock) = connected_engine().await;
     let heard_at: jiff::Timestamp = "2031-06-07T08:09:10Z".parse().unwrap();
     mock.set_time(heard_at);
@@ -130,7 +130,7 @@ pub(super) async fn a_hardware_address_heard_online_is_a_device_in_untrusted_at_
 
     let devices = engine.devices().unwrap();
     assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].spec, DeviceSpec { name: "Device 00:1d".into(), group: GroupId::untrusted(), paused: false });
+    assert_eq!(devices[0].spec, DeviceSpec { name: "Device 00:1d".into(), group: GroupId::home(), paused: false });
     assert_eq!(devices[0].status.ip_address.as_deref(), Some("192.0.2.29"));
     assert_eq!(devices[0].status.hardware_addresses, vec!["02:00:00:00:00:1d".to_string()]);
     assert_eq!(devices[0].status.first_seen, heard_at);

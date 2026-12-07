@@ -45,7 +45,8 @@ test('the device that saves the password gets internet in Home, the other stays 
   const tablet = onTheTablet.getByRole('button', { name: /tablet/ })
   await expect(tablet).toContainText('this device')
   await expect(tablet).toContainText('Home')
-  await expect(onTheTablet.getByRole('button', { name: /laptop/ })).toContainText('Untrusted')
+  // The laptop is in Home too, as every device found during setup (#203), without Home's access until Activate.
+  await expect(onTheTablet.getByRole('button', { name: /laptop/ })).toContainText('Home')
   expect(await routed(testbed)).toEqual({ groups: { ...nobody, home: [TABLET], setup: [LAPTOP] }, black_hole: [] })
   await testbed.signIn()
   expect(await drivenBy(testbed)).toBe(tabletId)

@@ -1,14 +1,14 @@
 // The hardware simulator's command line against the real core, without the web UI.
 import { dhcpArea, expect, networksArea, radiusArea, test } from './testbed'
 
-test('a device reported from the command line is in Untrusted, and the simulator shows it in the captive setup group', async ({ testbed }) => {
+test('a device reported from the command line is in Home before Activate, and the simulator shows it in the captive setup group', async ({ testbed }) => {
   await testbed.start()
 
   const lease = JSON.parse(await testbed.sim('lease', '02:00:00:00:00:0A', '--hostname', 'tv'))
   expect(lease).toEqual({ hardware_address: '02:00:00:00:00:0a', ip_address: expect.any(String), hostname: 'tv' })
 
   await expect.poll(async () => ((await testbed.get('/api/v1/devices')).body as { items: unknown[] }).items).toEqual([
-    expect.objectContaining({ spec: { name: 'tv', group: 'untrusted', paused: false } }),
+    expect.objectContaining({ spec: { name: 'tv', group: 'home', paused: false } }),
   ])
   // Before Activate the access groups are there with their rules, but nobody is routed: every device is in the
   // setup group, which is captive, reaches the management and nothing else, and is the default group.

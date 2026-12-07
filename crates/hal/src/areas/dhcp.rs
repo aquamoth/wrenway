@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 /// `infrastructure`. Every other device (a switch or an access point nobody trusted yet, every
 /// device before Activate, the device the recovery admits, and one the core hasn't heard of yet)
 /// gets its address from the rest of the LAN subnet. A device listed in a group the networks area
-/// doesn't name is served from the LAN subnet too.
+/// doesn't name is served from the LAN subnet too. So is one listed in the group whose subnet is the
+/// LAN subnet (contract version 31, #203): Home's devices, on a box whose first network is Home's, keep
+/// the address they were served before Activate.
 ///
 /// **A device asking to keep an address it may no longer have is told no** at once (a DHCPNAK),
 /// naming as the server the appliance's address in that address's subnet, the server the lease came

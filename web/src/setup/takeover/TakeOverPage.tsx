@@ -2,8 +2,8 @@
 // drives setup at a time), grown from the TakeOver page on prototype/first-boot-journey. A second
 // device that opens setup is told who is setting up the router and offered to take over; the
 // device that lost setup to another is told "Setup moved to another device" and offered to take it
-// back. Taking over moves setup here: the other device goes back to Untrusted and, once the admin
-// password exists, is signed out.
+// back. Taking over moves setup here: the other device keeps its access group and, once the
+// admin password exists, is signed out.
 //
 // Before the password exists anyone may take over. Once it exists a signed-in browser takes over
 // with a tap; one that was signed out by a takeover (`signIn`) types the password first, in a real
