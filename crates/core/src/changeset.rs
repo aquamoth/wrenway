@@ -121,6 +121,9 @@ pub struct Context<'a> {
     pub checks: Option<&'a Checks>,
     /// What each switch and access point told of its wiring over SNMP lately.
     pub readings: Option<&'a Readings>,
+    /// When each device was handed over to the subnet it is served from, as the engine keeps it
+    /// ([`derive::HandedOver`]); `None`: none is known.
+    pub handed_over: Option<&'a derive::HandedOver>,
 }
 
 /// A change worked out: the whole state with it made, and what it did, as a revision's summary
@@ -350,14 +353,15 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
 /// Wi-Fi, the links, the anomalies.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
-    let Context { seen, ports, now, infrastructure, checks, readings } = *context;
+    let Context { seen, ports, now, infrastructure, checks, readings, handed_over } = *context;
+    let handed = handed_over.cloned().unwrap_or_default();
     let readings = readings.cloned().unwrap_or_default();
     let wired = |state| derive::wiring(state, seen, infrastructure, ports, &readings);
     let (wiring_before, wiring_after) = (wired(before), wired(after));
     // A device goes when it is forgotten, so each id in either is compared.
     let devices = come_and_go(
-        derive::devices(before, seen, online, &wiring_before, now),
-        derive::devices(after, seen, online, &wiring_after, now),
+        derive::devices(before, seen, online, &wiring_before, &handed, now),
+        derive::devices(after, seen, online, &wiring_after, &handed, now),
         |d| &d.id,
     );
     let groups = changed(derive::groups(before, now), derive::groups(after, now), |g| &g.id);

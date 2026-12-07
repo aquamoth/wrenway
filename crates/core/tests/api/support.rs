@@ -215,6 +215,7 @@ impl TestCore {
             hardware_address: mac.into(),
             ip_address: ip_address.into(),
             hostname: Some(hostname.into()),
+            granted: None,
         }));
         for _ in 0..500 {
             let (_, list) = self.get("/api/v1/devices").await;

@@ -146,6 +146,7 @@ mod tests {
             hardware_address: "02:00:00:00:00:01".into(),
             ip_address: "192.0.2.10".into(),
             hostname: Some("tablet".into()),
+            granted: None,
         }));
 
         for _ in 0..200 {

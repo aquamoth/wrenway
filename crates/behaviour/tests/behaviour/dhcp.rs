@@ -49,9 +49,15 @@ async fn a_device_on_a_served_port_gets_an_address_in_the_lan_subnet_and_the_cor
     let lease = lease_of(&core, "02:00:00:00:00:01", 0).await;
 
     assert!(in_the_lan(&address, LAN), "{address}");
+    assert!(lease.granted.is_some(), "granted just now, not a lease held already: {lease:?}");
     assert_eq!(
-        lease,
-        Lease { hardware_address: "02:00:00:00:00:01".into(), ip_address: address, hostname: Some("tablet".into()) }
+        Lease { granted: None, ..lease },
+        Lease {
+            hardware_address: "02:00:00:00:00:01".into(),
+            ip_address: address,
+            hostname: Some("tablet".into()),
+            granted: None
+        }
     );
 }
 

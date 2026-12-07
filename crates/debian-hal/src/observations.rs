@@ -13,9 +13,11 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, Drift, DroppedVlans, Heard, Lease, Observation, PortSpeed, Presence, RadiusRequest, Upstream,
+    ClockReading, Drift, DroppedVlans, Heard, Lease, Observation, PortSpeed, Presence, RadiusRequest, Time, Upstream,
     live_until_behind,
 };
+
+use crate::leases::{self, Held};
 
 /// How long a core that starts observing waits for the HAL's first look at its ports, at the
 /// lease file and at the neighbour table, so that it never hears "nothing upstream", "no leases"
@@ -38,8 +40,11 @@ pub struct Observations {
 struct Known {
     /// What each port sees upstream now, as last reported.
     upstream: BTreeMap<u32, Upstream>,
-    /// Each device's lease now, by its hardware address.
+    /// Each device's lease now, by its hardware address, as held (never granted).
     leases: BTreeMap<String, Lease>,
+    /// When each device's lease ends in the lease file, as last read, by its hardware address: a
+    /// renewal moves it later.
+    ends: BTreeMap<String, i64>,
     /// The hardware addresses on the LAN now, each with the address it answered at.
     online: BTreeMap<String, Option<String>>,
     /// Every hardware address heard on the ports, once the HAL listens.
@@ -101,35 +106,59 @@ impl Observations {
         }
     }
 
-    /// A device got a lease, or renewed it: sent to every observing core, even when it is the same
-    /// lease again, since the device asked again.
-    pub fn leased(&self, lease: Lease) {
+    /// dnsmasq told of a device's lease (`added`, a new one, or one it held already), which ends at
+    /// `ends` in the lease file, when the file has it. One it granted just now ([`leases::granted`]:
+    /// new, or renewed) is sent to every observing core, granted at `now`, even when it is the same
+    /// lease again, since the device asked again. One it held and only told again, as it does for
+    /// every lease when it starts or reloads, is sent, as held, only when it says something new.
+    pub fn leased(&self, lease: Lease, added: bool, ends: Option<i64>, now: Time) {
         let mut known = self.lock();
-        tracing::info!("{} has a lease of {}", lease.hardware_address, lease.ip_address);
-        let _ = self.live.send(Observation::lease(lease.clone()));
-        known.leases.insert(lease.hardware_address.clone(), lease);
+        let address = lease.hardware_address.clone();
+        let granted = leases::granted(added, known.ends.get(&address).copied(), ends);
+        if let Some(ends) = ends {
+            known.ends.insert(address.clone(), ends);
+        }
+        let held = Lease { granted: None, ..lease };
+        let changed = known.leases.get(&address) != Some(&held);
+        if granted {
+            // A renewal of the lease it holds is no news for the journal, where dnsmasq logs it anyway.
+            match changed {
+                true => tracing::info!("{address} has a lease of {}", held.ip_address),
+                false => tracing::debug!("{address} renewed its lease of {}", held.ip_address),
+            }
+            let _ = self.live.send(Observation::lease(Lease { granted: Some(now), ..held.clone() }));
+        } else if changed {
+            tracing::info!("{address} has a lease of {} (held already)", held.ip_address);
+            let _ = self.live.send(Observation::lease(held.clone()));
+        }
+        known.leases.insert(address, held);
     }
 
     /// The lease of the device with this hardware address ended. The contract has no word for it: a
     /// core that starts observing later just doesn't hear that lease.
     pub fn lease_ended(&self, hardware_address: &str) {
-        self.lock().leases.remove(hardware_address);
+        let mut known = self.lock();
+        known.leases.remove(hardware_address);
+        known.ends.remove(hardware_address);
     }
 
     /// The leases in the lease file now, which are the ones dnsmasq holds. Each that is new or
-    /// changed is sent to every observing core; one the HAL knew and the file no longer has is
-    /// forgotten.
-    pub fn leases_in_file(&self, leases: Vec<Lease>) {
+    /// changed is sent to every observing core, as held: the file doesn't say whether the device
+    /// just asked. One the HAL knew and the file no longer has is forgotten.
+    pub fn leases_in_file(&self, leases: Vec<Held>) {
         let mut known = self.lock();
         let mut now = BTreeMap::new();
-        for lease in leases {
+        let mut ends = BTreeMap::new();
+        for Held { lease, ends: end } in leases {
             if known.leases.get(&lease.hardware_address) != Some(&lease) {
                 tracing::info!("{} has a lease of {} (in the lease file)", lease.hardware_address, lease.ip_address);
                 let _ = self.live.send(Observation::lease(lease.clone()));
             }
+            ends.insert(lease.hardware_address.clone(), end);
             now.insert(lease.hardware_address.clone(), lease);
         }
         known.leases = now;
+        known.ends = ends;
         self.read_leases.send_replace(true);
     }
 
@@ -330,7 +359,22 @@ mod tests {
             hardware_address: format!("02:00:00:00:00:{n:02x}"),
             ip_address: ip_address.into(),
             hostname: Some(format!("device-{n}")),
+            granted: None,
         }
+    }
+
+    /// `lease`, in the lease file, ending at `ends`.
+    fn held(n: u8, ip_address: &str, ends: i64) -> Held {
+        Held { lease: lease(n, ip_address), ends }
+    }
+
+    /// `lease`, granted at `at` (a time on 2030-01-07).
+    fn granted(n: u8, ip_address: &str, at: &str) -> Lease {
+        Lease { granted: Some(time(at)), ..lease(n, ip_address) }
+    }
+
+    fn time(at: &str) -> Time {
+        Time(format!("2030-01-07T{at}Z").parse().unwrap())
     }
 
     #[tokio::test]
@@ -377,20 +421,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_core_that_starts_observing_hears_every_devices_lease_first_then_each_renewal() {
+    async fn a_core_that_starts_observing_hears_every_devices_lease_first_as_held_then_each_renewal_granted() {
         let observations = Observations::default();
         observations.upstreams(vec![]);
         observations.read_neighbours();
-        observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(2, "192.168.37.11")]);
-        observations.leased(lease(3, "192.168.37.12"));
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000), held(2, "192.168.37.11", 1_000)]);
+        observations.leased(lease(3, "192.168.37.12"), true, Some(1_100), time("12:00:00"));
         observations.lease_ended("02:00:00:00:00:02");
 
         let mut stream = observations.observe(no_clock()).await;
-        observations.leased(lease(1, "192.168.37.10"));
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_120), time("12:01:00"));
 
         assert_eq!(stream.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))));
-        assert_eq!(stream.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));
-        assert_eq!(stream.next().await, Some(Observation::lease(lease(1, "192.168.37.10"))), "renewed");
+        assert_eq!(stream.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))), "held, by now");
+        assert_eq!(
+            stream.next().await,
+            Some(Observation::lease(granted(1, "192.168.37.10", "12:01:00"))),
+            "renewed: its end moved later"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lease_dnsmasq_tells_again_as_it_starts_or_reloads_is_no_renewal() {
+        let observations = looked();
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000)]);
+        observations.leased(lease(2, "192.168.37.11"), true, Some(1_100), time("12:00:00"));
+        let mut stream = observations.observe(no_clock()).await;
+        let _known_first = (stream.next().await, stream.next().await);
+
+        // A hand-over restarts dnsmasq, or has it read its hosts again: it tells every lease again,
+        // each ending where it did.
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_000), time("12:00:30"));
+        observations.leased(lease(2, "192.168.37.11"), false, Some(1_100), time("12:00:30"));
+        observations.leased(lease(2, "192.168.37.11"), false, Some(1_100), time("12:00:31"));
+        // Told again with something new (another host name), it is told as held.
+        let renamed = Lease { hostname: Some("renamed".into()), ..lease(1, "192.168.37.10") };
+        observations.leased(renamed.clone(), false, Some(1_000), time("12:00:32"));
+        observations.leased(lease(2, "192.168.37.11"), false, Some(1_220), time("12:01:00"));
+
+        assert_eq!(stream.next().await, Some(Observation::lease(renamed)), "nothing of the leases told again");
+        assert_eq!(stream.next().await, Some(Observation::lease(granted(2, "192.168.37.11", "12:01:00"))));
     }
 
     #[tokio::test]
@@ -398,11 +468,11 @@ mod tests {
         let observations = Observations::default();
         observations.upstreams(vec![]);
         observations.read_neighbours();
-        observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(2, "192.168.37.11")]);
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000), held(2, "192.168.37.11", 1_000)]);
         let mut stream = observations.observe(no_clock()).await;
         let _known_first = (stream.next().await, stream.next().await);
 
-        observations.leases_in_file(vec![lease(1, "192.168.37.10"), lease(3, "192.168.37.12")]);
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000), held(3, "192.168.37.12", 1_000)]);
         let mut later = observations.observe(no_clock()).await;
 
         assert_eq!(stream.next().await, Some(Observation::lease(lease(3, "192.168.37.12"))));

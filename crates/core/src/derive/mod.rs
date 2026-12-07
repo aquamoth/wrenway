@@ -26,8 +26,8 @@ mod wifi;
 
 pub use accounts::account;
 pub use addresses::{
-    FOLLOW_GRACE, Served, group_subnet, group_words, holds_old, served, served_from, served_words, subnet_words,
-    subnets,
+    FOLLOW_GRACE, HandedOver, Served, group_subnet, group_words, holds_old, served, served_from, served_words,
+    subnet_words, subnets,
 };
 pub use alarm::alarm;
 pub use confirm_window::confirm_window;
@@ -77,7 +77,8 @@ pub struct Desired {
 /// found (`infrastructure`) and what the appliance keeps of their wiring (`readings`), and `now`: the last reading of the HAL's clock, in the appliance's
 /// time zone (`None` while nobody can tell the time), which said the box booted `since_boot`
 /// before. `deadline` is the open confirm window's, which joins the alarm, as does the next moment
-/// the recovery may open or close ([`recovery::next_change`]).
+/// the recovery may open or close ([`recovery::next_change`]), and the next moment a device is due to
+/// have followed to the subnet it is served from, by when it was handed over (`handed`).
 // Each argument is one thing the areas follow from: grouping them would only hide which.
 #[allow(clippy::too_many_arguments)]
 pub fn desired(
@@ -89,11 +90,12 @@ pub fn desired(
     now: Option<&Zoned>,
     since_boot: Option<SignedDuration>,
     deadline: Option<jiff::Timestamp>,
+    handed: &HandedOver,
 ) -> Desired {
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     // A device due to have taken its new address by then is told as followed or not (#197).
-    let due = addresses::next_due(state, seen, now);
+    let due = addresses::next_due(state, seen, handed, now);
     let deadline = [deadline, recovery, due].into_iter().flatten().min();
     let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     Desired {

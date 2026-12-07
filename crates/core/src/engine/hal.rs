@@ -129,28 +129,39 @@ impl Engine {
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
             }
-            // A device's new address, and why it changed when a hand-over said (#196), which any lease
-            // uses up; a renewal of an address it is no longer served from is a warning: it didn't follow.
+            // A device's new address, and why it changed when a hand-over said (#196), which its new
+            // address uses up, or a lease the DHCP server granted where it is served from; a renewal of
+            // an address it is no longer served from, granted after the hand-over, is a warning: it
+            // didn't follow (#200). A lease the server only told again (as it starts or reloads, which
+            // a hand-over does, or to a HAL or a core that starts) says nothing of the device.
             let state = self.store().state()?;
-            let why = conn.why_moved.remove(&recorded.id);
-            match had.as_ref().and_then(|d| d.ip_address.as_deref()) {
-                Some(old) if old != lease.ip_address => {
+            let granted = lease.granted.map(|at| at.0);
+            let holds_old = derive::holds_old(&state, &recorded);
+            let renewed_old = self.note_lease(&recorded.id, holds_old.is_some(), granted);
+            let old = had.as_ref().and_then(|d| d.ip_address.as_deref());
+            let new = old.is_some_and(|old| old != lease.ip_address);
+            let why = match new || (granted.is_some() && holds_old.is_none()) {
+                true => conn.why_moved.remove(&recorded.id),
+                false => None,
+            };
+            match (old, holds_old) {
+                (Some(old), _) if new => {
                     log::new_address(&state, &recorded, old, why.as_deref());
                 }
-                Some(_) => {
-                    if let Some(to) = derive::holds_old(&state, &recorded) {
-                        log::renewed_old(&state, &recorded, &to);
-                    }
-                }
-                None => {}
+                (Some(_), Some(to)) if renewed_old => log::renewed_old(&state, &recorded, &to),
+                _ => {}
             }
             // A new lease, not a renewal: a device that connected.
-            if had.and_then(|d| d.ip_address).as_deref() != Some(lease.ip_address.as_str()) {
+            let same = old == Some(lease.ip_address.as_str());
+            if !same {
                 self.device_connected(&address, now)?;
             }
             changed.extend(before.changes(self.shown()?));
-            // It may have just been plugged into another port of a switch (#182).
-            self.read_if_behind_a_switch(&address);
+            // It may have just been plugged into another port of a switch (#182); a renewal of the address
+            // it holds, every minute or two, says nothing of that.
+            if !(same && granted.is_some()) {
+                self.read_if_behind_a_switch(&address);
+            }
         }
         if let Some(presence) = observation.presence {
             // Lowercase, as the store keeps hardware addresses, whatever case a HAL wrote.
@@ -241,6 +252,27 @@ impl Engine {
         // What was observed is kept whatever the HAL or the store says, so clients hear of it.
         self.announce_all(changed);
         handed
+    }
+
+    /// Notes a lease of device `id`, which holds an address from another subnet than the one it is
+    /// served from now or not (`holds_old`), and which the DHCP server `granted` at that time, if it
+    /// granted it rather than told it again. One that holds no such address is forgotten: it followed.
+    /// One that does renewed it when the server granted it after the device was handed over: it
+    /// then has a full lease from that renewal to follow, and the renewal is a warning (#200), which
+    /// this tells. Of one not noted as handed over yet nothing can be said: the hand-over notes it.
+    fn note_lease(&self, id: &DeviceId, holds_old: bool, granted: Option<jiff::Timestamp>) -> bool {
+        let mut handed = self.handed_over();
+        if !holds_old {
+            handed.remove(id);
+            return false;
+        }
+        match (handed.get_mut(id), granted) {
+            (Some(since), Some(at)) if at > *since => {
+                *since = at;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Every forgotten device, switch and access point that is heard again (any of its hardware
@@ -389,13 +421,14 @@ impl Engine {
         let (state, devices, infrastructure) = seen?;
         let (checks, online) = self.checks_and_online();
         let readings = self.readings().clone();
+        let handed = self.handed_over().clone();
         let now = self.now();
         let mut changed: Vec<Changed> = {
             let (before, after) = (derive::wans(&state, before.as_ref()), derive::wans(&state, after.as_ref()));
             after.into_iter().filter(|wan| !before.contains(wan)).map(Changed::Wan).collect()
         };
         let shown = |ports: Option<&Ports>| {
-            Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings, now.as_ref())
+            Shown::of(&state, &devices, &infrastructure, ports, &checks, &online, &readings, &handed, now.as_ref())
         };
         changed.extend(shown(before.as_ref()).changes(shown(after.as_ref())));
         Ok(changed)
@@ -412,6 +445,7 @@ impl Engine {
         let ports = self.ports().clone();
         let checks = self.checks().clone();
         let readings = self.readings().clone();
+        let handed = self.handed_over().clone();
         let (before, after) = {
             let mut online = self.online();
             let before = online.clone();
@@ -421,7 +455,17 @@ impl Engine {
         let now = self.now();
         let (state, devices, infrastructure) = seen?;
         let shown = |online: &Online| {
-            Shown::of(&state, &devices, &infrastructure, ports.as_ref(), &checks, online, &readings, now.as_ref())
+            Shown::of(
+                &state,
+                &devices,
+                &infrastructure,
+                ports.as_ref(),
+                &checks,
+                online,
+                &readings,
+                &handed,
+                now.as_ref(),
+            )
         };
         Ok(shown(&before).changes(shown(&after)))
     }

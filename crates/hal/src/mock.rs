@@ -182,7 +182,12 @@ impl MockHal {
     pub fn report(&self, observation: Observation) {
         let mut inner = self.lock();
         if !observation.is_momentary() {
-            inner.reported.push(observation.clone());
+            // A later observer hears a lease as one held: it wasn't granted just then.
+            let mut kept = observation.clone();
+            if let Some(lease) = kept.lease.as_mut() {
+                lease.granted = None;
+            }
+            inner.reported.push(kept);
         }
         // Sent under the lock, so that a new observer sees each observation exactly once.
         let _ = self.live.send(observation);

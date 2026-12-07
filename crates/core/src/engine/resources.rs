@@ -87,7 +87,8 @@ impl Engine {
         };
         let wiring = self.wiring_in(state, &devices, &infrastructure);
         let now = self.now();
-        Ok(derive::device(state, &seen, &self.online(), &wiring, now.as_ref()))
+        let handed = self.handed_over().clone();
+        Ok(derive::device(state, &seen, &self.online(), &wiring, &handed, now.as_ref()))
     }
 
     /// Every access group, in the order they are offered.

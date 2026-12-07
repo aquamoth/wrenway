@@ -68,6 +68,7 @@ pub(super) fn lease(mac: &str, hostname: &str) -> Observation {
         hardware_address: mac.into(),
         ip_address: "192.0.2.10".into(),
         hostname: Some(hostname.into()),
+        granted: None,
     })
 }
 
