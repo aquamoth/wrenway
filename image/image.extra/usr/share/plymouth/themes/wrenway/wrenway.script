@@ -4,10 +4,10 @@
 #
 # - While the box starts (and while it shuts down or reboots): the logo on a purple gradient, and
 #   three dots under it that pulse.
-# - Once it is up: the logo, "Your router is running", how to reach it (router.local, in a white
-#   pill, and "or http://" and the LAN address under it), and at the bottom where the system log
-#   is (Alt+F2). While it runs live, from the install stick, a line under the address says so:
-#   "Running from the USB stick: nothing is kept after power off".
+# - Once it is up: the logo, "Your router is running", how to reach it (router.home.arpa, in a
+#   white pill, and "or router.local or http://" and the LAN address under it), and at the bottom
+#   where the system log is (Alt+F2). While it runs live, from the install stick, a line under the
+#   address says so: "Running from the USB stick: nothing is kept after power off".
 # - While the box installs itself onto its disk, from the stick: "Installing…" in place of the
 #   message, then "Remove the USB stick to finish", until the box restarts. Nothing else on the
 #   screen changes it then.
@@ -126,8 +126,8 @@ fun layout() {
     show();
 }
 
-# "or http://" and the address, centred, one sprite per character. Characters it has no image for
-# are left out.
+# "or router.local or http://" and the address, centred, one sprite per character. Characters it
+# has no image for are left out.
 fun show_address() {
     global.address_sprite = NULL;
     if (!global.running || global.address == "" || global.install) return;
