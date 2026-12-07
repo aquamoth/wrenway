@@ -290,8 +290,7 @@ impl Engine {
         loop {
             let on_vlan = self.ports().as_ref().and_then(|p| p.answers_on.get(&hardware_address).copied())
                 == Some(Some(target.infrastructure_vlan));
-            let address =
-                self.store().seen_infrastructure_item(id).ok().flatten().and_then(|s| s.ip_address.parse().ok());
+            let address = self.store().seen_infrastructure_item(id).ok().flatten().and_then(|s| s.address());
             if on_vlan
                 && let Some(address) = address
                 && session.answers(address, &target.own).await

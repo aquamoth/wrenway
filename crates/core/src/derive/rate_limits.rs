@@ -145,7 +145,7 @@ mod tests {
             id: crate::state::InfrastructureId("1".into()),
             kind: crate::state::InfrastructureKind::AccessPoint,
             hardware_address: "02:00:00:00:00:21".into(),
-            ip_address: "192.0.2.21".into(),
+            ip_address: Some("192.0.2.21".into()),
             name: None,
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),

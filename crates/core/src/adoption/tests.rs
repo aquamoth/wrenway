@@ -156,6 +156,38 @@ fn one_not_fresh_needs_a_factory_reset_and_one_on_untested_firmware_says_so() {
 }
 
 #[test]
+fn a_switch_nothing_could_read_heard_at_no_address_or_silent_at_one_needs_a_factory_reset_whatever_its_model() {
+    let state = State::default();
+    // Heard on a box port by its LLDP or its tagged frames alone (#207).
+    let heard = |model: Option<&str>| {
+        let mut item = switch("unknown");
+        item.status.model = model.map(Into::into);
+        item.status.ip_address = None;
+        item.status.online = true;
+        item
+    };
+
+    let unread = shown(heard(None), &state, &Adoptions::default()).status.adoption.unwrap();
+    let gs1900 = shown(heard(Some("GS1900-10HP")), &state, &Adoptions::default()).status.adoption.unwrap();
+    let mut silent_at_one = heard(None);
+    silent_at_one.status.ip_address = Some("192.0.2.21".into());
+    let silent = Adoptions { silent: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
+
+    assert_eq!(
+        (unread.state, unread.why.as_deref()),
+        (AdoptionState::NeedsFactoryReset, Some("It has no address on the LAN."))
+    );
+    assert!(!shown(heard(None), &state, &Adoptions::default()).status.adoptable);
+    assert_eq!(gs1900.state, AdoptionState::NeedsFactoryReset, "its LLDP named a model the router adopts");
+    assert_eq!(shown(heard(Some("Example GS-8")), &state, &Adoptions::default()).status.adoption, None, "one it can't");
+    assert_eq!(
+        shown(silent_at_one.clone(), &state, &silent).status.adoption.map(|a| a.state),
+        Some(AdoptionState::NeedsFactoryReset)
+    );
+    assert_eq!(shown(silent_at_one, &state, &Adoptions::default()).status.adoption, None, "not read yet");
+}
+
+#[test]
 fn one_under_way_is_adopting_one_failed_says_why_and_one_adopted_shows_its_password() {
     let mut adoptions = surveyed(Ok(()), Some(FIRMWARE));
     adoptions.running = Some((InfrastructureId("2".into()), JobId("7".into())));

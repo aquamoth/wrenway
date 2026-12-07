@@ -43,7 +43,7 @@ fn item(
         status: InfrastructureStatus {
             model: seen.model.clone(),
             hardware_address: Some(seen.hardware_address.clone()),
-            ip_address: Some(seen.ip_address.clone()),
+            ip_address: seen.ip_address.clone(),
             online: online.contains(&seen.hardware_address),
             over_wifi: seen.over_wifi,
             adoptable: false,
@@ -424,7 +424,7 @@ mod tests {
             id: InfrastructureId("1".into()),
             kind,
             hardware_address: "02:00:00:00:00:21".into(),
-            ip_address: "192.0.2.21".into(),
+            ip_address: Some("192.0.2.21".into()),
             name: name.map(Into::into),
             model: Some("Example GS-8".into()),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),

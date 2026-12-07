@@ -81,7 +81,7 @@ impl Engine {
                     Reads {
                         id: seen.id.clone(),
                         kind: seen.kind,
-                        address: seen.ip_address.parse().ok(),
+                        address: seen.address(),
                         driver: self.surveys(&state, seen, &communities),
                         communities,
                     }

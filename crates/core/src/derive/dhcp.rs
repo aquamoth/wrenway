@@ -118,6 +118,7 @@ mod tests {
             hearing: None,
             speeds: Default::default(),
             dropped: Vec::new(),
+            lldp: Vec::new(),
             answers_on: Default::default(),
             heard_before: Vec::new(),
         }
@@ -283,7 +284,7 @@ mod tests {
             id: crate::state::InfrastructureId(id.into()),
             kind: crate::state::InfrastructureKind::Switch,
             hardware_address: address.into(),
-            ip_address: "192.168.37.21".into(),
+            ip_address: Some("192.168.37.21".into()),
             name: None,
             model: None,
             first_seen: at,

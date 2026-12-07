@@ -15,6 +15,7 @@ mod forget;
 mod group_subnets;
 mod groups;
 mod heard;
+mod heard_on_ports;
 mod infrastructure;
 mod lan;
 mod logging;

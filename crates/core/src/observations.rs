@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{DroppedVlan, HeardAddress, PortSpeed, UpstreamLease};
+use wrenway_hal::{DroppedVlan, HeardAddress, LldpNeighbour, PortSpeed, UpstreamLease};
 
 use crate::{
     recovery::Hearing,
@@ -41,8 +41,8 @@ pub struct SeenInfrastructure {
     /// Its hardware address, lowercase.
     pub hardware_address: String,
     /// Where it was last found: where it answered over SNMP, or by its latest lease since, for one
-    /// that asks for an address.
-    pub ip_address: String,
+    /// that asks for an address. None for one heard on a box port at no address (#207).
+    pub ip_address: Option<String>,
     /// The latest name it gave for itself (`sysName`).
     pub name: Option<String>,
     /// Its make and model, as it last described itself (`sysDescr`).
@@ -66,6 +66,13 @@ pub struct SeenInfrastructure {
     /// How many times it was heard or found again once someone forgot it, as
     /// [`SeenDevice::generation`] counts a device's.
     pub generation: u32,
+}
+
+impl SeenInfrastructure {
+    /// Where it was last found, as an IPv4 address: none for one heard at no address (#207).
+    pub fn address(&self) -> Option<std::net::Ipv4Addr> {
+        self.ip_address.as_deref()?.parse().ok()
+    }
 }
 
 impl SeenDevice {
@@ -117,6 +124,8 @@ pub struct Ports {
     /// The tagged frames the box drops on its served ports, since the port doesn't carry their VLAN
     /// (#192), as the HAL last reported them.
     pub dropped: Vec<DroppedVlan>,
+    /// The neighbours the HAL hears LLDP from on the box's ports (#207), as it last reported them.
+    pub lldp: Vec<LldpNeighbour>,
     /// Each hardware address online, lowercase, with the VLAN it answers the box on, as the HAL last
     /// reported it (#199): none on the LAN untagged. One offline has no entry.
     pub answers_on: BTreeMap<String, Option<u16>>,
@@ -137,6 +146,14 @@ impl Ports {
     pub fn heard(&self) -> Vec<HeardAddress> {
         let now = self.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
         heard_over(&self.heard_before, now)
+    }
+
+    /// Every hardware address heard on a box port now by its LLDP or by tagged frames the box drops,
+    /// lowercase (#207): on the network, though it may answer at no address.
+    pub fn heard_on_ports(&self) -> BTreeSet<String> {
+        let lldp = self.lldp.iter().map(|n| &n.hardware_address);
+        let dropped = self.dropped.iter().map(|d| &d.hardware_address);
+        lldp.chain(dropped).map(|a| a.to_ascii_lowercase()).collect()
     }
 }
 

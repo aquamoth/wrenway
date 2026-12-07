@@ -291,12 +291,13 @@ pub struct Checked {
     pub public_writes: Option<bool>,
 }
 
-/// How a check went, from what it read at `ip_address` (#194): it passes when the router's community
+/// How a check went, from what it read at `ip_address` (#194), or that it has none to read at (#207): it passes when the router's community
 /// is answered, by the item and not something else that took its address (`held_by_another`, for
 /// one whose interface table leaves out the address it was found by, #189), `public` isn't, and
 /// the router's community can't write. Otherwise it fails, saying why, the first reason first.
-pub fn verdict(checked: &Checked, ip_address: &str, held_by_another: bool) -> Result<(), CheckFailure> {
+pub fn verdict(checked: &Checked, ip_address: Option<&str>, held_by_another: bool) -> Result<(), CheckFailure> {
     let fail = |reason, why: String| Err(CheckFailure::new(reason, why));
+    let Some(ip_address) = ip_address else { return fail(CheckReason::NoAnswer, "It has no address.".into()) };
     let public_writes = if checked.public_writes == Some(true) { ", which can change its settings" } else { "" };
     let own_writes = checked.own_writes == Some(true);
     match checked.own {
@@ -617,7 +618,7 @@ mod tests {
     fn a_check_passes_only_with_the_routers_community_read_only_and_public_off() {
         let at = "192.0.2.21";
         let checked = |own, own_writes, public, public_writes| Checked { own, own_writes, public, public_writes };
-        let why = |c: Checked, held: bool| verdict(&c, at, held).map_err(|f| (f.reason, f.why));
+        let why = |c: Checked, held: bool| verdict(&c, Some(at), held).map_err(|f| (f.reason, f.why));
 
         assert_eq!(why(checked(Some(true), Some(false), false, None), false), Ok(()));
         assert_eq!(why(checked(Some(false), Some(false), false, None), false), Ok(()), "its table may leave it out");

@@ -5,6 +5,11 @@
 use std::net::Ipv4Addr;
 
 use super::*;
+use crate::{
+    lldp::{self, Heard},
+    state::InfrastructureKind,
+    store::HeardItem,
+};
 
 impl Engine {
     /// `address` (lowercase) was heard online by `hal`, at `ip_address` when it said. One that no
@@ -40,6 +45,104 @@ impl Engine {
         let Some(device) = self.store().record_heard_device(address, ip.as_deref(), at)? else { return Ok(vec![]) };
         tracing::info!("{address} was heard, at {}: it is device {}", ip.as_deref().unwrap_or("no address"), device.id);
         Ok(before.changes(self.shown()?))
+    }
+
+    /// Finds what the HAL hears on the box's ports by its LLDP or by tagged frames the box drops,
+    /// whatever its VLAN or address (#207), as the HAL last reported both ([`Ports::lldp`],
+    /// [`Ports::dropped`]). One that no device and no switch or access point has is new: a switch or an
+    /// access point as [`lldp::heard`] tells, or as heard tagged (a switch), at no address,
+    /// named and described as its LLDP gives, if it does; else a device, at no address. A device heard
+    /// already, at an address, becomes a switch or an access point only when its LLDP says outright
+    /// that it is one; and a switch or an access point found already takes only a name or a model it
+    /// has none of. Each is placed where it is heard, and one reached by cable is trusted, so its port
+    /// gets the trunk like any trusted switch's. A forgotten one heard again is a new one. Gives what
+    /// clients must hear. Under the connection lock.
+    pub(super) async fn heard_on_ports(&self, conn: &HalConnection, hal: &Arc<dyn Hal>) -> Result<Vec<Changed>, Error> {
+        let (lldp, dropped) = match self.ports().as_ref() {
+            Some(ports) => (ports.lldp.clone(), ports.dropped.clone()),
+            None => return Ok(vec![]),
+        };
+        // Each hardware address heard, with how: its LLDP first, else the VLAN it was heard tagged on.
+        let mut heard: Vec<(String, u32, Option<&wrenway_hal::LldpNeighbour>, Option<u16>)> = Vec::new();
+        for neighbour in &lldp {
+            let address = neighbour.hardware_address.to_ascii_lowercase();
+            if !heard.iter().any(|(a, ..)| *a == address) {
+                heard.push((address, neighbour.port, Some(neighbour), None));
+            }
+        }
+        for tagged in &dropped {
+            let address = tagged.hardware_address.to_ascii_lowercase();
+            if !heard.iter().any(|(a, ..)| *a == address) {
+                heard.push((address, tagged.port, None, Some(tagged.vlan)));
+            }
+        }
+        if heard.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut changed = self.come_back_as_new(conn, |address| heard.iter().any(|(a, ..)| a == address)).await?;
+        let before = self.shown()?;
+        let (devices, items) = {
+            let store = self.store();
+            (store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let at = hal.now().await?.now.0;
+        let mut read = false;
+        for (address, port, neighbour, vlan) in heard {
+            let how = match vlan {
+                Some(vlan) => format!("tagged on VLAN {vlan}"),
+                None => "by its LLDP".to_string(),
+            };
+            let what = neighbour.map_or(Heard::Infrastructure(InfrastructureKind::Switch), lldp::heard);
+            let item = HeardItem {
+                name: neighbour.and_then(|n| n.system_name.as_deref()),
+                model: neighbour.and_then(lldp::model),
+                ip_address: None,
+            };
+            let device = devices.iter().find(|d| d.hardware_addresses.contains(&address));
+            if items.iter().any(|i| i.hardware_address == address) {
+                if item.name.is_some() || item.model.is_some() {
+                    self.store().record_heard_infrastructure(&address, InfrastructureKind::Switch, &item, at)?;
+                }
+                continue;
+            }
+            let kind = match (what, device) {
+                (Heard::Infrastructure(kind), Some(_)) if neighbour.is_some_and(lldp::says_it_bridges) => kind,
+                (_, Some(_)) => continue,
+                (Heard::Infrastructure(kind), None) => kind,
+                (Heard::Device, None) => {
+                    if let Some(device) = self.store().record_heard_device(&address, None, at)? {
+                        tracing::info!(
+                            "{address} was heard on port {port} {how}, at no address: it is device {}",
+                            device.id
+                        );
+                    }
+                    continue;
+                }
+            };
+            let ip_address = device.and_then(|d| d.ip_address.as_deref());
+            let item = HeardItem { ip_address, ..item };
+            if let Some(found) = self.store().record_heard_infrastructure(&address, kind, &item, at)? {
+                match device {
+                    Some(device) => tracing::info!(
+                        "device {} says by its LLDP on port {port} that it is a {}: item {}",
+                        device.id,
+                        kind.as_str(),
+                        found.id
+                    ),
+                    None => tracing::info!(
+                        "{address} was heard on port {port} {how}, at no address: it is a {}, item {}",
+                        kind.as_str(),
+                        found.id
+                    ),
+                }
+                read |= found.ip_address.is_some();
+            }
+        }
+        if read {
+            self.read_soon();
+        }
+        changed.extend(before.changes(self.shown()?));
+        Ok(changed)
     }
 
     /// Whether `address`, heard at `ip_address`, is to be asked what it is there: when it was last

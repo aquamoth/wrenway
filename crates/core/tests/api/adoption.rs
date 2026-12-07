@@ -80,3 +80,46 @@ async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
     assert!(switch.log().is_empty(), "nothing tried on it: {:?}", switch.log());
 }
+
+#[tokio::test]
+async fn a_switch_heard_on_a_port_by_its_lldp_alone_is_on_the_map_at_no_address_and_needs_a_factory_reset() {
+    let core = TestCore::signed_in().await;
+    core.mock.report(heard(&[(GS1900, 2)]));
+    core.mock.report(wrenway_hal::Observation::lldp(wrenway_hal::LldpNeighbours {
+        neighbours: vec![wrenway_hal::LldpNeighbour {
+            port: 2,
+            hardware_address: GS1900.into(),
+            chassis_id: GS1900.into(),
+            port_id: "10".into(),
+            system_name: None,
+            system_description: None,
+            management_address: None,
+            capabilities: None,
+            med_endpoint: false,
+        }],
+    }));
+
+    let list = core
+        .get_until("/api/v1/infrastructure", |l| {
+            l["items"].as_array().unwrap().iter().any(|i| i["status"]["hardware_address"] == GS1900)
+        })
+        .await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == GS1900).unwrap();
+    assert_eq!(item["spec"]["kind"], "switch");
+    assert_eq!(item["spec"]["trusted"], true);
+    assert_eq!(item["status"]["ip_address"], Value::Null);
+    assert_eq!(item["status"]["online"], true);
+    assert_eq!(item["status"]["adoption"]["state"], "needs_factory_reset", "{item}");
+    assert_eq!(item["status"]["adoptable"], false);
+    let (_, links) = core.get("/api/v1/links").await;
+    let ends: Vec<_> = links["items"].as_array().unwrap().iter().map(|l| l["status"]["ends"].clone()).collect();
+    assert_eq!(
+        ends,
+        [json!([{ "item": "appliance", "port": 2 }, { "item": item["id"], "port": null }])],
+        "the router's port 2 leads to it"
+    );
+
+    let (status, refused) =
+        core.post(&format!("/api/v1/infrastructure/{}/adopt", item["id"].as_str().unwrap()), json!({})).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");
+}

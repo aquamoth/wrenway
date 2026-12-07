@@ -558,7 +558,7 @@ mod tests {
             id: crate::state::InfrastructureId(id.into()),
             kind: crate::state::InfrastructureKind::Switch,
             hardware_address: address.into(),
-            ip_address: "192.0.2.21".into(),
+            ip_address: Some("192.0.2.21".into()),
             name: Some(format!("switch {id}")),
             model: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),

@@ -254,7 +254,14 @@ fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> O
     {
         return None;
     }
-    let profile = profiles::adoption(item.status.model.as_deref())?;
+    let profile = profiles::adoption(item.status.model.as_deref());
+    // One nothing could read, of a model nobody knows: heard on its port by its LLDP or its tagged
+    // frames alone, at no address (#207), or silent at one. It may be one the router adopts.
+    let unread = item.status.model.is_none()
+        && (item.status.ip_address.is_none() || (adoptions.silent.contains(&item.id) && item.status.online));
+    if profile.is_none() && !unread {
+        return None;
+    }
     let hardware_address = item.status.hardware_address.as_deref()?.to_ascii_lowercase();
     let adopted = state.adopted.get(&hardware_address);
     let survey = adoptions.surveys.get(&item.id);
@@ -279,6 +286,9 @@ fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> O
                 AdoptionState::NeedsFactoryReset,
                 Some("It is set up already: it answers the router's SNMP community.".into()),
             )),
+            (None, None) if item.status.ip_address.is_none() => {
+                Some(shown(AdoptionState::NeedsFactoryReset, Some("It has no address on the LAN.".into())))
+            }
             (None, None)
                 if adoptions.silent.contains(&item.id) && item.status.online && item.status.ip_address.is_some() =>
             {
@@ -294,7 +304,7 @@ fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> O
         None => {
             Some("Its firmware version can't be read, so the router can't adopt it: set it up by hand.".to_string())
         }
-        Some(firmware) if !profile.tested(firmware) => {
+        Some(firmware) if !profile.is_some_and(|p| p.tested(firmware)) => {
             let version = firmware.split('|').next().unwrap_or(firmware).trim();
             Some(format!("Its firmware {version} isn't tested for adoption: set it up by hand."))
         }

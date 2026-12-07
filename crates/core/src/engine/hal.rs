@@ -113,7 +113,9 @@ impl Engine {
             // The first request from a switch or an access point says it puts devices on their group's
             // VLAN: clients hear their separation, and its anomaly gone. Later ones change nothing.
             let first = self.store().seen_infrastructure().is_ok_and(|all| {
-                all.iter().any(|seen| seen.ip_address == request.client && seen.radius_asked.is_none())
+                all.iter().any(|seen| {
+                    seen.ip_address.as_deref() == Some(request.client.as_str()) && seen.radius_asked.is_none()
+                })
             });
             let before = if first { self.shown().ok() } else { None };
             self.record_radius(&request);
@@ -232,10 +234,20 @@ impl Engine {
                 known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);
             })?);
         }
+        let heard_on_ports = observation.dropped_vlans.is_some() || observation.lldp.is_some();
         if let Some(dropped) = observation.dropped_vlans {
             changed.extend(self.change_ports(|known| {
                 known.get_or_insert_with(Ports::default).dropped = dropped.dropped;
             })?);
+        }
+        if let Some(lldp) = observation.lldp {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).lldp = lldp.neighbours;
+            })?);
+        }
+        // A switch heard on a box port by its LLDP or its tagged frames alone is found (#207).
+        if heard_on_ports {
+            changed.extend(self.heard_on_ports(&conn, &hal).await?);
         }
         if let Some(heard) = observation.heard {
             // The HAL has listened at least since the core first heard from it: how long ago the box

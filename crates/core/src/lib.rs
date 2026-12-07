@@ -12,6 +12,8 @@
 //! - [`rules`]: whether a change may be made, and whether it is risky (pure).
 //! - [`snmp`]: reads what answers at an address over SNMP, and tells a switch, an access point and
 //!   a device apart.
+//! - [`lldp`]: what something heard on a box port is, by its LLDP, when nothing read it over SNMP
+//!   (#207).
 //! - [`readings`]: what the appliance reads over SNMP from each switch and access point found to
 //!   work out the wiring: its ports, LLDP neighbours and forwarding table.
 //! - [`engine`]: applies changes and observations, saves revisions from Activate on, hands the HAL
@@ -56,6 +58,7 @@ pub mod factory_reset;
 pub mod group_addressing;
 pub mod hal_link;
 pub mod lan_pick;
+pub mod lldp;
 pub mod moves;
 pub mod observations;
 pub mod plan;

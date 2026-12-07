@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use wrenway_hal::Lease;
 
-use super::{Store, StoreError, Window, WindowAfter};
+use super::{HeardItem, Store, StoreError, Window, WindowAfter};
 use crate::{
     observations::{SeenDevice, SeenInfrastructure},
     resources::{Author, Revision, RevisionId, RevisionStatus, Via},
@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0010_heard_again_after_forget.sql"),
     include_str!("migrations/0011_infrastructure_in_no_group.sql"),
     include_str!("migrations/0012_over_wifi.sql"),
+    include_str!("migrations/0013_heard_with_no_address.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -584,6 +585,31 @@ impl Store for SqliteStore {
             .into_iter()
             .next()
             .ok_or_else(|| StoreError(format!("infrastructure {address} vanished")))
+    }
+
+    fn record_heard_infrastructure(
+        &mut self,
+        hardware_address: &str,
+        kind: InfrastructureKind,
+        heard: &HeardItem<'_>,
+        at: jiff::Timestamp,
+    ) -> Result<Option<SeenInfrastructure>, StoreError> {
+        let address = hardware_address.to_ascii_lowercase();
+        let inserted = self.db.execute(
+            "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT (hardware_address) DO NOTHING",
+            params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string()],
+        )?;
+        if inserted == 0 {
+            self.db.execute(
+                "UPDATE seen_infrastructure SET name = coalesce(name, ?2), model = coalesce(model, ?3)
+                 WHERE hardware_address = ?1",
+                params![address, heard.name, heard.model],
+            )?;
+            return Ok(None);
+        }
+        Ok(self.select_infrastructure("WHERE hardware_address = ?1", [&address])?.into_iter().next())
     }
 
     fn record_radius_request(

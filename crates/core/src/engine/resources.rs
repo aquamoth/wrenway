@@ -286,12 +286,14 @@ impl Engine {
     /// Whether a device or another switch or access point holds `seen`'s address now, by another
     /// hardware address.
     fn held_by_another(&self, seen: &SeenInfrastructure) -> Result<bool, Error> {
+        let Some(ip_address) = seen.ip_address.as_deref() else { return Ok(false) };
         let store = self.store();
         let other = |address: &str| !address.eq_ignore_ascii_case(&seen.hardware_address);
-        let device =
-            store.seen_device_at(&seen.ip_address)?.is_some_and(|d| d.hardware_addresses.iter().all(|a| other(a)));
-        let item =
-            store.seen_infrastructure()?.iter().any(|i| i.ip_address == seen.ip_address && other(&i.hardware_address));
+        let device = store.seen_device_at(ip_address)?.is_some_and(|d| d.hardware_addresses.iter().all(|a| other(a)));
+        let item = store
+            .seen_infrastructure()?
+            .iter()
+            .any(|i| i.ip_address.as_deref() == Some(ip_address) && other(&i.hardware_address));
         Ok(device || item)
     }
 
@@ -331,8 +333,8 @@ impl Engine {
             );
         }
         let check = async {
-            match (&self.snmp, seen.ip_address.parse()) {
-                (Some(snmp), Ok(address)) => snmp.check(address, &seen.hardware_address, own.as_deref()).await,
+            match (&self.snmp, seen.address()) {
+                (Some(snmp), Some(address)) => snmp.check(address, &seen.hardware_address, own.as_deref()).await,
                 _ => snmp::Checked::default(),
             }
         };
@@ -349,7 +351,7 @@ impl Engine {
         let _conn = self.connection.lock().await;
         // What SNMP answers first, then every step the router can read back: its ports, then its
         // management (#199), as the plan has them now.
-        let outcome = match snmp::verdict(&checked, &seen.ip_address, held_by_another) {
+        let outcome = match snmp::verdict(&checked, seen.ip_address.as_deref(), held_by_another) {
             Ok(()) => {
                 let (state, devices, infrastructure) = {
                     let store = self.store();
@@ -361,9 +363,9 @@ impl Engine {
             failed => failed,
         };
         match &outcome {
-            Ok(()) => tracing::info!("{} {id} at {} passed its check", seen.kind.as_str(), seen.ip_address),
+            Ok(()) => tracing::info!("{} {id} at {} passed its check", seen.kind.as_str(), at(&seen)),
             Err(failed) => {
-                tracing::warn!("{} {id} at {} failed its check: {}", seen.kind.as_str(), seen.ip_address, failed.why)
+                tracing::warn!("{} {id} at {} failed its check: {}", seen.kind.as_str(), at(&seen), failed.why)
             }
         }
         // Changed and read again in two steps, which is safe under the connection lock: nothing else
@@ -376,4 +378,9 @@ impl Engine {
         self.read_soon();
         Ok(item)
     }
+}
+
+/// Where `seen` was last found, for the log.
+fn at(seen: &SeenInfrastructure) -> &str {
+    seen.ip_address.as_deref().unwrap_or("no address")
 }

@@ -51,6 +51,15 @@ pub struct Window {
     pub deadline: jiff::Timestamp,
 }
 
+/// What the box heard of a switch or an access point it never read over SNMP (#207): the name and
+/// the model its LLDP gave, and the address the device it was heard as before had, if any.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeardItem<'a> {
+    pub name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub ip_address: Option<&'a str>,
+}
+
 /// What saving a revision does to the confirm window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAfter {
@@ -183,6 +192,17 @@ pub trait Store: Send {
         kind: InfrastructureKind,
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError>;
+    /// Records a switch or access point (`kind`) heard on a box port at `at`, not read over SNMP
+    /// (#207): by its LLDP, or by tagged frames the box drops. A hardware address the store doesn't
+    /// know as one is a new item, first seen then, as `heard` has it, which it answers. A known one
+    /// keeps its kind and address, and takes only a name or a model it has none of; `None`.
+    fn record_heard_infrastructure(
+        &mut self,
+        hardware_address: &str,
+        kind: InfrastructureKind,
+        heard: &HeardItem<'_>,
+        at: jiff::Timestamp,
+    ) -> Result<Option<SeenInfrastructure>, StoreError>;
     /// Records switch or access point `id` as a new one, heard or found again at `at` once someone
     /// forgot it, as [`Store::record_device_anew`] records a device: the next generation of it, under
     /// the same id, with all it last answered, first found then.

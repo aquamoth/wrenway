@@ -570,7 +570,11 @@ impl Shown {
         adoptions: &Adoptions,
     ) -> Shown {
         let wiring = derive::wiring(state, seen, infrastructure, ports, readings);
-        let mut items = derive::infrastructure(state, infrastructure, checks, online, &wiring, ports.is_some());
+        // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
+        // may answer at no address (#207).
+        let mut reachable = online.clone();
+        reachable.extend(ports.map(Ports::heard_on_ports).unwrap_or_default());
+        let mut items = derive::infrastructure(state, infrastructure, checks, &reachable, &wiring, ports.is_some());
         adoption::annotate(&mut items, state, adoptions);
         Shown {
             devices: derive::devices(state, seen, online, &wiring, handed, now),
