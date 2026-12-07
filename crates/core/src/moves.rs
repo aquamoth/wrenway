@@ -25,7 +25,8 @@
 //! group subnet for the first time (Activate, or a device the core just heard of) is no move: the
 //! device holds an address from the LAN subnet, whose short leases ([`LAN_LEASE_SECONDS`]) bring it
 //! into its group's subnet within a minute. Nor is the recovery admitting a device, which it serves
-//! from the LAN subnet.
+//! from the LAN subnet. A device in Home, whose subnet is the LAN subnet from first boot (#203),
+//! is served from the same subnet before Activate and after, so Activate doesn't move it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,8 +43,8 @@ use crate::{observations::SeenDevice, state::InfrastructureId, wiring::Wiring};
 pub const GROUP_LEASE_SECONDS: u32 = 240;
 
 /// How long a lease from the LAN subnet lasts: 2 minutes, the shortest dnsmasq hands out. Before
-/// Activate every device is on the LAN subnet, so Activate moves each into its group's subnet within
-/// a minute; after it, a device the core hasn't heard of yet gets its first lease there, and moves
+/// Activate every device is on the LAN subnet, so Activate moves each one outside Home into its
+/// group's subnet within a minute (Home's subnet is the LAN subnet, #203); after it, a device the core hasn't heard of yet gets its first lease there, and moves
 /// as quickly.
 pub const LAN_LEASE_SECONDS: u32 = 120;
 
