@@ -39,9 +39,10 @@ pub type HandedOver = BTreeMap<DeviceId, Timestamp>;
 
 /// The subnet the appliance serves `seen` from now, as the DHCP area hands it ([`super::dhcp`]):
 /// from Activate on, the subnet of the access group it is placed in, when that group has one; else
-/// the LAN subnet. (The one device the recovery admits is served from the LAN subnet while it lasts,
-/// which this leaves out: it lasts minutes, and only after a power cycle.) `None` while the appliance
-/// has picked no subnet for it yet.
+/// the LAN subnet, which is Home's on a box set up since #203 ([`lan_group`]), so a device placed in
+/// Home before Activate is served from the same subnet after it. (The one device the recovery admits
+/// is served from the LAN subnet while it lasts, which this leaves out: it lasts minutes, and only
+/// after a power cycle.) `None` while the appliance has picked no subnet for it yet.
 pub fn served_from(state: &State, seen: &SeenDevice) -> Option<LanSubnet> {
     if state.activated
         && let Some(subnet) = group_subnet(state, &placed_in(state, seen))
@@ -56,13 +57,21 @@ pub fn group_subnet(state: &State, id: &GroupId) -> Option<LanSubnet> {
     state.groups.get(id).cloned().or_else(|| id.default_spec())?.subnet
 }
 
+/// The access group whose subnet is the LAN subnet: Home, on a box set up since #203, whose first
+/// network is Home's ([`crate::group_addressing`]). `None` on a box activated before, where Home's
+/// subnet is one of its own.
+pub fn lan_group(state: &State) -> Option<GroupId> {
+    let lan = state.lan?;
+    state.group_ids().into_iter().find(|id| group_subnet(state, id) == Some(lan))
+}
+
 /// Every subnet the appliance hands out addresses from, each with the access group it is (`None` for
-/// the LAN subnet and the Infrastructure network's).
+/// the LAN subnet and the Infrastructure network's). The LAN subnet is listed once: as its group's
+/// when it is one's ([`lan_group`]).
 pub fn subnets(state: &State) -> Vec<(Option<GroupId>, LanSubnet)> {
     let groups = state.group_ids().into_iter().filter_map(|id| Some((Some(id.clone()), group_subnet(state, &id)?)));
-    state
-        .lan
-        .map(|lan| (None, lan))
+    let lan = state.lan.filter(|_| lan_group(state).is_none());
+    lan.map(|lan| (None, lan))
         .into_iter()
         .chain(groups)
         .chain(state.infrastructure_network.map(|network| (None, network.subnet)))
@@ -71,16 +80,20 @@ pub fn subnets(state: &State) -> Vec<(Option<GroupId>, LanSubnet)> {
 
 /// Whether `seen` holds an address from one of the appliance's subnets other than the one it is
 /// served from now, and if so, which it is served from and how long a lease of the subnet it holds
-/// an address from lasts. An address in none of the appliance's subnets wasn't handed out by it (one
-/// set by hand, or the hardware simulator's on the loopback), so nothing can be said of it.
+/// an address from lasts: the LAN subnet's leases are the LAN's, whichever group it is ([`super::dhcp`]).
+/// An address in none of the appliance's subnets wasn't handed out by it (one set by hand, or the
+/// hardware simulator's on the loopback), so nothing can be said of it.
 fn old(state: &State, seen: &SeenDevice) -> Option<(LanSubnet, SignedDuration)> {
     let address: Ipv4Addr = seen.ip_address.as_deref()?.parse().ok()?;
     let to = served_from(state, seen)?;
     if to.contains(address) {
         return None;
     }
-    let (group, _) = subnets(state).into_iter().find(|(_, subnet)| subnet.contains(address))?;
-    let lease = if group.is_some() { GROUP_LEASE_SECONDS } else { LAN_LEASE_SECONDS };
+    let (group, subnet) = subnets(state).into_iter().find(|(_, subnet)| subnet.contains(address))?;
+    let lease = match group {
+        Some(_) if state.lan != Some(subnet) => GROUP_LEASE_SECONDS,
+        _ => LAN_LEASE_SECONDS,
+    };
     Some((to, SignedDuration::from_secs(lease.into())))
 }
 
@@ -140,34 +153,33 @@ pub fn next_due(state: &State, seen: &[SeenDevice], handed: &HandedOver, now: Op
         .min()
 }
 
-/// Where a device is served from, by the access group whose subnet it is (`None` for the LAN subnet):
-/// what the log compares from one hand-over to the next, to say why a device's address is to change
-/// (#196).
+/// Where a device is served from, by the access group whose subnet it is (`None` for the LAN subnet
+/// when it is no group's): what the log compares from one hand-over to the next, to say why a
+/// device's address is to change (#196).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Served {
     pub group: Option<GroupId>,
     pub subnet: LanSubnet,
 }
 
-/// Where the appliance serves `seen` from now ([`served_from`]), with the group that is.
+/// Where the appliance serves `seen` from now ([`served_from`]), with the group that is: before
+/// Activate the LAN subnet, which is Home's on a box set up since #203 ([`lan_group`]), so a device
+/// that stays in Home is served from the same place after Activate.
 pub fn served(state: &State, seen: &SeenDevice) -> Option<Served> {
     let group = placed_in(state, seen);
     match group_subnet(state, &group) {
         Some(subnet) if state.activated => Some(Served { group: Some(group), subnet }),
-        _ => state.lan.map(|subnet| Served { group: None, subnet }),
+        _ => state.lan.map(|subnet| Served { group: lan_group(state), subnet }),
     }
 }
 
 /// Which of the appliance's subnets `address` is in, as the log names it: `the LAN subnet
-/// 192.168.7.0/24`, `access group "Home"'s subnet 192.168.42.0/24`, `the Infrastructure network
-/// 192.168.99.0/24`, or `none of the appliance's subnets`.
+/// 192.168.7.0/24`, `access group "Home"'s subnet 192.168.42.0/24` (Home's too when it is the LAN
+/// subnet), `the Infrastructure network 192.168.99.0/24`, or `none of the appliance's subnets`.
 pub fn subnet_words(state: &State, address: &str) -> String {
     let Ok(address) = address.parse::<Ipv4Addr>() else {
         return "none of the appliance's subnets".into();
     };
-    if let Some(lan) = state.lan.filter(|lan| lan.contains(address)) {
-        return format!("the LAN subnet {lan}");
-    }
     let group = state
         .group_ids()
         .into_iter()
@@ -175,6 +187,9 @@ pub fn subnet_words(state: &State, address: &str) -> String {
         .find(|(subnet, _)| subnet.contains(address));
     if let Some((subnet, id)) = group {
         return format!("{}'s subnet {subnet}", group_words(state, &id));
+    }
+    if let Some(lan) = state.lan.filter(|lan| lan.contains(address)) {
+        return format!("the LAN subnet {lan}");
     }
     match state.infrastructure_network.filter(|n| n.subnet.contains(address)) {
         Some(network) => format!("the Infrastructure network {}", network.subnet),

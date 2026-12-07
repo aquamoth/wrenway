@@ -186,6 +186,10 @@ impl Operation {
                     return Err(refusal);
                 }
                 let summary = spec.summary_since(&current.spec);
+                // Before Activate, Home's subnet is the LAN subnet, and takes it along (#203).
+                if spec.subnet != current.spec.subnet && group_addressing::moves_the_lan(state, id) {
+                    after.lan = spec.subnet;
+                }
                 after.groups.insert(id.clone(), spec);
                 summary
             }

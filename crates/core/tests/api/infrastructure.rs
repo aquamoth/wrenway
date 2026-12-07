@@ -83,7 +83,7 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_as_they_an
 }
 
 #[tokio::test]
-async fn a_device_with_a_fixed_address_heard_on_the_network_is_listed_among_the_devices_in_untrusted() {
+async fn a_device_with_a_fixed_address_heard_on_the_network_is_listed_among_the_devices_in_home_before_activate() {
     let mut core = TestCore::signed_in().await;
     core.answering("127.0.5.4", Kind::Printer, "02:00:00:00:00:31", "office-printer", "Example LP-1").await;
 
@@ -91,7 +91,7 @@ async fn a_device_with_a_fixed_address_heard_on_the_network_is_listed_among_the_
 
     let (_, devices) = core.get("/api/v1/devices").await;
     let printer = &devices["items"][0];
-    assert_eq!(printer["spec"], json!({ "name": "office-printer", "group": "untrusted", "paused": false }));
+    assert_eq!(printer["spec"], json!({ "name": "office-printer", "group": "home", "paused": false }));
     assert_eq!(printer["status"]["hardware_addresses"], json!(["02:00:00:00:00:31"]));
     assert_eq!(printer["status"]["ip_address"], "127.0.5.4");
     assert_eq!(
@@ -111,7 +111,7 @@ async fn a_device_that_answers_no_snmp_is_listed_among_the_devices_at_the_addres
 
     let devices = core.get_until("/api/v1/devices", |list| list["items"].as_array().unwrap().len() == 1).await;
     let device = &devices["items"][0];
-    assert_eq!(device["spec"], json!({ "name": "Device 00:32", "group": "untrusted", "paused": false }));
+    assert_eq!(device["spec"], json!({ "name": "Device 00:32", "group": "home", "paused": false }));
     assert_eq!((&device["status"]["ip_address"], &device["status"]["online"]), (&json!("127.0.5.5"), &json!(true)));
 }
 

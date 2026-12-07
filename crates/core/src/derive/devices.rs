@@ -43,10 +43,26 @@ pub fn device(
     }
 }
 
-/// A device's spec: the one someone set, or else the default one: in Untrusted, named after the name
-/// it gave for itself, or after the end of its hardware address when it gave none.
+/// A device's spec: the one someone set, or else the default one: in Home before Activate, as every
+/// device found during setup is (#203), and in Untrusted from Activate on; named after the name it
+/// gave for itself, or after the end of its hardware address when it gave none.
 pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
-    state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(seen))
+    state.devices.get(&seen.id).cloned().unwrap_or_else(|| default_spec(state, seen))
+}
+
+/// `state`, not activated yet, as Activate leaves its devices: each of `seen` that nobody placed is
+/// placed in Home, where it was found (#203), under the name it shows, since from Activate on a
+/// device nobody placed is in Untrusted. A device someone placed keeps its group, and a forgotten
+/// one stays forgotten. So the devices found during setup stay in Home, served from the subnet they
+/// were served from, and only one the owner placed in another group moves at Activate.
+pub fn kept_where_found(mut state: State, seen: &[SeenDevice]) -> State {
+    for seen in super::known_devices(&state, seen).iter() {
+        if !state.devices.contains_key(&seen.id) {
+            let spec = default_spec(&state, seen);
+            state.devices.insert(seen.id.clone(), spec);
+        }
+    }
+    state
 }
 
 /// The access group the HAL is to treat a device as in. From Activate on it is the device's own: the
@@ -67,7 +83,7 @@ pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> GroupId {
     }
 }
 
-fn default_spec(seen: &SeenDevice) -> DeviceSpec {
+fn default_spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
     let name = match &seen.hostname {
         Some(hostname) if !hostname.trim().is_empty() => hostname.trim().to_string(),
         _ => {
@@ -76,7 +92,8 @@ fn default_spec(seen: &SeenDevice) -> DeviceSpec {
             format!("Device {tail}")
         }
     };
-    DeviceSpec { name, group: GroupId::untrusted(), paused: false }
+    let group = if state.activated { GroupId::untrusted() } else { GroupId::home() };
+    DeviceSpec { name, group, paused: false }
 }
 
 /// Every device, in the order they were first seen.
@@ -121,11 +138,41 @@ mod tests {
         );
 
         assert_eq!(d.id, DeviceId("1".into()));
-        assert_eq!(d.spec, DeviceSpec { name: "tablet".into(), group: GroupId::untrusted(), paused: false });
+        assert_eq!(
+            d.spec,
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false },
+            "found in setup"
+        );
         assert_eq!(d.status.hardware_addresses, vec!["02:00:00:00:4f:21".to_string()]);
         assert_eq!(d.status.ip_address.as_deref(), Some("192.0.2.11"));
         assert_eq!(d.status.first_seen, "2030-01-01T00:00:00Z".parse().unwrap());
         assert_eq!(d.status.last_seen, "2030-01-02T00:00:00Z".parse().unwrap());
+    }
+
+    #[test]
+    fn a_device_nobody_placed_is_in_home_before_activate_and_in_untrusted_from_activate_on() {
+        let tablet = seen("1", "tablet");
+        let activated = State { activated: true, ..State::default() };
+
+        assert_eq!(spec(&State::default(), &tablet).group, GroupId::home());
+        assert_eq!(spec(&activated, &tablet).group, GroupId::untrusted());
+    }
+
+    #[test]
+    fn activate_keeps_each_device_found_during_setup_where_it_is_and_one_found_after_lands_in_untrusted() {
+        let mut state = State::default();
+        let visitors = DeviceSpec { name: "Guest phone".into(), group: GroupId::visitors(), paused: false };
+        state.devices.insert(DeviceId("2".into()), visitors.clone());
+        let found = [seen("1", "tablet"), seen("2", "phone")];
+
+        let kept = State { activated: true, ..kept_where_found(state, &found) };
+
+        assert_eq!(
+            kept.devices[&DeviceId("1".into())],
+            DeviceSpec { name: "tablet".into(), group: GroupId::home(), paused: false }
+        );
+        assert_eq!(kept.devices[&DeviceId("2".into())], visitors, "placed on the Devices step");
+        assert_eq!(spec(&kept, &seen("9", "laptop")).group, GroupId::untrusted(), "found after Activate");
     }
 
     #[test]

@@ -20,7 +20,7 @@ fn from_before_group_subnets(mut state: state::State) -> state::State {
 }
 
 #[tokio::test]
-pub(super) async fn the_first_hal_is_handed_a_subnet_for_every_group_beside_the_lan_and_each_group_has_a_vlan() {
+pub(super) async fn the_first_hal_is_handed_a_subnet_for_every_group_and_homes_is_the_lan_subnet() {
     let (engine, mock) = connected_engine().await;
 
     let lan = lan(&mock);
@@ -31,7 +31,8 @@ pub(super) async fn the_first_hal_is_handed_a_subnet_for_every_group_beside_the_
         ["home", "visitors", "untrusted", "black_hole", "infrastructure"],
         "and the Infrastructure network"
     );
-    for group in &networks {
+    assert_eq!(networks[0].address, lan.address().to_string(), "Home's subnet is the box's first network (#203)");
+    for group in &networks[1..] {
         let address: std::net::Ipv4Addr = group.address.parse().unwrap();
         assert!(!lan.contains(address), "{} is in the LAN subnet", group.address);
         assert_eq!((address.octets()[3], group.prefix), (1, 24), "the appliance on its first address");
@@ -46,19 +47,81 @@ pub(super) async fn the_first_hal_is_handed_a_subnet_for_every_group_beside_the_
 }
 
 #[tokio::test]
-pub(super) async fn before_activate_every_device_stays_on_the_lan_subnet_and_from_activate_on_each_is_in_its_groups() {
+pub(super) async fn before_activate_a_new_device_is_in_home_on_homes_subnet_and_stays_there_through_activate() {
     let (engine, mock) = engine_with_password().await;
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    let tablet = engine.devices().unwrap()[0].clone();
     let infrastructure = vec![wrenway_hal::DhcpGroup { id: "infrastructure".into(), devices: vec![] }];
-    assert_eq!(mock.dhcp().unwrap().groups, infrastructure, "nobody is served from a group subnet yet");
+    assert_eq!(tablet.spec.group, GroupId::home());
+    assert_eq!(mock.dhcp().unwrap().groups, infrastructure, "served from the LAN subnet, which is Home's");
+    let home = engine.group(&GroupId::home()).unwrap().spec.subnet.unwrap();
+    assert_eq!(home, lan(&mock));
 
     engine.activate(root_on_the_web()).await.unwrap();
 
-    assert_eq!(mock.dhcp(), Some(served_from(&[], &[], &["02:00:00:00:00:01"])));
+    assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &[], &[])));
+    assert_eq!(engine.group(&GroupId::home()).unwrap().spec.subnet, Some(home), "the same subnet");
+    assert_eq!(engine.device(&tablet.id).unwrap().spec.group, GroupId::home(), "kept there");
+}
+
+#[tokio::test]
+pub(super) async fn a_device_placed_in_visitors_before_activate_moves_to_visitors_subnet_at_activate() {
+    let (engine, mock) = engine_with_password().await;
+    engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    engine.observed(lease("02:00:00:00:00:02", "guest phone")).await.unwrap();
+    let phone = engine.devices().unwrap()[1].id.clone();
+    engine.update_device(&phone, &move_to(GroupId::visitors()), None, None).await.unwrap();
+
+    engine.activate(root_on_the_web()).await.unwrap();
+
+    assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &["02:00:00:00:00:02"], &[])));
+}
+
+#[tokio::test]
+pub(super) async fn after_activate_a_new_device_is_in_untrusted_on_untrusteds_subnet() {
+    let (engine, mock) = engine_with_password().await;
+    engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    engine.activate(root_on_the_web()).await.unwrap();
+
+    engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
+
+    let laptop = engine.devices().unwrap()[1].clone();
+    assert_eq!(laptop.spec.group, GroupId::untrusted());
+    assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &[], &["02:00:00:00:00:02"])));
+}
+
+#[tokio::test]
+pub(super) async fn before_activate_a_new_subnet_for_home_moves_the_lan_with_it_and_after_activate_it_doesnt() {
+    let (engine, mock) = engine_with_password().await;
+    let readdress = |subnet: &str| GroupSpecPatch { subnet: Some(subnet.into()), ..Default::default() };
+
+    engine.update_group(&GroupId::home(), &readdress("10.20.30.0/24"), None, None).await.unwrap();
+
+    assert_eq!(lan(&mock), "10.20.30.0/24".parse().unwrap(), "the box's first network moved with Home");
+    assert_eq!(group_networks(&mock)[0].address, "10.20.30.1");
+
+    engine.activate(root_on_the_web()).await.unwrap();
+    engine.update_group(&GroupId::home(), &readdress("10.20.31.0/24"), root_on_the_web(), None).await.unwrap();
+
+    assert_eq!(lan(&mock), "10.20.30.0/24".parse().unwrap(), "from Activate on the LAN subnet stays");
+    assert_eq!(group_networks(&mock)[0].address, "10.20.31.1");
 }
 
 #[tokio::test]
 pub(super) async fn before_activate_an_upstream_lease_in_a_group_subnet_makes_that_group_pick_another() {
+    let (engine, mock) = connected_engine().await;
+    let visitors = engine.group(&GroupId::visitors()).unwrap().spec.subnet.unwrap();
+
+    engine.observed(upstream_in(2, visitors)).await.unwrap();
+
+    let moved = engine.group(&GroupId::visitors()).unwrap().spec;
+    assert_ne!(moved.subnet, Some(visitors));
+    assert_eq!(moved.vlan, Some(20), "its VLAN stays");
+    assert_eq!(group_networks(&mock)[1].address, moved.subnet.unwrap().address().to_string());
+}
+
+#[tokio::test]
+pub(super) async fn before_activate_an_upstream_lease_in_the_lan_subnet_moves_home_with_it() {
     let (engine, mock) = connected_engine().await;
     let home = engine.group(&GroupId::home()).unwrap().spec.subnet.unwrap();
 
@@ -66,8 +129,8 @@ pub(super) async fn before_activate_an_upstream_lease_in_a_group_subnet_makes_th
 
     let moved = engine.group(&GroupId::home()).unwrap().spec;
     assert_ne!(moved.subnet, Some(home));
+    assert_eq!(moved.subnet, Some(lan(&mock)), "still the LAN subnet");
     assert_eq!(moved.vlan, Some(10), "its VLAN stays");
-    assert_eq!(group_networks(&mock)[0].address, moved.subnet.unwrap().address().to_string());
 }
 
 #[tokio::test]

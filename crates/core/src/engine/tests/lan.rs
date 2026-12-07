@@ -118,5 +118,9 @@ pub(super) async fn activate_holds_even_when_the_hal_fails_to_take_it_and_a_hal_
     engine.connected(later.clone(), BOX.to_vec()).await.unwrap();
 
     assert!(engine.setup().unwrap().status.activated);
-    assert_eq!(later.reachability().unwrap().groups, routed(&[], &[], &["02:00:00:00:00:01"]));
+    assert_eq!(
+        later.reachability().unwrap().groups,
+        routed(&["02:00:00:00:00:01"], &[], &[]),
+        "in Home, where it was found"
+    );
 }

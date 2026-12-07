@@ -71,10 +71,10 @@ pub(super) async fn pauses_survive_a_restart_of_the_core_and_a_hal_that_connects
         let mock = MockHal::new();
         engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
         engine.save_password(PASSWORD, None, None).await.unwrap();
+        engine.activate(root_on_the_web()).await.unwrap();
         engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
         engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();
         let tablet = engine.devices().unwrap()[0].id.clone();
-        engine.activate(root_on_the_web()).await.unwrap();
         engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();
         engine.update_device(&tablet, &pause_device(true), root_on_the_web(), None).await.unwrap();
         engine.update_group(&GroupId::untrusted(), &pause_group(true), root_on_the_web(), None).await.unwrap();
