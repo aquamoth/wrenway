@@ -276,7 +276,7 @@ pub(super) async fn someone_turning_up_or_asking_for_an_address_behind_a_switch_
     assert_eq!(reads.load(Ordering::Relaxed), before + 1, "one reading for the burst");
 
     // Moved to another of its ports, it asks again: another reading.
-    engine.observed(lease(TV, "tv")).await.unwrap();
+    engine.observed(granted(TV, true)).await.unwrap();
     tokio::time::sleep(SETTLE * 3).await;
     assert_eq!(reads.load(Ordering::Relaxed), before + 2);
 
@@ -293,6 +293,64 @@ pub(super) async fn someone_turning_up_or_asking_for_an_address_behind_a_switch_
     assert_eq!(reads.load(Ordering::Relaxed), before + 3, "at once");
     tokio::time::sleep(SETTLE * 3).await;
     assert_eq!(reads.load(Ordering::Relaxed), before + 3, "and that was the burst's");
+}
+
+/// The lease of `192.0.2.10` the DHCP server granted `mac` just now: as the device asked again for
+/// it, or renewed it.
+fn granted(mac: &str, asked_again: bool) -> Observation {
+    let mut observation = lease(mac, "tv");
+    let lease = observation.lease.as_mut().unwrap();
+    lease.granted = Some(wrenway_hal::Time("2030-01-07T12:00:00Z".parse().unwrap()));
+    lease.asked_again = asked_again;
+    observation
+}
+
+/// An engine that reads the hall switch, heard on the box's port 4, with the TV behind it, leased
+/// and read once already: the engine, and the readings of the switch so far.
+async fn tv_behind_the_hall_switch() -> (Arc<Engine>, Arc<std::sync::atomic::AtomicUsize>) {
+    use crate::engine::readings::SETTLE;
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let engine = Engine::with_snmp(
+        SqliteStore::open_in_memory().unwrap(),
+        SnmpReader { reader: Arc::new(HallSwitch(reads.clone())) },
+    );
+    let mock = MockHal::new();
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    super::heard::hear(&engine, 21).await;
+    tokio::spawn(engine.clone().keep_reading(std::time::Duration::from_secs(3600)));
+    engine.observed(heard(&[("02:00:00:00:00:15", 4)])).await.unwrap();
+    engine.observed(granted("02:00:00:00:00:31", true)).await.unwrap();
+    engine.observed(heard(&[("02:00:00:00:00:15", 4), ("02:00:00:00:00:31", 4)])).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+    (engine, reads)
+}
+
+#[tokio::test(start_paused = true)]
+pub(super) async fn a_device_behind_a_switch_that_asks_again_for_the_address_it_had_has_the_switch_read() {
+    use crate::engine::readings::SETTLE;
+    use std::sync::atomic::Ordering;
+    let (engine, reads) = tv_behind_the_hall_switch().await;
+    let before = reads.load(Ordering::Relaxed);
+
+    // Plugged into another port of the switch, the TV asks again, and gets the address it had.
+    engine.observed(granted("02:00:00:00:00:31", true)).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+
+    assert_eq!(reads.load(Ordering::Relaxed), before + 1, "the switch is read again");
+}
+
+#[tokio::test(start_paused = true)]
+pub(super) async fn a_device_behind_a_switch_that_renews_its_lease_has_nothing_read() {
+    use crate::engine::readings::SETTLE;
+    use std::sync::atomic::Ordering;
+    let (engine, reads) = tv_behind_the_hall_switch().await;
+    let before = reads.load(Ordering::Relaxed);
+
+    // The TV renews its lease, as it does every minute or two.
+    engine.observed(granted("02:00:00:00:00:31", false)).await.unwrap();
+    tokio::time::sleep(SETTLE * 3).await;
+
+    assert_eq!(reads.load(Ordering::Relaxed), before, "no reading for a renewal");
 }
 
 #[tokio::test]

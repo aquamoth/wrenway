@@ -52,6 +52,7 @@ impl TestWeb {
             ip_address: ip_address.into(),
             hostname: Some("tablet".into()),
             granted: None,
+            asked_again: false,
         };
         store.record_lease(&lease, "2030-01-01T00:00:00Z".parse().unwrap()).unwrap();
         let store_dir = tempfile::tempdir().unwrap();

@@ -232,7 +232,8 @@ impl World {
     /// too, after the lease.
     /// It is plugged into `box_port` when that is given, or behind a switch or an access point the
     /// simulator runs (`on`, [`World::plug_check`]), which moves it there; otherwise it stays where it
-    /// was heard, or is heard on [`HEARD_ON`] when new.
+    /// was heard, or is heard on [`HEARD_ON`] when new. Plugged in, it asked again for an address
+    /// (`asked_again`, #182); otherwise it renewed its lease.
     #[cfg(test)]
     pub fn lease(
         &self,
@@ -274,12 +275,16 @@ impl World {
             ip_address: address.to_string(),
             hostname,
             granted: None,
+            asked_again: false,
         };
         match known {
             Some(n) => inner.leases[n] = lease.clone(),
             None => inner.leases.push(lease.clone()),
         }
-        let granted = Lease { granted: Some(Time(inner.now())), ..lease.clone() };
+        // Plugged in somewhere, even where it was, its link came up and it asked again (#182);
+        // otherwise it renewed.
+        let asked_again = box_port.is_some() || on.is_some();
+        let granted = Lease { granted: Some(Time(inner.now())), asked_again, ..lease.clone() };
         let _ = self.live.send(Observation::lease(granted));
         self.plug(&mut inner, &hardware_address, box_port, on);
         // Heard where it answers SNMP, when it does, and otherwise at its lease.

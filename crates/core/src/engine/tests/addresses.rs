@@ -14,6 +14,7 @@ pub(super) fn tablet_at(address: &str) -> Observation {
         ip_address: address.into(),
         hostname: Some("tablet".into()),
         granted: None,
+        asked_again: false,
     })
 }
 

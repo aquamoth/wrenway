@@ -6,10 +6,10 @@
 //! socket of one protocol, such as a DHCP client's `ETH_P_IP` one. A socket on `ETH_P_ALL` sees it
 //! before the bridge does, and before the `netdev` chains. A filter in the kernel lets only what the
 //! socket's user wants through, so the HAL never wakes for the rest of the box's traffic: for the
-//! probe, DHCP replies and the renewals the HAL may refuse ([`DHCP_REPLIES_AND_RENEWALS`]); for
-//! hearing, frames from someone not heard yet; for the dropped VLANs, tagged frames on a served port
-//! that doesn't carry their VLAN ([`crate::dropped_vlans`]). The socket sends whole frames, out of one
-//! interface.
+//! probe, DHCP replies, the renewals the HAL may refuse and a device's requests for an address
+//! ([`DHCP_REPLIES_AND_REQUESTS`]); for hearing, frames from someone not heard yet; for the dropped
+//! VLANs, tagged frames on a served port that doesn't carry their VLAN ([`crate::dropped_vlans`]).
+//! The socket sends whole frames, out of one interface.
 
 use std::{
     io,
@@ -38,10 +38,11 @@ pub struct PacketSocket(AsyncFd<OwnedFd>);
 
 /// The probe's filter ([`crate::probe`]): IPv4 UDP, no fragment but the first, to port 68 (DHCP
 /// replies, the offers that answer the probe among them, as `tcpdump -dd 'ip and udp dst port 68'`
-/// compiles it), or to port 67, untagged and not to the broadcast address (a device renewing its
-/// lease with one server, which the HAL may refuse, [`crate::renewal`]). Who sent it, and whether
-/// the box did, is the probe's to tell.
-pub const DHCP_REPLIES_AND_RENEWALS: [Instruction; 16] = [
+/// compiles it), or to port 67: to the broadcast address, tagged or not (a device asking for an
+/// address, maybe again, or rebinding, [`crate::renewal::asking`], #182), or untagged to any other
+/// (a device renewing its lease with one server, which the HAL may refuse, [`crate::renewal`]). Who
+/// sent it, and whether the box did, is the probe's to tell.
+pub const DHCP_REPLIES_AND_REQUESTS: [Instruction; 16] = [
     (LD_H_ABS, 0, 0, 12),
     (JEQ, 0, 13, 0x0800),
     (LD_B_ABS, 0, 0, 23),
@@ -53,7 +54,7 @@ pub const DHCP_REPLIES_AND_RENEWALS: [Instruction; 16] = [
     (JEQ, 5, 0, 68),
     (JEQ, 0, 5, 67),
     (LD_W_ABS, 0, 0, 30),
-    (JEQ, 3, 0, 0xffff_ffff),
+    (JEQ, 2, 0, 0xffff_ffff),
     (LD_W_ABS, 0, 0, VLAN_TAG_PRESENT),
     (JEQ, 0, 1, 0),
     (RET, 0, 0, 0x0004_0000),
@@ -227,15 +228,16 @@ mod tests {
     }
 
     #[test]
-    fn the_probes_filter_lets_through_dhcp_replies_and_untagged_unicast_requests() {
-        let through = |packet: Packet| run(&DHCP_REPLIES_AND_RENEWALS, &packet) > 0;
+    fn the_probes_filter_lets_through_dhcp_replies_untagged_unicast_requests_and_any_request_to_everyone() {
+        let through = |packet: Packet| run(&DHCP_REPLIES_AND_REQUESTS, &packet) > 0;
         let server = [192, 0, 2, 1];
 
         assert!(through(udp([255; 4], 68, None)), "a reply to everyone");
         assert!(through(udp([192, 0, 2, 150], 68, Some(10))), "a reply on a VLAN");
         assert!(through(udp(server, 67, None)), "a renewal");
         assert!(!through(udp(server, 67, Some(10))), "a renewal on a VLAN");
-        assert!(!through(udp([255; 4], 67, None)), "a request to everyone");
+        assert!(through(udp([255; 4], 67, None)), "a request to everyone");
+        assert!(through(udp([255; 4], 67, Some(10))), "a request to everyone on a VLAN");
         assert!(!through(udp(server, 53, None)), "DNS");
         let mut fragment = udp(server, 67, None);
         fragment.bytes[14 + 7] = 0x01;

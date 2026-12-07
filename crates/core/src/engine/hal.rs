@@ -181,9 +181,10 @@ impl Engine {
                 self.device_connected(&address, now)?;
             }
             changed.extend(before.changes(self.shown()?));
-            // It may have just been plugged into another port of a switch (#182); a renewal of the address
-            // it holds, every minute or two, says nothing of that.
-            if !(same && granted.is_some()) {
+            // It may have just been plugged into another port of a switch (#182): it then asks again,
+            // and gets the address it had. A renewal of the address it holds, every minute or two,
+            // says nothing of that.
+            if !(same && granted.is_some()) || lease.asked_again {
                 self.read_if_behind_a_switch(&address);
             }
         }
