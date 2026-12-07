@@ -70,9 +70,7 @@ pub struct Factory {
 impl FactorySigns {
     /// Whether these are a switch at `factory`'s settings, and if not, why not, in words.
     pub fn fresh(&self, factory: &Factory) -> Result<(), String> {
-        let not = |why: &str| {
-            Err(format!("It isn't at its factory settings ({why}): adopting it needs a factory reset first."))
-        };
+        let not = |why: &str| Err(format!("It isn't at its factory settings: {why}."));
         if self.communities.iter().any(|c| c != wrenway_snmp::PUBLIC) {
             return not("it has another SNMP community");
         }
@@ -233,6 +231,9 @@ pub struct Adoptions {
     pub ended: BTreeMap<InfrastructureId, (JobId, Option<String>)>,
     /// The switches that answered the router's own community when last read: set up already.
     pub own: BTreeSet<InfrastructureId>,
+    /// The switches that answered no community when last read: neither `public`, as at the factory,
+    /// nor the router's own.
+    pub silent: BTreeSet<InfrastructureId>,
 }
 
 /// Each trusted switch reached by cable whose model the appliance can adopt, with its adoption as
@@ -265,6 +266,7 @@ fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> O
         why,
         firmware: survey.and_then(|s| s.firmware.clone()),
         job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
+        factory_reset: (state == AdoptionState::NeedsFactoryReset).then(|| profile.factory_reset.to_string()),
         admin_password: (state == AdoptionState::Adopted).then(|| adopted.map(|a| a.admin_password.clone())).flatten(),
     };
     if running.is_some() {
@@ -276,8 +278,16 @@ fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> O
             (None, Some(_)) => Some(shown(AdoptionState::Adopted, None)),
             (None, None) if adoptions.own.contains(&item.id) => Some(shown(
                 AdoptionState::NeedsFactoryReset,
-                Some("It is set up already: adopting it needs a factory reset first.".into()),
+                Some("It is set up already: it answers the router's SNMP community.".into()),
             )),
+            (None, None)
+                if adoptions.silent.contains(&item.id) && item.status.online && item.status.ip_address.is_some() =>
+            {
+                Some(shown(
+                    AdoptionState::NeedsFactoryReset,
+                    Some("It doesn't answer the SNMP community public, as it does at its factory settings.".into()),
+                ))
+            }
             (None, None) => None,
         };
     };

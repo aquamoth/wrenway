@@ -36,6 +36,9 @@ pub struct Adoption {
     /// first space: `V2.90(AAZI.3)` for `V2.90(AAZI.3) | 10/05/2026`. Any other isn't offered, since
     /// what the driver relies on (its web UI's pages above all) may differ there.
     pub tested_firmware: &'static [&'static str],
+    /// How the owner brings it back to its factory settings, for people: shown when it isn't at them,
+    /// since adoption needs them.
+    pub factory_reset: &'static str,
 }
 
 /// The adoption drivers there are ([`crate::adoption::Drivers`]).
@@ -53,7 +56,15 @@ pub const PROFILES: &[Profile] = &[
     Profile {
         model: "GS1900",
         mac_authentication: false,
-        adoption: Some(Adoption { driver: Driver::Gs1900, tested_firmware: &["V2.90(AAZI.3)"] }),
+        adoption: Some(Adoption {
+            driver: Driver::Gs1900,
+            tested_firmware: &["V2.90(AAZI.3)"],
+            // Its User's Guide, §3.4: RESTORE on hardware revision B1 (the bench's), RESET on A1; held
+            // 3 to 6 seconds it brings back the last saved settings instead. Back at its factory
+            // settings about two minutes later, as on the bench.
+            factory_reset: "Hold its RESTORE button (RESET on older units) for about 10 seconds, until the SYS \
+                light blinks, then let go. It starts again at its factory settings, which takes about two minutes.",
+        }),
     },
 ];
 

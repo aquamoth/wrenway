@@ -10,7 +10,9 @@
 //   way into its own settings page from now on. The check that follows turns Check settings into
 //   "Settings OK ✓" (TrustBar).
 // - **Failed**: what failed and what to do, in the router's words. Nothing was saved on the switch.
-// - **Needs a factory reset** or **untested firmware**: why not, in a short line.
+// - **Needs a factory reset**: why it isn't at its factory settings, why adoption needs them, and how
+//   to reset this model, in its own steps (`factory_reset`), then a check again to have Adopt offered.
+// - **Untested firmware**: why not, in a short line.
 import type { Infrastructure, Job, Schemas } from '../api/client'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
@@ -93,8 +95,22 @@ export function Adoption({ item }: { item: Infrastructure }) {
           <p className="mt-2 text-slate-600">{adoption.why}</p>
         </div>
       )
+    case 'needs_factory_reset':
+      return (
+        <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
+          <h3 className="font-bold">Adopting needs a factory reset</h3>
+          <p className="mt-1 text-slate-600">{adoption.why}</p>
+          <p className="mt-2 text-sm text-slate-600">The router adopts a switch only at its factory settings, so it never overwrites settings someone made. A factory reset erases all of them.</p>
+          {adoption.factory_reset && (
+            <>
+              <p className="mt-3 text-sm font-bold">To adopt it</p>
+              <p className="mt-1 text-sm text-slate-600">{adoption.factory_reset} Then check its settings again, and Adopt shows here.</p>
+            </>
+          )}
+        </div>
+      )
     default:
-      // Needs a factory reset, or its firmware isn't tested: why not, in a short line.
+      // Its firmware isn't tested: why not, in a short line.
       return <p className="mt-4 rounded-2xl bg-white p-4 text-sm text-slate-600 shadow-sm">{adoption.why}</p>
   }
 }

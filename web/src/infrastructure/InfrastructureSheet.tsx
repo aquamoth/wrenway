@@ -113,7 +113,7 @@ export function InfrastructureSheet({ id, open, onClose, onSettings, port, follo
           ) : (
             <>
               <p className="text-slate-600">
-                {adoption === 'offered' ? 'Or set it up by hand, from its own settings page.' : `The router can't change this ${what}'s settings: set it up by hand, from its own settings page.`}
+                {adoption === 'offered' || adoption === 'needs_factory_reset' ? 'Or set it up by hand, from its own settings page.' : `The router can't change this ${what}'s settings: set it up by hand, from its own settings page.`}
                 {!trusted && ' Trust it first: its hand-setup steps follow.'}
               </p>
               {trusted && !confirmed && <HandSetupSteps item={item} className="mt-3" />}

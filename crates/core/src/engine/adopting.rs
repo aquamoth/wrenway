@@ -332,13 +332,17 @@ impl Engine {
             (Some(crate::snmp::Community::Public), Some(survey)) => {
                 adoptions.surveys.insert(id.clone(), survey);
                 adoptions.own.remove(id);
+                adoptions.silent.remove(id);
             }
             (Some(crate::snmp::Community::Own), _) => {
                 adoptions.surveys.remove(id);
                 adoptions.own.insert(id.clone());
+                adoptions.silent.remove(id);
             }
             (None, _) => {
                 adoptions.surveys.remove(id);
+                adoptions.own.remove(id);
+                adoptions.silent.insert(id.clone());
             }
             _ => {}
         }

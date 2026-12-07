@@ -2,7 +2,7 @@
 // factory (`wrenway-sim gs1900`, its SNMP agent and its web UI) is offered Adopt on its sheet, beside
 // its hand-setup steps; adopting it runs each step, shown as it goes, ends "Adopted ✓" with the admin
 // password the router gave it, and the check that follows says "Settings OK ✓". One set up already
-// isn't offered: a short line says it needs a factory reset.
+// isn't offered: the sheet says why, why adoption needs its factory settings, and how to reset it.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -53,7 +53,7 @@ test('a factory GS1900 is adopted from its sheet: each step shows as it goes, th
   await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
 })
 
-test('a GS1900 set up already is not offered: a short line says it needs a factory reset', async ({ testbed }) => {
+test('a GS1900 set up already is not offered: the sheet says why, why adoption needs its factory settings, and how to reset it', async ({ testbed }) => {
   await testbed.start()
   const page = await sheetOf(testbed)
   const sheet = page.getByRole('dialog')
@@ -64,7 +64,18 @@ test('a GS1900 set up already is not offered: a short line says it needs a facto
   // A check reads it again, and finds it set up.
   await button(page, 'Check settings').click()
 
-  await expect(sheet).toContainText('adopting it needs a factory reset first.')
+  await expect(sheet.getByRole('heading', { name: 'Adopting needs a factory reset' })).toBeVisible()
+  await expect(sheet).toContainText("It isn't at its factory settings: it has another SNMP community.")
+  await expect(sheet).toContainText('The router adopts a switch only at its factory settings')
+  await expect(sheet).toContainText('Hold its RESTORE button (RESET on older units) for about 10 seconds, until the SYS light blinks')
+  await expect(sheet).toContainText('Then check its settings again, and Adopt shows here.')
   await expect(button(page, 'Adopt')).toHaveCount(0)
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
+
+  // Reset as the sheet says (the simulator's power cycle brings back its factory settings), and a
+  // check offers Adopt again.
+  await testbed.sim('power-cycle', GS1900)
+  await page.getByRole('button', { name: /^Check (settings|again)/ }).click()
+  await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
+  await expect(sheet.getByRole('heading', { name: 'Adopting needs a factory reset' })).toHaveCount(0)
 })

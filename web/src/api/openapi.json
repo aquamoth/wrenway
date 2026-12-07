@@ -2547,6 +2547,14 @@
             ],
             "description": "The admin password the appliance gave it, kept in the appliance's settings, so the owner can\nstill sign in to its own settings page (as `admin`); null until it is adopted."
           },
+          "factory_reset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How to bring it back to its factory settings, in its model's own steps, for people: only while\nit needs a factory reset (`needs_factory_reset`), since adoption needs those settings.",
+            "example": "Hold its RESTORE button for about 10 seconds, until the SYS light blinks, then let go."
+          },
           "firmware": {
             "type": [
               "string",
@@ -2571,7 +2579,7 @@
               "null"
             ],
             "description": "Why it isn't offered, or why the last adoption failed and what to do, for people; null while\nit is offered, under way or adopted.",
-            "example": "It isn't at its factory settings: adopting it needs a factory reset first."
+            "example": "It isn't at its factory settings: it has another SNMP community."
           }
         }
       },
