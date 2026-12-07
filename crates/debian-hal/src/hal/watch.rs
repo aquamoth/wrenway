@@ -156,9 +156,10 @@ impl DebianHal {
                             }
                             // A device that asks again for an address, maybe plugged in elsewhere,
                             // has the lease dnsmasq grants it next told as such (#182).
-                            if let Some((client, renewal::Asking::Again)) = renewal::asking(&frame) {
+                            let asking = renewal::asking(&frame).filter(|r| r.asking == renewal::Asking::Again);
+                            if let Some(request) = asking {
                                 let now = wrenway_hal::Time(jiff::Timestamp::now());
-                                self.observations.asked_again(&client.to_string(), now);
+                                self.observations.asked_again(&request.client.to_string(), request.xid, now);
                             }
                         }
                         Ok(_) => {}

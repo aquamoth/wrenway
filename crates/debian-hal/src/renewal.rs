@@ -135,12 +135,24 @@ pub enum Asking {
     Rebinds,
 }
 
-/// The device a DHCP client's request in an Ethernet `frame` is from (`chaddr`), and what it asks
-/// ([`Asking`]): a DHCPDISCOVER or a DHCPREQUEST to the server port, not relayed. `None` for any
-/// other frame (a reply, a DHCPRELEASE, DHCPINFORM or DHCPDECLINE), or one it can't read. Whether
-/// the request was unicast or broadcast tells a renewal from a rebinding; the IPv4 destination
-/// says, as the Ethernet one may be the box's.
-pub fn asking(frame: &[u8]) -> Option<(HardwareAddress, Asking)> {
+/// A DHCP client's request ([`asking`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    /// The device, as the request names it (`chaddr`).
+    pub client: HardwareAddress,
+    /// What it asks.
+    pub asking: Asking,
+    /// Its transaction (`xid`): a client's DHCPDISCOVER and the DHCPREQUEST that takes the offer
+    /// share one, and the socket hears one request on each interface it crosses (the port, the
+    /// bridge), so the same request heard again has the same.
+    pub xid: u32,
+}
+
+/// The DHCP client's request in an Ethernet `frame`: a DHCPDISCOVER or a DHCPREQUEST to the server
+/// port, not relayed. `None` for any other frame (a reply, a DHCPRELEASE, DHCPINFORM or
+/// DHCPDECLINE), or one it can't read. Whether the request was unicast or broadcast tells a renewal
+/// from a rebinding; the IPv4 destination says, as the Ethernet one may be the box's.
+pub fn asking(frame: &[u8]) -> Option<Request> {
     let (ethernet, packet) = frame.split_at_checked(ETHERNET)?;
     if ethernet[12..14] != IPV4 {
         return None;
@@ -168,7 +180,8 @@ pub fn asking(frame: &[u8]) -> Option<(HardwareAddress, Asking)> {
         (MessageType::Request, true, true) => Asking::Rebinds,
         _ => return None,
     };
-    Some((HardwareAddress(message.chaddr().get(..6)?.try_into().ok()?), asking))
+    let client = HardwareAddress(message.chaddr().get(..6)?.try_into().ok()?);
+    Some(Request { client, asking, xid: message.xid() })
 }
 
 /// The DHCPNAK that refuses `renewal`, as a whole Ethernet frame from `from` (the box's hardware
@@ -247,6 +260,11 @@ pub(crate) mod tests {
     use dhcproto::v4::Flags;
 
     use super::*;
+
+    /// Who asked, and what, in `frame`.
+    fn kind(frame: &[u8]) -> Option<(HardwareAddress, Asking)> {
+        asking(frame).map(|r| (r.client, r.asking))
+    }
 
     fn hw(text: &str) -> HardwareAddress {
         text.parse().unwrap()
@@ -351,13 +369,35 @@ pub(crate) mod tests {
             ("192.168.37.120", "255.255.255.255", EVERYONE),
         );
 
-        assert_eq!(asking(&discover), Some((laptop, Asking::Again)), "a DHCPDISCOVER");
-        assert_eq!(asking(&selecting), Some((laptop, Asking::Again)), "taking an offer");
-        assert_eq!(asking(&init_reboot), Some((laptop, Asking::Again)), "from INIT-REBOOT");
-        assert_eq!(asking(&renewing), Some((laptop, Asking::Renews)), "renewing, unicast");
-        assert_eq!(asking(&rebinding), Some((laptop, Asking::Rebinds)), "rebinding, broadcast");
-        assert_eq!(asking(&crate::probe::discover(laptop, 7)), Some((laptop, Asking::Again)), "the probe's own");
-        assert_eq!(asking(&request(LAPTOP, "192.0.2.150", "192.0.2.1", OLD_ROUTER)), Some((laptop, Asking::Renews)));
+        assert_eq!(kind(&discover), Some((laptop, Asking::Again)), "a DHCPDISCOVER");
+        assert_eq!(kind(&selecting), Some((laptop, Asking::Again)), "taking an offer");
+        assert_eq!(kind(&init_reboot), Some((laptop, Asking::Again)), "from INIT-REBOOT");
+        assert_eq!(kind(&renewing), Some((laptop, Asking::Renews)), "renewing, unicast");
+        assert_eq!(kind(&rebinding), Some((laptop, Asking::Rebinds)), "rebinding, broadcast");
+        assert_eq!(kind(&crate::probe::discover(laptop, 7)), Some((laptop, Asking::Again)), "the probe's own");
+        assert_eq!(kind(&request(LAPTOP, "192.0.2.150", "192.0.2.1", OLD_ROUTER)), Some((laptop, Asking::Renews)));
+    }
+
+    /// A frame as `tcpdump -xx` printed it, in `testdata/`.
+    fn recorded(name: &str) -> Vec<u8> {
+        let hex = std::fs::read_to_string(format!("{}/testdata/{name}.hex", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let digits: String = hex
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(|line| line.split_whitespace().filter(|word| !word.ends_with(':')))
+            .collect();
+        (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn busybox_udhcpc_asks_again_as_it_starts_and_renews_by_unicast() {
+        let tablet = hw("02:00:00:00:00:01");
+
+        assert_eq!(kind(&recorded("dhcp-discover")), Some((tablet, Asking::Again)));
+        assert_eq!(kind(&recorded("dhcp-request-selecting")), Some((tablet, Asking::Again)));
+        assert_eq!(kind(&recorded("dhcp-request-renewing")), Some((tablet, Asking::Renews)));
+        let xid = |name| asking(&recorded(name)).unwrap().xid;
+        assert_eq!(xid("dhcp-discover"), xid("dhcp-request-selecting"), "one transaction");
     }
 
     #[test]
@@ -371,11 +411,11 @@ pub(crate) mod tests {
         // giaddr, at 24 into the DHCP message.
         relayed[14 + 20 + 8 + 24..14 + 20 + 8 + 28].copy_from_slice(&[192, 0, 2, 9]);
 
-        assert_eq!(asking(&release), None, "a DHCPRELEASE");
-        assert_eq!(asking(&inform), None, "a DHCPINFORM");
-        assert_eq!(asking(&reply), None, "to the client port");
-        assert_eq!(asking(&relayed), None, "through a relay");
-        assert_eq!(asking(&release[..60]), None, "cut short");
+        assert_eq!(kind(&release), None, "a DHCPRELEASE");
+        assert_eq!(kind(&inform), None, "a DHCPINFORM");
+        assert_eq!(kind(&reply), None, "to the client port");
+        assert_eq!(kind(&relayed), None, "through a relay");
+        assert_eq!(kind(&release[..60]), None, "cut short");
     }
 
     #[test]
