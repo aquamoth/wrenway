@@ -94,6 +94,11 @@ test('a switch found by cable is trusted at once: its steps and Check settings s
   // Beside its name, the map's disc in its colour; no Trust, and nothing waits for one.
   await expect(sheet.getByRole('img', { name: 'Switch', exact: true })).toHaveCSS('filter', 'none')
   await expect(button(page, 'Trust')).toHaveCount(0)
+  // A model the router can't adopt: Adoption is greyed, and it opens on Set up by hand, with what to
+  // change on its settings page.
+  await expect(sheet.getByRole('tab', { name: 'Adoption' })).toBeDisabled()
+  await expect(sheet.getByRole('tab', { name: 'Set up by hand' })).toHaveAttribute('aria-selected', 'true')
+  await expect(sheet).toContainText('On its settings page, make these changes:')
   await expect(sheet).not.toContainText('Trust it first')
   // Its address, with the copy icon after it, which copies the bare address.
   const details = sheet.getByRole('region', { name: 'Details' })

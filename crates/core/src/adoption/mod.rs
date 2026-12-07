@@ -266,7 +266,6 @@ fn adoption_of(item: &Infrastructure, state: &State, adoptions: &Adoptions) -> O
         why,
         firmware: survey.and_then(|s| s.firmware.clone()),
         job: running.clone().or_else(|| ended.map(|(job, _)| job.clone())),
-        factory_reset: (state == AdoptionState::NeedsFactoryReset).then(|| profile.factory_reset.to_string()),
         admin_password: (state == AdoptionState::Adopted).then(|| adopted.map(|a| a.admin_password.clone())).flatten(),
     };
     if running.is_some() {

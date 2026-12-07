@@ -1,18 +1,17 @@
-// Adoption on a switch's sheet (#205): the router sets a factory-fresh switch up itself, rather than
-// the owner by hand. Only for a trusted switch reached by cable, of a model the router adopts (a
-// GS1900), at its factory settings and on a firmware adoption was tested with: `status.adoption`
-// says which, and why not. The hand-setup steps stay beside it, so the owner may still choose them.
+// Adoption on a switch's sheet (#205), the content of its Adoption tab (SetupTabs): the router sets a
+// factory-fresh switch up itself, rather than the owner by hand. Only for a trusted switch reached by
+// cable, of a model the router adopts (a GS1900): `status.adoption` says where it stands. Each state is
+// one thing, never an explanation:
 //
-// - **Offered**: a line saying what adopting does, and Adopt.
+// - **Offered**: Adopt.
 // - **Adopting**: each step, done ✓, under way with a spinner, or still to come, as its job goes
 //   (`useLive('jobs')`).
 // - **Adopted**: "Adopted ✓", and the admin password the router gave it, with the copy icon: the
 //   way into its own settings page from now on. The check that follows turns Check settings into
 //   "Settings OK ✓" (TrustBar).
 // - **Failed**: what failed and what to do, in the router's words. Nothing was saved on the switch.
-// - **Needs a factory reset**: why it isn't at its factory settings, why adoption needs them, and how
-//   to reset this model, in its own steps (`factory_reset`), then a check again to have Adopt offered.
-// - **Untested firmware**: why not, in a short line.
+// - **Needs a factory reset**: one warning line, "Factory reset the switch to enable adoption."
+// - **Untested firmware**: the router's one line.
 import type { Infrastructure, Job, Schemas } from '../api/client'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
@@ -36,7 +35,7 @@ export const STEPS: [Step, string][] = [
   ['save', 'Save its settings'],
 ]
 
-/** The adoption part of a switch's sheet, or nothing for one the router can't adopt. */
+/** The Adoption tab's content, or nothing for a switch the router can't adopt. */
 export function Adoption({ item }: { item: Infrastructure }) {
   const adoption = item.status.adoption
   const jobs = useLive('jobs')
@@ -48,33 +47,30 @@ export function Adoption({ item }: { item: Infrastructure }) {
   switch (adoption.state) {
     case 'offered':
       return (
-        <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
-          <p className="text-slate-600">The router can set up this switch itself: its VLANs, ports, admin password, SNMP and management. It takes about a minute.</p>
-          <button
-            type="button"
-            {...blocked(hint)}
-            aria-busy={pending === 'adopt' || undefined}
-            onClick={(e) => {
-              e.currentTarget.blur()
-              if (!hint) send('adopt', adopt)
-            }}
-            className={cx('mt-3 min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
-          >
-            Adopt
-            {pending === 'adopt' && <Spinner className="ml-2" />}
-          </button>
-        </div>
+        <button
+          type="button"
+          {...blocked(hint)}
+          aria-busy={pending === 'adopt' || undefined}
+          onClick={(e) => {
+            e.currentTarget.blur()
+            if (!hint) send('adopt', adopt)
+          }}
+          className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', hint ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
+        >
+          Adopt
+          {pending === 'adopt' && <Spinner className="ml-2" />}
+        </button>
       )
     case 'adopting':
       return (
-        <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
+        <>
           <h3 className="font-bold">Adopting</h3>
           <Progress job={job} />
-        </div>
+        </>
       )
     case 'adopted':
       return (
-        <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
+        <>
           <p className="font-bold text-emerald-700">Adopted ✓</p>
           {adoption.admin_password && (
             <div className="mt-2 text-sm text-slate-600">
@@ -85,33 +81,20 @@ export function Adoption({ item }: { item: Infrastructure }) {
               </span>
             </div>
           )}
-        </div>
+        </>
       )
     case 'failed':
       return (
-        <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-orange-400 ring-inset">
+        <>
           <p className="font-bold text-orange-700">Adoption failed</p>
           {job && <Progress job={job} />}
           <p className="mt-2 text-slate-600">{adoption.why}</p>
-        </div>
+        </>
       )
     case 'needs_factory_reset':
-      return (
-        <div className="mt-4 rounded-2xl bg-white p-4 shadow-sm">
-          <h3 className="font-bold">Adopting needs a factory reset</h3>
-          <p className="mt-1 text-slate-600">{adoption.why}</p>
-          <p className="mt-2 text-sm text-slate-600">The router adopts a switch only at its factory settings, so it never overwrites settings someone made. A factory reset erases all of them.</p>
-          {adoption.factory_reset && (
-            <>
-              <p className="mt-3 text-sm font-bold">To adopt it</p>
-              <p className="mt-1 text-sm text-slate-600">{adoption.factory_reset} Then check its settings again, and Adopt shows here.</p>
-            </>
-          )}
-        </div>
-      )
+      return <p className="font-medium text-orange-700">⚠ Factory reset the switch to enable adoption.</p>
     default:
-      // Its firmware isn't tested: why not, in a short line.
-      return <p className="mt-4 rounded-2xl bg-white p-4 text-sm text-slate-600 shadow-sm">{adoption.why}</p>
+      return <p className="text-slate-600">{adoption.why}</p>
   }
 }
 

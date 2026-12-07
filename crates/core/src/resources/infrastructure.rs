@@ -297,10 +297,6 @@ pub struct Adoption {
     /// it is offered, under way or adopted.
     #[schema(example = "It isn't at its factory settings: it has another SNMP community.")]
     pub why: Option<String>,
-    /// How to bring it back to its factory settings, in its model's own steps, for people: only while
-    /// it needs a factory reset (`needs_factory_reset`), since adoption needs those settings.
-    #[schema(example = "Hold its RESTORE button for about 10 seconds, until the SYS light blinks, then let go.")]
-    pub factory_reset: Option<String>,
     /// Its firmware, as it tells it over SNMP, where it does.
     #[schema(example = "V2.90(AAZI.3)")]
     pub firmware: Option<String>,

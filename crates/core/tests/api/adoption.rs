@@ -75,7 +75,6 @@ async fn one_set_up_already_needs_a_factory_reset_and_adopting_it_is_refused() {
     let path = format!("/api/v1/infrastructure/{id}");
     let item = until(&core, &path, |i| i["status"]["adoption"]["state"] == "needs_factory_reset").await;
     assert!(item["status"]["adoption"]["why"].as_str().unwrap().contains("it has another SNMP community"), "{item}");
-    assert!(item["status"]["adoption"]["factory_reset"].as_str().unwrap().contains("RESTORE"), "{item}");
 
     let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_adoptable")), "{refused}");

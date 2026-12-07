@@ -2,7 +2,7 @@
 // factory (`wrenway-sim gs1900`, its SNMP agent and its web UI) is offered Adopt on its sheet, beside
 // its hand-setup steps; adopting it runs each step, shown as it goes, ends "Adopted ✓" with the admin
 // password the router gave it, and the check that follows says "Settings OK ✓". One set up already
-// isn't offered: the sheet says why, why adoption needs its factory settings, and how to reset it.
+// isn't offered: its Adoption tab warns to factory reset it, and a reset brings Adopt back.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -28,10 +28,13 @@ test('a factory GS1900 is adopted from its sheet: each step shows as it goes, th
   const page = await sheetOf(testbed)
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
   const sheet = page.getByRole('dialog')
-  // Offered, with its hand-setup steps still there to choose instead.
-  await expect(sheet).toContainText('The router can set up this switch itself')
-  await expect(sheet).toContainText('Or set it up by hand, from its own settings page.')
+  // Offered: the sheet opens on Adoption, with Adopt alone; Set up by hand is the other tab.
+  await expect(sheet.getByRole('tab', { name: 'Adoption' })).toHaveAttribute('aria-selected', 'true')
+  await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
+  await expect(button(page, 'Adopt')).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Adoption' }).click()
 
   await button(page, 'Adopt').click()
 
@@ -53,7 +56,7 @@ test('a factory GS1900 is adopted from its sheet: each step shows as it goes, th
   await expect(button(page, 'Settings OK ✓')).toBeVisible({ timeout: 30_000 })
 })
 
-test('a GS1900 set up already is not offered: the sheet says why, why adoption needs its factory settings, and how to reset it', async ({ testbed }) => {
+test('a GS1900 set up already is not offered: Adoption warns to factory reset it, and a reset brings Adopt back', async ({ testbed }) => {
   await testbed.start()
   const page = await sheetOf(testbed)
   const sheet = page.getByRole('dialog')
@@ -61,21 +64,17 @@ test('a GS1900 set up already is not offered: the sheet says why, why adoption n
   // Someone set it up by hand meanwhile: it answers another community besides public.
   await testbed.sim('community', GS1900, 'another-community', '--public')
 
-  // A check reads it again, and finds it set up.
+  // A check reads it again, and finds it set up: one warning line, and nothing else.
   await button(page, 'Check settings').click()
-
-  await expect(sheet.getByRole('heading', { name: 'Adopting needs a factory reset' })).toBeVisible()
-  await expect(sheet).toContainText("It isn't at its factory settings: it has another SNMP community.")
-  await expect(sheet).toContainText('The router adopts a switch only at its factory settings')
-  await expect(sheet).toContainText('Hold its RESTORE button (RESET on older units) for about 10 seconds, until the SYS light blinks')
-  await expect(sheet).toContainText('Then check its settings again, and Adopt shows here.')
+  const adoption = sheet.getByRole('tabpanel')
+  await expect(adoption).toHaveText('⚠ Factory reset the switch to enable adoption.')
   await expect(button(page, 'Adopt')).toHaveCount(0)
+  await sheet.getByRole('tab', { name: 'Set up by hand' }).click()
   await expect(sheet.getByRole('list', { name: 'Hand-setup steps' })).toBeVisible()
 
-  // Reset as the sheet says (the simulator's power cycle brings back its factory settings), and a
-  // check offers Adopt again.
+  // A reset (the simulator's power cycle brings back its factory settings), and a check offers Adopt again.
   await testbed.sim('power-cycle', GS1900)
   await page.getByRole('button', { name: /^Check (settings|again)/ }).click()
+  await sheet.getByRole('tab', { name: 'Adoption' }).click()
   await expect(button(page, 'Adopt')).toBeVisible({ timeout: 30_000 })
-  await expect(sheet.getByRole('heading', { name: 'Adopting needs a factory reset' })).toHaveCount(0)
 })

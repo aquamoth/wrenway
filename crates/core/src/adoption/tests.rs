@@ -124,8 +124,6 @@ fn one_not_fresh_needs_a_factory_reset_and_one_on_untested_firmware_says_so() {
         (adoption.state, adoption.why.as_deref()),
         (AdoptionState::NeedsFactoryReset, Some("It isn't at its factory settings."))
     );
-    let reset = adoption.factory_reset.expect("how to reset it, in its model's steps");
-    assert!(reset.contains("RESTORE") && reset.contains("SYS"), "{reset}");
     assert!(!not_fresh.status.adoptable);
 
     let untested = shown(switch("GS1900-10HP"), &state, &surveyed(Ok(()), Some("V2.80(AAZI.1) | 01/02/2024")));
@@ -136,12 +134,10 @@ fn one_not_fresh_needs_a_factory_reset_and_one_on_untested_firmware_says_so() {
         Some("Its firmware V2.80(AAZI.1) isn't tested for adoption: set it up by hand.")
     );
     assert!(!untested.status.adoptable);
-    assert_eq!(adoption.factory_reset, None, "a reset wouldn't help: its firmware is untested");
 
     let own = Adoptions { own: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
     let set_up = shown(switch("GS1900-10HP"), &state, &own).status.adoption.unwrap();
     assert_eq!(set_up.state, AdoptionState::NeedsFactoryReset);
-    assert!(set_up.factory_reset.is_some());
 
     // One that answered no community when last read, neither public nor the router's own.
     let silent = Adoptions { silent: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
@@ -153,7 +149,6 @@ fn one_not_fresh_needs_a_factory_reset_and_one_on_untested_firmware_says_so() {
             Some("It doesn't answer the SNMP community public, as it does at its factory settings.")
         )
     );
-    assert!(quiet.factory_reset.is_some());
     // Unless it is offline or has no address: then nothing was asked of it.
     let mut offline = switch("GS1900-10HP");
     offline.status.online = false;

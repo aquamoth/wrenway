@@ -1095,12 +1095,6 @@ export interface components {
              */
             admin_password?: string | null;
             /**
-             * @description How to bring it back to its factory settings, in its model's own steps, for people: only while
-             *     it needs a factory reset (`needs_factory_reset`), since adoption needs those settings.
-             * @example Hold its RESTORE button for about 10 seconds, until the SYS light blinks, then let go.
-             */
-            factory_reset?: string | null;
-            /**
              * @description Its firmware, as it tells it over SNMP, where it does.
              * @example V2.90(AAZI.3)
              */

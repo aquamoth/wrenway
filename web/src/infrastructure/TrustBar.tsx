@@ -111,7 +111,7 @@ function Trust({ item, blocker, hint, pending, send }: { item: Infrastructure; b
 }
 
 /** Open settings, for one reached by cable: its own settings page, at its address now, in a new tab; greyed while it has no address. */
-function OpenSettings({ item }: { item: Infrastructure }) {
+export function OpenSettings({ item }: { item: Infrastructure }) {
   const page = settingsPage(item)
   if (!page) {
     return (
