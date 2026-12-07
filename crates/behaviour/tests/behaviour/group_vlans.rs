@@ -4,7 +4,8 @@
 //! devices on the untagged LAN in the subnet they share, through the box; its DNS to the box lands
 //! on the box's address on its VLAN; and the black hole, the pause and the rate limits hold on its
 //! tagged traffic as on the LAN. A port without a reported switch carries no group VLAN: a tagged
-//! frame there reaches nothing, and the HAL reports it dropped (#192).
+//! frame there reaches nothing, and the HAL reports it dropped (#192). A restart of the HAL takes no
+//! VLAN off a trunk (#204).
 
 use std::time::Duration;
 
@@ -255,4 +256,28 @@ async fn a_group_vlan_taken_off_a_trunk_by_hand_is_put_back_and_reported() {
     assert!(drift.repaired, "{drift:?}");
     let laptops = address_of(&bed, &laptop).await;
     assert!(in_subnet_of(&laptops, HOME), "{laptops}: the trunk carries Home's VLAN again");
+}
+
+#[tokio::test]
+async fn a_device_on_a_groups_vlan_behind_a_trunk_reaches_the_box_throughout_a_restart_of_the_hal() {
+    let (bed, core) = the_box(&[2], &[LAPTOP]).await;
+    let switch = bed.plug_vlan_switch(2, &[HOME_VLAN]).await;
+    let laptop = bed.plug_dhcp_client_on_vlan(&switch, "laptop", LAPTOP, HOME_VLAN).await;
+    address_of(&bed, &laptop).await;
+    bed.keep_pinging(&laptop, HOME).await;
+
+    // The HAL starts again on its own, and waits for the core, which hands every area again.
+    bed.restart_hal().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    core.connect().await.unwrap();
+    core.apply_networks(trunked(&[2])).await.unwrap();
+    core.apply_reachability(reachability(&[LAPTOP], &[])).await.unwrap();
+    core.apply_dhcp(dhcp(&[LAPTOP], &[])).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let (sent, unanswered) = bed.pings_unanswered(&laptop).await;
+    assert!(sent >= 20, "{sent} pings");
+    assert_eq!(unanswered, 0, "the trunk carried Home's VLAN throughout: {unanswered} of {sent} pings unanswered");
+    let laptops = address_of(&bed, &laptop).await;
+    assert!(in_subnet_of(&laptops, HOME), "{laptops}");
 }

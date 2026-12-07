@@ -10,7 +10,7 @@ use std::{
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{INTERNET, Testbed, lan::Client};
+use super::{INTERNET, TESTBED, Testbed, lan::Client};
 use crate::dns;
 
 /// The fake internet's first iperf3 server's port ([`Testbed::throughput`]).
@@ -31,6 +31,29 @@ impl Testbed {
             ))
             .await;
         out.trim() == "answered"
+    }
+
+    /// `client` starts pinging `to`, one ping a tenth of a second after the last was answered or a
+    /// second went by without, until [`Testbed::pings_unanswered`].
+    pub async fn keep_pinging(&self, client: &Client, to: &str) {
+        let name = &client.name;
+        self.run(&format!(
+            "systemd-run --quiet --unit=wrenway-testbed-pinging-{name} nsenter --net=/run/netns/{name} sh -c \
+               'while :; do busybox ping -c 1 -W 1 {to} > /dev/null 2>&1 && echo answered || echo unanswered; \
+                sleep 0.1; done >> {TESTBED}/{name}.pings'\n"
+        ))
+        .await;
+    }
+
+    /// Stops `client`'s pinging ([`Testbed::keep_pinging`]), and says how many pings it sent and how
+    /// many of them went unanswered.
+    pub async fn pings_unanswered(&self, client: &Client) -> (usize, usize) {
+        let name = &client.name;
+        let out = self
+            .run(&format!("systemctl stop wrenway-testbed-pinging-{name}.service\ncat {TESTBED}/{name}.pings\n"))
+            .await;
+        let sent = out.lines().filter(|l| ["answered", "unanswered"].contains(l)).count();
+        (sent, out.lines().filter(|l| *l == "unanswered").count())
     }
 
     /// Whether anything on `from`'s link answers ARP for `to` (an IPv4 address) within a second:

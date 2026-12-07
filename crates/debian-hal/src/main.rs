@@ -5,7 +5,7 @@
 //! alive, runs the clock and the internet off area's timer, follows what each port sees upstream
 //! (asking on the served ports itself, with the probe) and the leases its DHCP server hands out,
 //! and reads back what it converged, putting back what drifted (the drift loop). It changes
-//! nothing on the box when it starts: it waits for the core.
+//! nothing on the box when it starts: it waits for the core, and logs what it leaves as it is.
 //!
 //! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, its
 //! timers) or a timer fails, 2 when its command line is wrong.
@@ -99,6 +99,7 @@ mod linux {
             hal.on_box(box_id, model)
         };
         tracing::info!("listening on {}; ports: {}", listener.endpoint(), describe(&hal.ports()));
+        hal.log_left_alone().await;
 
         let timer = Timerfd::new().map_err(|e| format!("can't make the clock's timer: {e}"))?;
         let internet_off_timer =
