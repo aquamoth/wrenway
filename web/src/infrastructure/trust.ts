@@ -1,10 +1,25 @@
-// Trust goes outward from the router, one hop at a time (#170, #175): a switch or an access point
-// behind one nobody trusted yet waits for it, and its Trust button says so ("Trust Office switch
-// first"). Its way up is the links the router worked out, each from the end nearer the router.
+// A switch or an access point reached by cable is trusted from the moment the router finds it (#203):
+// it has no Trust, and the bar at the foot of its sheet opens its own settings page instead
+// (`settingsPage`). One reached over Wi-Fi, an extender or one behind it, waits for the owner's Trust
+// (`waitsForTrust`), and trust goes outward from the router, one hop at a time (#170, #175): one behind
+// a switch or an access point nobody trusted yet waits for it, and its Trust button says so ("Trust
+// Office switch first"). Its way up is the links the router worked out, each from the end nearer the
+// router.
 //
 // And a word or two for why a check failed, on Check settings itself (`checkFailed`, #194, #199).
 import type { Infrastructure, Schemas } from '../api/client'
 import { isSetUpByHand } from './InfrastructureRow'
+
+/** Whether `item` waits for the owner's Trust: it was reached over Wi-Fi (#203). One reached by cable is trusted from the moment it is found. */
+export function waitsForTrust(item: Infrastructure): boolean {
+  return item.status.over_wifi
+}
+
+/** Where `item`'s own settings page is, at its address now, if it has one: the owner sets it up by hand there. */
+export function settingsPage(item: Infrastructure): string | undefined {
+  const address = item.status.ip_address
+  return address ? `http://${address}` : undefined
+}
 
 /** The switch or access point nobody trusted yet nearest the router on `item`'s way up, if any. */
 export function waitsFor(item: Infrastructure, infrastructure: Infrastructure[], links: Schemas['Link'][]): Infrastructure | undefined {

@@ -84,6 +84,7 @@ fn lease(ip_address: &str, hardware_address: &str, hostname: &str) -> Lease {
         ip_address: ip_address.into(),
         hostname: Some(hostname).filter(|h| !h.is_empty() && *h != "*").map(String::from),
         granted: None,
+        asked_again: false,
     }
 }
 
@@ -97,6 +98,7 @@ mod tests {
             ip_address: ip_address.into(),
             hostname: hostname.map(String::from),
             granted: None,
+            asked_again: false,
         }
     }
 

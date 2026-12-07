@@ -51,14 +51,57 @@ async fn a_device_on_a_served_port_gets_an_address_in_the_lan_subnet_and_the_cor
     assert!(in_the_lan(&address, LAN), "{address}");
     assert!(lease.granted.is_some(), "granted just now, not a lease held already: {lease:?}");
     assert_eq!(
-        Lease { granted: None, ..lease },
+        Lease { granted: None, asked_again: false, ..lease },
         Lease {
             hardware_address: "02:00:00:00:00:01".into(),
             ip_address: address,
             hostname: Some("tablet".into()),
-            granted: None
+            granted: None,
+            asked_again: false
         }
     );
+}
+
+/// A device that asks again for an address, as once its link comes back up (at another port of a
+/// switch, maybe), gets the one it had, which dnsmasq signals as it signals a renewal: the HAL hears
+/// the request and tells the core the device asked again, so the core reads the switch it is behind;
+/// a renewal, unicast every minute or two, it tells as one (#182).
+#[tokio::test]
+async fn a_device_asking_again_for_the_address_it_had_is_told_as_asked_again_and_a_renewal_is_not() {
+    const TABLET: &str = "02:00:00:00:00:01";
+    let bed = Testbed::start().await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks(LAN)).await.unwrap();
+    core.apply_dhcp(Dhcp { ports: vec![2], ..Dhcp::default() }).await.unwrap();
+    let address = bed.ask_for_address(&tablet).await.expect("the tablet gets an address");
+    lease_of(&core, TABLET, 0).await;
+    let asked_again = |o: &wrenway_hal::Observation| {
+        o.lease.as_ref().is_some_and(|l| l.hardware_address == TABLET && l.granted.is_some() && l.asked_again)
+    };
+    let renewed = |o: &wrenway_hal::Observation| {
+        o.lease.as_ref().is_some_and(|l| l.hardware_address == TABLET && l.granted.is_some() && !l.asked_again)
+    };
+
+    // A second on, so that its lease ends later, it asks again from scratch and keeps it: udhcpc
+    // asks from scratch as it starts.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let asking = core.heard_so_far();
+    bed.keep_lease(&tablet).await;
+    let kept = lease_where(&bed, &tablet, Duration::from_secs(15), |a| a == address).await;
+    let heard_asking = core.heard(asking, Duration::from_secs(10), asked_again).await;
+    // Then it renews, by unicast to the box.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let renewing = core.heard_so_far();
+    bed.renew(&tablet).await;
+    let heard_renewing = core.heard(renewing, Duration::from_secs(10), renewed).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert_eq!(kept, Some(address), "the tablet keeps its address");
+    assert!(heard_asking.is_ok(), "no lease told as asked again: {:?}", core.heard_after(asking));
+    assert!(heard_renewing.is_ok(), "no renewal: {:?}", core.heard_after(renewing));
+    assert!(!core.heard_after(renewing).iter().any(asked_again), "the renewal told as asking again");
 }
 
 #[tokio::test]

@@ -33,11 +33,15 @@ pub struct Spec {
     pub black_hole: Option<bool>,
     /// Whether a switch or an access point is trusted, and so Reported: the household's, so the
     /// appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
-    /// Infrastructure network, with an address in its subnet. It is trusted first, then set up by
-    /// hand, then checked. The appliance shows it and reports what it can read from it, but never
-    /// configures it. One nobody trusted yet is read too, but only to place it. Trust goes
-    /// outward from the appliance, one hop at a time: one behind a switch or an access point nobody
-    /// trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
+    /// Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
+    /// moment it is found (#203), whatever is stored, and `false` for it is refused
+    /// (`trusted_by_cable`): the Black hole keeps it off the network. One reached over Wi-Fi
+    /// (`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,
+    /// then set up by hand, then checked. The appliance shows it and reports what it can read from
+    /// it, but never configures it. One nobody trusted yet is read too, but only to place it. Trust
+    /// goes outward from the appliance, one hop at a time: one behind a switch or an access point
+    /// nobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred
+    /// switch.
     pub trusted: Option<bool>,
 }
 
@@ -65,6 +69,13 @@ pub struct InfrastructureStatus {
     /// any address heard behind it is; the appliance while it reaches its hardware. False while no HAL
     /// is connected, since then the appliance sees nothing.
     pub online: bool,
+    /// Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi
+    /// (#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one
+    /// reached by cable is trusted from the moment it is found. Whether one is reached by cable isn't
+    /// known as it is found, so this is false until an access point lists it, or one on its way up,
+    /// among its Wi-Fi clients, and stays true from then on. False for the appliance and an inferred
+    /// switch.
+    pub over_wifi: bool,
     /// Whether the appliance can adopt it, and so configure it itself. Never in this build: adopting
     /// needs an adoption plugin, which comes later, so every switch and access point is set up by
     /// hand.

@@ -51,6 +51,8 @@ pub(super) async fn a_forgotten_device_heard_again_is_new_under_its_id_and_a_rol
 #[tokio::test]
 pub(super) async fn a_trusted_switch_forgotten_online_comes_back_untrusted_and_a_rollback_to_before_trusts_it_again() {
     let (engine, _mock, switch) = with_a_switch().await;
+    // Reached over Wi-Fi, so trust is the owner's (#203), and a new one waits for it again.
+    engine.reached_over_wifi(&switch.id).await;
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
     engine.save_password(PASSWORD, None, None).await.unwrap();
     engine.activate(root_on_the_web()).await.unwrap();

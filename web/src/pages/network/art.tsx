@@ -12,7 +12,7 @@
 // hub's name is bold, with the dot before it that says whether it is reachable (`ReachDot`), and the
 // quiet mark of its group under it while it is apart in the Black hole. One that waits for trust
 // (`dim`, #175) is greyed (`GREYED`), disc, interfaces and name, its line too, with no mark: the grey
-// says it. First boot puts a green tick on one the owner trusted (`TrustedTick`).
+// says it. First boot puts a green tick on one the owner trusted, which waited for Trust since it was reached over Wi-Fi (`TrustedTick`, #203).
 import { BAR_COLOUR, bars, dbmText } from '../../devices/signal'
 import { DEVICE_ICON } from '../../devices/icon'
 import { discOf } from './models'

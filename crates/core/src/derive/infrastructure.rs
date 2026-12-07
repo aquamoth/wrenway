@@ -45,6 +45,7 @@ fn item(
             hardware_address: Some(seen.hardware_address.clone()),
             ip_address: Some(seen.ip_address.clone()),
             online: online.contains(&seen.hardware_address),
+            over_wifi: seen.over_wifi,
             adoptable: false,
             check: Some(match checks.get(&seen.id) {
                 None => Check::Unchecked,
@@ -189,6 +190,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
             hardware_address: None,
             ip_address: state.lan.map(|lan| lan.address().to_string()),
             online: hal,
+            over_wifi: false,
             adoptable: false,
             check: None,
             check_failure: None,
@@ -229,6 +231,7 @@ fn inferred(
             hardware_address: None,
             ip_address: None,
             online: inferred.heard.iter().any(|a| online.contains(a)),
+            over_wifi: false,
             adoptable: false,
             check: None,
             check_failure: None,
@@ -340,10 +343,23 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
 
 /// A switch's or an access point's spec: its kind, as it answered over SNMP, and what someone set
 /// for it, or else the default: the name it gave for itself (or one after its kind and the end of
-/// its hardware address when it gave none), out of the Black hole, not trusted.
+/// its hardware address when it gave none), out of the Black hole, and trusted when it is reached by
+/// cable (#203).
+///
+/// **One reached by cable is trusted, whatever is stored**: Wrenway is home-first, a switch or an
+/// access point on a cable in the home is unlikely to be a threat, and the Black hole, which wins over
+/// trust, keeps one off the network. A stored `trusted: false` was never a choice the owner made (trust
+/// couldn't be withdrawn, and an intent is stored when the owner renames an item or moves it to the
+/// Black hole), so it counts for nothing on one reached by cable. Whether one is reached by cable isn't
+/// known as it is found: an extender's traffic reaches the box's port as a cabled one's does, and only
+/// an access point's reading of its Wi-Fi clients tells it apart. So each counts as reached by cable
+/// until the wiring has its way up pass over an access point's Wi-Fi
+/// ([`SeenInfrastructure::over_wifi`]): such a one, an extender or one behind it, is trusted only once
+/// the owner trusts it, as before.
 pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
-    InfrastructureSpec::of(seen.kind, intent)
+    let trusted = intent.trusted || !seen.over_wifi;
+    InfrastructureSpec::of(seen.kind, InfrastructureIntent { trusted, ..intent })
 }
 
 /// Whether someone put switch or access point `seen` in the Black hole: it is read no more, the
@@ -357,7 +373,8 @@ pub fn black_holed(state: &State, seen: &SeenInfrastructure) -> bool {
 ///
 /// - one trusted is in the Infrastructure network ([`GroupId::infrastructure`]), before Activate as
 ///   after, so that its hand setup, which moves its management onto the Infrastructure VLAN, keeps
-///   it reachable during first boot;
+///   it reachable during first boot; one reached by cable is trusted from the moment it is found
+///   ([`spec`]), so it takes its address there at once and never changes it at Trust (#201, #203);
 /// - one nobody trusted yet has Untrusted's rules for its own traffic from Activate on;
 /// - one in the Black hole is black-holed from Activate on, trusted or not;
 ///
@@ -411,12 +428,13 @@ mod tests {
             last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
             radius_asked: None,
             connected_unasked: None,
+            over_wifi: false,
             generation: 0,
         }
     }
 
     #[test]
-    fn a_switch_nobody_touched_is_named_as_it_named_itself_out_of_the_black_hole_not_trusted_nor_adoptable() {
+    fn a_switch_nobody_touched_is_named_as_it_named_itself_out_of_the_black_hole_trusted_by_cable_not_adoptable() {
         let item = infrastructure_item(
             &State::default(),
             &seen(InfrastructureKind::Switch, Some("hall-switch")),
@@ -432,9 +450,10 @@ mod tests {
                 kind: InfrastructureKind::Switch,
                 name: "hall-switch".into(),
                 black_hole: Some(false),
-                trusted: Some(false),
+                trusted: Some(true),
             }
         );
+        assert!(!item.status.over_wifi, "nothing tells it is reached over Wi-Fi");
         assert_eq!(item.status.model.as_deref(), Some("Example GS-8"));
         assert_eq!(item.status.ip_address.as_deref(), Some("192.0.2.21"));
         assert!(!item.status.adoptable);
@@ -464,7 +483,8 @@ mod tests {
     fn one_not_trusted_yet_has_no_hand_setup_steps_one_trusted_every_one_but_its_ports_by_role_and_one_in_the_black_hole_none()
      {
         let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
-        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        // Reached over Wi-Fi, so it waits for the owner's trust (#203).
+        let switch = SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::Switch, Some("hall-switch")) };
         let item =
             |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
         assert_eq!(
@@ -488,8 +508,9 @@ mod tests {
     #[test]
     fn a_model_known_to_lack_mac_authentication_says_so_in_its_steps_once_it_is_trusted() {
         use crate::resources::MacAuthentication;
-        let gs1900 = SeenInfrastructure { model: Some("GS1900-10HP".into()), ..seen(InfrastructureKind::Switch, None) };
-        let other = seen(InfrastructureKind::Switch, None);
+        // Reached over Wi-Fi, so each waits for the owner's trust (#203).
+        let other = SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::Switch, None) };
+        let gs1900 = SeenInfrastructure { model: Some("GS1900-10HP".into()), ..other.clone() };
         let hand_setup = |state: &State, seen: &SeenInfrastructure| {
             infrastructure_item(state, seen, &Checks::new(), &Online::new(), &Wiring::default()).status.hand_setup
         };
@@ -503,6 +524,47 @@ mod tests {
         assert_eq!(steps(&trusted, &other), MacAuthentication::Unknown);
         let reported = plan(&trusted, std::slice::from_ref(&gs1900), &Wiring::default()).anomalies;
         assert_eq!(reported, vec![], "nothing to show before a device connects on it");
+    }
+
+    #[test]
+    fn one_reached_by_cable_is_trusted_with_its_steps_at_once_whatever_is_stored_but_the_black_hole_wins() {
+        let mut state = State { radius_secret: Some("an-example-secret".into()), ..State::default() };
+        let switch = seen(InfrastructureKind::Switch, Some("hall-switch"));
+        let item =
+            |state: &State| infrastructure_item(state, &switch, &Checks::new(), &Online::new(), &Wiring::default());
+        assert_eq!(item(&state).spec.trusted, Some(true), "trusted from the moment it is found");
+        assert!(item(&state).status.hand_setup.is_some(), "its steps at once");
+        assert_eq!(
+            placed_in(&state, &switch),
+            GroupId::infrastructure(),
+            "in the Infrastructure network before Activate"
+        );
+
+        // Renamed before #203, it has `trusted: false` stored, which the owner never chose.
+        let renamed = InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), renamed);
+        assert_eq!(item(&state).spec.trusted, Some(true), "a stored false counts for nothing by cable");
+        assert_eq!(item(&state).spec.name, "Hall switch");
+
+        let holed = InfrastructureIntent { name: "Hall switch".into(), black_hole: true, trusted: false };
+        state.infrastructure.insert(InfrastructureId("1".into()), holed);
+        assert_eq!(item(&state).status.hand_setup, None, "the Black hole wins");
+        state.activated = true;
+        assert_eq!(placed_in(&state, &switch), GroupId::black_hole());
+    }
+
+    #[test]
+    fn one_reached_over_wifi_waits_for_the_owners_trust() {
+        let mut state = State::default();
+        let extender =
+            SeenInfrastructure { over_wifi: true, ..seen(InfrastructureKind::AccessPoint, Some("landing-ap")) };
+        assert!(!spec(&state, &extender).trusted, "nobody trusted it");
+        assert_eq!(placed_in(&state, &extender), GroupId::setup(), "in the setup group before Activate");
+
+        let trusted = InfrastructureIntent { name: "landing-ap".into(), black_hole: false, trusted: true };
+        state.infrastructure.insert(InfrastructureId("1".into()), trusted);
+        assert!(spec(&state, &extender).trusted, "once the owner trusts it");
+        assert_eq!(placed_in(&state, &extender), GroupId::infrastructure());
     }
 
     #[test]

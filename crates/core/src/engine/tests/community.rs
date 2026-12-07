@@ -73,12 +73,19 @@ pub(super) async fn the_steps_ask_for_the_routers_community() {
 }
 
 #[tokio::test]
-pub(super) async fn the_routers_community_goes_only_to_a_switch_the_owner_trusted() {
+pub(super) async fn the_routers_community_goes_only_to_a_trusted_switch() {
     let (engine, _mock, answers) = hearing(vec![answering(21, 2, false, "hall-switch")]).await;
-    // A device the appliance hears is asked with public alone, and so is a switch nobody trusted.
+    // A device the appliance hears is asked with public alone.
     hear(&engine, 21).await;
     assert_eq!(asked_at(&answers, 21), ["public"]);
     let id = found_items(&engine)[0].id.clone();
+    // Reached by cable, it is trusted from the moment it is found (#203): its own first, then public,
+    // which a switch fresh from the factory answers.
+    engine.observed(online_at("02:00:00:00:00:15", "192.0.2.120")).await.unwrap();
+    engine.asked_all().await;
+    assert_eq!(asked_at(&answers, 120), [community(&engine), "public".into()]);
+    // Reached over Wi-Fi, nobody trusted it: public alone.
+    engine.reached_over_wifi(&id).await;
     engine.observed(online_at("02:00:00:00:00:15", "192.0.2.121")).await.unwrap();
     engine.asked_all().await;
     assert!(!asked_at(&answers, 121).contains(&community(&engine)), "{:?}", asked_at(&answers, 121));

@@ -39,7 +39,7 @@ fn in_group(core: &TestCore, id: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_untrusted_as_they_answered() {
+async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_as_they_answered_trusted_by_cable() {
     let mut core = TestCore::signed_in().await;
     core.answering("127.0.5.2", Kind::Switch, "02:00:00:00:00:21", "hall-switch", "Example GS-8").await;
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
@@ -53,12 +53,13 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_untrusted_
         switch,
         &json!({
             "id": switch["id"],
-            "spec": { "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": false },
+            "spec": { "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true },
             "status": {
                 "model": "Example GS-8",
                 "hardware_address": "02:00:00:00:00:21",
                 "ip_address": "127.0.5.2",
                 "online": true,
+                "over_wifi": false,
                 "adoptable": false,
                 "check": "unchecked",
                 "check_failure": null,
@@ -69,10 +70,11 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_untrusted_
             }
         })
     );
-    // Not trusted yet: it is read only to place it (#175), so its ports have no role, and it has no
-    // hand-setup steps: they follow once it is trusted (#191).
+    // Reached by cable, it is trusted from the moment it is found (#203), with its hand-setup steps at
+    // once: every one but its ports by role, which aren't read yet.
     assert!(switch["status"]["ports"].as_array().unwrap().iter().all(|p| p["role"].is_null()));
-    assert_eq!(switch["status"]["hand_setup"], Value::Null);
+    let steps = &switch["status"]["hand_setup"];
+    assert_eq!((&steps["radius_port"], &steps["trunks"]), (&json!(1812), &json!([])));
     let access_point = list["items"].as_array().unwrap().iter().find(|i| i["spec"]["name"] == "attic-ap").unwrap();
     assert_eq!(access_point["spec"]["kind"], "access_point");
     let (status, read) = core.get(&format!("/api/v1/infrastructure/{}", switch["id"].as_str().unwrap())).await;
@@ -198,25 +200,27 @@ async fn found_switch(core: &mut TestCore) -> (Value, String) {
 }
 
 #[tokio::test]
-async fn trust_needs_no_check_and_makes_it_reported_and_a_check_is_refused_until_then() {
+async fn a_switch_found_by_cable_is_trusted_and_checked_with_no_trust_first_and_trust_isnt_taken_from_it() {
     let mut core = TestCore::signed_in().await;
     let (switch, path) = found_switch(&mut core).await;
-
-    let (status, refusal) = core.post(&format!("{path}/check"), json!({})).await;
-    assert_eq!((status, refusal["code"].as_str()), (422, Some("not_trusted")));
-    assert_eq!(core.get(&path).await.1, switch, "nothing changed");
-
-    let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
-    assert_eq!(status, 200);
     assert_eq!(
-        trusted["spec"],
-        json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true })
+        switch["spec"],
+        json!({ "kind": "switch", "name": "hall-switch", "black_hole": false, "trusted": true }),
+        "trusted from the moment it is found (#203)"
     );
-    assert_eq!(trusted["status"]["check"], "unchecked");
-    // Trusted, it has its hand-setup steps, every one but its ports by role until it is read (#191).
-    let steps = &trusted["status"]["hand_setup"];
+    assert_eq!(switch["status"]["check"], "unchecked");
+    // It has its hand-setup steps at once, every one but its ports by role until it is read.
+    let steps = &switch["status"]["hand_setup"];
     assert_eq!((&steps["radius_port"], &steps["disconnect_port"]), (&json!(1812), &json!(3799)));
-    assert_eq!(trusted["status"]["check_failure"], Value::Null);
+
+    let (status, same) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!((status, &same), (200, &switch), "trusted already");
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "trusted": false } })).await;
+    assert_eq!((status, refusal["code"].as_str()), (422, Some("trusted_by_cable")));
+    assert_eq!(
+        refusal["message"],
+        "\"hall-switch\" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole."
+    );
 
     // As it came, it answers public, read-write: the check fails, saying why (#194).
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
@@ -244,17 +248,13 @@ async fn set_up_by_its_steps(core: &TestCore, path: &str) {
 }
 
 #[tokio::test]
-async fn a_trusted_switch_is_served_from_the_infrastructure_network_which_home_reaches_and_one_not_trusted_stays_in_untrusted()
- {
+async fn a_switch_found_by_cable_is_served_from_the_infrastructure_network_at_once_which_home_reaches() {
     let mut core = TestCore::activated().await;
     let (_, path) = found_switch(&mut core).await;
     let switch = vec!["02:00:00:00:00:21".to_string()];
     let group = |id: &str| core.mock.reachability().unwrap().groups.into_iter().find(|g| g.id == id).unwrap();
-    assert_eq!(group("untrusted").devices, switch, "its own traffic gets Untrusted's rules until it is trusted");
-    assert_eq!(group("infrastructure").devices, Vec::<String>::new());
 
-    core.patch(&path, json!({ "spec": { "trusted": true } })).await;
-
+    // Trusted from the moment it is found (#203), so it never changes address at Trust (#201).
     let infrastructure = group("infrastructure");
     assert_eq!(infrastructure.devices, switch);
     assert!(infrastructure.internet && !infrastructure.management, "{infrastructure:?}");
@@ -315,12 +315,10 @@ async fn the_check_fails_while_the_management_of_a_trusted_switch_is_on_the_lan_
     let id = path.rsplit('/').next().unwrap().to_string();
     let anomaly = format!("management_vlan:{id}");
     let listed = |list: &Value| list["items"].as_array().unwrap().iter().any(|a| a["id"] == anomaly.as_str());
-    // Online, it answers the box on the LAN untagged, as switches come.
+    assert!(!listed(&core.get("/api/v1/anomalies").await.1), "no fault while it is offline");
+    // Online, it answers the box on the LAN untagged, as switches come: trusted by cable (#203), its
+    // last step moves it.
     core.mock.report(Observation::presence(Presence::online("02:00:00:00:00:21", Some("127.0.5.2".into()))));
-    core.get_until(&path, |switch| switch["status"]["online"] == true).await;
-    assert!(!listed(&core.get("/api/v1/anomalies").await.1), "no fault before it is trusted");
-
-    core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     let list = core.get_until("/api/v1/anomalies", listed).await;
     let fault = list["items"].as_array().unwrap().iter().find(|a| a["id"] == anomaly.as_str()).unwrap();
     assert_eq!(
@@ -417,17 +415,20 @@ async fn the_check_fails_while_a_port_differs_from_the_steps_naming_it_and_passe
 async fn a_switch_is_named_in_place_and_sent_to_the_black_hole_and_stays_in_the_setup_group_until_activate() {
     let mut core = TestCore::signed_in().await;
     let (_, path) = found_switch(&mut core).await;
-    // In Untrusted, it is in the setup group at the HAL before Activate, as every device is.
-    assert_eq!(in_setup(&core), ["02:00:00:00:00:21"]);
+    // Trusted by cable (#203), it is in the Infrastructure network at the HAL before Activate too.
+    assert_eq!(in_group(&core, "infrastructure"), ["02:00:00:00:00:21"]);
+    assert_eq!(in_setup(&core), Vec::<String>::new());
 
     let (status, named) = core.patch(&path, json!({ "spec": { "name": "Hall switch" } })).await;
     assert_eq!((status, &named["spec"]["name"]), (200, &json!("Hall switch")));
     let (status, holed) = core.patch(&path, json!({ "spec": { "black_hole": true } })).await;
     assert_eq!((status, &holed["spec"]["black_hole"]), (200, &json!(true)));
 
-    // Nobody is black-holed before Activate: the Black hole takes effect then.
+    // Nobody is black-holed before Activate: the Black hole takes effect then. It wins over trust: out
+    // of the Infrastructure network, it waits in the setup group.
     assert_eq!(core.mock.reachability().unwrap().black_hole, Vec::<String>::new());
     assert_eq!(in_setup(&core), ["02:00:00:00:00:21"]);
+    assert_eq!(in_group(&core, "infrastructure"), Vec::<String>::new());
     let (status, refusal) = core.patch(&path, json!({ "spec": { "kind": "access_point" } })).await;
     assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_request")), "its kind is what it answered");
     let (status, refusal) = core.patch(&path, json!({ "spec": { "name": " " } })).await;
@@ -544,7 +545,9 @@ async fn an_access_point_that_asked_for_an_address_is_listed_only_as_infrastruct
 
     assert_eq!(core.get("/api/v1/devices").await.1, json!({ "items": [] }));
     assert_eq!(names(&core.get("/api/v1/infrastructure").await.1), ["attic-ap"]);
-    // At the HAL it is placed once, as infrastructure: in the setup group, until Activate.
-    assert_eq!(in_setup(&core), ["02:00:00:00:00:22"]);
+    // At the HAL it is placed once, as infrastructure: trusted by cable, in the Infrastructure network
+    // (#203).
+    assert_eq!(in_group(&core, "infrastructure"), ["02:00:00:00:00:22"]);
+    assert_eq!(in_setup(&core), Vec::<String>::new());
     assert_eq!(core.mock.reachability().unwrap().black_hole, Vec::<String>::new());
 }

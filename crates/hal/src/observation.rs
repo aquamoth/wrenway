@@ -220,6 +220,14 @@ pub struct Lease {
     // the device last asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted: Option<Time>,
+    // Whether the device asked again for an address, rather than renewed the one it holds (#182),
+    // for a lease granted just now: it asked from scratch (a DHCPDISCOVER), or for the address it
+    // had without holding it (a DHCPREQUEST without `ciaddr`, as a client sends once its link comes
+    // back up). A device does that when it was plugged in again, maybe somewhere else; a renewal, a
+    // DHCPREQUEST with `ciaddr`, unicast or broadcast, comes every minute or two and says nothing of
+    // where the device is. Absent (false) for a renewal, and for a lease reported again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_again: bool,
 }
 
 /// What the HAL has heard on the box's ports since it started: every hardware address a frame came

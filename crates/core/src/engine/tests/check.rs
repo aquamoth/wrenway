@@ -171,6 +171,8 @@ pub(super) async fn the_check_fails_while_the_management_is_on_the_lan_untagged_
 pub(super) async fn the_management_on_the_lan_untagged_is_no_fault_before_trust_nor_while_no_step_moves_it() {
     let (engine, _switch, id) = the_hall_switch_with_its_snmp_set_up().await;
     assert_eq!(open(&engine), [format!("management_vlan:{id}")], "trusted, and its last step moves it");
+    // Reached over Wi-Fi, so trust is the owner's to take back (#203).
+    engine.reached_over_wifi(&id).await;
 
     engine.update_infrastructure(&id, &infrastructure_patch(None, None, Some(false)), None).await.unwrap();
     assert_eq!(open(&engine), Vec::<String>::new(), "nobody trusted it: it is set up by hand once trusted");

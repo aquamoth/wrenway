@@ -111,13 +111,13 @@ test('a device online when it is forgotten comes back at once as a new one, in U
   await expect.poll(() => groupOf(testbed, LAPTOP)).toBe('home')
 })
 
-test('Forget in a switch’s sheet asks in a dialog over its Trust and Check settings, then takes it off the map with its links', async ({ testbed }) => {
+test('Forget in a switch’s sheet asks in a dialog over its Open settings and Check settings, then takes it off the map with its links', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('upstream', '1', '--internet')
   await testbed.sim('snmp', 'switch', '127.0.3.10', HALL_SWITCH, '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '3')
   await testbed.activate()
+  // Trusted by cable from the moment it is found (#203).
   const hall = await testbed.found('hall-switch')
-  expect((await testbed.request('PATCH', `/api/v1/infrastructure/${hall.id}`, { spec: { trusted: true } })).status).toBe(200)
   await testbed.setUpByHand(hall.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${hall.id}/check`)).status).toBe(200)
   // Unplugged for good, so it isn't heard again.
@@ -138,8 +138,9 @@ test('Forget in a switch’s sheet asks in a dialog over its Trust and Check set
   await expect(ask).toHaveAccessibleDescription(
     'The router forgets its name, its trust and everything else set for it. If it is still connected, or connects again, it comes back as a new, untrusted switch. You can undo this in History.',
   )
-  // The dialog is over the sheet, which keeps its buttons: Trust and Check settings stay where they were.
-  await expect(sheet.getByRole('button', { name: /^Trusted/ })).toBeVisible()
+  // The dialog is over the sheet, which keeps its buttons: Open settings and Check settings stay where they were.
+  await expect(sheet.getByRole('link', { name: 'Open settings' })).toBeVisible()
+  await expect(sheet.getByRole('button', { name: /^Settings OK/ })).toBeVisible()
   await ask.getByRole('button', { name: 'Cancel' }).click()
   await expect(ask).toBeHidden()
   await expect(hallSwitch).toBeVisible()

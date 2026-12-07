@@ -1116,7 +1116,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time",
+            "description": "The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time; or taking trust from one reached by cable (`trusted_by_cable`), which is trusted from the moment it is found",
             "content": {
               "application/json": {
                 "schema": {
@@ -4845,7 +4845,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it, answers its RADIUS requests and puts it in the\nInfrastructure network, with an address in its subnet. It is trusted first, then set up by\nhand, then checked. The appliance shows it and reports what it can read from it, but never\nconfigures it. One nobody trusted yet is read too, but only to place it. Trust goes\noutward from the appliance, one hop at a time: one behind a switch or an access point nobody\ntrusted yet can't be trusted until that one is. Null for the appliance and an inferred switch."
+            "description": "Whether a switch or an access point is trusted, and so Reported: the household's, so the\nappliance relies on what it reads from it, answers its RADIUS requests and puts it in the\nInfrastructure network, with an address in its subnet. One reached by cable is trusted from the\nmoment it is found (#203), whatever is stored, and `false` for it is refused\n(`trusted_by_cable`): the Black hole keeps it off the network. One reached over Wi-Fi\n(`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,\nthen set up by hand, then checked. The appliance shows it and reports what it can read from\nit, but never configures it. One nobody trusted yet is read too, but only to place it. Trust\ngoes outward from the appliance, one hop at a time: one behind a switch or an access point\nnobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred\nswitch."
           }
         }
       },
@@ -4882,6 +4882,7 @@
         "description": "What the appliance observes about an item of infrastructure. Only the appliance writes it.",
         "required": [
           "online",
+          "over_wifi",
           "adoptable",
           "ports"
         ],
@@ -4966,6 +4967,10 @@
           "online": {
             "type": "boolean",
             "description": "Whether it is reachable now: the appliance sees a switch's or an access point's hardware\naddress on the network, as it sees a device's (`online` of a device); an inferred switch while\nany address heard behind it is; the appliance while it reaches its hardware. False while no HAL\nis connected, since then the appliance sees nothing."
+          },
+          "over_wifi": {
+            "type": "boolean",
+            "description": "Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi\n(#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one\nreached by cable is trusted from the moment it is found. Whether one is reached by cable isn't\nknown as it is found, so this is false until an access point lists it, or one on its way up,\namong its Wi-Fi clients, and stays true from then on. False for the appliance and an inferred\nswitch."
           },
           "ports": {
             "type": "array",

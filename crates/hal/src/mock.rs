@@ -184,10 +184,11 @@ impl MockHal {
     pub fn report(&self, observation: Observation) {
         let mut inner = self.lock();
         if !observation.is_momentary() {
-            // A later observer hears a lease as one held: it wasn't granted just then.
+            // A later observer hears a lease as one held: it wasn't granted just then, nor asked for.
             let mut kept = observation.clone();
             if let Some(lease) = kept.lease.as_mut() {
                 lease.granted = None;
+                lease.asked_again = false;
             }
             inner.reported.push(kept);
         }

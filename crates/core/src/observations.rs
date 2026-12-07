@@ -58,6 +58,11 @@ pub struct SeenInfrastructure {
     /// had never asked the appliance's RADIUS server, by the HAL's clock: the evidence that it doesn't
     /// put devices on their group's VLAN (`no_group_vlan`). `None` while none has.
     pub connected_unasked: Option<jiff::Timestamp>,
+    /// Whether the wiring ever had its way up from the box pass over an access point's Wi-Fi (#203):
+    /// it is an extender, or behind one. Only such a one waits for the owner's trust; one reached by
+    /// cable is trusted from the moment it is found ([`crate::derive::infrastructure_spec`]). Kept once
+    /// set, so one recabled later still waits.
+    pub over_wifi: bool,
     /// How many times it was heard or found again once someone forgot it, as
     /// [`SeenDevice::generation`] counts a device's.
     pub generation: u32,

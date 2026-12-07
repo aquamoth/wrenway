@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0009_connected_unasked.sql"),
     include_str!("migrations/0010_heard_again_after_forget.sql"),
     include_str!("migrations/0011_infrastructure_in_no_group.sql"),
+    include_str!("migrations/0012_over_wifi.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -116,7 +117,7 @@ impl SqliteStore {
         params: impl rusqlite::Params,
     ) -> Result<Vec<SeenInfrastructure>, StoreError> {
         let sql = format!(
-            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked, generation FROM seen_infrastructure {tail}"
+            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked, generation, over_wifi FROM seen_infrastructure {tail}"
         );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
@@ -133,6 +134,7 @@ impl SqliteStore {
                     r.get::<_, Option<String>>(8)?,
                     r.get::<_, Option<String>>(9)?,
                     r.get::<_, u32>(10)?,
+                    r.get::<_, bool>(11)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -150,6 +152,7 @@ impl SqliteStore {
                     radius_asked,
                     connected_unasked,
                     generation,
+                    over_wifi,
                 )| {
                     Ok(SeenInfrastructure {
                         id: InfrastructureId(id.to_string()),
@@ -164,6 +167,7 @@ impl SqliteStore {
                         radius_asked: radius_asked.as_deref().map(timestamp).transpose()?,
                         connected_unasked: connected_unasked.as_deref().map(timestamp).transpose()?,
                         generation,
+                        over_wifi,
                     })
                 },
             )
@@ -600,6 +604,12 @@ impl Store for SqliteStore {
             "UPDATE seen_infrastructure SET connected_unasked = coalesce(connected_unasked, ?2) WHERE id = ?1",
             params![rowid, at.to_string()],
         )?;
+        Ok(())
+    }
+
+    fn record_over_wifi(&mut self, id: &InfrastructureId) -> Result<(), StoreError> {
+        let Ok(rowid) = id.0.parse::<i64>() else { return Ok(()) };
+        self.db.execute("UPDATE seen_infrastructure SET over_wifi = 1 WHERE id = ?1", [rowid])?;
         Ok(())
     }
 }

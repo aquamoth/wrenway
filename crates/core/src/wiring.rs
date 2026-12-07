@@ -232,6 +232,24 @@ impl Wiring {
         self.links.iter().any(|l| l.ends[1].item == *id && l.source == LinkSource::WifiClient)
     }
 
+    /// Whether the way up from `id` to the box passes over an access point's Wi-Fi: `id` is an
+    /// extender, or behind one (#203). One no link reaches isn't.
+    pub fn reached_over_wifi(&self, id: &InfrastructureId) -> bool {
+        let mut passed = vec![id.clone()];
+        let mut at = id;
+        while let Some(link) = self.links.iter().find(|l| l.ends[1].item == *at) {
+            if link.source == LinkSource::WifiClient {
+                return true;
+            }
+            at = &link.ends[0].item;
+            if passed.contains(at) {
+                return false;
+            }
+            passed.push(at.clone());
+        }
+        false
+    }
+
     /// Places each VLAN the HAL reports the box drops on one of its ports (`dropped`, #192): on the
     /// switch or access point found (`known`, reported, or `untrusted`) whose hardware address sent
     /// it; else on the item the box's port links to (a device behind a switch sent it); else on the

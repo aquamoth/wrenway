@@ -2012,11 +2012,15 @@ export interface components {
             /**
              * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
              *     appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
-             *     Infrastructure network, with an address in its subnet. It is trusted first, then set up by
-             *     hand, then checked. The appliance shows it and reports what it can read from it, but never
-             *     configures it. One nobody trusted yet is read too, but only to place it. Trust goes
-             *     outward from the appliance, one hop at a time: one behind a switch or an access point nobody
-             *     trusted yet can't be trusted until that one is. Null for the appliance and an inferred switch.
+             *     Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
+             *     moment it is found (#203), whatever is stored, and `false` for it is refused
+             *     (`trusted_by_cable`): the Black hole keeps it off the network. One reached over Wi-Fi
+             *     (`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,
+             *     then set up by hand, then checked. The appliance shows it and reports what it can read from
+             *     it, but never configures it. One nobody trusted yet is read too, but only to place it. Trust
+             *     goes outward from the appliance, one hop at a time: one behind a switch or an access point
+             *     nobody trusted yet can't be trusted until that one is. Null for the appliance and an inferred
+             *     switch.
              */
             trusted?: boolean | null;
         };
@@ -2084,6 +2088,15 @@ export interface components {
              *     is connected, since then the appliance sees nothing.
              */
             online: boolean;
+            /**
+             * @description Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi
+             *     (#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one
+             *     reached by cable is trusted from the moment it is found. Whether one is reached by cable isn't
+             *     known as it is found, so this is false until an access point lists it, or one on its way up,
+             *     among its Wi-Fi clients, and stays true from then on. False for the appliance and an inferred
+             *     switch.
+             */
+            over_wifi: boolean;
             /**
              * @description Its ports, as far as the appliance can tell, in order: the appliance's own, every one its HAL
              *     names (none while no HAL is connected); a switch's or an access point's, reported or not
@@ -3980,7 +3993,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, or trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time */
+            /** @description The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time; or taking trust from one reached by cable (`trusted_by_cable`), which is trusted from the moment it is found */
             422: {
                 headers: {
                     [name: string]: unknown;

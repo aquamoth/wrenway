@@ -8,7 +8,13 @@ use crate::{
 };
 
 fn lease(mac: &str, ip: &str, hostname: Option<&str>) -> Lease {
-    Lease { hardware_address: mac.into(), ip_address: ip.into(), hostname: hostname.map(Into::into), granted: None }
+    Lease {
+        hardware_address: mac.into(),
+        ip_address: ip.into(),
+        hostname: hostname.map(Into::into),
+        granted: None,
+        asked_again: false,
+    }
 }
 
 fn at(text: &str) -> jiff::Timestamp {
@@ -301,6 +307,7 @@ fn a_switch_found_is_kept_and_found_again_with_what_it_answered_now() {
             generation: 0,
             radius_asked: None,
             connected_unasked: None,
+            over_wifi: false,
         }
     );
 
@@ -469,6 +476,20 @@ fn when_a_device_first_connected_on_a_switch_that_never_asked_radius_is_kept() {
     store.record_infrastructure(&found, InfrastructureKind::Switch, at("2030-01-02T10:00:00Z")).unwrap();
     let found_again = store.seen_infrastructure_item(&switch.id).unwrap().unwrap();
     assert_eq!(found_again.connected_unasked, kept.connected_unasked, "answering again leaves it");
+}
+
+#[test]
+fn that_a_switch_is_reached_over_wifi_is_kept_for_good() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let found = found("02:00:00:00:00:21", "192.0.2.21", Some("landing-ap"), None);
+    let item =
+        store.record_infrastructure(&found, InfrastructureKind::AccessPoint, at("2030-01-01T10:00:00Z")).unwrap();
+    assert!(!item.over_wifi, "reached by cable until the wiring tells otherwise (#203)");
+
+    store.record_over_wifi(&item.id).unwrap();
+    store.record_infrastructure(&found, InfrastructureKind::AccessPoint, at("2030-01-02T10:00:00Z")).unwrap();
+
+    assert!(store.seen_infrastructure_item(&item.id).unwrap().unwrap().over_wifi, "answering again leaves it");
 }
 
 #[test]

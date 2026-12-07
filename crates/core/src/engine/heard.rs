@@ -89,8 +89,9 @@ impl Engine {
     }
 
     /// Keeps what answered over SNMP, stamped `at`, and tells clients: a switch or an access point
-    /// as infrastructure, untrusted until someone trusts it, anything else as a device, named as it
-    /// named itself when nothing named it yet. Each is placed at the HAL at once, by its hardware
+    /// as infrastructure, trusted while it is reached by cable (#203), anything else as a device, named
+    /// as it named itself when nothing named it yet. An access point found brings the Wi-Fi in when
+    /// there is none yet ([`Engine::bring_in_wifi`]). Each is placed at the HAL at once, by its hardware
     /// address: in the setup group until Activate, and from then on in its access group (Untrusted
     /// until someone moves it). One heard or leased as a device is no device from then on, and
     /// clients hear every device without it.
@@ -110,6 +111,7 @@ impl Engine {
                     kind.as_str(),
                     item.id
                 );
+                self.announce_all(self.bring_in_wifi()?);
             }
             None => {
                 self.store().record_found_device(found, at)?;
@@ -122,6 +124,63 @@ impl Engine {
             self.read_soon();
         }
         Ok(())
+    }
+
+    /// Brings the household's Wi-Fi in, with a suggestion drawn once ([`state::WifiSpec::suggested`]), when a
+    /// trusted access point out of the Black hole serves it and there is none yet. Trust used to be a
+    /// change, which brought it in; one reached by cable is trusted from the moment it is found
+    /// (#203), with no change, so the appliance brings it in for itself. Before Activate it is saved as
+    /// the state; from Activate on it is a revision the appliance makes (`made_by` null), stamped by the
+    /// HAL's clock, so that a changeset previewed since sees it, and it waits while the clock isn't
+    /// read. Once it is in it stays. Gives what clients must hear: the revision, the Wi-Fi, and the
+    /// wizard's step for it.
+    pub(super) fn bring_in_wifi(&self) -> Result<Vec<Changed>, Error> {
+        let (before, infrastructure) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure()?)
+        };
+        let serving = derive::wifi_access_points(&before, &infrastructure);
+        let Some(first) = infrastructure.iter().find(|seen| serving.first() == Some(&seen.id)) else {
+            return Ok(vec![]);
+        };
+        if before.wifi.is_some() {
+            return Ok(vec![]);
+        }
+        let now = self.now();
+        let made_at = match (before.activated, &now) {
+            (false, _) => None,
+            (true, Some(now)) => Some(now.timestamp()),
+            (true, None) => return Ok(vec![]),
+        };
+        let after = state::State { wifi: Some(state::WifiSpec::suggested()), ..before.clone() };
+        let mut changed = Vec::new();
+        {
+            let mut store = self.store();
+            match made_at {
+                None => store.save_state(&after)?,
+                Some(made_at) => {
+                    let name = derive::infrastructure_spec(&before, first).name;
+                    let summary = format!("Brought in the Wi-Fi for access point \"{name}\"");
+                    let made = RevisionStatus { made_at, made_by: None, summary, same_as_now: true };
+                    changed.push(Changed::Revision(store.save_revision(&after, &made, WindowAfter::Unchanged)?));
+                }
+            }
+        }
+        tracing::info!("an access point serves the Wi-Fi: it comes in with a suggestion");
+        changed.extend(self.state_changed((&before, now.as_ref()), (&after, now.as_ref()))?);
+        Ok(changed)
+    }
+
+    /// Keeps the switch or access point `id` as reached over Wi-Fi, as the wiring keeps an extender
+    /// or one behind it (#203), so it is trusted only once the owner trusts it; hands the HAL what
+    /// follows and tells clients.
+    #[cfg(test)]
+    pub(super) async fn reached_over_wifi(&self, id: &InfrastructureId) {
+        let mut conn = self.connection.lock().await;
+        let before = self.shown().unwrap();
+        self.store().record_over_wifi(id).unwrap();
+        hand_over_saved(&mut conn, self.handing().unwrap()).await;
+        self.announce_all(before.changes(self.shown().unwrap()));
     }
 
     /// Waits until every ask started so far has ended.

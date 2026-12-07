@@ -36,6 +36,7 @@ import { useGroup } from '../groups/live'
 import { DeviceAnomalies } from '../infrastructure/ItemAnomalies'
 import type { Follow } from '../infrastructure/follow'
 import { FollowLink } from '../infrastructure/FollowLink'
+import { Address } from '../ui/CopyButton'
 
 export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: SheetProps & { id: string; firstBoot?: boolean; follow?: Follow }) {
   const device = useLive('devices')?.find((d) => d.id === id)
@@ -101,7 +102,7 @@ function DeviceDetails({ device, follow }: { device: Device; follow?: Follow }) 
     ['Connected to', attachment(device, infrastructure ?? [], follow)],
     ...(signal != null ? [['Signal', dbmText(signal)] as [string, ReactNode]] : []),
     ['Separation', SEPARATION[device.status.separation ?? 'unknown']],
-    ['Address', ip_address ? (moving ? `${ip_address} (old)` : ip_address) : '—'],
+    ['Address', ip_address ? <Address address={ip_address}>{moving ? `${ip_address} (old)` : ip_address}</Address> : '—'],
     ['Hardware address', device.status.hardware_addresses.join(', ')],
   ]
   return (

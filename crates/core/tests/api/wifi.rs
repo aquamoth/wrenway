@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use crate::support::{Kind, TestCore};
 
-/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, trusts it, sets it up by hand
-/// with the SNMP community its steps show and checks it, and gives its path.
+/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, reached by cable, so trusted at
+/// once (#203; trusting it again changes nothing), sets it up by hand with the SNMP community its steps
+/// show and checks it, and gives its path.
 async fn trusted_access_point(core: &mut TestCore) -> String {
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
     core.heard_answering().await;
@@ -126,16 +127,14 @@ async fn once_the_password_exists_reading_the_wifi_needs_a_session() {
 async fn the_wifi_and_the_wizards_new_step_arrive_on_the_live_updates() {
     let mut core = TestCore::signed_in().await;
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
-    core.heard_answering().await;
-    let item = core.get("/api/v1/infrastructure").await.1["items"][0].clone();
-    let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
     let mut live = core.live().await;
     live.subscribe("wifi").await;
     assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [] }));
     live.subscribe("setup").await;
     live.next().await;
 
-    core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    // Found by cable, it is trusted at once (#203), and brings the Wi-Fi in.
+    core.heard_answering().await;
 
     let wifi = core.get("/api/v1/wifi").await.1;
     assert_eq!(live.next().await, json!({ "topic": "wifi", "kind": "snapshot", "items": [wifi] }));
@@ -190,7 +189,7 @@ async fn after_activate_a_change_to_the_wifi_is_a_revision_and_goes_in_a_changes
         [
             "Renamed the Wi-Fi to \"Attic Loft\"",
             "Changed the Wi-Fi password",
-            "Trusted access point \"attic-ap\"",
+            "Brought in the Wi-Fi for access point \"attic-ap\"",
             "Activated"
         ]
     );

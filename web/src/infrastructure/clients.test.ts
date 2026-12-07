@@ -41,7 +41,7 @@ describe('the extenders on an access point’s Wi-Fi', () => {
   const ap = (id: string, name: string, online = true): Infrastructure => ({
     id,
     spec: { kind: 'access_point', name, black_hole: false, trusted: true },
-    status: { adoptable: false, online, ports: [] },
+    status: { adoptable: false, over_wifi: false, online, ports: [] },
   })
   const overWifi = (near: string, far: string, signal: number): Schemas['Link'] => ({
     id: `${near}:wifi:${far}`,

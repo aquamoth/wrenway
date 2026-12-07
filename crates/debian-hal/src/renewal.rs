@@ -24,6 +24,12 @@
 //! Here: [`renewal`] reads a renewal from a frame the probe's socket heard ([`crate::packet`]), and
 //! [`refusal`] makes the DHCPNAK that answers it. Which renewals the HAL refuses is
 //! [`crate::probe::Look::refuses`]'s to say.
+//!
+//! The same socket hears every DHCP request to everyone, too, and [`asking`] tells a device that
+//! asks again for an address from one that renews the one it holds (#182): a device plugged in
+//! again, at another port of a switch maybe, asks again, and gets the address it had, which dnsmasq
+//! signals as it signals a renewal. Only its request tells the two apart; dnsmasq tells neither its
+//! lease signals nor a lease script what the client asked.
 
 use std::net::Ipv4Addr;
 
@@ -112,6 +118,72 @@ pub fn renewal(frame: &[u8]) -> Option<Renewal> {
     })
 }
 
+/// What a DHCP client's request says of the client (#182): whether it asks again for an address,
+/// or renews (or rebinds) the one it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asking {
+    /// From scratch (a DHCPDISCOVER, and the DHCPREQUEST that takes the offer), or for the address
+    /// it had without holding it (a DHCPREQUEST from INIT-REBOOT, broadcast, as a client sends once
+    /// its link comes back up): no `ciaddr`. A device does that when it was plugged in again, maybe
+    /// at another port.
+    Again,
+    /// A DHCPREQUEST renewing the address it holds (`ciaddr`), unicast to the server it came from,
+    /// every minute or two.
+    Renews,
+    /// A DHCPREQUEST rebinding the address it holds (`ciaddr`), broadcast, as a client does when
+    /// its server didn't answer its renewals.
+    Rebinds,
+}
+
+/// A DHCP client's request ([`asking`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    /// The device, as the request names it (`chaddr`).
+    pub client: HardwareAddress,
+    /// What it asks.
+    pub asking: Asking,
+    /// Its transaction (`xid`): a client's DHCPDISCOVER and the DHCPREQUEST that takes the offer
+    /// share one, and the socket hears one request on each interface it crosses (the port, the
+    /// bridge), so the same request heard again has the same.
+    pub xid: u32,
+}
+
+/// The DHCP client's request in an Ethernet `frame`: a DHCPDISCOVER or a DHCPREQUEST to the server
+/// port, not relayed. `None` for any other frame (a reply, a DHCPRELEASE, DHCPINFORM or
+/// DHCPDECLINE), or one it can't read. Whether the request was unicast or broadcast tells a renewal
+/// from a rebinding; the IPv4 destination says, as the Ethernet one may be the box's.
+pub fn asking(frame: &[u8]) -> Option<Request> {
+    let (ethernet, packet) = frame.split_at_checked(ETHERNET)?;
+    if ethernet[12..14] != IPV4 {
+        return None;
+    }
+    let header = usize::from(packet.first()? & 0x0f) * 4;
+    let total = usize::from(u16::from_be_bytes([*packet.get(2)?, *packet.get(3)?]));
+    let fragment = u16::from_be_bytes([*packet.get(6)?, *packet.get(7)?]) & 0x3fff != 0;
+    if packet[0] >> 4 != 4 || header < 20 || total < header + 8 || packet.get(9) != Some(&UDP) || fragment {
+        return None;
+    }
+    let packet = packet.get(..total)?;
+    let broadcast = Ipv4Addr::from(<[u8; 4]>::try_from(&packet[16..20]).ok()?).is_broadcast();
+    let udp = &packet[header..];
+    if u16::from_be_bytes([udp[2], udp[3]]) != SERVER_PORT {
+        return None;
+    }
+    let message = Message::decode(&mut Decoder::new(&udp[8..])).ok()?;
+    if message.opcode() != Opcode::BootRequest || !message.giaddr().is_unspecified() || message.hlen() != 6 {
+        return None;
+    }
+    let holds = !message.ciaddr().is_unspecified();
+    let asking = match (message.opts().msg_type()?, holds, broadcast) {
+        (MessageType::Discover, _, _) | (MessageType::Request, false, _) => Asking::Again,
+        (MessageType::Request, true, false) => Asking::Renews,
+        (MessageType::Request, true, true) => Asking::Rebinds,
+        _ => return None,
+    };
+    let client = HardwareAddress(message.chaddr().get(..6)?.try_into().ok()?);
+    Some(Request { client, asking, xid: message.xid() })
+}
+
 /// The DHCPNAK that refuses `renewal`, as a whole Ethernet frame from `from` (the box's hardware
 /// address on the LAN) to the device: from the server the device renewed with, naming it as the
 /// server, to the device's address, as a reply to a unicast request goes. Its client identifier, if
@@ -189,6 +261,11 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// Who asked, and what, in `frame`.
+    fn kind(frame: &[u8]) -> Option<(HardwareAddress, Asking)> {
+        asking(frame).map(|r| (r.client, r.asking))
+    }
+
     fn hw(text: &str) -> HardwareAddress {
         text.parse().unwrap()
     }
@@ -231,6 +308,115 @@ pub(crate) mod tests {
 
     const LAPTOP: &str = "02:00:00:00:00:21";
     const OLD_ROUTER: &str = "02:00:00:00:01:01";
+    const BOX: &str = "02:00:00:00:00:06";
+    const EVERYONE: &str = "ff:ff:ff:ff:ff:ff";
+
+    /// A DHCP message of `kind` from the laptop, holding `ciaddr`, with `options`, as a frame from
+    /// `source` to `destination` and to the hardware address `to`, as a client sends it.
+    fn from_laptop(
+        kind: MessageType,
+        ciaddr: &str,
+        options: Vec<DhcpOption>,
+        (source, destination, to): (&str, &str, &str),
+    ) -> Vec<u8> {
+        let none = Ipv4Addr::UNSPECIFIED;
+        let mut message = Message::new_with_id(0x0bad_cafe, ip(ciaddr), none, none, none, &hw(LAPTOP).0);
+        message.opts_mut().insert(DhcpOption::MessageType(kind));
+        let mut id = vec![1];
+        id.extend_from_slice(&hw(LAPTOP).0);
+        message.opts_mut().insert(DhcpOption::ClientIdentifier(id));
+        for option in options {
+            message.opts_mut().insert(option);
+        }
+        let dhcp = message.to_vec().unwrap();
+        let udp_length = 8 + dhcp.len();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&hw(to).0);
+        frame.extend_from_slice(&hw(LAPTOP).0);
+        frame.extend_from_slice(&IPV4);
+        let mut header = [0u8; 20];
+        header[0] = 0x45;
+        header[2..4].copy_from_slice(&((20 + udp_length) as u16).to_be_bytes());
+        header[8] = 64;
+        header[9] = UDP;
+        header[12..16].copy_from_slice(&ip(source).octets());
+        header[16..20].copy_from_slice(&ip(destination).octets());
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(&CLIENT_PORT.to_be_bytes());
+        frame.extend_from_slice(&SERVER_PORT.to_be_bytes());
+        frame.extend_from_slice(&(udp_length as u16).to_be_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(&dhcp);
+        frame
+    }
+
+    #[test]
+    fn a_client_asks_again_from_scratch_or_from_init_reboot_and_otherwise_renews_or_rebinds() {
+        let requested = || DhcpOption::RequestedIpAddress(ip("192.168.37.120"));
+        let server = || DhcpOption::ServerIdentifier(ip("192.168.37.1"));
+        let broadcast = ("0.0.0.0", "255.255.255.255", EVERYONE);
+        let laptop = hw(LAPTOP);
+
+        let discover = from_laptop(MessageType::Discover, "0.0.0.0", vec![requested()], broadcast);
+        let selecting = from_laptop(MessageType::Request, "0.0.0.0", vec![requested(), server()], broadcast);
+        let init_reboot = from_laptop(MessageType::Request, "0.0.0.0", vec![requested()], broadcast);
+        let renewing =
+            from_laptop(MessageType::Request, "192.168.37.120", vec![], ("192.168.37.120", "192.168.37.1", BOX));
+        let rebinding = from_laptop(
+            MessageType::Request,
+            "192.168.37.120",
+            vec![],
+            ("192.168.37.120", "255.255.255.255", EVERYONE),
+        );
+
+        assert_eq!(kind(&discover), Some((laptop, Asking::Again)), "a DHCPDISCOVER");
+        assert_eq!(kind(&selecting), Some((laptop, Asking::Again)), "taking an offer");
+        assert_eq!(kind(&init_reboot), Some((laptop, Asking::Again)), "from INIT-REBOOT");
+        assert_eq!(kind(&renewing), Some((laptop, Asking::Renews)), "renewing, unicast");
+        assert_eq!(kind(&rebinding), Some((laptop, Asking::Rebinds)), "rebinding, broadcast");
+        assert_eq!(kind(&crate::probe::discover(laptop, 7)), Some((laptop, Asking::Again)), "the probe's own");
+        assert_eq!(kind(&request(LAPTOP, "192.0.2.150", "192.0.2.1", OLD_ROUTER)), Some((laptop, Asking::Renews)));
+    }
+
+    /// A frame as `tcpdump -xx` printed it, in `testdata/`.
+    fn recorded(name: &str) -> Vec<u8> {
+        let hex = std::fs::read_to_string(format!("{}/testdata/{name}.hex", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let digits: String = hex
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(|line| line.split_whitespace().filter(|word| !word.ends_with(':')))
+            .collect();
+        (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn busybox_udhcpc_asks_again_as_it_starts_and_renews_by_unicast() {
+        let tablet = hw("02:00:00:00:00:01");
+
+        assert_eq!(kind(&recorded("dhcp-discover")), Some((tablet, Asking::Again)));
+        assert_eq!(kind(&recorded("dhcp-request-selecting")), Some((tablet, Asking::Again)));
+        assert_eq!(kind(&recorded("dhcp-request-renewing")), Some((tablet, Asking::Renews)));
+        let xid = |name| asking(&recorded(name)).unwrap().xid;
+        assert_eq!(xid("dhcp-discover"), xid("dhcp-request-selecting"), "one transaction");
+    }
+
+    #[test]
+    fn a_release_an_inform_a_reply_or_a_relayed_request_asks_nothing() {
+        let unicast = ("192.168.37.120", "192.168.37.1", BOX);
+        let release = from_laptop(MessageType::Release, "192.168.37.120", vec![], unicast);
+        let inform = from_laptop(MessageType::Inform, "192.168.37.120", vec![], unicast);
+        let mut reply = from_laptop(MessageType::Discover, "0.0.0.0", vec![], ("0.0.0.0", "255.255.255.255", EVERYONE));
+        reply[14 + 20 + 3] = 68;
+        let mut relayed = from_laptop(MessageType::Discover, "0.0.0.0", vec![], ("192.0.2.9", "192.168.37.1", BOX));
+        // giaddr, at 24 into the DHCP message.
+        relayed[14 + 20 + 8 + 24..14 + 20 + 8 + 28].copy_from_slice(&[192, 0, 2, 9]);
+
+        assert_eq!(kind(&release), None, "a DHCPRELEASE");
+        assert_eq!(kind(&inform), None, "a DHCPINFORM");
+        assert_eq!(kind(&reply), None, "to the client port");
+        assert_eq!(kind(&relayed), None, "through a relay");
+        assert_eq!(kind(&release[..60]), None, "cut short");
+    }
 
     #[test]
     fn a_renewal_reads_with_the_device_its_address_and_the_server_it_renews_with() {

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Infrastructure, Schemas } from '../api/client'
-import { checkFailed, waitsFor } from './trust'
+import { checkFailed, settingsPage, waitsFor, waitsForTrust } from './trust'
 
 const item = (id: string, kind: Infrastructure['spec']['kind'], trusted: boolean | null): Infrastructure => ({
   id,
   spec: { kind, name: `${id}-name`, black_hole: trusted === null ? null : false, trusted },
-  status: { adoptable: false, online: true, ports: [] },
+  status: { adoptable: false, over_wifi: false, online: true, ports: [] },
 })
 /** A link from `near` (nearer the router) to `far`. */
 const link = (near: string, far: string): Schemas['Link'] => ({
@@ -14,6 +14,20 @@ const link = (near: string, far: string): Schemas['Link'] => ({
 })
 
 const router = item('appliance', 'appliance', null)
+
+describe('who has Trust and who opens its settings instead (#203)', () => {
+  it('gives Trust only to one reached over Wi-Fi; one reached by cable is trusted at once', () => {
+    const hall = item('hall', 'switch', null)
+    expect(waitsForTrust(hall)).toBe(false)
+    expect(waitsForTrust({ ...hall, status: { ...hall.status, over_wifi: true } })).toBe(true)
+  })
+
+  it('opens the settings page at the item’s address now, and none while it has no address', () => {
+    const hall = item('hall', 'switch', true)
+    expect(settingsPage(hall)).toBeUndefined()
+    expect(settingsPage({ ...hall, status: { ...hall.status, ip_address: '192.0.2.40' } })).toBe('http://192.0.2.40')
+  })
+})
 
 describe('what an item’s Trust waits for', () => {
   it('waits for nothing on the router, or behind trusted switches and an inferred switch', () => {
@@ -46,7 +60,7 @@ describe('what an item’s Trust waits for', () => {
 describe('why a check failed, on Check settings itself', () => {
   const failed = (reason: Schemas['CheckReason'] | undefined, on: { ports?: number[]; vlan?: number } = {}): Infrastructure => ({
     ...item('hall', 'switch', true),
-    status: { adoptable: false, online: true, ports: [], check: 'failed', check_failure: reason && { reason, why: 'Why it failed.', ports: on.ports ?? [], vlan: on.vlan } },
+    status: { adoptable: false, over_wifi: false, online: true, ports: [], check: 'failed', check_failure: reason && { reason, why: 'Why it failed.', ports: on.ports ?? [], vlan: on.vlan } },
   })
 
   it('names each reason in a word or two', () => {

@@ -24,6 +24,14 @@ use crate::leases::{self, Held};
 /// or "nobody online" from a HAL that just hasn't looked yet.
 const FIRST_LOOK_WITHIN: Duration = Duration::from_secs(3);
 
+/// How long after a device asked again for an address (#182, [`crate::renewal::Asking::Again`]) a
+/// lease dnsmasq grants it is the answer: the exchange takes a second or two, its retries a few more.
+const ASKED_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long after dnsmasq granted a lease the device's asking again may still be heard: the probe's
+/// socket and dnsmasq's lease signal are read apart, and the one may come a moment after the other.
+const HEARD_LATE_BY: Duration = Duration::from_secs(5);
+
 /// What the HAL knows, and the live feed to every observing core.
 pub struct Observations {
     known: Mutex<Known>,
@@ -45,6 +53,12 @@ struct Known {
     /// When each device's lease ends in the lease file, as last read, by its hardware address: a
     /// renewal moves it later.
     ends: BTreeMap<String, i64>,
+    /// When each device last asked again for an address, and in which transaction, by its hardware
+    /// address, until a lease granted answers it or [`ASKED_WITHIN`] passed.
+    asked: BTreeMap<String, (Time, u32)>,
+    /// The lease dnsmasq last granted each device, by its hardware address, with the transaction it
+    /// answered when the device asked again.
+    granted: BTreeMap<String, (Lease, Option<u32>)>,
     /// The hardware addresses on the LAN now, each as last told: with the address it answered at, and
     /// the VLAN it answered on.
     online: BTreeMap<String, Presence>,
@@ -110,29 +124,65 @@ impl Observations {
     /// dnsmasq told of a device's lease (`added`, a new one, or one it held already), which ends at
     /// `ends` in the lease file, when the file has it. One it granted just now ([`leases::granted`]:
     /// new, or renewed) is sent to every observing core, granted at `now`, even when it is the same
-    /// lease again, since the device asked again. One it held and only told again, as it does for
-    /// every lease when it starts or reloads, is sent, as held, only when it says something new.
+    /// lease again, since the device asked again; as `asked_again` when the device was heard asking
+    /// again for an address within [`ASKED_WITHIN`] ([`Self::asked_again`]), rather than renewing it.
+    /// One it held and only told again, as it does for every lease when it starts or reloads, is
+    /// sent, as held, only when it says something new.
     pub fn leased(&self, lease: Lease, added: bool, ends: Option<i64>, now: Time) {
         let mut known = self.lock();
-        let address = lease.hardware_address.clone();
+        let address = lease.hardware_address.to_ascii_lowercase();
         let granted = leases::granted(added, known.ends.get(&address).copied(), ends);
         if let Some(ends) = ends {
             known.ends.insert(address.clone(), ends);
         }
-        let held = Lease { granted: None, ..lease };
+        let held = Lease { granted: None, asked_again: false, ..lease };
         let changed = known.leases.get(&address) != Some(&held);
         if granted {
+            let answered =
+                known.asked.remove(&address).filter(|(at, _)| within(*at, now, ASKED_WITHIN)).map(|(_, xid)| xid);
+            let asked_again = answered.is_some();
             // A renewal of the lease it holds is no news for the journal, where dnsmasq logs it anyway.
-            match changed {
-                true => tracing::info!("{address} has a lease of {}", held.ip_address),
-                false => tracing::debug!("{address} renewed its lease of {}", held.ip_address),
+            match (changed, asked_again) {
+                (true, _) => tracing::info!("{address} has a lease of {}", held.ip_address),
+                (false, true) => tracing::info!("{address} asked again for its lease of {}", held.ip_address),
+                (false, false) => tracing::debug!("{address} renewed its lease of {}", held.ip_address),
             }
-            let _ = self.live.send(Observation::lease(Lease { granted: Some(now), ..held.clone() }));
+            let granted = Lease { granted: Some(now), asked_again, ..held.clone() };
+            known.granted.insert(address.clone(), (granted.clone(), answered));
+            let _ = self.live.send(Observation::lease(granted));
         } else if changed {
             tracing::info!("{address} has a lease of {} (held already)", held.ip_address);
             let _ = self.live.send(Observation::lease(held.clone()));
         }
         known.leases.insert(address, held);
+    }
+
+    /// The device with this hardware address was heard asking again for an address in transaction
+    /// `xid` (#182, [`crate::renewal::Asking::Again`]): the lease dnsmasq grants it next, within
+    /// [`ASKED_WITHIN`], is sent as `asked_again`. When dnsmasq granted it one already, within
+    /// [`HEARD_LATE_BY`], not as asked again, as the probe may read its socket a moment after
+    /// dnsmasq signalled, that one answered this: it is sent again, as asked again. The request the
+    /// lease answered, heard again (the socket hears one on each interface it crosses, the port and
+    /// the bridge, and a DHCPREQUEST that takes an offer shares its DHCPDISCOVER's transaction), is
+    /// no new asking.
+    pub fn asked_again(&self, hardware_address: &str, xid: u32, now: Time) {
+        let mut known = self.lock();
+        let address = hardware_address.to_ascii_lowercase();
+        known.asked.retain(|_, (at, _)| within(*at, now, ASKED_WITHIN));
+        match known.granted.get_mut(&address) {
+            Some((_, answered)) if *answered == Some(xid) => {}
+            Some((lease, answered))
+                if answered.is_none() && lease.granted.is_some_and(|at| within(at, now, HEARD_LATE_BY)) =>
+            {
+                lease.asked_again = true;
+                *answered = Some(xid);
+                tracing::info!("{address} asked again for its lease of {}", lease.ip_address);
+                let _ = self.live.send(Observation::lease(lease.clone()));
+            }
+            _ => {
+                known.asked.insert(address, (now, xid));
+            }
+        }
     }
 
     /// The lease of the device with this hardware address ended. The contract has no word for it: a
@@ -285,6 +335,12 @@ impl Observations {
     }
 }
 
+/// Whether `then` is at most `within` before `now` (and not after it).
+fn within(then: Time, now: Time, within: Duration) -> bool {
+    let since = now.0.duration_since(then.0);
+    !since.is_negative() && since.unsigned_abs() <= within
+}
+
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{ClockReading, Time, UpstreamLease};
@@ -377,6 +433,7 @@ mod tests {
             ip_address: ip_address.into(),
             hostname: Some(format!("device-{n}")),
             granted: None,
+            asked_again: false,
         }
     }
 
@@ -478,6 +535,72 @@ mod tests {
 
         assert_eq!(stream.next().await, Some(Observation::lease(renamed)), "nothing of the leases told again");
         assert_eq!(stream.next().await, Some(Observation::lease(granted(2, "192.168.37.11", "12:01:00"))));
+    }
+
+    /// `granted`, by a device that asked again for an address.
+    fn asked(n: u8, ip_address: &str, at: &str) -> Lease {
+        Lease { asked_again: true, ..granted(n, ip_address, at) }
+    }
+
+    #[tokio::test]
+    async fn a_lease_granted_to_a_device_heard_asking_again_is_told_as_asked_again_and_a_renewal_is_not() {
+        let observations = looked();
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000), held(2, "192.168.37.11", 1_000)]);
+        let mut stream = observations.observe(no_clock()).await;
+        let _known_first = (stream.next().await, stream.next().await);
+
+        // Plugged in again, device 1 asks again, heard on the port and on the bridge, and gets the
+        // address it had; device 2 renews.
+        observations.asked_again("02:00:00:00:00:01", 7, time("12:00:00"));
+        observations.asked_again("02:00:00:00:00:01", 7, time("12:00:00"));
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_100), time("12:00:01"));
+        observations.leased(lease(2, "192.168.37.11"), false, Some(1_100), time("12:00:02"));
+        // Its next renewal is one, and so is a lease granted long after it last asked.
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_200), time("12:02:00"));
+        observations.asked_again("02:00:00:00:00:02", 8, time("12:03:00"));
+        observations.leased(lease(2, "192.168.37.11"), false, Some(1_300), time("12:03:31"));
+
+        assert_eq!(stream.next().await, Some(Observation::lease(asked(1, "192.168.37.10", "12:00:01"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(granted(2, "192.168.37.11", "12:00:02"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(granted(1, "192.168.37.10", "12:02:00"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(granted(2, "192.168.37.11", "12:03:31"))));
+    }
+
+    #[tokio::test]
+    async fn a_device_heard_asking_again_just_after_dnsmasq_granted_its_lease_has_that_lease_told_again_as_asked() {
+        let observations = looked();
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000)]);
+        let mut stream = observations.observe(no_clock()).await;
+        let _known_first = stream.next().await;
+
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_100), time("12:00:00"));
+        observations.asked_again("02:00:00:00:00:01", 7, time("12:00:01"));
+        observations.asked_again("02:00:00:00:00:01", 7, time("12:00:01"));
+        // Renewed a minute on, it renews.
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_160), time("12:01:00"));
+
+        assert_eq!(stream.next().await, Some(Observation::lease(granted(1, "192.168.37.10", "12:00:00"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(asked(1, "192.168.37.10", "12:00:00"))), "once");
+        assert_eq!(stream.next().await, Some(Observation::lease(granted(1, "192.168.37.10", "12:01:00"))));
+    }
+
+    #[tokio::test]
+    async fn a_device_that_asks_again_seconds_after_it_last_did_is_told_as_asked_again_twice() {
+        let observations = looked();
+        observations.leases_in_file(vec![held(1, "192.168.37.10", 1_000)]);
+        let mut stream = observations.observe(no_clock()).await;
+        let _known_first = stream.next().await;
+
+        // It asks, from scratch, and its request taking the offer is heard just after the lease.
+        observations.asked_again("02:00:00:00:00:01", 7, time("12:00:00"));
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_100), time("12:00:01"));
+        observations.asked_again("02:00:00:00:00:01", 7, time("12:00:01"));
+        // Moved on at once, it asks again, in another transaction.
+        observations.asked_again("02:00:00:00:00:01", 9, time("12:00:03"));
+        observations.leased(lease(1, "192.168.37.10"), false, Some(1_103), time("12:00:04"));
+
+        assert_eq!(stream.next().await, Some(Observation::lease(asked(1, "192.168.37.10", "12:00:01"))));
+        assert_eq!(stream.next().await, Some(Observation::lease(asked(1, "192.168.37.10", "12:00:04"))));
     }
 
     #[tokio::test]
