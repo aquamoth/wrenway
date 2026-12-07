@@ -223,6 +223,10 @@ async fn a_switch_whose_management_moves_from_the_lan_untagged_onto_the_infrastr
     let heard = core.heard(0, within, |o| online_on(o, SWITCH, &untagged, None)).await;
     assert!(heard.is_ok(), "the switch, at {untagged} untagged: {heard:?}");
     assert_eq!(address_of(&bed, &management).await, untagged, "asked again, the same one");
+    // It stays a while as it is, so the box's entry for it on the bridge settles: dnsmasq's ack, unicast
+    // right after it put the switch in the ARP cache, had the kernel confirm it (`DELAY`, `PROBE`,
+    // `REACHABLE`), and it is idle by the time the switch no longer answers there, as on a real box.
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
 
     let since = core.heard_so_far();
     bed.move_to_vlan(&switch, &management, INFRASTRUCTURE_VLAN).await;
