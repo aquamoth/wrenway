@@ -283,6 +283,9 @@ struct HalConnection {
     /// Why each device is served from another subnet than its address is in, as the hand-over that
     /// changed it logged: the line of its new address repeats it, once it has one. In memory only.
     why_moved: BTreeMap<DeviceId, String>,
+    /// Where the HAL that went away last heard each hardware address, which the next one connects
+    /// with ([`Ports::heard_before`]). In memory only.
+    heard_before: Vec<wrenway_hal::HeardAddress>,
 }
 
 impl Engine {
@@ -308,6 +311,7 @@ impl Engine {
                 connected_since_start: false,
                 placed: None,
                 why_moved: BTreeMap::new(),
+                heard_before: Vec::new(),
             }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),

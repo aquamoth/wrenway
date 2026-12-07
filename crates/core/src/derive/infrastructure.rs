@@ -267,12 +267,13 @@ pub fn wiring(
     let known: Vec<(InfrastructureId, String)> = known.iter().map(&item).collect();
     let untrusted: Vec<(InfrastructureId, String)> = untrusted.iter().map(&item).collect();
     let black_holed: Vec<(InfrastructureId, String)> = holed.iter().map(item).collect();
-    let heard = ports.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
+    // Across a HAL's restart too, until it hears them again (#204).
+    let heard = ports.heard();
     let asked_radius = super::doing_radius(state, infrastructure).into_keys().collect();
     let mut wiring = wiring::wire(Facts {
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
-        heard,
+        heard: &heard,
         speeds: &ports.speeds,
         devices,
         known: &known,

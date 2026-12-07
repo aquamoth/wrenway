@@ -7,6 +7,9 @@ impl Engine {
     /// every change. Its clock is read, and it is handed every area right away, so a schedule's block
     /// that runs now takes effect at once, after a restart too. The WAN check starts afresh: the
     /// ports have what this HAL reports, and nothing until it does. So does who is on the network.
+    /// Who is heard where is the exception: the wiring keeps everyone where the HAL before it last
+    /// heard them until this one hears them ([`Ports::heard_before`]), so a HAL's restart takes no
+    /// switch, and no trunk, off a port (#204).
     ///
     /// The HAL is handed the running revision: the current state. A confirm window keeps running
     /// across a reconnect, since its deadline is in the store, by the HAL's clock: it is handed with
@@ -23,7 +26,13 @@ impl Engine {
         // derives from them (the WAN's, the DHCP area's) reads the same however a HAL wrote them.
         ports.sort_unstable();
         ports.dedup();
-        let mut changed = self.change_ports(|known| *known = Some(Ports { all: ports, ..Ports::default() }))?;
+        // A HAL connecting again without going away first (its hand-over failed) hears on.
+        let heard_before = match self.ports().as_ref() {
+            Some(known) => known.heard(),
+            None => std::mem::take(&mut conn.heard_before),
+        };
+        let mut changed =
+            self.change_ports(|known| *known = Some(Ports { all: ports, heard_before, ..Ports::default() }))?;
         // At first start the subnets are picked here, before the HAL is handed anything.
         changed.extend(self.pick_for_itself()?);
         changed.extend(self.change_online(Online::clear)?);
@@ -55,11 +64,15 @@ impl Engine {
     /// The HAL went away. Before Activate, changes are still saved, and handed over when one connects
     /// again; from Activate on, a change waits for it, since its revision needs the HAL's clock. What
     /// it saw is forgotten: the WAN is being checked, and no device is seen on the network, until a
-    /// HAL reports again.
+    /// HAL reports again. Only where it last heard each hardware address is kept, for the next HAL to
+    /// connect with ([`Ports::heard_before`]).
     pub async fn disconnected(&self) {
         let mut conn = self.connection.lock().await;
         conn.hal = None;
         conn.handed = None;
+        if let Some(known) = self.ports().as_ref() {
+            conn.heard_before = known.heard();
+        }
         let changed = self.change_ports(|known| *known = None).and_then(|mut changed| {
             changed.extend(self.change_online(Online::clear)?);
             Ok(changed)

@@ -129,6 +129,37 @@ pub(super) async fn the_port_a_trusted_switch_is_heard_on_carries_the_infrastruc
     assert_eq!(trunks(&mock), Vec::<u32>::new(), "a switch in the Black hole is no switch the appliance knows");
 }
 
+#[tokio::test]
+pub(super) async fn a_hal_that_starts_again_keeps_the_trunk_until_it_hears_the_switch_elsewhere() {
+    use super::infrastructure::{infrastructure_patch, with_a_switch};
+    let (engine, mock, switch) = with_a_switch().await;
+    engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
+    engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.activate(root()).await.unwrap();
+    assert_eq!(mock.networks().unwrap().trunks, [3]);
+
+    // The HAL starts again: it has heard nobody yet, then says it listens, with nobody in it.
+    engine.disconnected().await;
+    mock.clear_calls();
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    let handed: Vec<Vec<u32>> = mock
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::ApplyNetworks(n) => Some(n.trunks),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(handed, [vec![3]], "the first networks area after the restart keeps the trunk");
+    engine.observed(heard(&[])).await.unwrap();
+    assert_eq!(mock.networks().unwrap().trunks, [3], "nobody heard yet moves nobody");
+
+    // Heard again, on another port: it moved meanwhile.
+    engine.observed(heard(&[("02:00:00:00:00:15", 2)])).await.unwrap();
+    assert_eq!(mock.networks().unwrap().trunks, [2]);
+}
+
 /// Reads the hall switch, `02:00:00:00:00:15` at `192.0.2.21`, and counts each reading of its wiring.
 struct HallSwitch(Arc<std::sync::atomic::AtomicUsize>);
 

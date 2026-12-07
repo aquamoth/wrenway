@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{DroppedVlan, PortSpeed, UpstreamLease};
+use wrenway_hal::{DroppedVlan, HeardAddress, PortSpeed, UpstreamLease};
 
 use crate::{
     recovery::Hearing,
@@ -90,6 +90,8 @@ pub type PortLeases = BTreeMap<u32, UpstreamLease>;
 /// This is live state: the engine keeps it in memory for as long as one HAL is connected, never in
 /// the store, and the next HAL names and reports it afresh. So the WAN check runs again after every
 /// restart of the core or the HAL, and notices a cable that moved in the meantime.
+/// Only where each hardware address was last heard carries over to the next HAL
+/// ([`Ports::heard_before`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ports {
     /// Every port of the box, by the number printed on it, as the HAL named them at its handshake.
@@ -113,6 +115,22 @@ pub struct Ports {
     /// Each hardware address online, lowercase, with the VLAN it answers the box on, as the HAL last
     /// reported it (#199): none on the LAN untagged. One offline has no entry.
     pub answers_on: BTreeMap<String, Option<u16>>,
+    /// Where the HALs connected before this one since the core started last heard each hardware
+    /// address, lowercase: the wiring keeps each there until this HAL hears it ([`Ports::heard`]).
+    /// A HAL that starts again has heard nobody yet, and that moves nobody: a port keeps the switch
+    /// behind it, and so its trunk, across the HAL's restart (#204).
+    pub heard_before: Vec<HeardAddress>,
+}
+
+impl Ports {
+    /// Every hardware address heard, lowercase, each with the port it was last heard on: where the
+    /// HALs before this one last heard those it hasn't heard yet ([`Ports::heard_before`]), then what
+    /// it heard. The wiring goes by it; the recovery counts only what this HAL heard.
+    pub fn heard(&self) -> Vec<HeardAddress> {
+        let now = self.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
+        let before = self.heard_before.iter().filter(|a| !now.iter().any(|n| n.hardware_address == a.hardware_address));
+        before.chain(now).cloned().collect()
+    }
 }
 
 /// How the appliance's latest check of each switch and access point went, by its id: passed, or

@@ -63,10 +63,12 @@
 //! same.
 //!
 //! A device is where its newest hardware address that the HAL heard was last heard, so a device
-//! that moves port, or comes back with another address, follows. Nothing heard is ever taken out
-//! until the HAL starts again, so a device that left is still counted where it was last heard: its
-//! attachment point stays where it was. The WAN's port is the internet's: nothing heard there is
-//! wired.
+//! that moves port, or comes back with another address, follows. Nothing heard is ever taken out,
+//! so a device that left is still counted where it was last heard: its attachment point stays where
+//! it was. Not even a HAL that starts again, and has heard nobody yet, moves anyone: each stays
+//! where the HAL before it last heard them until the new one hears them
+//! ([`crate::observations::Ports::heard`]), so a switch keeps its port, and the port its trunk,
+//! across the restart (#204). The WAN's port is the internet's: nothing heard there is wired.
 //!
 //! **An extender** reaches the network over its own radio, so that is its uplink by its forwarding
 //! table, and its own Wi-Fi clients are there too: they are placed by the clients it lists. What it
