@@ -6,7 +6,9 @@
 //!   nothing itself. With none named (no WAN, or no lease yet), it resolves from the root itself.
 //! - **A normal listener** on the LAN address, which every client on the LAN may ask, and one on the
 //!   loopback for the box's own lookups. Nothing listens on the WAN side.
-//! - **`router.home.arpa`** is the appliance, at its LAN address.
+//! - **`router.home.arpa`** is the appliance, at its LAN address, as an `A` record alone. The rest
+//!   of `home.arpa` (RFC 8375) is no such name, which Unbound answers itself (a `static` zone), so
+//!   nothing in it is ever asked upstream.
 //! - **A listener on the appliance's address in each group subnet**, which the group's devices ask
 //!   (the DHCP server names it), with a view of its own (`group-<id>`) that answers
 //!   `router.home.arpa` with that address, so a device finds the appliance in its own subnet. Every
