@@ -73,8 +73,9 @@ impl Engine {
         if let Some(known) = self.ports().as_ref() {
             conn.heard_before = known.heard();
         }
-        let changed = self.change_ports(|known| *known = None).and_then(|mut changed| {
-            changed.extend(self.change_online(Online::clear)?);
+        // Who is online goes first, so that nothing online is ever shown unplaced meanwhile (#204).
+        let changed = self.change_online(Online::clear).and_then(|mut changed| {
+            changed.extend(self.change_ports(|known| *known = None)?);
             Ok(changed)
         });
         match changed {

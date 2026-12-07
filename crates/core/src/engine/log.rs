@@ -56,12 +56,14 @@ pub(super) fn wiring(before: &Shown, now: &Shown) {
     }
 }
 
-/// The switches and access points found on the network that no link reaches.
+/// The switches and access points online that no link reaches.
 fn unplaced(shown: &Shown) -> Vec<&Infrastructure> {
     shown
         .infrastructure
         .iter()
         .filter(|i| matches!(i.spec.kind, InfrastructureKind::Switch | InfrastructureKind::AccessPoint))
+        // One offline, or with no HAL to hear it (#204), is no fault of the wiring.
+        .filter(|i| i.status.online)
         .filter(|i| {
             !shown.links.iter().any(|l| l.status.ends.iter().any(|end| end.item.to_string() == i.id.to_string()))
         })

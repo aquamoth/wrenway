@@ -228,3 +228,17 @@ pub(super) async fn someone_turning_up_or_asking_for_an_address_behind_a_switch_
     tokio::time::sleep(SETTLE * 3).await;
     assert_eq!(reads.load(Ordering::Relaxed), before + 3, "and that was the burst's");
 }
+
+#[tokio::test]
+pub(super) async fn a_switch_online_and_heard_nowhere_is_logged_as_linked_to_nothing_but_not_when_the_hal_goes_away() {
+    use super::infrastructure::with_a_switch;
+    let (engine, _mock, _switch) = with_a_switch().await;
+
+    let (handled, log) = logged(engine.observed(presence("02:00:00:00:00:15", true))).await;
+    handled.unwrap();
+    assert!(log.contains("\"hall-switch\" (item 1, 02:00:00:00:00:15 at 192.0.2.21) is linked to nothing"), "{log}");
+
+    engine.observed(heard(&[("02:00:00:00:00:15", 3)])).await.unwrap();
+    let ((), log) = logged(engine.disconnected()).await;
+    assert!(!log.contains("linked to nothing"), "the HAL going away is no fault of the wiring (#204):\n{log}");
+}
