@@ -72,6 +72,12 @@ pub(crate) struct Inner {
     tokens: u64,
 }
 
+impl std::fmt::Debug for Gs1900 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gs1900").finish_non_exhaustive()
+    }
+}
+
 /// What is told of its management's VLAN.
 type Told = Arc<dyn Fn(u16) + Send + Sync>;
 

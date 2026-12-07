@@ -56,6 +56,13 @@ enum Command {
         /// `--snmp-port`. Not 161, which needs privileges to bind.
         #[arg(long, value_name = "PORT", default_value_t = wrenway_snmp::DEVELOPMENT_PORT)]
         snmp_port: u16,
+        /// The port a GS1900 (`gs1900`) serves its web UI on over HTTPS: the core's
+        /// `--switch-https-port`. Not 443, which needs privileges to bind.
+        #[arg(long, value_name = "PORT", default_value_t = 1443)]
+        switch_https_port: u16,
+        /// The port a GS1900 serves its web UI on over plain HTTP: the core's `--switch-http-port`.
+        #[arg(long, value_name = "PORT", default_value_t = 1080)]
+        switch_http_port: u16,
         /// How long ago the box booted as the simulator starts: 0s, 90s, 2m, PT2M. An hour unless
         /// given, so the recovery, which only the first ten minutes after boot may open, stays out of
         /// the way of what isn't about it.
@@ -174,6 +181,29 @@ enum Command {
         /// them. Its forwarding table still tells who is behind each port.
         #[arg(long)]
         no_lldp: bool,
+    },
+    /// A GS1900-10HP as it comes from the factory answers SNMP from its own address on the computer's
+    /// loopback, as `snmp switch` has one answer (10 ports, its uplink port 10), and serves its web UI
+    /// there on --switch-https-port and --switch-http-port: the core offers to adopt it, and adopts it
+    /// through both. It prints what answers as JSON.
+    Gs1900 {
+        /// Its address on the computer's loopback, such as 127.0.3.30.
+        ip_address: String,
+        /// Its hardware address, such as 02:00:00:00:00:30.
+        hardware_address: String,
+        /// The port of the box it is plugged into, 1 to 4. Left out, where it was before, or port 1.
+        #[arg(long)]
+        port: Option<u32>,
+        /// The switch it is plugged into instead, by its hardware address: --port is then that
+        /// switch's port.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        on: Option<String>,
+    },
+    /// A GS1900 (one `gs1900` runs) loses power and starts again on what it last saved: as it came
+    /// from the factory, until an adoption saved it. The way back from an adoption that failed.
+    PowerCycle {
+        /// The GS1900, by its hardware address.
+        hardware_address: String,
     },
     /// A port runs at a speed, as its NIC tells: the core hears it at once. It prints what the port
     /// reports as JSON.
@@ -340,19 +370,31 @@ async fn run(cli: Cli) -> Result<(), String> {
         contract_version: CONTRACT_VERSION,
         core_https: default_core_https(),
         snmp_port: wrenway_snmp::DEVELOPMENT_PORT,
+        switch_https_port: 1443,
+        switch_http_port: 1080,
         since_boot: "1h".into(),
         box_id: DEFAULT_BOX.into(),
         live: false,
     };
     match cli.command.unwrap_or(run) {
-        Command::Run { contract_version, core_https, snmp_port, since_boot, box_id, live } => {
+        Command::Run {
+            contract_version,
+            core_https,
+            snmp_port,
+            switch_https_port,
+            switch_http_port,
+            since_boot,
+            box_id,
+            live,
+        } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
                 .ok()
                 .filter(|d| !d.is_negative())
                 .ok_or_else(|| format!("--since-boot: not a duration: {since_boot}"))?;
             let says = Says { contract_version, box_id, live };
-            serve(cli.socket, cli.control, says, core_https, snmp_port, since_boot).await
+            let ports = Ports { snmp: snmp_port, switch_https: switch_https_port, switch_http: switch_http_port };
+            serve(cli.socket, cli.control, says, core_https, ports, since_boot).await
         }
         Command::Snmp { kind, ip_address, hardware_address, name, model, port, on, signal, ports, uplink, no_lldp } => {
             let kind = match kind {
@@ -381,6 +423,29 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
+            Ok(())
+        }
+        Command::Gs1900 { ip_address, hardware_address, port, on } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let answered = conn
+                .gs1900(
+                    &ip_address,
+                    &hardware_address,
+                    port.filter(|_| on.is_none()),
+                    on.as_deref(),
+                    port.filter(|_| on.is_some()),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
+            Ok(())
+        }
+        Command::PowerCycle { hardware_address } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let cycled =
+                conn.power_cycle(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&cycled).expect("JSON"));
             Ok(())
         }
         Command::Lease { hardware_address, hostname, port, on, signal, in_subnet } => {
@@ -551,6 +616,13 @@ struct Says {
     live: bool,
 }
 
+/// The ports its switches answer on: SNMP, and a GS1900's web UI over HTTPS and HTTP.
+struct Ports {
+    snmp: u16,
+    switch_https: u16,
+    switch_http: u16,
+}
+
 /// Serves the HAL's socket and the control socket until Ctrl-C or SIGTERM, or until the core turns
 /// the box off.
 async fn serve(
@@ -558,10 +630,11 @@ async fn serve(
     control: Endpoint,
     says: Says,
     core_https: SocketAddr,
-    snmp_port: u16,
+    ports: Ports,
     since_boot: jiff::SignedDuration,
 ) -> Result<(), String> {
-    let world = Arc::new(world::World::new(core_https, snmp_port));
+    let world = world::World::new(core_https, ports.snmp).with_switch_web(ports.switch_https, ports.switch_http);
+    let world = Arc::new(world);
     world.set_since_boot(since_boot);
     let Says { contract_version, box_id, live } = says;
     world.set_live(live);

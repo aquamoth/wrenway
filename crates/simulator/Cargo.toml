@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 wrenway-hal.workspace = true
 wrenway-snmp = { workspace = true, features = ["agent"] }
+# A factory GS1900 to adopt (`gs1900`).
+wrenway-fakes.workspace = true
 async-trait.workspace = true
 clap.workspace = true
 futures-util.workspace = true

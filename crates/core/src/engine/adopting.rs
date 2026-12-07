@@ -149,7 +149,7 @@ impl Engine {
                 status.step = Some(step);
                 true
             });
-            tracing::info!("adopting switch {id}: {}", step.doing().to_lowercase());
+            tracing::info!("adopting switch {id}: {}", lowered(step.doing()));
             let done = match step {
                 AdoptionStep::WayUp => self.way_up(&id),
                 AdoptionStep::Vlans => {
@@ -199,7 +199,7 @@ impl Engine {
                 None
             }
             Some((step, why)) => {
-                tracing::warn!("adopting switch {id} failed at \"{}\": {why}", step.doing().to_lowercase());
+                tracing::warn!("adopting switch {id} failed at \"{}\": {why}", lowered(step.doing()));
                 // Nothing to undo before its first change.
                 let undone = step == AdoptionStep::WayUp || session.undo(at).await;
                 let back = if step == AdoptionStep::WayUp {
@@ -343,4 +343,11 @@ impl Engine {
             _ => {}
         }
     }
+}
+
+/// `text` with its first letter lowercase, to go mid-sentence: "Setting its SNMP community" as
+/// "setting its SNMP community".
+fn lowered(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or_default()
 }
