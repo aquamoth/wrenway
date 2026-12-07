@@ -82,10 +82,6 @@ test('a switch found by cable is trusted at once: its steps and Check settings s
   // Served from the Infrastructure network's subnet from the moment it is found, before Activate
   // too, so its address never changes at a Trust (#201).
   await expect.poll(() => inNetwork(testbed)).toEqual({ inSetup: false, infrastructure: [SWITCH], served: [SWITCH] })
-  // Its trust can't be taken away: the Black hole keeps it off the network instead.
-  const kept = await testbed.request('PATCH', `/api/v1/infrastructure/${id}`, { spec: { trusted: false } })
-  expect([kept.status, (kept.body as { code: string }).code]).toEqual([422, 'trusted_by_cable'])
-  expect((kept.body as { message: string }).message).toBe('"hall-switch" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole.')
 
   await row(page, /hall-switch/).click()
 

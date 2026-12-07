@@ -122,10 +122,12 @@ fn locked_out(message: String) -> Refusal {
 /// access, which may be the owner's, the VLAN ID of a group with management access, which its
 /// devices behind a switch set up for the old one would lose, and a switch or an access point moved
 /// into the Black hole, which cuts off everything behind it, perhaps the caller too (#181): the
-/// appliance can't tell who is behind it for sure, so it is always risky. Taking one out is not. A change to a group's subnet is not
-/// risky by itself: its devices follow by themselves, but one behind a switch only at its next
-/// renewal, within 5 minutes, so a confirm window would revert it before they could confirm it. A
-/// preview shows them. None before Activate: nothing is routed then, so nothing can cut anyone off.
+/// appliance can't tell who is behind it for sure, so it is always risky. Taking one out is not. So
+/// is one untrusted (#208): the port it is on loses its trunk, so what is behind it may be cut off
+/// too; trusting it again is not. A change to a group's subnet is not risky by itself: its devices
+/// follow by themselves, but one behind a switch only at its next renewal, within 5 minutes, so a
+/// confirm window would revert it before they could confirm it. A preview shows them. None before
+/// Activate: nothing is routed then, so nothing can cut anyone off.
 pub fn warnings(change: &Change) -> Vec<Warning> {
     let Change { before, after, caller, .. } = *change;
     if !before.activated {
@@ -202,9 +204,24 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
             ));
         }
     }
-    // A switch or an access point moved into the Black hole cuts off everything behind it (#181).
+    // A switch or an access point untrusted (#208), or moved into the Black hole (#181), cuts off
+    // what is behind it.
     for (id, intent) in &after.infrastructure {
-        if intent.black_hole && !before.infrastructure.get(id).is_some_and(|was| was.black_hole) {
+        let was = before.infrastructure.get(id);
+        // Untrusted: trusted before, as stored, or reached by cable and never untrusted (#208).
+        if !intent.trusted
+            && (was.is_some_and(|was| was.trusted) || (intent.untrusted && !was.is_some_and(|was| was.untrusted)))
+        {
+            warnings.push(warning(
+                "untrust_infrastructure",
+                &format!(
+                    "Untrusts \"{}\": the port it is on loses its trunk, so what is behind it may be cut off, perhaps \
+                     the device you are using too.",
+                    intent.name
+                ),
+            ));
+        }
+        if intent.black_hole && !was.is_some_and(|was| was.black_hole) {
             let black_hole = derive::group(after, &GroupId::black_hole(), None)
                 .map_or_else(|| GroupId::black_hole().0, |group| group.spec.name);
             warnings.push(warning(
@@ -764,7 +781,7 @@ mod tests {
     /// The activated state, with the switch `1` named `hall-switch`, in the Black hole or not.
     fn with_a_switch(black_hole: bool) -> State {
         let mut state = activated();
-        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole, trusted: true };
+        let intent = InfrastructureIntent { name: "hall-switch".into(), black_hole, trusted: true, untrusted: false };
         state.infrastructure.insert(InfrastructureId("1".into()), intent);
         state
     }
@@ -789,5 +806,33 @@ mod tests {
         // Before Activate nothing is cut off.
         let before = |state: &State| State { activated: false, ..state.clone() };
         assert_eq!(check(&change(&before(&out), &before(&inside))), Ok(Verdict::Safe));
+    }
+
+    #[test]
+    fn after_activate_untrusting_a_switch_or_an_access_point_is_risky_and_trusting_it_again_is_not() {
+        let trusted = with_a_switch(false);
+        let mut untrusted = trusted.clone();
+        let intent = untrusted.infrastructure.get_mut(&InfrastructureId("1".into())).unwrap();
+        (intent.trusted, intent.untrusted) = (false, true);
+
+        assert_eq!(check(&change(&trusted, &untrusted)), Ok(Verdict::Risky));
+        assert_eq!(
+            warnings(&change(&trusted, &untrusted)),
+            [warning(
+                "untrust_infrastructure",
+                "Untrusts \"hall-switch\": the port it is on loses its trunk, so what is behind it may be cut off, \
+                 perhaps the device you are using too."
+            )]
+        );
+        assert_eq!(check(&change(&untrusted, &trusted)), Ok(Verdict::Safe));
+        // One reached by cable that nobody set anything for yet: trusted until now (#203).
+        let found = State { infrastructure: Default::default(), ..trusted.clone() };
+        assert_eq!(check(&change(&found, &untrusted)), Ok(Verdict::Risky));
+        // One reached over Wi-Fi nobody trusted yet, renamed: it was never trusted.
+        let mut renamed = untrusted.clone();
+        renamed.infrastructure.get_mut(&InfrastructureId("1".into())).unwrap().untrusted = false;
+        assert_eq!(check(&change(&found, &renamed)), Ok(Verdict::Safe));
+        let before = |state: &State| State { activated: false, ..state.clone() };
+        assert_eq!(check(&change(&before(&trusted), &before(&untrusted))), Ok(Verdict::Safe));
     }
 }

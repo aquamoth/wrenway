@@ -123,7 +123,7 @@ mod tests {
     }
 
     fn set(state: &mut State, id: u64, black_hole: bool, trusted: bool) {
-        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole, trusted };
+        let intent = InfrastructureIntent { name: "Hall switch".into(), black_hole, trusted, untrusted: false };
         state.infrastructure.insert(InfrastructureId(id.to_string()), intent);
     }
 

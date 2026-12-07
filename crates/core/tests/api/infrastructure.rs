@@ -201,7 +201,7 @@ async fn found_switch(core: &mut TestCore) -> (Value, String) {
 }
 
 #[tokio::test]
-async fn a_switch_found_by_cable_is_trusted_and_checked_with_no_trust_first_and_trust_isnt_taken_from_it() {
+async fn a_switch_found_by_cable_is_trusted_and_checked_with_no_trust_first() {
     let mut core = TestCore::signed_in().await;
     let (switch, path) = found_switch(&mut core).await;
     assert_eq!(
@@ -216,12 +216,6 @@ async fn a_switch_found_by_cable_is_trusted_and_checked_with_no_trust_first_and_
 
     let (status, same) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!((status, &same), (200, &switch), "trusted already");
-    let (status, refusal) = core.patch(&path, json!({ "spec": { "trusted": false } })).await;
-    assert_eq!((status, refusal["code"].as_str()), (422, Some("trusted_by_cable")));
-    assert_eq!(
-        refusal["message"],
-        "\"hall-switch\" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole."
-    );
 
     // As it came, it answers public, read-write: the check fails, saying why (#194).
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
@@ -551,4 +545,43 @@ async fn an_access_point_that_asked_for_an_address_is_listed_only_as_infrastruct
     assert_eq!(in_group(&core, "infrastructure"), ["02:00:00:00:00:22"]);
     assert_eq!(in_setup(&core), Vec::<String>::new());
     assert_eq!(core.mock.reachability().unwrap().black_hole, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_switch_found_by_cable_is_untrusted_on_request_as_a_risky_change_stays_so_heard_again_and_trust_brings_it_back()
+ {
+    let mut core = TestCore::activated().await;
+    let (switch, path) = found_switch(&mut core).await;
+    core.mock.report(Observation::presence(Presence::online(HALL_SWITCH, Some("127.0.5.2".into()))));
+    core.mock.report(heard(&[(HALL_SWITCH, 3)]));
+    core.get_until(&path, |item| item["status"]["online"] == true).await;
+    assert_eq!(core.mock.networks().unwrap().trunks, [3], "trusted by cable (#203)");
+    let operations = json!([{ "op": "update_infrastructure", "id": switch["id"], "spec": { "trusted": false } }]);
+
+    let (status, preview) =
+        core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["status"]["summary"], "Untrusted switch \"hall-switch\"");
+    // Its port loses the trunk, which may cut off what is behind it, perhaps the caller: risky (#208).
+    assert_eq!(preview["status"]["risky"], true);
+    assert_eq!(preview["status"]["warnings"][0]["code"], "untrust_infrastructure");
+
+    let (status, untrusted) = core.patch(&path, json!({ "spec": { "trusted": false } })).await;
+    assert_eq!((status, &untrusted["spec"]["trusted"]), (200, &json!(false)), "{untrusted}");
+    assert_eq!(untrusted["status"]["hand_setup"], Value::Null, "no steps while it is untrusted (#191)");
+    assert_eq!(core.mock.networks().unwrap().trunks, Vec::<u32>::new(), "its port loses the trunk");
+    let (_, window) = core.get("/api/v1/changesets/pending").await;
+    let (status, _) = core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+    assert_eq!(status, 204);
+
+    // Heard again, it stays untrusted.
+    core.heard_answering().await;
+    core.mock.report(heard(&[(HALL_SWITCH, 3)]));
+    assert_eq!(core.get(&path).await.1["spec"]["trusted"], false);
+
+    let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!((status, &trusted["spec"]["trusted"]), (200, &json!(true)));
+    assert!(trusted["status"]["hand_setup"].is_object());
+    assert_eq!(core.mock.networks().unwrap().trunks, [3]);
+    assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404, "trusting it cuts nobody off");
 }

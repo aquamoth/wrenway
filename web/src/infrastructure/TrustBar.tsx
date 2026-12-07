@@ -3,13 +3,16 @@
 // their places through every state, and each shows its own state in itself, never in a line that
 // comes and goes:
 //
-// - **Reached by cable** it is trusted from the moment the router finds it (#203), so the first is
-//   Open settings: its own settings page, at its address now, in a new tab, where the owner signs in
-//   and sets it up by hand. With no address yet it is greyed, and says why on hover.
-// - **Reached over Wi-Fi** (an extender, or one behind it) it waits for the owner's Trust: "this is
-//   mine", so from then on the router reads it and answers its RADIUS requests. Trust is the primary
-//   until it is trusted, then a greyed "Trusted ✓". Behind a switch or an access point nobody trusted
-//   yet it is greyed and says what it waits for ("Trust Office switch first").
+// - **Reached by cable** it is trusted from the moment the router finds it (#203), until the owner
+//   untrusts it (#208), so the first is Open settings: its own settings page, at its address now, in
+//   a new tab, where the owner signs in and sets it up by hand. With no address yet it is greyed, and
+//   says why on hover.
+// - **Reached over Wi-Fi** (an extender, or one behind it), or **untrusted** by the owner from the
+//   sheet's action bar (#208), it waits for the owner's Trust: "this is mine", so from then on the
+//   router reads it and answers its RADIUS requests. Trust is the primary until it is trusted, then a
+//   greyed "Trusted ✓" (one reached by cable gets Open settings back instead). Behind a switch or an
+//   access point nobody trusted yet it is greyed and says what it waits for ("Trust Office switch
+//   first").
 // - Check settings is greyed until it is trusted, ruled out in the appliance's words (it refuses
 //   `not_trusted`). Then it is the primary, shows a spinner while the router reads it, and says how it
 //   went: "Settings OK ✓", outlined green, or "Check again · …", outlined orange, with a word or two
@@ -26,7 +29,7 @@ import { cx } from '../ui/cx'
 import { refuse } from '../ui/Refusal'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
-import { checkFailed, settingsPage, waitsForTrust } from './trust'
+import { checkFailed, settingsPage, offersTrust } from './trust'
 
 const BUTTON = 'min-h-14 rounded-2xl px-2 font-bold leading-tight'
 const FILLED = 'bg-blue-600 text-white active:bg-blue-700'
@@ -50,7 +53,7 @@ export function TrustBar({ item, blocker }: { item: Infrastructure; blocker?: In
   const checkWhy = trusted ? hint : `"${item.spec.name}" isn't trusted yet: trust it first, then check its settings.`
   return (
     <div className="grid grid-cols-2 gap-3">
-      {waitsForTrust(item) ? <Trust item={item} blocker={blocker} hint={hint} pending={pending === 'trust'} send={send} /> : <OpenSettings item={item} />}
+      {offersTrust(item) ? <Trust item={item} blocker={blocker} hint={hint} pending={pending === 'trust'} send={send} /> : <OpenSettings item={item} />}
       <button
         type="button"
         {...blocked(checkWhy)}
@@ -87,7 +90,7 @@ export function TrustBar({ item, blocker }: { item: Infrastructure; blocker?: In
   )
 }
 
-/** Trust, for one reached over Wi-Fi: the primary until it is trusted, greyed while it waits behind `blocker`. */
+/** Trust, for one reached over Wi-Fi or untrusted by the owner: the primary until it is trusted, greyed while it waits behind `blocker`. */
 function Trust({ item, blocker, hint, pending, send }: { item: Infrastructure; blocker?: Infrastructure; hint?: string; pending: boolean; send: ReturnType<typeof useSend>['send'] }) {
   const trusted = !!item.spec.trusted
   const canTrust = !trusted && !blocker

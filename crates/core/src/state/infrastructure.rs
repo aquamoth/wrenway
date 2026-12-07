@@ -109,6 +109,11 @@ pub struct InfrastructureIntent {
     pub black_hole: bool,
     #[serde(default)]
     pub trusted: bool,
+    /// The owner untrusted it (#208): one reached by cable, which is trusted from the moment it is
+    /// found, stays untrusted until the owner trusts it again, heard again or after a restart. Left
+    /// out of the document while it isn't set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 impl InfrastructureSpec {
@@ -117,9 +122,15 @@ impl InfrastructureSpec {
         InfrastructureSpec { kind, name: intent.name, black_hole: intent.black_hole, trusted: intent.trusted }
     }
 
-    /// What people set in it, for the state document.
+    /// What people set in it, for the state document; whether the owner untrusted one reached by
+    /// cable (`untrusted`) only the changeset knows, which knows how it is reached.
     pub fn intent(&self) -> InfrastructureIntent {
-        InfrastructureIntent { name: self.name.clone(), black_hole: self.black_hole, trusted: self.trusted }
+        InfrastructureIntent {
+            name: self.name.clone(),
+            black_hole: self.black_hole,
+            trusted: self.trusted,
+            untrusted: false,
+        }
     }
 
     /// What changed from `before` to this spec, as a revision's summary says it. `black_hole` is the
@@ -144,7 +155,7 @@ impl InfrastructureSpec {
         if self.trusted != before.trusted {
             done.push(match self.trusted {
                 true => Done { first: format!("Trusted {item}"), then: "trusted it".into() },
-                false => Done { first: format!("Stopped trusting {item}"), then: "stopped trusting it".into() },
+                false => Done { first: format!("Untrusted {item}"), then: "untrusted it".into() },
             });
         }
         // With nothing else: the name it showed, given to it for good, so it stays when it names
@@ -169,7 +180,8 @@ pub struct InfrastructureSpecPatch {
     /// `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
     /// over SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no
     /// check first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand
-    /// setup. `false` stops trusting it.
+    /// setup. `false` untrusts it, a risky change from Activate on, since the port it is on loses its
+    /// trunk: one reached by cable too, which then stays untrusted until it is trusted again (#208).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
 }
@@ -251,7 +263,16 @@ mod tests {
         let intent: InfrastructureIntent =
             serde_json::from_value(serde_json::json!({ "name": "Hall switch" })).unwrap();
 
-        assert_eq!(intent, InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false });
+        assert_eq!(
+            intent,
+            InfrastructureIntent { name: "Hall switch".into(), black_hole: false, trusted: false, untrusted: false }
+        );
+        let written = serde_json::to_value(&intent).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({ "name": "Hall switch", "black_hole": false, "trusted": false }),
+            "untrusted left out"
+        );
     }
 
     #[test]
@@ -276,7 +297,7 @@ mod tests {
         assert_eq!(holed.summary_since(&item, "Black hole"), "Moved switch \"hall-switch\" to Black hole");
         assert_eq!(item.summary_since(&holed, "Black hole"), "Took switch \"hall-switch\" out of Black hole");
         assert_eq!(trusted.summary_since(&item, "Black hole"), "Trusted switch \"hall-switch\"");
-        assert_eq!(item.summary_since(&trusted, "Black hole"), "Stopped trusting switch \"hall-switch\"");
+        assert_eq!(item.summary_since(&trusted, "Black hole"), "Untrusted switch \"hall-switch\"");
         assert_eq!(
             InfrastructureSpec { trusted: true, ..renamed.clone() }.summary_since(&item, "Black hole"),
             "Renamed switch \"hall-switch\" to \"Hall switch\" and trusted it"

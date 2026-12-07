@@ -49,7 +49,7 @@ mod tests {
     }
 
     fn set(state: &mut State, id: &str, black_hole: bool, trusted: bool) {
-        let intent = InfrastructureIntent { name: format!("ap-{id}"), black_hole, trusted };
+        let intent = InfrastructureIntent { name: format!("ap-{id}"), black_hole, trusted, untrusted: false };
         state.infrastructure.insert(InfrastructureId(id.into()), intent);
     }
 

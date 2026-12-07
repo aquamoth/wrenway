@@ -392,14 +392,7 @@ export interface paths {
         get: operations["get_infrastructure"];
         put?: never;
         post?: never;
-        /**
-         * Forget a switch or an access point that is gone for good: everything set for it goes (its name,
-         *     its access group, trust), with its links and the anomalies accepted on it, and it is listed
-         *     nowhere. It is a revision like any change, so a rollback to before it brings it back as it was.
-         *     Should it be heard or found again, it is a new one, in Untrusted: at once, when the appliance sees
-         *     it on the network now.
-         */
-        delete: operations["forget_infrastructure"];
+        delete?: never;
         options?: never;
         head?: never;
         /**
@@ -2080,8 +2073,8 @@ export interface components {
              * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
              *     appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
              *     Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
-             *     moment it is found (#203), whatever is stored, and `false` for it is refused
-             *     (`trusted_by_cable`): the Black hole keeps it off the network. One reached over Wi-Fi
+             *     moment it is found (#203), until the owner untrusts it (`false`), which stays until the owner
+             *     trusts it again, heard again or after a restart (#208). One reached over Wi-Fi
              *     (`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,
              *     then set up by hand, then checked. The appliance shows it and reports what it can read from
              *     it, but never configures it. One nobody trusted yet is read too, but only to place it. Trust
@@ -2107,7 +2100,8 @@ export interface components {
              * @description `true` trusts it, which makes it Reported: it is the household's, so the appliance reads it
              *     over SNMP, answers its RADIUS requests and puts it in the Infrastructure network. It needs no
              *     check first: the check (`POST /infrastructure/{id}/check`) comes after, and confirms the hand
-             *     setup. `false` stops trusting it.
+             *     setup. `false` untrusts it, a risky change from Activate on, since the port it is on loses its
+             *     trunk: one reached by cable too, which then stays untrusted until it is trusted again (#208).
              */
             trusted?: boolean | null;
         };
@@ -2491,11 +2485,6 @@ export interface components {
             op: "update_infrastructure";
             spec: components["schemas"]["InfrastructureSpecPatch"];
         } | {
-            /** @example 1 */
-            id: string;
-            /** @enum {string} */
-            op: "forget_infrastructure";
-        } | {
             /** @enum {string} */
             op: "update_wifi";
             spec: components["schemas"]["WifiSpecPatch"];
@@ -2578,8 +2567,9 @@ export interface components {
              * @description Why it is risky, one warning per reason: it may cut the caller's own management access
              *     (`cuts_your_management_access`), it moves the caller's own device to another access group
              *     (`moves_your_device`), it changes the WAN (`wan`), it changes an access group's management
-             *     access (`management_access`) or the VLAN ID of one with it (`group_vlan`), or it moves a switch or
-             *     an access point into the Black hole (`black_hole_infrastructure`). Empty when it is not risky.
+             *     access (`management_access`) or the VLAN ID of one with it (`group_vlan`), it moves a switch or
+             *     an access point into the Black hole (`black_hole_infrastructure`), or it untrusts one
+             *     (`untrust_infrastructure`). Empty when it is not risky.
              */
             warnings: components["schemas"]["Warning"][];
         };
@@ -3992,44 +3982,6 @@ export interface operations {
             };
         };
     };
-    forget_infrastructure: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description The switch's or access point's id */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Forgotten */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-            /** @description It isn't set up by hand: the appliance itself, or an inferred switch (`not_set_up_by_hand`) */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-        };
-    };
     update_infrastructure: {
         parameters: {
             query?: never;
@@ -4063,7 +4015,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time; or taking trust from one reached by cable (`trusted_by_cable`), which is trusted from the moment it is found */
+            /** @description The change can't be made, such as an empty name, trust for one behind a switch or an access point nobody trusted yet (`behind_untrusted`): trust goes outward from the router, one hop at a time */
             422: {
                 headers: {
                     [name: string]: unknown;

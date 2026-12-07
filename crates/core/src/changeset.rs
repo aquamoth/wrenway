@@ -27,8 +27,8 @@ use crate::{
     resources::{AnomalySpecPatch, Difference, RevisionId, Wan, WanId},
     state::{
         AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId,
-        InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State,
-        WanSpecPatch, WifiSpec, WifiSpecPatch,
+        InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, ScheduleId, ScheduleSpec,
+        ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
     },
 };
 
@@ -88,12 +88,6 @@ pub enum Operation {
         #[schema(value_type = String, example = "1")]
         id: InfrastructureId,
         spec: InfrastructureSpecPatch,
-    },
-    /// Forget a switch or an access point, as `DELETE /infrastructure/{id}` does: everything set for it
-    /// goes, its links and anomalies with it; found or heard again, it is a new one, in Untrusted.
-    ForgetInfrastructure {
-        #[schema(value_type = String, example = "1")]
-        id: InfrastructureId,
     },
     /// Change the household's Wi-Fi, as `PATCH /wifi` does.
     UpdateWifi { spec: WifiSpecPatch },
@@ -253,18 +247,6 @@ impl Operation {
                 }
                 format!("Forgot device \"{name}\"")
             }
-            Operation::ForgetInfrastructure { id } => {
-                if let Some(refusal) = not_set_up_by_hand(id) {
-                    return Err(refusal);
-                }
-                let seen = known_infrastructure(state, context, id)?;
-                let spec = derive::infrastructure_spec(state, seen);
-                after.infrastructure.remove(id);
-                after.forgotten_infrastructure.insert(id.clone(), seen.generation);
-                // The anomalies accepted on it, or on its ports, go with it.
-                after.accepted_anomalies.retain(|key| key.on.item != *id);
-                format!("Forgot {} \"{}\"", spec.kind.word(), spec.name)
-            }
             Operation::UpdateInfrastructure { id, spec: patch } => {
                 if let Some(refusal) = not_set_up_by_hand(id) {
                     return Err(refusal);
@@ -278,10 +260,6 @@ impl Operation {
                 if spec == current && !named {
                     return Ok(None);
                 }
-                // One reached by cable is trusted, whatever is stored (#203): the Black hole keeps it off.
-                if !spec.trusted && !seen.over_wifi {
-                    return Err(trusted_by_cable(&current));
-                }
                 // Trust goes outward, one hop at a time (#175): not behind one nobody trusted yet.
                 if spec.trusted && !current.trusted {
                     let readings = context.readings.cloned().unwrap_or_default();
@@ -291,7 +269,9 @@ impl Operation {
                     }
                 }
                 let summary = spec.summary_since(&current, &group_name(state, &GroupId::black_hole()));
-                after.infrastructure.insert(id.clone(), spec.intent());
+                // Untrusted by the owner, one reached by cable stays so: heard again, or after a restart (#208).
+                let untrusted = !spec.trusted && !seen.over_wifi;
+                after.infrastructure.insert(id.clone(), InfrastructureIntent { untrusted, ..spec.intent() });
                 // The first access point trusted, out of the Black hole, gives the appliance Wi-Fi to
                 // configure: it comes in with a suggestion, saved once, so every client shows the same.
                 if after.wifi.is_none() && !derive::wifi_access_points(&after, context.infrastructure).is_empty() {
@@ -500,9 +480,7 @@ impl Operation {
             Operation::UpdateSchedule { id, .. }
             | Operation::DeleteSchedule { id }
             | Operation::OverrideBlock { id, .. } => Touched::Schedule(id.clone()),
-            Operation::UpdateInfrastructure { id, .. } | Operation::ForgetInfrastructure { id } => {
-                Touched::Infrastructure(id.clone())
-            }
+            Operation::UpdateInfrastructure { id, .. } => Touched::Infrastructure(id.clone()),
             Operation::UpdateWifi { .. } => Touched::Wifi,
             Operation::UpdateAnomaly { .. } => Touched::Anomalies,
         }
@@ -608,18 +586,6 @@ pub(crate) fn not_trusted(spec: &crate::state::InfrastructureSpec) -> Refusal {
     Refusal::invalid(
         "not_trusted",
         format!("\"{}\" isn't trusted yet: trust it first, then check its settings.", spec.name),
-    )
-}
-
-/// Why trust isn't taken from a switch or an access point reached by cable (#203): it is trusted from
-/// the moment it is found, and the Black hole is how the owner keeps one off the network.
-pub(crate) fn trusted_by_cable(spec: &crate::state::InfrastructureSpec) -> Refusal {
-    Refusal::invalid(
-        "trusted_by_cable",
-        format!(
-            "\"{}\" is reached by cable, so it is trusted. To keep it off the network, move it to the Black hole.",
-            spec.name
-        ),
     )
 }
 

@@ -68,7 +68,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <DeviceAnomalies device={device} />
       <DeviceOverdue device={device} />
       <DeviceDetails device={device} follow={follow} />
-      <ForgetDialog kind="device" id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
+      <ForgetDialog id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>
   )
 }
