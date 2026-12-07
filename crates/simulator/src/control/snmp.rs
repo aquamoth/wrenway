@@ -73,6 +73,14 @@ pub struct SetCommunity {
     pub public: bool,
 }
 
+/// What `management` moved a switch's or an access point's management onto.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct SetManagement {
+    pub on: String,
+    // The VLAN it is on; null: the LAN untagged.
+    pub vlan: Option<u16>,
+}
+
 /// How many ports a switch has unless told: eight, as many small switches.
 const SWITCH_PORTS: u32 = 8;
 
@@ -212,6 +220,20 @@ impl SnmpInterface {
         println!("SNMP community: {}", serde_json::to_string(&set).unwrap_or_default());
         Ok(set)
     }
+
+    /// The switch or access point with the hardware address `on` (one `answer` runs) has its
+    /// management moved onto `vlan`, as its owner does by its last step (#199), or back onto the LAN
+    /// untagged when it is left out: the HAL hears it answer there from then on. Until then it
+    /// answers on the LAN untagged, as switches come.
+    async fn management(&self, on: String, vlan: Option<u16>) -> Result<SetManagement, SnmpError> {
+        let item = normalise(&on).ok_or(SnmpError::InvalidHardwareAddress { hardware_address: on.clone() })?;
+        if !self.0.set_management(&item, vlan) {
+            return Err(SnmpError::NoSuchSwitch);
+        }
+        let set = SetManagement { on: item, vlan };
+        println!("management: {}", serde_json::to_string(&set).unwrap_or_default());
+        Ok(set)
+    }
 }
 
 #[zlink::proxy("org.wrenway.simulator.Snmp")]
@@ -246,6 +268,7 @@ pub trait SnmpProxy {
         write: Option<bool>,
         public: Option<bool>,
     ) -> zlink::Result<Result<SetCommunity, SnmpError>>;
+    async fn management(&mut self, on: &str, vlan: Option<u16>) -> zlink::Result<Result<SetManagement, SnmpError>>;
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

@@ -226,6 +226,15 @@ enum Command {
         #[arg(long)]
         public: bool,
     },
+    /// A switch or access point (one `snmp` runs) has its management moved onto VLAN, as the owner
+    /// does by its last step: from then on the HAL hears it answer on that VLAN. With no VLAN it is
+    /// back on the LAN untagged, as switches come. It prints where its management is as JSON.
+    Management {
+        /// The switch or access point, by its hardware address.
+        hardware_address: String,
+        /// The VLAN its management is on, such as 99: the LAN untagged when left out.
+        vlan: Option<u16>,
+    },
     /// A disk is put in the box: an NVMe disk, in the next slot on the board, which the HAL lists while
     /// the box runs live (`run --live`). It prints the disk as JSON.
     Disk {
@@ -442,6 +451,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut conn = control::connect(&cli.control).await?;
             let set = conn
                 .community(&hardware_address, &community, Some(write), Some(public))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&set).expect("JSON"));
+            Ok(())
+        }
+        Command::Management { hardware_address, vlan } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let set = conn
+                .management(&hardware_address, vlan)
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;

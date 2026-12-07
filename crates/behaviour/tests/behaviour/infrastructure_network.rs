@@ -8,7 +8,7 @@
 //! subnet.
 
 use wrenway_behaviour::{Client, Core, INTERNET, Probe, RadiusAnswer, Testbed};
-use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Radius, RadiusDevice};
+use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks, Observation, Presence, Radius, RadiusDevice};
 
 use crate::{
     group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability, router_local_as_a_desktop},
@@ -163,4 +163,31 @@ async fn before_activate_a_device_on_the_lan_and_a_switch_on_the_infrastructure_
 
     assert_eq!(laptop_finds, Ok(vec![LAN.parse().unwrap()]), "the laptop, in the LAN subnet");
     assert_eq!(switch_finds, Ok(vec![INFRASTRUCTURE.parse().unwrap()]), "the switch, on the Infrastructure VLAN");
+}
+
+/// Whether `observation` says `hardware_address` is online at `ip_address`, on `vlan` (none: the LAN
+/// untagged).
+fn online_on(observation: &Observation, hardware_address: &str, ip_address: &str, vlan: Option<u16>) -> bool {
+    observation.presence == Some(Presence::online(hardware_address, Some(ip_address.into())).on_vlan(vlan))
+}
+
+#[tokio::test]
+async fn a_switch_whose_management_is_on_the_infrastructure_vlan_is_online_on_it_and_a_device_on_the_lan_untagged_on_none()
+ {
+    let (bed, core) = the_box(true).await;
+    let switch = bed.plug_vlan_switch(2, &[INFRASTRUCTURE_VLAN]).await;
+    let management = bed.plug_dhcp_client_on_vlan(&switch, "management", SWITCH, INFRASTRUCTURE_VLAN).await;
+    let tablet = bed.plug_dhcp_client(3, "tablet", TABLET).await;
+    let (managements, tablets) = (address_of(&bed, &management).await, address_of(&bed, &tablet).await);
+
+    // Each talks to the box, so the box hears it answer.
+    let answered =
+        bed.answered(&[(&management, Probe::Dns(INFRASTRUCTURE.into())), (&tablet, tcp(format!("{HOME}:443")))]).await;
+    assert_eq!(answered, [true, true]);
+
+    let within = std::time::Duration::from_secs(15);
+    let on_99 = core.heard(0, within, |o| online_on(o, SWITCH, &managements, Some(INFRASTRUCTURE_VLAN))).await;
+    let untagged = core.heard(0, within, |o| online_on(o, TABLET, &tablets, None)).await;
+    assert!(on_99.is_ok(), "the switch, at {managements} on VLAN {INFRASTRUCTURE_VLAN}: {on_99:?}");
+    assert!(untagged.is_ok(), "the tablet, at {tablets} untagged: {untagged:?}");
 }

@@ -15,10 +15,13 @@
 //!   the one the entry had last tells whose it is.
 //! - **A short grace period.** A device whose every entry failed is offline only after [`GRACE`],
 //!   unless one turns `REACHABLE` again before that: one missed probe is no departure.
-//! - **The address it answered at.** A device online is reported with the IPv4 address of an entry
-//!   that answered, so the core can tell a device with a fixed address. It keeps that address while
-//!   the entry still answers; once it no longer does and another answers, the device is reported
-//!   again, at that one. A device that answers only over IPv6 is online with no address.
+//! - **The address it answered at, and on which VLAN.** A device online is reported with the IPv4
+//!   address of an entry that answered, so the core can tell a device with a fixed address, and the
+//!   VLAN of the interface that entry is on (a VLAN's device, `lan.<id>`; none on the bridge), so
+//!   the core can tell a switch whose management is on the Infrastructure network's VLAN from one
+//!   still on the LAN untagged (#199). It keeps that address while the entry still answers; once it
+//!   no longer does and another answers, the device is reported again, at that one. A device that
+//!   answers only over IPv6 is online with no address and no VLAN.
 //! - **A departed device's entries are forgotten**, deleted from the table, so the kernel doesn't
 //!   probe them for ever. So is a failed entry of a device that isn't online.
 
@@ -82,6 +85,8 @@ pub fn hardware_address(bytes: &[u8]) -> Option<String> {
 pub struct Entry {
     /// The interface's index.
     pub interface: u32,
+    /// The VLAN of that interface, when it is a VLAN's device (`lan.<id>`); none on the bridge.
+    pub vlan: Option<u16>,
     pub ip: IpAddr,
     pub state: State,
     /// The device's hardware address, when the entry carries one.
@@ -109,8 +114,9 @@ pub enum Action {
 pub struct Neighbours {
     /// Each entry with a hardware address, by interface and IP.
     entries: BTreeMap<Key, Known>,
-    /// The hardware addresses the core was told are online, each with the address it was told.
-    online: BTreeMap<String, Option<Ipv4Addr>>,
+    /// The hardware addresses the core was told are online, each with the address it was told, and
+    /// the VLAN it answered on there.
+    online: BTreeMap<String, Option<(Ipv4Addr, Option<u16>)>>,
     /// Those of them whose every entry failed, with when they count as offline.
     leaving: BTreeMap<String, Instant>,
 }
@@ -118,6 +124,8 @@ pub struct Neighbours {
 #[derive(Debug)]
 struct Known {
     hardware_address: String,
+    /// The VLAN of the interface the entry is on; none on the bridge.
+    vlan: Option<u16>,
     /// Whether the device answered, as its last state that proved anything said.
     answers: bool,
     /// Whether it is managed, or was asked to be.
@@ -204,7 +212,7 @@ impl Neighbours {
                     // Else nothing ever came from a device here: an address that was only asked for.
                     return;
                 };
-                new.insert(Known { hardware_address, answers: false, managed: false })
+                new.insert(Known { hardware_address, vlan: entry.vlan, answers: false, managed: false })
             }
         };
         match entry.state {
@@ -228,15 +236,15 @@ impl Neighbours {
     }
 
     /// Works out whether `hardware_address` is online after a change to one of its entries, and at
-    /// which address: the one it was reported at while that still answers, else the first IPv4
-    /// address that does.
+    /// which address and on which VLAN: the one it was reported at while that still answers, else
+    /// the first IPv4 address that does.
     fn settle(&mut self, hardware_address: &str, now: Instant, actions: &mut Vec<Action>) {
-        let answering: Vec<Ipv4Addr> = self
+        let answering: Vec<(Ipv4Addr, Option<u16>)> = self
             .entries
             .iter()
             .filter(|(_, k)| k.hardware_address == hardware_address && k.answers)
-            .filter_map(|((_, ip), _)| match ip {
-                IpAddr::V4(v4) => Some(*v4),
+            .filter_map(|((_, ip), k)| match ip {
+                IpAddr::V4(v4) => Some((*v4, k.vlan)),
                 IpAddr::V6(_) => None,
             })
             .collect();
@@ -250,8 +258,8 @@ impl Neighbours {
             };
             if reported != Some(address) {
                 self.online.insert(hardware_address.to_string(), address);
-                let ip_address = address.map(|a| a.to_string());
-                actions.push(Action::Report(Presence::online(hardware_address, ip_address)));
+                let (ip_address, vlan) = (address.map(|(a, _)| a.to_string()), address.and_then(|(_, vlan)| vlan));
+                actions.push(Action::Report(Presence::online(hardware_address, ip_address).on_vlan(vlan)));
             }
         } else if self.online.contains_key(hardware_address) && !self.leaving.contains_key(hardware_address) {
             self.leaving.insert(hardware_address.to_string(), now + GRACE);
@@ -274,6 +282,7 @@ mod tests {
     fn entry(last: u8, state: State, hardware_address: Option<&str>) -> Entry {
         Entry {
             interface: LAN,
+            vlan: None,
             ip: ip(last),
             state,
             hardware_address: hardware_address.map(String::from),
@@ -469,6 +478,30 @@ mod tests {
 
         assert_eq!(over_ipv6, [Action::Report(Presence::online(TABLET, None))]);
         assert_eq!(over_ipv4, [online(TABLET, 10)]);
+    }
+
+    #[test]
+    fn a_device_is_reported_on_the_vlan_it_answers_on_and_again_once_it_answers_only_on_another() {
+        let mut table = Neighbours::default();
+        let now = Instant::now();
+        const LAN_99: u32 = 8;
+        let on_vlan_99 = |state, hardware_address: Option<&str>| Entry {
+            interface: LAN_99,
+            vlan: Some(99),
+            ..entry(10, state, hardware_address)
+        };
+        table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
+
+        let also_on_99 = table.seen(on_vlan_99(State::Confirmed, Some(TABLET)), now);
+        let bridge_fails = table.seen(entry(10, State::Failed, None), now);
+        let back_on_the_bridge = table.seen(entry(10, State::Confirmed, Some(TABLET)), now);
+        let vlan_fails = table.seen(on_vlan_99(State::Failed, None), now);
+
+        let on_99 = Action::Report(Presence::online(TABLET, Some(ip(10).to_string())).on_vlan(Some(99)));
+        assert_eq!(also_on_99, [], "it still answers untagged, where it was reported");
+        assert_eq!(bridge_fails, [on_99], "its management moved onto VLAN 99");
+        assert_eq!(back_on_the_bridge, [], "it still answers on VLAN 99");
+        assert_eq!(vlan_fails, [online(TABLET, 10)], "on the LAN untagged again");
     }
 
     #[test]
