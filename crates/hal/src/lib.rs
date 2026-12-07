@@ -86,7 +86,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 28;
+pub const CONTRACT_VERSION: u32 = 29;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -144,6 +144,12 @@ pub trait Hal: Send + Sync {
     /// ends when the HAL goes away, and when the observer fell behind and missed something
     /// ([`live_until_behind`]): either way the core observes again and hands every area over again.
     async fn observe(&self) -> Result<BoxStream<'static, Observation>, HalError>;
+
+    /// What the HAL has heard on the box's ports so far, as its latest `heard` observation says
+    /// ([`Heard`]); nobody while it doesn't listen yet. The core asks it as it connects, before it
+    /// hands any area: a core that starts again finds each switch where the HAL heard it, so the
+    /// first networks area it hands keeps the trunks (#204).
+    async fn heard_now(&self) -> Result<Heard, HalError>;
 
     /// Area: networks. Converge to this whole desired state.
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError>;

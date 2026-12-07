@@ -1,5 +1,7 @@
 //! The link to the HAL: it connects and goes away, and what it observes lands here.
 
+use wrenway_hal::HeardAddress;
+
 use super::*;
 
 impl Engine {
@@ -7,9 +9,12 @@ impl Engine {
     /// every change. Its clock is read, and it is handed every area right away, so a schedule's block
     /// that runs now takes effect at once, after a restart too. The WAN check starts afresh: the
     /// ports have what this HAL reports, and nothing until it does. So does who is on the network.
-    /// Who is heard where is the exception: the wiring keeps everyone where the HAL before it last
-    /// heard them until this one hears them ([`Ports::heard_before`]), so a HAL's restart takes no
-    /// switch, and no trunk, off a port (#204).
+    /// Who is heard where is the exception (#204): before anything is handed, the HAL is asked
+    /// where it heard each hardware address so far, and the wiring keeps everyone there, or where
+    /// the HAL before it last heard them, until this one reports its hearing
+    /// ([`Ports::heard_before`]). So neither a restart of the core nor one of the HAL takes a
+    /// switch, and so a trunk, off a port. A HAL that can't say is only logged: the areas go by
+    /// what the core knows, as on a first boot, where nobody is heard yet.
     ///
     /// The HAL is handed the running revision: the current state. A confirm window keeps running
     /// across a reconnect, since its deadline is in the store, by the HAL's clock: it is handed with
@@ -20,6 +25,7 @@ impl Engine {
     /// read then, nothing is handed and the HAL is tried again: the revert needs its time.)
     pub async fn connected(&self, hal: Arc<dyn Hal>, mut ports: Vec<u32>) -> Result<(), Error> {
         let mut conn = self.connection.lock().await;
+        let told = told_heard(&hal, conn.connected_since_start).await;
         conn.hal = Some(hal);
         conn.handed = None;
         // In order and each once, whatever the HAL sent, so that every list of ports the core
@@ -27,10 +33,11 @@ impl Engine {
         ports.sort_unstable();
         ports.dedup();
         // A HAL connecting again without going away first (its hand-over failed) hears on.
-        let heard_before = match self.ports().as_ref() {
+        let kept = match self.ports().as_ref() {
             Some(known) => known.heard(),
             None => std::mem::take(&mut conn.heard_before),
         };
+        let heard_before = crate::observations::heard_over(&kept, &told);
         let mut changed =
             self.change_ports(|known| *known = Some(Ports { all: ports, heard_before, ..Ports::default() }))?;
         // At first start the subnets are picked here, before the HAL is handed anything.
@@ -558,6 +565,31 @@ impl Engine {
         let now = self.now();
         Ok(differences((&before, now.as_ref()), (&state, now.as_ref())))
     }
+}
+
+/// Where `hal`, connecting now, heard each hardware address so far, lowercase, and logs how many it
+/// heard: before this core started, for the first HAL to connect since it did (`again` false), and
+/// since it started itself for a HAL that connects again. Nobody when it can't say, which is a
+/// warning.
+async fn told_heard(hal: &Arc<dyn Hal>, again: bool) -> Vec<HeardAddress> {
+    let addresses: Vec<HeardAddress> = match hal.heard_now().await {
+        Ok(heard) => heard
+            .addresses
+            .into_iter()
+            .map(|a| HeardAddress { hardware_address: a.hardware_address.to_ascii_lowercase(), ..a })
+            .collect(),
+        Err(e) => {
+            tracing::warn!("the HAL didn't say whom it heard so far, so the areas go by what this core knows: {e}");
+            return vec![];
+        }
+    };
+    let n = addresses.len();
+    let them = if n == 1 { "hardware address" } else { "hardware addresses" };
+    match again {
+        false => tracing::info!("the HAL heard {n} {them} before this core started"),
+        true => tracing::info!("the HAL heard {n} {them} since it started"),
+    }
+    addresses
 }
 
 /// Logs a RADIUS request the HAL answered: a switch or an access point asked for a hardware address

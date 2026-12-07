@@ -389,6 +389,22 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
 }
 
 #[tokio::test]
+async fn a_core_that_connects_asks_whom_the_hal_heard_so_far_across_the_socket_nobody_before_it_listens() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    assert_eq!(served.client().heard_now().await.unwrap(), Heard::default(), "nobody before it listens");
+
+    let addresses = vec![
+        HeardAddress { hardware_address: "02:00:00:00:00:01".into(), port: 2 },
+        HeardAddress { hardware_address: "02:00:00:00:00:15".into(), port: 3 },
+    ];
+    mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec() }));
+    mock.report(Observation::heard(Heard { addresses: addresses.clone() }));
+
+    assert_eq!(served.client().heard_now().await.unwrap(), Heard { addresses }, "the latest report");
+}
+
+#[tokio::test]
 async fn a_ports_speed_crosses_the_socket() {
     let speed =
         PortSpeed { port: 3, speed_mbps: Some(100), advertised_mbps: vec![1000, 100, 10], partner_mbps: vec![100] };

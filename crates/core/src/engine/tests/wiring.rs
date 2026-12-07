@@ -160,6 +160,73 @@ pub(super) async fn a_hal_that_starts_again_keeps_the_trunk_until_it_hears_the_s
     assert_eq!(mock.networks().unwrap().trunks, [2]);
 }
 
+/// The trunks of every networks area handed to `mock`, oldest first.
+fn trunks_handed(mock: &MockHal) -> Vec<Vec<u32>> {
+    mock.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::ApplyNetworks(n) => Some(n.trunks),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The INFO line of `log` that says `what`.
+fn info<'a>(log: &'a str, what: &str) -> &'a str {
+    let line = log.lines().find(|l| l.contains(what)).unwrap_or_else(|| panic!("{what:?} isn't logged:\n{log}"));
+    assert!(line.trim_start().starts_with("INFO"), "{line}");
+    line
+}
+
+#[tokio::test]
+pub(super) async fn a_core_that_starts_again_hands_the_trunk_in_its_first_networks_area_where_the_hal_heard_the_switch()
+{
+    use super::infrastructure::{infrastructure_patch, with_a_switch_in};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    {
+        let (engine, mock, switch) = with_a_switch_in(SqliteStore::open(&path).unwrap()).await;
+        engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
+        engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
+        engine.save_password(PASSWORD, None, None).await.unwrap();
+        engine.activate(root()).await.unwrap();
+        assert_eq!(mock.networks().unwrap().trunks, [3]);
+    }
+
+    // The core starts again, with nothing in memory; the HAL runs on, and heard the switch on port 3.
+    let engine = Engine::new(SqliteStore::open(&path).unwrap());
+    let mock = MockHal::new();
+    mock.report(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)]));
+    let (connected, log) = logged(engine.connected(mock.clone(), BOX.to_vec())).await;
+    connected.unwrap();
+
+    assert_eq!(trunks_handed(&mock), [vec![3]], "the very first networks area carries the trunk");
+    info(&log, "the HAL heard 2 hardware addresses before this core started");
+    let calls = mock.calls();
+    let asked = calls.iter().position(|c| *c == Call::HeardNow).expect("the HAL is asked whom it heard");
+    let handed = calls.iter().position(|c| matches!(c, Call::ApplyNetworks(_))).unwrap();
+    assert!(asked < handed, "{calls:?}");
+
+    // The HAL's own report, on its stream, changes nothing.
+    engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();
+    assert_eq!(mock.networks().unwrap().trunks, [3]);
+}
+
+#[tokio::test]
+pub(super) async fn at_a_first_boot_the_hal_has_heard_nobody_and_the_first_networks_area_has_no_trunk() {
+    let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+    let mock = MockHal::new();
+    mock.report(heard(&[]));
+
+    let (connected, log) = logged(engine.connected(mock.clone(), BOX.to_vec())).await;
+    connected.unwrap();
+
+    assert_eq!(trunks_handed(&mock), [Vec::<u32>::new()]);
+    info(&log, "the HAL heard 0 hardware addresses before this core started");
+    assert!(engine.devices().unwrap().is_empty());
+    assert!(engine.links().unwrap().is_empty());
+}
+
 /// Reads the hall switch, `02:00:00:00:00:15` at `192.0.2.21`, and counts each reading of its wiring.
 struct HallSwitch(Arc<std::sync::atomic::AtomicUsize>);
 

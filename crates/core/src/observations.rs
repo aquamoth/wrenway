@@ -115,10 +115,13 @@ pub struct Ports {
     /// Each hardware address online, lowercase, with the VLAN it answers the box on, as the HAL last
     /// reported it (#199): none on the LAN untagged. One offline has no entry.
     pub answers_on: BTreeMap<String, Option<u16>>,
-    /// Where the HALs connected before this one since the core started last heard each hardware
-    /// address, lowercase: the wiring keeps each there until this HAL hears it ([`Ports::heard`]).
-    /// A HAL that starts again has heard nobody yet, and that moves nobody: a port keeps the switch
-    /// behind it, and so its trunk, across the HAL's restart (#204).
+    /// Where each hardware address was last heard before this HAL first reported its hearing,
+    /// lowercase: where this HAL said it heard it as the core connected (`Hal::heard_now`), and for
+    /// those it didn't name, where the HALs connected before it since the core started last heard
+    /// them. The wiring keeps each there until this HAL reports it ([`Ports::heard`]). So a core that
+    /// starts again hands its first networks area with each switch where the HAL heard it, and a HAL
+    /// that starts again, having heard nobody yet, moves nobody: a port keeps the switch behind it,
+    /// and so its trunk, across either's restart (#204).
     pub heard_before: Vec<HeardAddress>,
 }
 
@@ -128,9 +131,15 @@ impl Ports {
     /// it heard. The wiring goes by it; the recovery counts only what this HAL heard.
     pub fn heard(&self) -> Vec<HeardAddress> {
         let now = self.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
-        let before = self.heard_before.iter().filter(|a| !now.iter().any(|n| n.hardware_address == a.hardware_address));
-        before.chain(now).cloned().collect()
+        heard_over(&self.heard_before, now)
     }
+}
+
+/// Every hardware address heard, each with the port it was last heard on: where `now` heard it, and
+/// for those it didn't, where `before` did. Those only `before` heard come first.
+pub fn heard_over(before: &[HeardAddress], now: &[HeardAddress]) -> Vec<HeardAddress> {
+    let before = before.iter().filter(|a| !now.iter().any(|n| n.hardware_address == a.hardware_address));
+    before.chain(now).cloned().collect()
 }
 
 /// How the appliance's latest check of each switch and access point went, by its id: passed, or

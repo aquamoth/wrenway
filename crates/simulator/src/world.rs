@@ -539,6 +539,12 @@ impl World {
         Some(self.report(upstream))
     }
 
+    /// Every hardware address the HAL has heard since the box booted, as a core that connects asks
+    /// it before it hands any area.
+    pub fn heard(&self) -> Heard {
+        Heard { addresses: self.lock().heard.clone() }
+    }
+
     /// What a core that starts observing now hears first, and the live feed after it.
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();

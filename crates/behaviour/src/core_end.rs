@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InternetOff, Networks, Observation,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation,
     Radius, RateLimits, Reachability,
     varlink::{Endpoint, VarlinkHal},
 };
@@ -76,12 +76,14 @@ impl Core {
     }
 
     /// Connects as the core does: the handshake, then the observation stream, recorded as it
-    /// comes. It is how the core connects again after the HAL went away too.
+    /// comes, then whom the HAL heard so far, which the core asks before it hands any area. It is
+    /// how the core connects again after the HAL went away too.
     pub async fn connect(&self) -> Result<Handshake, HalError> {
         let handshake = self.handshake().await?;
         let mut stream = self.observe().await?;
         // The observations are recorded as they come, until the HAL goes away.
         tokio::spawn(async move { while stream.next().await.is_some() {} });
+        self.heard_now().await?;
         Ok(handshake)
     }
 
@@ -147,6 +149,11 @@ impl Hal for Core {
         self.record.call("observe", None, result.as_ref().map(|_| Value::Null));
         let record = self.record.clone();
         Ok(result?.inspect(move |o| record.observed(o)).boxed())
+    }
+
+    async fn heard_now(&self) -> Result<Heard, HalError> {
+        let result = self.hal.heard_now().await;
+        self.recorded("heard_now", None, result)
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

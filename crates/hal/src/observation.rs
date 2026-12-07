@@ -224,7 +224,8 @@ pub struct Lease {
 
 /// What the HAL has heard on the box's ports since it started: every hardware address a frame came
 /// in from, but the box's own, each with the port a frame from it last came in on. A new report
-/// replaces the one before, and a core that starts observing hears the latest first.
+/// replaces the one before, and a core that starts observing hears the latest first; a core that
+/// connects asks it too ([`crate::Hal::heard_now`]), before it hands any area.
 ///
 /// The HAL listens on every port from its start, whatever the port's role (the WAN, a served port,
 /// one with another router on it), and hears a frame before anything else on the box sees it, so a

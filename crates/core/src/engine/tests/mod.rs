@@ -155,7 +155,7 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
 }
 
 #[tokio::test]
-pub(super) async fn a_hal_that_connects_is_handed_every_area() {
+pub(super) async fn a_hal_that_connects_is_asked_whom_it_heard_then_handed_every_area() {
     let (engine, first) = connected_engine().await;
     // Before Activate, no port is served until the HAL has listened on it, and nobody is served from
     // a group subnet: only the trusted switches and access points from the Infrastructure network's.
@@ -164,6 +164,7 @@ pub(super) async fn a_hal_that_connects_is_handed_every_area() {
     assert_eq!(
         first.calls(),
         vec![
+            Call::HeardNow,
             Call::Now,
             Call::ApplyAlarm(Alarm::default()),
             Call::ApplyNetworks(networks.clone()),
@@ -183,6 +184,7 @@ pub(super) async fn a_hal_that_connects_is_handed_every_area() {
     assert_eq!(
         second.calls(),
         vec![
+            Call::HeardNow,
             Call::Now,
             Call::ApplyAlarm(Alarm::default()),
             Call::ApplyNetworks(networks.clone()),

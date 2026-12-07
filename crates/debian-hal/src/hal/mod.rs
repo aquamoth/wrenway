@@ -256,6 +256,10 @@ impl Hal for DebianHal {
         Ok(self.observations.observe(self.clock.readings()).await)
     }
 
+    async fn heard_now(&self) -> Result<wrenway_hal::Heard, HalError> {
+        Ok(self.observations.heard_so_far())
+    }
+
     /// Converges the networks area, then the DHCP server, the firewall and the shaping as far as
     /// the areas they wait for have been handed, and the resolver. A LAN the HAL can't carry is
     /// refused, and the last networks area stands: an address that isn't an IPv4 address, a prefix

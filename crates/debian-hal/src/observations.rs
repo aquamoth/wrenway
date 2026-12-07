@@ -203,6 +203,12 @@ impl Observations {
         }
     }
 
+    /// What the HAL has heard on the ports so far, as its latest report says: nobody before it listens.
+    /// A core asks it as it connects, before it hands any area.
+    pub fn heard_so_far(&self) -> Heard {
+        self.lock().heard.clone().unwrap_or_default()
+    }
+
     /// The tagged frames the box drops on its served ports now: sent to every observing core when
     /// it changed.
     pub fn dropped_vlans(&self, dropped: DroppedVlans) {

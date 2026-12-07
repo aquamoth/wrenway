@@ -88,9 +88,17 @@ pub(super) fn answering(n: u8, services: i64, wifi: bool, name: &str) -> (std::n
 pub(super) async fn hearing(
     answers: Vec<(std::net::Ipv4Addr, crate::snmp::Reading)>,
 ) -> (Arc<Engine>, Arc<MockHal>, Arc<Answers>) {
+    hearing_in(SqliteStore::open_in_memory().unwrap(), answers).await
+}
+
+/// As [`hearing`], on `store`.
+pub(super) async fn hearing_in(
+    store: SqliteStore,
+    answers: Vec<(std::net::Ipv4Addr, crate::snmp::Reading)>,
+) -> (Arc<Engine>, Arc<MockHal>, Arc<Answers>) {
     let reads = Arc::new(Answers::default());
     let snmp = SnmpReader { reader: Arc::new(Table(answers.into_iter().collect(), reads.clone())) };
-    let engine = Engine::with_snmp(SqliteStore::open_in_memory().unwrap(), snmp);
+    let engine = Engine::with_snmp(store, snmp);
     let mock = MockHal::new();
     engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
     (engine, mock, reads)

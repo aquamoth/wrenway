@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::{Stream, StreamExt};
+use serde::Serialize;
 use zlink::Reply;
 
 use crate::{
@@ -38,6 +39,20 @@ impl ObservationsInterface {
             Err(e) => futures_util::stream::iter([Err(e.into())]).boxed(),
         }
     }
+
+    /// What the HAL has heard on the box's ports so far, as its latest `heard` observation says:
+    /// nobody while it doesn't listen yet. The core asks it as it connects, before it hands any area.
+    async fn heard_now(&self) -> Result<HeardReply, ObservationsError> {
+        Ok(HeardReply { addresses: self.0.heard_now().await?.addresses })
+    }
+}
+
+/// Every hardware address the HAL has heard, as [`Heard`] carries them.
+#[derive(Debug, Serialize, zlink::introspect::Type)]
+pub(super) struct HeardReply {
+    // Each hardware address heard, in the order the HAL first heard them, with the port a frame
+    // from it last came in on.
+    addresses: Vec<HeardAddress>,
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

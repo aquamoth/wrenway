@@ -51,7 +51,8 @@ enum ConnectError {
 }
 
 /// The handshake and its version check, then the observation stream, then every area handed
-/// over. The stream is opened before the hand-over, so nothing the HAL sees in between is lost.
+/// over, once the HAL said whom it heard so far ([`Engine::connected`]). The stream is opened before
+/// the hand-over, so nothing the HAL sees in between is lost.
 async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static, Observation>, ConnectError> {
     let handshake = hal.handshake().await.map_err(|e| ConnectError::Failed(e.into()))?;
     if handshake.contract_version != CONTRACT_VERSION {

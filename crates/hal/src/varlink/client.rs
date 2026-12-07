@@ -14,8 +14,8 @@ use zlink::Call;
 
 use super::{Connection, Endpoint, names};
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, InstallPhase, InstallProgress, InternetOff, Networks,
-    Observation, Radius, RateLimits, Reachability, Time,
+    Alarm, ClockReading, Dhcp, Disk, Hal, HalError, Handshake, Heard, InstallPhase, InstallProgress, InternetOff,
+    Networks, Observation, Radius, RateLimits, Reachability, Time,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -161,6 +161,10 @@ impl Hal for VarlinkHal {
             }
         });
         Ok(stream.boxed())
+    }
+
+    async fn heard_now(&self) -> Result<Heard, HalError> {
+        self.call(&format!("{}.HeardNow", names::OBSERVATIONS), json!({})).await
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

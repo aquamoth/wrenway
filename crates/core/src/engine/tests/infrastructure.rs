@@ -6,7 +6,12 @@ use super::*;
 /// then set up by hand as its steps say, so it answers its check (the router's SNMP community alone,
 /// read-only), before it left the network again, and the switch itself as clients see it.
 pub(super) async fn with_a_switch() -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
-    let (engine, mock, answers) = hearing(vec![answering(21, 2, false, "hall-switch")]).await;
+    with_a_switch_in(SqliteStore::open_in_memory().unwrap()).await
+}
+
+/// As [`with_a_switch`], on `store`.
+pub(super) async fn with_a_switch_in(store: SqliteStore) -> (Arc<Engine>, Arc<MockHal>, Infrastructure) {
+    let (engine, mock, answers) = hearing_in(store, vec![answering(21, 2, false, "hall-switch")]).await;
     hear(&engine, 21).await;
     super::heard::set_up_by_hand(&engine, &answers, 21);
     engine.observed(presence("02:00:00:00:00:15", false)).await.unwrap();
