@@ -75,7 +75,7 @@ impl HalServer {
             system: system::SystemInterface(hal.clone()),
             install: install::InstallInterface(hal),
         };
-        HalServer { listener, service }
+        HalServer { listener: listener.serving("the core"), service }
     }
 
     /// Where it listens: the endpoint it was bound to, with the port it took for a TCP port 0.
