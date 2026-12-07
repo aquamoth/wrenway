@@ -32,18 +32,19 @@ test('the Your network step goes on to the Devices step, and the Devices step on
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
 })
 
-test('the step lists every device that asked for an address, in Untrusted, and one that asks meanwhile appears without a reload', async ({ testbed }) => {
+test('the step lists every device that asked for an address, in Home, and one that asks meanwhile appears without a reload', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await testbed.sim('lease', '02:00:00:00:00:02')
 
   const page = await onDevicesStep(testbed)
 
-  await expect(row(page, /tablet/)).toContainText('Untrusted')
+  // Every device found during setup is in Home (#203).
+  await expect(row(page, /tablet/)).toContainText('Home')
   // A device that gave no name is named after the end of its hardware address.
-  await expect(row(page, /Device 00:02/)).toContainText('Untrusted')
+  await expect(row(page, /Device 00:02/)).toContainText('Home')
   await testbed.sim('lease', '02:00:00:00:00:03', '--hostname', 'laptop')
-  await expect(row(page, /laptop/)).toContainText('Untrusted')
+  await expect(row(page, /laptop/)).toContainText('Home')
 })
 
 test('a device is renamed in place and moved to each access group, and another signed-in phone sees it at once', { tag: '@timing' }, async ({ testbed }) => {
@@ -68,8 +69,8 @@ test('a device is renamed in place and moved to each access group, and another s
   for (const [i, group] of ['Home', 'Visitors', 'Untrusted', 'Black hole'].entries()) {
     await expect(choices.nth(i)).toHaveAccessibleName(group)
   }
-  await expect(groups.getByRole('radio', { name: 'Untrusted' })).toBeChecked()
-  for (const group of ['Home', 'Visitors', 'Black hole', 'Untrusted', 'Home']) {
+  await expect(groups.getByRole('radio', { name: 'Home' })).toBeChecked()
+  for (const group of ['Visitors', 'Black hole', 'Untrusted', 'Home']) {
     await groups.getByRole('radio', { name: group }).click()
     await expect(groups.getByRole('radio', { name: group })).toBeChecked()
     await expect(row(other, /Kitchen tablet/)).toContainText(group, { timeout: 1_000 })

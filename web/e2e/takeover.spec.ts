@@ -29,7 +29,7 @@ async function drivenBy(testbed: Testbed) {
 
 const heading = (page: Page, name: string) => page.getByRole('heading', { name })
 
-test('before the password, a second device takes over setup with a tap, and the first is told at once and lands in Untrusted', async ({ testbed }) => {
+test('before the password, a second device takes over setup with a tap, and the first is told at once and stays in Home', async ({ testbed }) => {
   await testbed.start()
   const tabletId = await testbed.device(TABLET, 'tablet')
   const laptopId = await testbed.device(LAPTOP, 'laptop')
@@ -52,7 +52,7 @@ test('before the password, a second device takes over setup with a tap, and the 
   await expect(heading(onTheTablet, 'Setup moved to another device')).toBeVisible()
   await expect(onTheTablet.getByText('laptop took over setup')).toBeVisible()
   expect(await drivenBy(testbed)).toBe(laptopId)
-  expect([await groupOf(testbed, tabletId), await groupOf(testbed, laptopId)]).toEqual(['untrusted', 'home'])
+  expect([await groupOf(testbed, tabletId), await groupOf(testbed, laptopId)]).toEqual(['home', 'home'])
 
   // And back: the tablet takes it over again with a tap.
   await onTheTablet.getByRole('button', { name: 'Take over setup' }).click()
@@ -90,7 +90,7 @@ test('after the password, a second device signs in to take over; the first is si
   await expect(heading(onTheTablet, 'Setup moved to another device')).toBeVisible()
   await expect(onTheTablet.getByLabel('Admin password')).toBeVisible()
   await expect.poll(() => routed(testbed)).toEqual({ home: [LAPTOP], setup: [TABLET] })
-  expect(await groupOf(testbed, tabletId)).toBe('untrusted')
+  expect(await groupOf(testbed, tabletId)).toBe('home')
 
   // On the laptop the wizard starts again at the check, with everything saved still in place.
   await expect(heading(onTheLaptop, 'Checking your router')).toBeVisible()
@@ -104,7 +104,7 @@ test('after the password, a second device signs in to take over; the first is si
   const laptop = onTheLaptop.getByRole('button', { name: /Work laptop/ })
   await expect(laptop).toContainText('this device')
   await expect(laptop).toContainText('Home')
-  await expect(onTheLaptop.getByRole('button', { name: /tablet/ })).toContainText('Untrusted')
+  await expect(onTheLaptop.getByRole('button', { name: /tablet/ })).toContainText('Home')
 
   // The tablet takes it back with the password.
   await onTheTablet.getByLabel('Admin password').fill(PASSWORD)
