@@ -43,6 +43,9 @@ use wrenway_hal::{Lease, Observation, Presence, Time, Upstream, UpstreamLease, m
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::{Kind, Neighbour, Port};
 
+/// The Infrastructure network's VLAN, as the appliance picks it while no group has it.
+pub const INFRASTRUCTURE_VLAN: u16 = 99;
+
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
 
@@ -292,11 +295,39 @@ impl TestCore {
         self.served.clear();
     }
 
-    /// What answers at `ip_address` is set up by hand as its steps say: from now on it answers the
-    /// SNMP community `community` alone, read-only, no longer `public`.
-    pub fn set_up_by_hand(&self, ip_address: &str, community: &str) {
+    /// What answers at `ip_address`, trusted, is set up by hand as its steps say: from now on it
+    /// answers the SNMP community `community` alone, read-only, no longer `public`; and its management
+    /// is on the Infrastructure network's VLAN, 99, as its last step says (#199), which the HAL hears,
+    /// once the core has heard so.
+    pub async fn set_up_by_hand(&self, ip_address: &str, community: &str) {
+        self.set_community(ip_address, community);
+        self.on_the_infrastructure_vlan(ip_address).await;
+    }
+
+    /// What answers at `ip_address` has its SNMP step done alone: from now on it answers the
+    /// community `community` alone, read-only, no longer `public`.
+    pub fn set_community(&self, ip_address: &str, community: &str) {
         for (_, agent) in self.served.iter().filter(|(at, _)| at == ip_address) {
             agent.communities([(community, wrenway_snmp::Access::ReadOnly)]);
+        }
+    }
+
+    /// What answers at `ip_address`, trusted, has its management moved onto the Infrastructure
+    /// network's VLAN, 99, as its last step says (#199): the HAL hears it answer there, and this
+    /// answers once the core no longer holds it on the LAN untagged.
+    pub async fn on_the_infrastructure_vlan(&self, ip_address: &str) {
+        for (_, _, mac, _) in self.answering.iter().filter(|(at, ..)| at == ip_address) {
+            let at = Presence::online(mac.as_str(), Some(ip_address.into())).on_vlan(Some(INFRASTRUCTURE_VLAN));
+            self.mock.report(Observation::presence(at));
+        }
+        let (_, items) = self.get("/api/v1/infrastructure").await;
+        let item = items["items"].as_array().unwrap().iter().find(|i| i["status"]["ip_address"] == ip_address);
+        if let Some(id) = item.and_then(|i| i["id"].as_str()) {
+            let untagged = format!("management_vlan:{id}");
+            self.get_until("/api/v1/anomalies", |list| {
+                list["items"].as_array().unwrap().iter().all(|a| a["id"] != untagged.as_str())
+            })
+            .await;
         }
     }
 

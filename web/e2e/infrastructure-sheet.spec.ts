@@ -3,10 +3,11 @@
 // hand-setup step it needs, SNMP with the router's own community first, VLANs and RADIUS included,
 // shown only once it is trusted (#191), and then the router's check (it reads the switch over SNMP),
 // which is ruled out until it is trusted and fails, saying why, until the switch answers only the
-// router's community, read-only (#194). Trust and Check settings sit side by
-// side at the foot of the sheet and never move, each showing its own state. Its name is edited in
-// place, and the Black hole works through its access group, which the simulator is handed from
-// Activate on. Nothing is adoptable in this build.
+// router's community, read-only (#194), its ports are set as its steps say and its management is on
+// the Infrastructure VLAN (#199): the check covers every step the router can read back. Trust and
+// Check settings sit side by side at the foot of the sheet and never move, each showing its own
+// state. Its name is edited in place, and the Black hole works through its access group, which the
+// simulator is handed from Activate on. Nothing is adoptable in this build.
 import type { Locator, Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -129,9 +130,24 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
     "It answers the SNMP community public, which can change its settings, not the router's. Set the router's community, read-only, as the steps say, and turn public off.",
   )
   expect([await place(trusted), await place(failed)]).toEqual([trustAt, checkAt])
-  await testbed.setUpByHand(id)
+  // Its SNMP set up as the steps say, but its management still on the LAN untagged: the check covers
+  // every step the router can read back (#199), so it fails on the last one, naming its VLAN.
+  await testbed.setUpByHand(id, { management: false })
 
   await failed.click()
+
+  const untagged = button(page, 'Check again · VLAN 99')
+  await expect(untagged).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText(
+    'Its management is on the LAN untagged, not on the Infrastructure VLAN (99). Set its management VLAN to 99, as its last step says.',
+  )
+  // Its sheet shows the same as a fault, with the step that fixes it, until the router hears it on VLAN 99.
+  const fault = sheet.getByRole('listitem').filter({ hasText: 'Its management is on the LAN untagged' })
+  await expect(fault).toHaveText('Its management is on the LAN untagged, not on the Infrastructure VLAN (99).Set its management VLAN to 99, as its last step says.')
+  await testbed.moveManagement(id, 99)
+
+  await expect(fault).toHaveCount(0)
+  await untagged.click()
 
   const ok = button(page, 'Settings OK ✓')
   await expect(ok).toBeVisible()
@@ -140,6 +156,35 @@ test('a found switch is trusted with no check first, then its hand-setup steps, 
   await expect(steps).toHaveCount(0)
   await sheet.getByRole('button', { name: 'Hand-setup steps' }).click()
   await expect(page.getByRole('dialog', { name: 'Hand-setup steps' }).getByRole('listitem').last()).toHaveText(/^Management VLAN: 99, the Infrastructure network \(192\.168\.\d{1,3}\.0\/24\)\. Leave the switch's address on DHCP \(recommended\): the router hands it one there and keeps track of it\. A fixed address in that subnet works too\. Set this last: the switch moves off the LAN\.$/)
+})
+
+test('a check fails while a port differs from the steps, naming it, and passes once it is set as they say', async ({ testbed }) => {
+  await testbed.start()
+  const page = await heard(testbed)
+  await row(page, /hall-switch/).click()
+  await button(page, 'Trust').click()
+  await expect(button(page, 'Trusted ✓')).toBeVisible()
+  const { id } = await hallSwitch(testbed)
+  const { body } = await testbed.get(`/api/v1/infrastructure/${id}`)
+  const { vlans } = (body as { status: { hand_setup: { vlans: number[] } } }).status.hand_setup
+  // Its SNMP and its management set up as the steps say, but its uplink, port 8, left as it came:
+  // the LAN alone, which the switch tells over Q-BRIDGE-MIB (#199).
+  await testbed.setUpByHand(id)
+  await testbed.sim('vlan', '8', '--on', SWITCH)
+
+  await button(page, 'Check settings').click()
+
+  const failed = button(page, 'Check again · port 8')
+  await expect(failed).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText(
+    `Port 8 isn't set up as the steps say: VLANs ${vlans.slice(0, -1).join(', ')} and ${vlans.at(-1)} aren't tagged on it. Make port 8 a trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged.`,
+  )
+  // Set as its steps say, it passes at once: the check reads the switch's ports afresh.
+  await testbed.sim('vlan', '8', '--on', SWITCH, '--tagged', vlans.join(','))
+
+  await failed.click()
+
+  await expect(button(page, 'Settings OK ✓')).toBeVisible()
 })
 
 test('a check that gets no answer says so in its own button, and passes once the switch answers again', async ({ testbed }) => {

@@ -7,6 +7,7 @@ mod activate;
 mod addresses;
 mod anomalies;
 mod changesets;
+mod check;
 mod community;
 mod devices;
 mod forget;

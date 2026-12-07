@@ -47,6 +47,8 @@ async fn household(vlans: Option<[Vlans; 5]>) -> (TestCore, String) {
     core.answering_wired("127.0.5.2", Kind::Switch, HALL_SWITCH, ("hall-switch", "Example GS-5"), &ports).await;
     core.heard_answering().await;
     let hall = reported(&core, "hall-switch").await;
+    // Its management is on the Infrastructure VLAN, as its last step says (#199).
+    core.on_the_infrastructure_vlan("127.0.5.2").await;
     core.mock.report(heard(&[(HALL_SWITCH, 4), (DESKTOP, 4), (LAPTOP, 4), (PRINTER, 4)]));
     core.get_until("/api/v1/anomalies", |list| !list["items"].as_array().unwrap().is_empty()).await;
     (core, hall)

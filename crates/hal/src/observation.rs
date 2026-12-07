@@ -117,8 +117,10 @@ pub struct Drift {
 /// never asks for one.
 ///
 /// While it is online, the report carries the IPv4 address it answered at, so the core can tell a
-/// device with a fixed address, which never asks for a lease, and read it over SNMP. Heard at
-/// another address while online, it is reported again, with that one.
+/// device with a fixed address, which never asks for a lease, and read it over SNMP; and the VLAN it
+/// answered on, if any, so the core can tell a switch whose management is on the Infrastructure
+/// network's VLAN from one still on the LAN untagged (#199). Heard at another address or on another
+/// VLAN while online, it is reported again, with that one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Presence {
     // The hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
@@ -129,17 +131,27 @@ pub struct Presence {
     // one; none when it is offline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip_address: Option<String>,
+    // The VLAN it answered on, by its ID, while it is online: a VLAN's device on the LAN side
+    // (`lan.99`), as a switch or an access point whose management is on the Infrastructure network's
+    // VLAN answers (#199). None on the LAN untagged (the bridge itself), and while it is offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
 }
 
 impl Presence {
     /// `hardware_address` is on the network now, heard at `ip_address`.
     pub fn online(hardware_address: impl Into<String>, ip_address: Option<String>) -> Self {
-        Presence { hardware_address: hardware_address.into(), online: true, ip_address }
+        Presence { hardware_address: hardware_address.into(), online: true, ip_address, vlan: None }
+    }
+
+    /// The same, answering on `vlan` (none: on the LAN untagged).
+    pub fn on_vlan(self, vlan: Option<u16>) -> Self {
+        Presence { vlan, ..self }
     }
 
     /// `hardware_address` is no longer on the network.
     pub fn offline(hardware_address: impl Into<String>) -> Self {
-        Presence { hardware_address: hardware_address.into(), online: false, ip_address: None }
+        Presence { hardware_address: hardware_address.into(), online: false, ip_address: None, vlan: None }
     }
 }
 

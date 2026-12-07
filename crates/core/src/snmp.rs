@@ -296,7 +296,7 @@ pub struct Checked {
 /// one whose interface table leaves out the address it was found by, #189), `public` isn't, and
 /// the router's community can't write. Otherwise it fails, saying why, the first reason first.
 pub fn verdict(checked: &Checked, ip_address: &str, held_by_another: bool) -> Result<(), CheckFailure> {
-    let fail = |reason, why: String| Err(CheckFailure { reason, why });
+    let fail = |reason, why: String| Err(CheckFailure::new(reason, why));
     let public_writes = if checked.public_writes == Some(true) { ", which can change its settings" } else { "" };
     let own_writes = checked.own_writes == Some(true);
     match checked.own {

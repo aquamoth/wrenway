@@ -52,6 +52,17 @@ impl Engine {
     /// follows, since what the Black hole cuts off goes by the wiring, and clients hear every device,
     /// item and link the wiring changed with it. Nothing of it is in the store or a revision.
     pub async fn read_infrastructure(&self) -> Result<(), Error> {
+        self.read(None).await
+    }
+
+    /// Reads the switch or access point `id` alone, as [`Engine::read_infrastructure`] reads them
+    /// all: for its check, which goes by what its ports tell now (#199).
+    pub(super) async fn read_item(&self, id: &InfrastructureId) -> Result<(), Error> {
+        self.read(Some(id)).await
+    }
+
+    /// Reads every switch and access point found, or `only` that one.
+    async fn read(&self, only: Option<&InfrastructureId>) -> Result<(), Error> {
         let Some(snmp) = &self.snmp else { return Ok(()) };
         let (known, found) = {
             let store = self.store();
@@ -64,6 +75,7 @@ impl Engine {
             let found: Vec<Reads> = known
                 .iter()
                 .filter(|seen| !derive::black_holed(&state, seen))
+                .filter(|seen| only.is_none_or(|id| seen.id == *id))
                 .map(|seen| Reads {
                     id: seen.id.clone(),
                     kind: seen.kind,

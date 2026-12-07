@@ -14,7 +14,7 @@ async fn trusted_access_point(core: &mut TestCore) -> String {
     let path = format!("/api/v1/infrastructure/{}", item["id"].as_str().unwrap());
     let (status, trusted) = core.patch(&path, json!({ "spec": { "trusted": true } })).await;
     assert_eq!(status, 200, "{trusted}");
-    core.set_up_by_hand("127.0.5.3", trusted["status"]["hand_setup"]["snmp_community"].as_str().unwrap());
+    core.set_up_by_hand("127.0.5.3", trusted["status"]["hand_setup"]["snmp_community"].as_str().unwrap()).await;
     assert_eq!(core.post(&format!("{path}/check"), json!({})).await.1["status"]["check"], "passed");
     path
 }

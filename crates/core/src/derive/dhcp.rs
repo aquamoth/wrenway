@@ -105,6 +105,7 @@ mod tests {
             hearing: None,
             speeds: Default::default(),
             dropped: Vec::new(),
+            answers_on: Default::default(),
         }
     }
 

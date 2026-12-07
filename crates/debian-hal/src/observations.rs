@@ -45,8 +45,9 @@ struct Known {
     /// When each device's lease ends in the lease file, as last read, by its hardware address: a
     /// renewal moves it later.
     ends: BTreeMap<String, i64>,
-    /// The hardware addresses on the LAN now, each with the address it answered at.
-    online: BTreeMap<String, Option<String>>,
+    /// The hardware addresses on the LAN now, each as last told: with the address it answered at, and
+    /// the VLAN it answered on.
+    online: BTreeMap<String, Presence>,
     /// Every hardware address heard on the ports, once the HAL listens.
     heard: Option<Heard>,
     /// What each port runs at, as last reported.
@@ -162,20 +163,21 @@ impl Observations {
         self.read_leases.send_replace(true);
     }
 
-    /// A hardware address came onto the LAN, was heard at another address, or left it: sent to
-    /// every observing core when that changes what the HAL told.
+    /// A hardware address came onto the LAN, was heard at another address or on another VLAN, or left
+    /// it: sent to every observing core when that changes what the HAL told.
     pub fn presence(&self, presence: Presence) {
         let mut known = self.lock();
         let changed = match presence.online {
             true => {
-                let before = known.online.insert(presence.hardware_address.clone(), presence.ip_address.clone());
-                before.as_ref() != Some(&presence.ip_address)
+                let before = known.online.insert(presence.hardware_address.clone(), presence.clone());
+                before.as_ref() != Some(&presence)
             }
             false => known.online.remove(&presence.hardware_address).is_some(),
         };
         if changed {
+            let on = presence.vlan.map(|vlan| format!(" on VLAN {vlan}")).unwrap_or_default();
             match (presence.online, &presence.ip_address) {
-                (true, Some(at)) => tracing::info!("{} is online, at {at}", presence.hardware_address),
+                (true, Some(at)) => tracing::info!("{} is online, at {at}{on}", presence.hardware_address),
                 (true, None) => tracing::info!("{} is online", presence.hardware_address),
                 (false, _) => tracing::info!("{} is offline", presence.hardware_address),
             }
@@ -244,7 +246,7 @@ impl Observations {
         // Under the lock, so that a report sent meanwhile is heard exactly once.
         let known = self.lock();
         let leases = known.leases.values().cloned().map(Observation::lease);
-        let online = known.online.iter().map(|(a, at)| Observation::presence(Presence::online(a.clone(), at.clone())));
+        let online = known.online.values().cloned().map(Observation::presence);
         let upstream =
             known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
         let heard = known.heard.clone().map(Observation::heard);
@@ -510,5 +512,19 @@ mod tests {
 
         assert_eq!(stream.next().await, Some(Observation::presence(presence(1, true))));
         assert_eq!(stream.next().await, Some(Observation::presence(elsewhere)), "told once");
+    }
+
+    #[tokio::test]
+    async fn a_device_heard_on_another_vlan_while_online_is_told_again() {
+        let observations = looked();
+        observations.presence(presence(1, true));
+        let mut stream = observations.observe(no_clock()).await;
+
+        let on_99 = presence(1, true).on_vlan(Some(99));
+        observations.presence(on_99.clone());
+        observations.presence(on_99.clone());
+
+        assert_eq!(stream.next().await, Some(Observation::presence(presence(1, true))));
+        assert_eq!(stream.next().await, Some(Observation::presence(on_99)), "told once");
     }
 }

@@ -5,8 +5,12 @@
 use serde_json::{Value, json};
 
 use wrenway_hal::{Observation, Presence};
+use wrenway_snmp::{Agent, Vlans};
 
-use crate::support::{Kind, TestCore};
+use crate::{
+    links::{HALL_SWITCH, THE_APPLIANCE, heard, reported, switch_port},
+    support::{Kind, Port, TestCore, bytes},
+};
 
 /// The names of the switches and access points found in a list of infrastructure, in order of
 /// name: the appliance and the inferred switches left out.
@@ -225,7 +229,7 @@ async fn trust_needs_no_check_and_makes_it_reported_and_a_check_is_refused_until
     // Set up by hand with the community its steps show, read-only, it passes.
     let community = checked["status"]["hand_setup"]["snmp_community"].as_str().unwrap().to_string();
     assert_eq!(community.len(), 16);
-    core.set_up_by_hand("127.0.5.2", &community);
+    core.set_up_by_hand("127.0.5.2", &community).await;
 
     let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
     assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));
@@ -236,7 +240,7 @@ async fn trust_needs_no_check_and_makes_it_reported_and_a_check_is_refused_until
 /// Sets the switch at `127.0.5.2` up by hand with the community its steps at `path` show.
 async fn set_up_by_its_steps(core: &TestCore, path: &str) {
     let steps = core.get(path).await.1["status"]["hand_setup"].clone();
-    core.set_up_by_hand("127.0.5.2", steps["snmp_community"].as_str().unwrap());
+    core.set_up_by_hand("127.0.5.2", steps["snmp_community"].as_str().unwrap()).await;
 }
 
 #[tokio::test]
@@ -302,6 +306,111 @@ async fn the_check_of_a_switch_that_no_longer_answers_fails() {
     assert_eq!(checked["spec"]["trusted"], true, "it stays trusted");
     let (status, refusal) = core.post("/api/v1/infrastructure/9/check", json!({})).await;
     assert_eq!((status, refusal["code"].as_str()), (404, Some("no_such_infrastructure")));
+}
+
+#[tokio::test]
+async fn the_check_fails_while_the_management_of_a_trusted_switch_is_on_the_lan_untagged_and_passes_once_on_the_vlan() {
+    let mut core = TestCore::activated().await;
+    let (_, path) = found_switch(&mut core).await;
+    let id = path.rsplit('/').next().unwrap().to_string();
+    let anomaly = format!("management_vlan:{id}");
+    let listed = |list: &Value| list["items"].as_array().unwrap().iter().any(|a| a["id"] == anomaly.as_str());
+    // Online, it answers the box on the LAN untagged, as switches come.
+    core.mock.report(Observation::presence(Presence::online("02:00:00:00:00:21", Some("127.0.5.2".into()))));
+    core.get_until(&path, |switch| switch["status"]["online"] == true).await;
+    assert!(!listed(&core.get("/api/v1/anomalies").await.1), "no fault before it is trusted");
+
+    core.patch(&path, json!({ "spec": { "trusted": true } })).await;
+    let list = core.get_until("/api/v1/anomalies", listed).await;
+    let fault = list["items"].as_array().unwrap().iter().find(|a| a["id"] == anomaly.as_str()).unwrap();
+    assert_eq!(
+        fault["status"],
+        json!({
+            "kind": "management_vlan",
+            "on": { "item": id, "port": null },
+            "why": "Its management is on the LAN untagged, not on the Infrastructure VLAN (99).",
+            "fix": "Set its management VLAN to 99, as its last step says.",
+            "keep": null,
+        })
+    );
+
+    // Its SNMP step alone done, the check fails on its management, naming the VLAN (#199).
+    let community = core.get(&path).await.1["status"]["hand_setup"]["snmp_community"].as_str().unwrap().to_string();
+    core.set_community("127.0.5.2", &community);
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")));
+    assert_eq!(
+        checked["status"]["check_failure"],
+        json!({
+            "reason": "management_vlan",
+            "why": "Its management is on the LAN untagged, not on the Infrastructure VLAN (99). Set its management VLAN to 99, as its last step says.",
+            "ports": [],
+            "vlan": 99,
+        })
+    );
+
+    // Its management moved onto VLAN 99, the fault goes and the check passes.
+    core.on_the_infrastructure_vlan("127.0.5.2").await;
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")));
+    assert_eq!(checked["status"]["check_failure"], Value::Null);
+}
+
+/// The hall switch's five ports, with `vlans` on its port 4, its uplink to the box; the others on the
+/// LAN untagged, as switches come.
+fn hall_ports(uplink: &[u16]) -> Vec<Port> {
+    let lan = Vlans { pvid: 1, tagged: vec![], untagged: vec![1] };
+    let mut ports: Vec<Port> =
+        (1..=5).map(|_| Port { vlans: Some(lan.clone()), ..switch_port(None, &[], None) }).collect();
+    ports[3] = Port {
+        vlans: Some(Vlans { pvid: 1, tagged: uplink.to_vec(), untagged: vec![1] }),
+        ..switch_port(Some(1000), &[THE_APPLIANCE], None)
+    };
+    ports
+}
+
+#[tokio::test]
+async fn the_check_fails_while_a_port_differs_from_the_steps_naming_it_and_passes_at_once_when_set_as_they_say() {
+    let mut core = TestCore::activated().await;
+    // Its uplink misses VLAN 30.
+    let agent = core
+        .answering_wired(
+            "127.0.5.2",
+            Kind::Switch,
+            HALL_SWITCH,
+            ("hall-switch", "Example GS-5"),
+            &hall_ports(&[10, 20, 40, 99]),
+        )
+        .await;
+    core.heard_answering().await;
+    let hall = reported(&core, "hall-switch").await;
+    core.mock.report(heard(&[(HALL_SWITCH, 4)]));
+    let path = format!("/api/v1/infrastructure/{hall}");
+    set_up_by_its_steps(&core, &path).await;
+
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("failed")));
+    assert_eq!(
+        checked["status"]["check_failure"],
+        json!({
+            "reason": "ports",
+            "why": "Port 4 isn't set up as the steps say: VLAN 30 isn't tagged on it. Make port 4 a trunk: the LAN untagged, every group VLAN and the Infrastructure VLAN tagged.",
+            "ports": [4],
+            "vlan": null,
+        })
+    );
+
+    // Set as the steps say, the check reads its ports afresh and passes at once (#199).
+    agent.replace(&Agent::wired(
+        Kind::Switch,
+        bytes(HALL_SWITCH),
+        "hall-switch",
+        "Example GS-5",
+        &hall_ports(&[10, 20, 30, 40, 99]),
+    ));
+    let (status, checked) = core.post(&format!("{path}/check"), json!({})).await;
+    assert_eq!((status, &checked["status"]["check"]), (200, &json!("passed")), "{checked}");
+    assert_eq!(checked["status"]["check_failure"], Value::Null);
 }
 
 #[tokio::test]

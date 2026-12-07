@@ -78,6 +78,10 @@ struct Inner {
     /// The hardware addresses of the devices on the network now, each with the address it is heard
     /// at. A core that connects hears them after the leases.
     online: BTreeMap<String, Option<String>>,
+    /// The VLAN each switch or access point the simulator runs has its management on, by its hardware
+    /// address, as `management` moved it (#199): the HAL hears it answer on that VLAN from then on.
+    /// Every other address answers on the LAN untagged.
+    management: BTreeMap<String, u16>,
     /// The lease on each port with an upstream. A core that connects hears them first, with the
     /// times they were obtained and first reached the internet, so it picks the same WAN again.
     upstreams: BTreeMap<u32, UpstreamLease>,
@@ -136,6 +140,7 @@ impl Default for Inner {
         Inner {
             leases: Vec::new(),
             online: BTreeMap::new(),
+            management: BTreeMap::new(),
             upstreams: BTreeMap::new(),
             offset: SignedDuration::ZERO,
             areas: Areas::default(),
@@ -450,6 +455,27 @@ impl World {
         true
     }
 
+    /// The switch or access point `item` the simulator runs has its management moved onto `vlan`, as
+    /// its owner does by its last step (#199), or back onto the LAN untagged (`None`): the HAL hears
+    /// it answer there from now on, and every observing core hears so at once while it is online.
+    /// `false` when the simulator runs no such switch or access point.
+    pub fn set_management(&self, item: &str, vlan: Option<u16>) -> bool {
+        let mut inner = self.lock();
+        if !inner.snmp.iter().any(|a| a.answering.hardware_address == item && a.answering.kind != "printer") {
+            return false;
+        }
+        let before = match vlan {
+            Some(vlan) => inner.management.insert(item.to_string(), vlan),
+            None => inner.management.remove(item),
+        };
+        if before != vlan
+            && let Some(at) = inner.online.get(item).cloned()
+        {
+            let _ = self.live.send(Observation::presence(presence_of(&inner, item, at)));
+        }
+        true
+    }
+
     /// Port `port` of the switch `item` the simulator runs is set to carry `vlans`: its agent tells
     /// so over Q-BRIDGE-MIB from now on, with every port not set as switches come. `None` when the
     /// simulator runs no such switch, or it has no such port.
@@ -517,10 +543,8 @@ impl World {
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();
         let leases = inner.leases.iter().cloned().map(Observation::lease);
-        let online = inner
-            .online
-            .iter()
-            .map(|(address, at)| Observation::presence(Presence::online(address.clone(), at.clone())));
+        let online =
+            inner.online.iter().map(|(address, at)| Observation::presence(presence_of(&inner, address, at.clone())));
         // The simulated box has listened on every port from the start: it has no links, and its
         // listening takes no time.
         let upstreams = PORTS.map(|port| {
@@ -871,7 +895,7 @@ impl World {
     fn heard_at(&self, inner: &mut Inner, hardware_address: String, at: String) {
         let at = Some(at);
         if inner.online.insert(hardware_address.clone(), at.clone()) != Some(at.clone()) {
-            let _ = self.live.send(Observation::presence(Presence::online(hardware_address, at)));
+            let _ = self.live.send(Observation::presence(presence_of(inner, &hardware_address, at)));
         }
     }
 
@@ -912,6 +936,12 @@ impl Inner {
         let since_boot = since_boot.checked_add(SignedDuration::try_from(at.elapsed()).unwrap_or_default());
         ClockReading::new(self.now(), since_boot.unwrap_or(SignedDuration::MAX))
     }
+}
+
+/// `hardware_address` online, heard at `at`, on the VLAN its management was moved onto, or on the LAN
+/// untagged.
+fn presence_of(inner: &Inner, hardware_address: &str, at: Option<String>) -> Presence {
+    Presence::online(hardware_address, at).on_vlan(inner.management.get(hardware_address).copied())
 }
 
 /// The internet comes through `lease`, or stops. The first time it comes through is kept for as
@@ -1272,6 +1302,32 @@ mod tests {
         let (first, _) = world.observe();
         let told: Vec<Presence> = first.into_iter().filter_map(|o| o.presence).collect();
         assert_eq!(told, presences, "a core that connects later hears the same");
+    }
+
+    #[tokio::test]
+    async fn a_switch_whose_management_moved_onto_a_vlan_is_heard_there_and_untagged_again_once_moved_back() {
+        let world = world();
+        let hall_at = Ipv4Addr::new(127, 0, 6, 10);
+        world
+            .answer_snmp(wrenway_snmp::Kind::Switch, hall_at, switch(HALL, "hall-switch", 4, 4, None), None)
+            .await
+            .unwrap();
+        let (_, mut live) = world.observe();
+
+        assert!(world.set_management(HALL, Some(99)));
+        assert!(world.set_management(HALL, Some(99)), "told once");
+        let (first, _) = world.observe();
+        assert!(world.set_management(HALL, None));
+        assert!(!world.set_management(TABLET, Some(99)), "no switch or access point");
+
+        let mut presences = Vec::new();
+        while let Ok(observation) = live.try_recv() {
+            presences.extend(observation.presence);
+        }
+        let at = Presence::online(HALL, Some(hall_at.to_string()));
+        assert_eq!(presences, [at.clone().on_vlan(Some(99)), at.clone()]);
+        let told: Vec<Presence> = first.into_iter().filter_map(|o| o.presence).collect();
+        assert_eq!(told, [at.on_vlan(Some(99))], "a core that connects meanwhile hears it on VLAN 99");
     }
 
     #[tokio::test]

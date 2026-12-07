@@ -300,11 +300,14 @@ impl Engine {
     /// waiting as briefly for each answer. It passes when it answers with the hardware address it
     /// was found by in its interface table, or, for one whose table leaves that out (#189), when
     /// nothing else holds its address, so that it is that item and not something else that took its
-    /// address. Refused
-    /// for one nobody trusted (422 `not_trusted`): trust comes first, then the hand setup, then the
-    /// check that confirms it. How it went is kept in memory (see [`Checks`]), and clients hear the
-    /// item with it. It needs no HAL and changes no state, so it is a short request rather than a
-    /// job: one address, read in a second or two at most.
+    /// address; and only then, when every step the router can read back is done (#199): its wiring
+    /// is read afresh at the same time, and it fails while a port of it has VLAN settings other than
+    /// its steps say (`vlan_settings`), or its management answers on the LAN untagged rather than on
+    /// the Infrastructure VLAN (`management_vlan`), as [`crate::plan::verdict`] tells. Refused for one
+    /// nobody trusted (422 `not_trusted`): trust comes first, then the hand setup, then the check
+    /// that confirms it. How it went is kept in memory (see [`Checks`]), and clients hear the item
+    /// with it, and the log a warning with why when it failed. It needs no HAL and changes no state,
+    /// so it is a short request rather than a job: one address, read in a second or two at most.
     pub async fn check(&self, id: &InfrastructureId) -> Result<Infrastructure, Error> {
         if let Some(refusal) = changeset::not_set_up_by_hand(id) {
             return Err(refusal.into());
@@ -327,23 +330,42 @@ impl Engine {
                 seen.kind.as_str()
             );
         }
-        let checked = match (&self.snmp, seen.ip_address.parse()) {
-            (Some(snmp), Ok(address)) => snmp.check(address, &seen.hardware_address, own.as_deref()).await,
-            _ => snmp::Checked::default(),
+        let check = async {
+            match (&self.snmp, seen.ip_address.parse()) {
+                (Some(snmp), Ok(address)) => snmp.check(address, &seen.hardware_address, own.as_deref()).await,
+                _ => snmp::Checked::default(),
+            }
         };
+        // Its wiring is read afresh at the same time, so that a port just set up counts at once (#199).
+        let (checked, read) = tokio::join!(check, self.read_item(id));
+        if let Err(e) = read {
+            tracing::warn!("{} {id} couldn't be read for its check: {e}", seen.kind.as_str());
+        }
         // Its interface table may leave out the management address it answers from (#189): then it
         // is that item while nothing else holds its address.
         let held_by_another = checked.own == Some(false) && self.held_by_another(&seen)?;
-        let outcome = snmp::verdict(&checked, &seen.ip_address, held_by_another);
+        // Kept and told under the connection lock (not held for the reads themselves, which may take
+        // a second), so that clients never hear the item as it was before a change made meanwhile.
+        let _conn = self.connection.lock().await;
+        // What SNMP answers first, then every step the router can read back: its ports, then its
+        // management (#199), as the plan has them now.
+        let outcome = match snmp::verdict(&checked, &seen.ip_address, held_by_another) {
+            Ok(()) => {
+                let (state, devices, infrastructure) = {
+                    let store = self.store();
+                    (store.state()?, store.seen_devices()?, store.seen_infrastructure()?)
+                };
+                let wiring = self.wiring_in(&state, &devices, &infrastructure);
+                crate::plan::verdict(&derive::plan(&state, &infrastructure, &wiring), id)
+            }
+            failed => failed,
+        };
         match &outcome {
             Ok(()) => tracing::info!("{} {id} at {} passed its check", seen.kind.as_str(), seen.ip_address),
             Err(failed) => {
                 tracing::warn!("{} {id} at {} failed its check: {}", seen.kind.as_str(), seen.ip_address, failed.why)
             }
         }
-        // Kept and told under the connection lock (not held for the read itself, which may take a
-        // second), so that clients never hear the item as it was before a change made meanwhile.
-        let _conn = self.connection.lock().await;
         // Changed and read again in two steps, which is safe under the connection lock: nothing else
         // changes the checks meanwhile.
         self.checks().insert(id.clone(), outcome);

@@ -2,7 +2,7 @@
 // behind one nobody trusted yet waits for it, and its Trust button says so ("Trust Office switch
 // first"). Its way up is the links the router worked out, each from the end nearer the router.
 //
-// And a word or two for why a check failed, on Check settings itself (`checkFailed`, #194).
+// And a word or two for why a check failed, on Check settings itself (`checkFailed`, #194, #199).
 import type { Infrastructure, Schemas } from '../api/client'
 import { isSetUpByHand } from './InfrastructureRow'
 
@@ -19,15 +19,28 @@ export function waitsFor(item: Infrastructure, infrastructure: Infrastructure[],
     id = up
   }
 }
-/** A word or two on the failed check's button for why it failed (#194); the full why goes to the notification bar. */
+/**
+ * A word or two on the failed check's button for why it failed (#194): the ports that differ from the
+ * steps, or the VLAN the management is to be on (#199). The full why goes to the notification bar.
+ */
 export function checkFailed(item: Infrastructure): string {
-  switch (item.status.check_failure?.reason) {
+  const failure = item.status.check_failure
+  switch (failure?.reason) {
     case 'something_else':
       return 'another device'
     case 'public':
       return 'public on'
     case 'writes':
       return 'can write'
+    case 'ports': {
+      const ports = failure.ports
+      if (ports.length === 1) return `port ${ports[0]}`
+      return ports.length === 2 ? `ports ${ports.join(', ')}` : `${ports.length} ports`
+    }
+    case 'management_vlan': {
+      const vlan = failure.vlan ?? item.status.hand_setup?.infrastructure_vlan
+      return vlan == null ? 'management VLAN' : `VLAN ${vlan}`
+    }
     default:
       return 'no answer'
   }

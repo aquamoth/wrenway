@@ -71,8 +71,10 @@ pub struct InfrastructureStatus {
     pub adoptable: bool,
     /// The appliance's latest check of a switch or an access point since the appliance started
     /// (`POST /infrastructure/{id}/check`, only once it is trusted): whether it read it over SNMP at
-    /// its address with the router's community, read-only, while it no longer answers `public`, which
-    /// confirms its hand setup (#194). Null for the appliance and an inferred switch.
+    /// its address with the router's community, read-only, while it no longer answers `public` (#194),
+    /// and whether every step it can read back is done: no port of it has VLAN settings other than its
+    /// steps say, and its management answers on the Infrastructure VLAN, not on the LAN untagged
+    /// (#199). That confirms its hand setup. Null for the appliance and an inferred switch.
     pub check: Option<Check>,
     /// Why the latest check failed, while it did (#194); null otherwise.
     pub check_failure: Option<CheckFailure>,
@@ -218,22 +220,38 @@ pub enum Check {
     /// Not checked since the appliance started.
     Unchecked,
     /// The appliance read it over SNMP (v2c) at its address with the router's community, which may
-    /// only read, and it no longer answers `public`.
+    /// only read, and it no longer answers `public`; and every step the router can read back is done:
+    /// its ports' VLAN settings are as its steps say, and its management is on the Infrastructure VLAN
+    /// (#199).
     Passed,
     /// It didn't pass: `check_failure` says why.
     Failed,
 }
 
-/// Why the latest check of a switch or an access point failed (#194).
+/// Why the latest check of a switch or an access point failed (#194, #199).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct CheckFailure {
     pub reason: CheckReason,
     /// Why, and what to do, for people.
     #[schema(example = "It still answers the SNMP community public. Turn public off.")]
     pub why: String,
+    /// For `ports`, the ports whose VLAN settings aren't as its steps say, in order; empty otherwise.
+    pub ports: Vec<u32>,
+    /// For `management_vlan`, the Infrastructure network's VLAN its management is to be on; null
+    /// otherwise.
+    #[schema(example = 99)]
+    pub vlan: Option<u16>,
 }
 
-/// What failed a check of a switch or an access point, the first that did.
+impl CheckFailure {
+    /// A failure for `reason` that names no port or VLAN.
+    pub fn new(reason: CheckReason, why: String) -> Self {
+        CheckFailure { reason, why, ports: Vec::new(), vlan: None }
+    }
+}
+
+/// What failed a check of a switch or an access point, the first that did: what SNMP answers first,
+/// then its ports, then its management.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckReason {
@@ -246,4 +264,10 @@ pub enum CheckReason {
     Public,
     /// The router's community may write: a write of `sysLocation`, as it is, was accepted.
     Writes,
+    /// A port's VLAN settings, read back over SNMP, aren't what its steps say (#199): the anomaly
+    /// `vlan_settings` is on it. `ports` names them.
+    Ports,
+    /// Its management answers the box on the LAN untagged, not on the Infrastructure network's VLAN
+    /// (#199): the anomaly `management_vlan` is on it. `vlan` names that VLAN.
+    ManagementVlan,
 }
